@@ -103,27 +103,22 @@ fn request_value(spec: &AwaitingReplySpec) -> Value {
     })
 }
 
-/// The graph over records: each probe's state and target carry its node's request.
-fn records(nodes: Vec<Value>) -> Vec<Value> {
+/// A node of the graph over records: its probe's state and target carry the node's request.
+fn record_node(mut node: Value) -> Value {
     let record = |request: &Value, state: &Value| json!({ "request": request, "state": state });
-    nodes
-        .into_iter()
-        .map(|mut node| {
-            let request = node["record"]["request"].clone();
-            match tag(&node["probe"]) {
-                "Started" => node["state"] = node["record"].clone(),
-                "Stepped" => {
-                    let probe = &mut node["probe"]["value"];
-                    probe["from"] = record(&request, &probe["from"]);
-                    if tag(&probe["result"]) == "Moved" {
-                        probe["result"]["value"] = record(&request, &probe["result"]["value"]);
-                    }
-                }
-                other => panic!("awaiting reply probe {other}"),
+    let request = node["record"]["request"].clone();
+    match tag(&node["probe"]) {
+        "Started" => node["state"] = node["record"].clone(),
+        "Stepped" => {
+            let probe = &mut node["probe"]["value"];
+            probe["from"] = record(&request, &probe["from"]);
+            if tag(&probe["result"]) == "Moved" {
+                probe["result"]["value"] = record(&request, &probe["result"]["value"]);
             }
-            node
-        })
-        .collect()
+        }
+        other => panic!("awaiting reply probe {other}"),
+    }
+    node
 }
 
 fn outcome<T>(result: Result<T, WriteError<AwaitingReply>>) -> Step {
@@ -216,6 +211,9 @@ impl Conformance for AwaitingReplyConformance {
 #[ignore = "export graphs with specs/primitives/check.sh"]
 fn awaiting_reply_follows_the_full_graph() {
     let mut report = Report::new("awaiting_reply");
-    graph::check::<AwaitingReplyConformance>(&records(graph::load(AwaitingReplyConformance::MACHINE)), &mut report);
+    graph::check::<AwaitingReplyConformance>(
+        &graph::load_as(AwaitingReplyConformance::MACHINE, |node| Some(record_node(node))),
+        &mut report,
+    );
     report.finish();
 }

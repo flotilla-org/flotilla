@@ -102,6 +102,7 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
+    registry.register(PreviewConvoy { commands: Arc::clone(&commands) })?;
     registry.register(wait::WaitConvoys { commands: Arc::clone(&commands) })?;
     crew::register(registry, Arc::clone(&commands))?;
     message::register(registry, commands)?;
@@ -175,8 +176,8 @@ struct Resume {
 }
 
 /// Starts a convoy in the project from a brief (#4968). Every pin is optional: without them the
-/// `task` workflow is admitted, its agent drawn by the dispatch weights, placed over owned hosts
-/// and given an account by the usual draw. The start is keyed by the invocation, so a repeat of
+/// project's default workflow is admitted, its agent drawn by the dispatch weights, placed over
+/// owned hosts and given an account by the usual draw. The start is keyed by the invocation, so a repeat of
 /// it admits no second convoy and answers with the first. It answers once the convoy is admitted,
 /// before its vessels are placed.
 #[derive(Verb, serde::Deserialize)]
@@ -187,9 +188,10 @@ struct Start {
     brief: String,
     /// The convoy's name in the project; generated from the brief without one.
     name: Option<String>,
-    /// The workflow template; `task` unless given here or in `intent`.
+    /// The workflow template; the project's default unless given here or in `intent`.
     workflow: Option<String>,
-    /// The agent: `[capability=]harness[:model|shape]...`, e.g. `claude-code:opus`.
+    /// The agent: `[capability=]harness[:model|shape]...`, e.g. `claude-code:opus`, or a model
+    /// alone, `[capability=]:model`.
     agent: Option<String>,
     /// Capability needs, comma-separated, e.g. `container-runtime`.
     needs: Option<String>,
@@ -247,7 +249,7 @@ impl Start {
         if let Some(name) = given(&self.name) {
             intent.name = Some(name);
         }
-        intent.workflow_ref = given(&self.workflow).or(intent.workflow_ref).or_else(|| Some(flotilla_resources::TASK_WORKFLOW.to_owned()));
+        intent.workflow_ref = given(&self.workflow).or(intent.workflow_ref);
         if let Some(agent) = given(&self.agent) {
             intent.agent_overrides = vec![agent.parse().map_err(|error| refused("agent", error))?];
         }
@@ -303,6 +305,73 @@ impl NativeVerb for StartConvoy {
                 Ok(Some(serde_json::json!({ "convoy": convoy.to_string(), "name": name, "naming": naming, "warnings": warnings })))
             }
             other => Err(Failure::Failed(format!("a start answered with {}", serde_json::to_string(&other).unwrap_or_default()))),
+        }
+    }
+}
+
+/// What a start in the project with the same parameters would use, where each value comes from,
+/// and what it would refuse, admitting nothing. It reads no forge, asks no model and draws
+/// nothing: a draw is answered with its odds.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.preview", subject = "project", effect = "read", idempotent, result = "convoy", crew(project, supervised))]
+struct Preview {
+    /// What the crew is to do.
+    #[param(text)]
+    brief: Option<String>,
+    /// The convoy's name in the project.
+    name: Option<String>,
+    /// The workflow template; the project's default unless given here or in `intent`.
+    workflow: Option<String>,
+    /// The agent: `[capability=]harness[:model|shape]...`, or a model alone, `[capability=]:model`.
+    agent: Option<String>,
+    /// Capability needs, comma-separated.
+    needs: Option<String>,
+    /// A fulfilment kind pinned for the convoy's vessels.
+    placement: Option<String>,
+    /// Promises added to the workflow's, comma-separated `kind:label[@vessel/role]`.
+    promises: Option<String>,
+    /// Account pins, comma-separated `role=credential`.
+    account: Option<String>,
+    /// Features added to the model draw, comma-separated.
+    features: Option<String>,
+    /// What people call the convoy.
+    title: Option<String>,
+    /// Which session shapes the draw keeps.
+    #[param(options("cli", "agent-view", "any"))]
+    surface: Option<String>,
+    /// The whole start, as `convoy.start` takes it.
+    intent: Option<Value>,
+}
+
+struct PreviewConvoy {
+    commands: Arc<dyn ConvoyCommands>,
+}
+
+#[async_trait]
+impl NativeVerb for PreviewConvoy {
+    type Params = Preview;
+
+    async fn run(&self, call: Call<'_>, params: &Preview) -> Result<Option<Value>, Failure> {
+        let [subject] = call.subjects else { return Err(Failure::Failed("a preview is of a start in one project".into())) };
+        let start = Start {
+            brief: params.brief.clone().unwrap_or_default(),
+            name: params.name.clone(),
+            workflow: params.workflow.clone(),
+            agent: params.agent.clone(),
+            needs: params.needs.clone(),
+            placement: params.placement.clone(),
+            promises: params.promises.clone(),
+            account: params.account.clone(),
+            features: params.features.clone(),
+            title: params.title.clone(),
+            surface: params.surface.clone(),
+            intent: params.intent.clone(),
+        };
+        let mut intent = start.intent(subject.address.name(), call.invocation)?;
+        intent.invocation = None;
+        match answer(self.commands.run(call.caller, CommandAction::ConvoyPreview { intent: Box::new(intent) }).await)? {
+            CommandValue::ConvoyPreviewed { preview } => Ok(Some(preview)),
+            other => Err(Failure::Failed(format!("a preview answered with {}", serde_json::to_string(&other).unwrap_or_default()))),
         }
     }
 }

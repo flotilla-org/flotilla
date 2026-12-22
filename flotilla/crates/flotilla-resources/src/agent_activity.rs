@@ -76,15 +76,16 @@ impl CrewProgress {
     }
 }
 
-/// This home's crews' [`CrewProgress`], by the name of the TerminalSession record the crew runs
-/// in. Each time only moves forward; each move is traced.
+/// This home's crews' [`CrewProgress`], by the AgentSession of the launch that made it: what one
+/// launch of a session did is never read as another's (#5189). Each time only moves forward; each
+/// move is traced.
 pub struct ProgressFacts {
     watched_from: DateTime<Utc>,
     sessions: std::sync::Mutex<std::collections::HashMap<String, Held>>,
     listeners: std::sync::Mutex<Vec<std::sync::Weak<ProgressListener>>>,
 }
 
-/// Called with a session's name when a tool call or a prompt submit is first seen for it: what
+/// Called with an AgentSession's name when a tool call or a prompt submit is first seen for it: what
 /// can confirm a turn held for that session.
 pub type ProgressListener = dyn Fn(&str) + Send + Sync;
 

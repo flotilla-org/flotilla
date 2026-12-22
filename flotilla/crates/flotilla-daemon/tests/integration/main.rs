@@ -10,6 +10,7 @@ mod crew_away_from_home;
 mod crew_skills;
 mod decision_documents;
 mod drydockd;
+mod dummy_accounts;
 mod dummy_fleet;
 mod dummy_fleet_writes;
 mod engine_only;
@@ -35,6 +36,7 @@ mod reconciled_remote_turn;
 mod session_logs;
 mod standing_rolls;
 mod standing_two_homes;
+mod start_preview;
 mod started_convoys;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]

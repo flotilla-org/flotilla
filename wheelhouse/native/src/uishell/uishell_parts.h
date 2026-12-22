@@ -1,0 +1,145 @@
+// The parts a page a person reads or fills in is built from, and the one
+// set of measurements and colours they share (docs/design/page-parts.md).
+
+#ifndef UISHELL_PARTS_H
+#define UISHELL_PARTS_H
+
+typedef struct UIShell_Look UIShell_Look;
+struct UIShell_Look
+{
+  FNT_Tag font;
+  F32 size;
+  // The text's em as drawn, in pixels: every length below is a share of it.
+  F32 px;
+  // A line of text in a text box or a menu.
+  F32 line;
+  F32 space_xs;
+  F32 space_s;
+  F32 space_m;
+  F32 space_l;
+  F32 radius_small;
+  F32 radius_card;
+  // Past half a box's height: a pill.
+  F32 radius_pill;
+  F32 control_h;
+  F32 row_h;
+  Vec4F32 background;
+  Vec4F32 text;
+  // Text that steps back, the one secondary colour: a tile's second line,
+  // a note, a placeholder, a menu row's detail and aside, a dimmed row.
+  Vec4F32 muted;
+  Vec4F32 surface;
+  Vec4F32 surface_faint;
+  // Above the page and a card: a menu.
+  Vec4F32 raised;
+  Vec4F32 raised_rule;
+  Vec4F32 hover;
+  Vec4F32 selection;
+  Vec4F32 rule;
+  // A selected tile's ring.
+  Vec4F32 accent;
+  // The primary button's fill, and the text and icon on it.
+  Vec4F32 primary;
+  Vec4F32 on_primary;
+};
+
+// A centred reading column with margin on every side, and the area docked
+// at its foot.
+typedef struct UIShell_Page UIShell_Page;
+struct UIShell_Page
+{
+  Rng2F32 column;
+  Rng2F32 dock;
+};
+
+typedef struct UIShell_TextBox UIShell_TextBox;
+struct UIShell_TextBox
+{
+  U8 text[4096];
+  U64 size;
+  TxtPt cursor;
+  TxtPt mark;
+  // Lets go of the keys on the next build.
+  B32 blur;
+  // The first line it shows, past its most; and the column Up and Down
+  // keep to, or -1.
+  U64 first_line;
+  F32 goal_x;
+  // When the cursor last moved: it stays lit a moment, then blinks.
+  U64 moved_us;
+};
+
+typedef struct UIShell_TextLines UIShell_TextLines;
+struct UIShell_TextLines
+{
+  Rng1U64 *v;
+  U64 count;
+};
+
+// A key the page takes before the text box: returns whether it took it,
+// and with `edited` whether it changed the text.
+typedef B32 UIShell_TextBoxKeyHook(void *user, UIShell_TextBox *t, UI_Event *evt, B32 *edited);
+// After each edit, before the next key.
+typedef void UIShell_TextBoxEditHook(void *user, UIShell_TextBox *t);
+
+typedef struct UIShell_TextBoxParams UIShell_TextBoxParams;
+struct UIShell_TextBoxParams
+{
+  // Names its boxes: `###<id>_text` is the field.
+  String8 id;
+  // The box that holds its focus (a card's, uishell_card_key).
+  UI_Key focus;
+  F32 width;
+  // It grows to this many lines, then scrolls.
+  U64 max_lines;
+  String8 placeholder;
+  // Another of the page's fields has the keys.
+  B32 inactive;
+  // Esc reports `escape` and keeps the keys.
+  B32 escape_keeps;
+  // What Up in an empty box brings back.
+  String8 recall;
+  // A ghosted hint after byte `hint_at`, until the user types.
+  B32 has_hint;
+  U64 hint_at;
+  String8 hint;
+  UIShell_TextBoxKeyHook *take_key;
+  UIShell_TextBoxEditHook *edited;
+  void *user;
+};
+
+// The keys taken, and the height the text box wants: place it, then build
+// it with uishell_text_box_build.
+typedef struct UIShell_TextBoxFrame UIShell_TextBoxFrame;
+struct UIShell_TextBoxFrame
+{
+  UIShell_TextBoxParams p;
+  UI_Key key;
+  UIShell_TextLines lines;
+  U64 shown;
+  F32 height;
+  B32 active;
+  B32 enter;
+  // Enter with Alt (Option).
+  B32 alt;
+  B32 escape;
+  // A press in it, this build.
+  B32 pressed;
+};
+
+typedef struct UIShell_MenuRow UIShell_MenuRow;
+struct UIShell_MenuRow
+{
+  String8 label;
+  // Muted, after the label.
+  String8 detail;
+  // Muted, at the row's end.
+  String8 aside;
+  // An RD_IconKind, or 0 for none.
+  U32 icon;
+  B32 selected;
+  // Muted, and still chosen by a click.
+  B32 dimmed;
+};
+
+#endif // UISHELL_PARTS_H

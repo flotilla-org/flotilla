@@ -9,8 +9,12 @@ use flotilla_forge_github::github::GhApi;
 use flotilla_forge_github::github_observation::ObservationTelemetry;
 use flotilla_forge_github::github_observation::ParsedObservationResponse;
 use flotilla_forge_github::github_observation::QueryShape;
+use flotilla_forge_github::github_poll::Changes;
+use flotilla_forge_github::github_poll::Collection;
 use flotilla_forge_github::github_poll::PendingBoard;
 use flotilla_forge_github::github_poll::PollCache;
+use flotilla_forge_github::github_poll::PollState;
+use flotilla_forge_github::pull_revision::{hashed, hashed_once};
 use flotilla_protocol::{
     issue_query::{IssueQuery, IssueResultPage},
     Issue, IssueChangeset, IssueRef, IssueSource, IssueState,
@@ -31,8 +35,8 @@ pub struct GitHubIssueProvider {
 }
 
 impl GitHubIssueProvider {
-    pub fn with_poll_directory(mut self, directory: std::path::PathBuf) -> Self {
-        self.poll = self.poll.with_directory(directory);
+    pub fn with_polls(mut self, polls: impl Into<PollCache>) -> Self {
+        self.poll = polls.into();
         self
     }
 
@@ -41,15 +45,15 @@ impl GitHubIssueProvider {
         let endpoint = format!("repos/{}/issues/{}", reference.source.scope, reference.id);
         let response = gh_api_get_with_headers!(self.api, &endpoint, &self.host_root)?;
         let item: serde_json::Value = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
-        let rest_revision = serde_json::to_string(&(response.etag, &item)).map_err(|e| e.to_string())?;
-        let mut cache = self.poll.state.lock().await;
-        let state = cache.entry(key.clone()).or_insert(self.poll.load(&key)?);
+        let rest_revision = hashed(&serde_json::to_string(&(response.etag, &item)).map_err(|e| e.to_string())?);
+        // Nothing reads the item an older build kept here.
+        let unread = |_: &serde_json::Value| Err("not kept".to_string());
+        let mut state = self.poll.open(&key, |state| state.issues.upgrade(str::to_owned, hashed_once, unread, |_| ())).await?;
         let revision = item["updated_at"].as_str().ok_or("issue lacks updated_at")?;
-        if state.issues.revisions.get(&reference.id).is_some_and(|prior| prior == revision)
-            && state.issues.check_revisions.get(&reference.id) == Some(&rest_revision)
-        {
-            if let Some(detail) = state.issues.details.get(&reference.id) {
-                return Ok((detail.clone(), item));
+        if state.issues.revision(&reference.id) == Some(revision) && state.issues.check_revision(&reference.id) == Some(&rest_revision) {
+            if let Some(detail) = state.issues.detail(&reference.id).cloned() {
+                state.save()?;
+                return Ok((detail, item));
             }
         }
         let raw = run!(
@@ -58,149 +62,165 @@ impl GitHubIssueProvider {
             &["issue", "view", &reference.id, "--repo", &reference.source.scope, "--json", fields],
             &self.host_root
         )?;
-        let detail = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        let mut next = state.clone();
-        next.issues.commit(&item, detail)?;
-        next.issues.check_revisions.insert(reference.id.clone(), rest_revision);
-        self.poll.save(&key, &next)?;
-        *state = next;
-        state.issues.details.get(&reference.id).cloned().map(|detail| (detail, item)).ok_or("issue detail was not cached".into())
+        let detail: serde_json::Value = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
+        state.issues.record(&reference.id, revision.to_owned(), detail.clone());
+        state.issues.record_check_revision(&reference.id, rest_revision);
+        state.save()?;
+        Ok((detail, item))
     }
 
     async fn poll_board(&self, source: &IssueSource) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
-        let mut cache = self.poll.state.lock().await;
-        let existing = cache.entry(source.scope.clone()).or_insert(self.poll.load(&source.scope)?);
-        if existing.pending.is_none() {
+        let mut state = self.poll.open(&source.scope, upgrade_board).await?;
+        if state.pending().is_none() {
             // Empty initial collections have no item revision to establish a
             // cursor. Start their delta window before inventory acquisition;
             // the existing one-second overlap covers same-second additions.
             let inventory_started_at = flotilla_resources::clock::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
             // Older cache generations may lack REST items. Refill that inventory
             // once, retaining native details; ordinary refreshes remain deltas.
-            let refill = existing.issues.details.keys().any(|id| !existing.issues.items.contains_key(id));
-            let issue_inventory = if refill { Default::default() } else { existing.issues.clone() };
-            let issues = issue_inventory.board_changes(self.api.as_ref(), &self.host_root, &source.scope, "issues").await?;
-            let pulls = existing.pulls.board_changes(self.api.as_ref(), &self.host_root, &source.scope, "pulls").await?;
-            let mut next = existing.clone();
+            let refill = state.issues.lacks_items();
+            let whole = Collection::default();
+            let known = if refill { &whole } else { &state.issues };
+            let issues = known.changes(self.api.as_ref(), &self.host_root, &source.scope, "issues", board_item).await?;
+            let pulls = state.pulls.changes(self.api.as_ref(), &self.host_root, &source.scope, "pulls", board_item).await?;
             if refill {
                 // The complete open inventory also removes cached issues closed
                 // while this legacy cache had no REST bodies. Retain native graph
                 // details for survivors, so bootstrap does not refetch each issue.
-                let open = issues
-                    .iter()
-                    .filter_map(|item| item["number"].as_u64())
-                    .map(|id| id.to_string())
-                    .collect::<std::collections::BTreeSet<_>>();
-                next.issues.details.retain(|id, _| open.contains(id));
-                next.issues.revisions.retain(|id, _| open.contains(id));
-                next.issues.items.clear();
-                next.issues.cursor = None;
+                let open = issues.items.iter().filter_map(|item| item["number"].as_u64()).map(|id| id.to_string()).collect();
+                state.issues.restart(&open);
             }
-            let mut pending = PendingBoard::default();
-            for (items, collection, jobs) in [(issues, &mut next.issues, &mut pending.issues), (pulls, &mut next.pulls, &mut pending.pulls)]
-            {
-                if collection.cursor.is_none() && items.is_empty() {
-                    collection.cursor = Some(inventory_started_at.clone());
-                }
-                for item in items {
-                    match item["state"].as_str() {
-                        Some("open") => {
-                            let id = item["number"].as_u64().ok_or("poll item lacks number")?.to_string();
-                            let revision = item["updated_at"].as_str().ok_or("poll item lacks updated_at")?;
-                            // REST carries issue_field_values even when the native
-                            // graph revision is unchanged (including same-second edits).
-                            collection.items.insert(id.clone(), item.clone());
-                            if collection.revisions.get(&id).is_none_or(|prior| prior != revision) || !collection.details.contains_key(&id)
-                            {
-                                jobs.push(item);
-                            } else {
-                                let detail = collection.details[&id].clone();
-                                collection.commit(&item, detail)?;
-                            }
-                        }
-                        Some("closed") => {
-                            let id = item["number"].as_u64().ok_or("poll item lacks number")?.to_string();
-                            collection.commit(&item, serde_json::Value::Null)?;
-                            collection.details.remove(&id);
-                        }
-                        _ => return Err("board inventory item lacks state".into()),
-                    }
-                }
-            }
-            next.pending = Some(pending);
-            self.poll.save(&source.scope, &next)?;
-            *existing = next;
+            let pending = PendingBoard {
+                issues: record_inventory(&mut state.issues, issues, &inventory_started_at)?,
+                pulls: record_inventory(&mut state.pulls, pulls, &inventory_started_at)?,
+            };
+            state.set_pending(pending);
+            state.save()?;
         }
-        let mut telemetry = ObservationTelemetry::board(
-            &source.scope,
-            existing.pending.as_ref().map_or(0, |pending| pending.issues.len() + pending.pulls.len()),
-        );
-        loop {
-            let pending = existing.pending.as_ref().expect("durable inventory");
-            if pending.issues.is_empty() && pending.pulls.is_empty() {
-                break;
-            }
+        let mut telemetry =
+            ObservationTelemetry::board(&source.scope, state.pending().map_or(0, |pending| pending.issues.len() + pending.pulls.len()));
+        while let Some(mut pending) = state.pending().cloned() {
             let issue_count = pending.issues.len().min(BOARD_BATCH_SIZE);
             let pull_count = pending.pulls.len().min(BOARD_BATCH_SIZE - issue_count);
             let query = board_query(&source.scope, &pending.issues[..issue_count], &pending.pulls[..pull_count])?;
-            let argument = format!("query={query}");
-            let call = telemetry.call(QueryShape::BoardBatch, issue_count + pull_count);
-            let output = run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], &self.host_root);
-            let parsed = output.map(ParsedObservationResponse::from_output);
-            call.finish(parsed.as_ref().ok());
-            let parsed = parsed?;
-            if let Some(limit) = &parsed.limit {
-                return Err(limit.observation_error("GraphQL".into()).to_string());
+            let mut document = self.board_graphql(&query, QueryShape::BoardBatch, issue_count + pull_count, &mut telemetry).await?;
+            self.complete_checks(&source.scope, &mut document["data"]["repository"], &mut telemetry).await?;
+            // Validate the whole batch before advancing any revision. A bad
+            // native relationship window must never become cached evidence.
+            let mut read = |kind: &str, items: Vec<serde_json::Value>| {
+                items
+                    .into_iter()
+                    .map(|item| {
+                        let number = item["number"].as_u64().ok_or("poll item lacks number")?;
+                        let mut detail = document["data"]["repository"][format!("{kind}{number}")].take();
+                        normalize_board_detail(kind, &mut detail)?;
+                        if kind == "issue" {
+                            parse_board(source, [&detail], [])?;
+                        } else {
+                            parse_board(source, [], [&detail])?;
+                        }
+                        Ok((item, detail))
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            };
+            let issues = read("issue", pending.issues.drain(..issue_count).collect())?;
+            let pulls = read("pr", pending.pulls.drain(..pull_count).collect())?;
+            for (item, detail) in issues {
+                state.issues.commit(&item, Some(detail))?;
             }
-            if !parsed.success || parsed.response.status != 200 {
-                return Err(format!("GitHub board GraphQL HTTP {}: {}", parsed.response.status, parsed.stderr));
+            for (item, detail) in pulls {
+                state.pulls.commit(&item, Some(detail))?;
             }
-            let document = parsed.into_document().map_err(|error| error.to_string())?;
-            if document["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
-                return Err(format!("GitHub board GraphQL errors: {}", document["errors"]));
-            }
-            let mut next = existing.clone();
-            let pending = next.pending.as_mut().expect("durable inventory");
-            for (kind, items, collection) in
-                [("issue", &pending.issues[..issue_count], &mut next.issues), ("pr", &pending.pulls[..pull_count], &mut next.pulls)]
-            {
-                for item in items {
-                    let number = item["number"].as_u64().ok_or("poll item lacks number")?;
-                    let mut detail = document["data"]["repository"][format!("{kind}{number}")].clone();
-                    normalize_board_detail(kind, &mut detail)?;
-                    // Validate each batch before advancing its revisions. A bad
-                    // native relationship window must never become cached evidence.
-                    if kind == "issue" {
-                        parse_board(source, vec![detail.clone()], vec![])?;
-                    } else {
-                        parse_board(source, vec![], vec![detail.clone()])?;
-                    }
-                    collection.commit(item, detail)?;
-                }
-            }
-            pending.issues.drain(..issue_count);
-            pending.pulls.drain(..pull_count);
-            self.poll.save(&source.scope, &next)?;
-            *existing = next;
+            state.set_pending(pending);
+            state.save()?;
         }
+        // A quiet pass reaches here having changed nothing, and writes nothing.
+        state.save()?;
         let mut board = parse_board(
             source,
-            existing.issues.details.values().filter(|detail| detail["state"] == "OPEN").cloned().collect(),
-            existing.pulls.details.values().filter(|detail| detail["state"] == "OPEN").cloned().collect(),
+            state.issues.details().filter(|detail| detail["state"] == "OPEN"),
+            state.pulls.details().filter(|detail| detail["state"] == "OPEN"),
         )?;
         for issue in &mut board.issues {
-            let values = match existing.issues.items.get(&issue.id).and_then(|item| item.get("issue_field_values")) {
+            let values = match state.issues.item(&issue.id).and_then(|item| item.get("issue_field_values")) {
                 None | Some(serde_json::Value::Null) => &[][..],
                 Some(values) => values.as_array().ok_or("issue_field_values must be an array")?.as_slice(),
             };
             issue.mission_fields = mission_fields::parse_mission_fields(values)?;
         }
+        drop(state);
         self.resolve_board_relations(&mut board).await?;
-        let mut next = existing.clone();
-        next.pending = None;
-        self.poll.save(&source.scope, &next)?;
-        *existing = next;
         Ok(board)
+    }
+
+    async fn board_graphql(
+        &self,
+        query: &str,
+        shape: QueryShape,
+        subjects: usize,
+        telemetry: &mut ObservationTelemetry<'_>,
+    ) -> Result<serde_json::Value, String> {
+        let argument = format!("query={query}");
+        let call = telemetry.call(shape, subjects);
+        let output = run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], &self.host_root);
+        let parsed = output.map(ParsedObservationResponse::from_output);
+        call.finish(parsed.as_ref().ok());
+        let parsed = parsed?;
+        if let Some(limit) = &parsed.limit {
+            return Err(limit.observation_error("GraphQL".into()).to_string());
+        }
+        if !parsed.success || parsed.response.status != 200 {
+            return Err(format!("GitHub board GraphQL HTTP {}: {}", parsed.response.status, parsed.stderr));
+        }
+        let document = parsed.into_document().map_err(|error| error.to_string())?;
+        if document["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
+            return Err(format!("GitHub board GraphQL errors: {}", document["errors"]));
+        }
+        Ok(document)
+    }
+
+    /// Reads the check pages after the first of every pull request in a batch's `repository`, into
+    /// its first page. Each query reads the next page of all of them, so a batch costs as many
+    /// queries as its longest list has further pages. Pages are read from the commit the first page
+    /// named, so a push between two pages cannot mix two commits' checks.
+    async fn complete_checks(
+        &self,
+        scope: &str,
+        repository: &mut serde_json::Value,
+        telemetry: &mut ObservationTelemetry<'_>,
+    ) -> Result<(), String> {
+        let mut unfinished = Vec::new();
+        for (name, detail) in repository.as_object_mut().into_iter().flatten().filter(|(name, _)| name.starts_with("pr")) {
+            // The paging position is not part of the detail the poll cache stores.
+            let commit = detail.pointer_mut("/commits/nodes/0/commit").and_then(serde_json::Value::as_object_mut);
+            let Some(commit) = commit else { continue };
+            let oid = commit.remove("oid");
+            let page = commit.get_mut("statusCheckRollup").and_then(|rollup| rollup.pointer_mut("/contexts/pageInfo"));
+            let Some(page) = page.and_then(serde_json::Value::as_object_mut) else { continue };
+            let cursor = page.remove("endCursor");
+            if page.get("hasNextPage") == Some(&serde_json::Value::Bool(true)) {
+                let oid = oid.as_ref().and_then(serde_json::Value::as_str).ok_or("board check page names no commit")?.to_owned();
+                unfinished.push((name.clone(), oid, check_cursor(cursor.as_ref())?));
+            }
+        }
+        while !unfinished.is_empty() {
+            let query = check_pages_query(scope, &unfinished)?;
+            let mut document = self.board_graphql(&query, QueryShape::HistoryChecks, unfinished.len(), telemetry).await?;
+            let mut next = Vec::new();
+            for (name, oid, _) in unfinished {
+                let page = document["data"]["repository"][&name]["statusCheckRollup"]["contexts"].take();
+                let nodes = page["nodes"].as_array().ok_or("board check page is missing its checks")?;
+                let contexts = &mut repository[&name]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
+                contexts["nodes"].as_array_mut().ok_or("board check page is missing its checks")?.extend(nodes.iter().cloned());
+                match page["pageInfo"]["hasNextPage"].as_bool() {
+                    Some(true) => next.push((name, oid, check_cursor(page["pageInfo"].get("endCursor"))?)),
+                    Some(false) => contexts["pageInfo"]["hasNextPage"] = false.into(),
+                    None => return Err("board check page does not say whether more follow".into()),
+                }
+            }
+            unfinished = next;
+        }
+        Ok(())
     }
 
     async fn resolve_board_relations(&self, board: &mut flotilla_protocol::DispatchBoardRepository) -> Result<(), String> {
@@ -271,6 +291,66 @@ impl GitHubIssueProvider {
     }
 }
 
+/// The fields of a REST issue or pull request the board reads.
+fn board_item(item: &serde_json::Value) -> Result<serde_json::Value, String> {
+    if !matches!(item["state"].as_str(), Some("open" | "closed")) {
+        return Err("board inventory item lacks state".into());
+    }
+    let mut kept = serde_json::json!({"number": item["number"], "state": item["state"], "updated_at": item["updated_at"]});
+    if let Some(values) = item.get("issue_field_values") {
+        kept["issue_field_values"] = match values.as_array() {
+            Some(values) => mission_fields::kept_mission_fields(values).into(),
+            None => values.clone(),
+        };
+    }
+    Ok(kept)
+}
+
+/// Record what an inventory found, and return the items whose detail must be read. Nothing
+/// follows a closed item: a blocker or linked pull request that is closed is known by its
+/// absence, or by its own REST read.
+fn record_inventory(collection: &mut Collection, changes: Changes, started_at: &str) -> Result<Vec<serde_json::Value>, String> {
+    let mut to_read = Vec::new();
+    if collection.cursor().is_none() && changes.items.is_empty() {
+        collection.advance(started_at);
+    }
+    for item in changes.items {
+        let id = item["number"].as_u64().ok_or("poll item lacks number")?.to_string();
+        let revision = item["updated_at"].as_str().ok_or("poll item lacks updated_at")?;
+        if item["state"] == "closed" {
+            collection.advance(revision);
+            collection.forget(&id);
+        } else if collection.revision(&id) == Some(revision) && collection.detail(&id).is_some() {
+            collection.commit(&item, None)?;
+        } else {
+            // REST carries issue_field_values even when the native
+            // graph revision is unchanged (including same-second edits).
+            collection.record_item(&item)?;
+            to_read.push(item);
+        }
+    }
+    collection.settle(changes.probe);
+    Ok(to_read)
+}
+
+/// Bring a board an older build stored, whole items and closed ones, to what this one keeps.
+fn upgrade_board(state: &mut PollState) {
+    for (kind, collection) in [("issue", &mut state.issues), ("pr", &mut state.pulls)] {
+        collection.upgrade(str::to_owned, str::to_owned, board_item, |detail| keep_board_detail(kind, detail));
+        for id in collection.closed() {
+            collection.forget(&id);
+        }
+    }
+    if let Some(mut pending) = state.pending().cloned() {
+        for item in pending.issues.iter_mut().chain(&mut pending.pulls) {
+            if let Ok(kept) = board_item(item) {
+                *item = kept;
+            }
+        }
+        state.set_pending(pending);
+    }
+}
+
 fn board_relation(value: &str, kind: &str) -> Result<(String, String), String> {
     let url = url::Url::parse(value).map_err(|error| error.to_string())?;
     if url.scheme() != "https" || url.host_str() != Some("github.com") {
@@ -284,8 +364,8 @@ fn board_relation(value: &str, kind: &str) -> Result<(String, String), String> {
     Ok((format!("{owner}/{repo}"), id.to_string()))
 }
 
-// At most 20 subjects and 100 entries per native connection keep the query
-// bounded. Only open subjects receive detail; linked closed PRs use REST state.
+// At most 20 subjects and 100 entries per native connection keep each query
+// bounded; further checks are read a page at a time. Only open subjects receive detail; linked closed PRs use REST state.
 const BOARD_BATCH_SIZE: usize = 20;
 
 fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::Value]) -> Result<String, String> {
@@ -299,9 +379,34 @@ fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::V
             if kind == "issue" {
                 query.push_str(&format!(" issue{number}: issue(number:{number}) {{ number title state url updatedAt closedAt labels(first:100) {{ nodes {{ name }} pageInfo {{ hasNextPage }} }} blockedBy(first:100) {{ totalCount nodes {{ url state }} }} closedByPullRequestsReferences(first:100,includeClosedPrs:true) {{ nodes {{ url }} pageInfo {{ hasNextPage }} }} parent {{ url }} issueType {{ name }} }}"));
             } else {
-                query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ number state url mergedAt mergeStateStatus commits(last:1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first:100) {{ nodes {{ ... on CheckRun {{ status conclusion }} ... on StatusContext {{ state }} }} pageInfo {{ hasNextPage }} }} }} }} }} }} }}"));
+                query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ number state url mergedAt mergeStateStatus commits(last:1) {{ nodes {{ commit {{ oid statusCheckRollup {{ contexts(first:100) {{ {CHECK_PAGE} }} }} }} }} }} }}"));
             }
         }
+    }
+    query.push_str(" } }");
+    Ok(query)
+}
+
+/// What the board reads of one page of a commit's checks.
+const CHECK_PAGE: &str =
+    "nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } pageInfo { hasNextPage endCursor }";
+
+fn check_cursor(cursor: Option<&serde_json::Value>) -> Result<String, String> {
+    cursor.and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("board check page has no cursor to the next".into())
+}
+
+/// The next check page of each `(alias, commit, cursor)`.
+fn check_pages_query(scope: &str, pages: &[(String, String, String)]) -> Result<String, String> {
+    let quoted = |value: &str| serde_json::to_string(value).map_err(|error| error.to_string());
+    let (owner, name) = scope.split_once('/').ok_or("GitHub repository must have owner/name scope")?;
+    let mut query =
+        format!("query {{ rateLimit {{ cost remaining resetAt }} repository(owner:{},name:{}) {{", quoted(owner)?, quoted(name)?);
+    for (alias, oid, cursor) in pages {
+        query.push_str(&format!(
+            " {alias}: object(oid:{}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first:100,after:{}) {{ {CHECK_PAGE} }} }} }} }}",
+            quoted(oid)?,
+            quoted(cursor)?
+        ));
     }
     query.push_str(" } }");
     Ok(query)
@@ -323,17 +428,34 @@ fn normalize_board_detail(kind: &str, detail: &mut serde_json::Value) -> Result<
         }
         detail["statusCheckRollup"] = rollup["contexts"]["nodes"].clone();
     }
+    keep_board_detail(kind, detail);
     Ok(())
 }
 
-fn parse_board(
+/// Drop from a normalized detail what [`parse_board`] does not read.
+fn keep_board_detail(kind: &str, detail: &mut serde_json::Value) {
+    let Some(detail) = detail.as_object_mut().filter(|_| kind == "pr") else { return };
+    detail.remove("commits");
+    if let Some(checks) = detail.get_mut("statusCheckRollup").and_then(serde_json::Value::as_array_mut) {
+        // The board shows whether any or all checks reached a state, never how many.
+        let mut kept: Vec<serde_json::Value> = Vec::new();
+        for check in std::mem::take(checks) {
+            if !kept.contains(&check) {
+                kept.push(check);
+            }
+        }
+        *checks = kept;
+    }
+}
+
+fn parse_board<'a>(
     source: &IssueSource,
-    issues: Vec<serde_json::Value>,
-    prs: Vec<serde_json::Value>,
+    issues: impl IntoIterator<Item = &'a serde_json::Value>,
+    prs: impl IntoIterator<Item = &'a serde_json::Value>,
 ) -> Result<flotilla_protocol::DispatchBoardRepository, String> {
     use flotilla_protocol::{DispatchBoardDependency, DispatchBoardIssue, DispatchBoardPullRequest, DispatchBoardRepository};
     let issues = issues
-        .iter()
+        .into_iter()
         .map(|issue| {
             let string = |field: &str| issue[field].as_str().map(str::to_string).ok_or_else(|| format!("board issue lacks {field}"));
             let blockers = issue["blockedBy"]["nodes"].as_array().ok_or("board lacks native dependencies")?;
@@ -388,7 +510,7 @@ fn parse_board(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let pull_requests = prs
-        .iter()
+        .into_iter()
         .map(|pr| {
             let string = |field: &str| pr[field].as_str().map(str::to_string).ok_or_else(|| format!("board PR lacks {field}"));
             Ok(DispatchBoardPullRequest::builder()
@@ -1129,7 +1251,7 @@ mod tests {
                 runner.clone(),
                 Path::new("/"),
             )
-            .with_poll_directory(directory.path().join("details"))
+            .with_polls(directory.path().join("details"))
         };
         let reference = IssueRef { source: source(), id: "7".into() };
         let provider = make();
@@ -1186,7 +1308,8 @@ mod tests {
             Path::new("/")
         )
         .expect("archived PR detail shapes");
-        let board = parse_board(&source, serde_json::from_str(&issues).unwrap(), serde_json::from_str(&pulls).unwrap()).unwrap();
+        let [issues, pulls]: [Vec<serde_json::Value>; 2] = [&issues, &pulls].map(|recorded| serde_json::from_str(recorded).unwrap());
+        let board = parse_board(&source, &issues, &pulls).unwrap();
         let dependent = board.issues.iter().find(|issue| issue.id == "2783").expect("dependent");
         assert_eq!(dependent.issue_type.as_deref(), Some("Task"));
         assert!(board.issues.iter().any(|issue| issue.parent.is_some()));

@@ -3315,6 +3315,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-capability-contract",
+ "flotilla-config",
  "flotilla-credentials-testkit",
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",
@@ -3332,6 +3333,7 @@ dependencies = [
  "jsonwebtoken",
  "notify",
  "reqwest 0.13.5",
+ "rigging-relay-protocol",
  "rigging-tls",
  "serde",
  "serde_json",
@@ -5254,7 +5256,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tracing",
- "uuid",
 ]
 
 [[package]]

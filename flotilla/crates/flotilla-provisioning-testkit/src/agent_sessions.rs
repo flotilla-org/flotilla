@@ -115,8 +115,7 @@ impl AgentSessionReads for AgentSessionsFixture {
     fn read(&self, name: &str, origin: Option<&str>) -> Result<Option<AgentActivityView>, String> {
         *self.reads.lock().expect("reads").entry(name.to_owned()).or_default() += 1;
         let reading = self.sessions.lock().expect("agent sessions").get(name).cloned();
-        // Progress is kept by session, as the daemon keeps it.
-        let progress = origin.is_none().then(|| self.progress.get(flotilla_resources::terminal_records::launched(name)));
+        let progress = origin.is_none().then(|| self.progress.get(name));
         let heard = origin.and_then(|origin| self.heard.lock().expect("heard homes").get(origin).copied());
         let (current, stale_at) = match heard {
             Some(at) => {

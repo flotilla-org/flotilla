@@ -249,7 +249,7 @@ async fn project_issue_binding_keeps_conditional_lease_after_checkout_removal() 
         &["--version"],
         parse_first_dotted_version,
     )));
-    discovery.factories.issue_trackers = vec![Box::new(GitHubIssueProviderFactory)];
+    discovery.factories.issue_trackers = vec![Box::new(GitHubIssueProviderFactory::default())];
     let daemon = InProcessDaemon::new(Vec::new(), Arc::new(ConfigStore::with_base(temp.path())), discovery, HostName::new("test")).await;
     // The engine's readings, which a running daemon always has.
     super::tests::test_engine(&daemon);

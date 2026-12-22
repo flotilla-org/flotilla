@@ -8,6 +8,7 @@
 //! reads only its kind, to know whether drydock relays the agent connection itself.
 pub mod api;
 mod connector;
+mod crew_user;
 mod exposures;
 #[cfg(test)]
 mod memory;
@@ -149,14 +150,14 @@ impl DrydockEnvironmentProvider {
             Some(Declared { declaration: declaration.clone(), host_version: hello.host_version, module_version });
         Ok(declaration)
     }
-    /// A handle for `environment`. A provisioned handle gets an agent; an
-    /// inventory handle has none until provision adopts it.
+    /// A handle for `environment`. A provisioned handle, which says what it `mounted`, gets an
+    /// agent; an inventory handle has none until provision adopts it.
     fn handle(
         &self,
         environment: wire::Environment,
         image: String,
         env: BTreeMap<String, String>,
-        provisioned: Option<Storage>,
+        mounted: Option<Vec<String>>,
     ) -> Result<Arc<DrydockEnvironment>, String> {
         let label = environment.label.as_ref().ok_or("unlabelled backing cannot be adopted")?;
         let declared = self.declared.read().expect("declaration lock").clone().ok_or("drydock has not declared this instance")?;
@@ -165,7 +166,7 @@ impl DrydockEnvironmentProvider {
         let platform = environment.platform.ok_or("guest platform unknown in recorded drydock environment")?;
         let report = Arc::new(std::sync::Mutex::new(None));
         let exposures = exposures::Exposures { api: self.api.clone(), instance: self.instance.clone(), backing: environment.id.clone() };
-        let agent = provisioned.as_ref().map(|storage| {
+        let agent = mounted.is_some().then(|| {
             let connector = connector::DrydockAgentConnector {
                 link: self.link.clone(),
                 exposures: exposures.clone(),
@@ -178,9 +179,8 @@ impl DrydockEnvironmentProvider {
                 relayed: Default::default(),
             };
             // Attach sockets are drydock's exposures, never this runner's forwards.
-            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)).with_user(storage.user))
+            Arc::new(AgentRunner::without_attach_forwards(Arc::new(connector)))
         });
-        let mounted = provisioned.map(|storage| storage.mounted).unwrap_or_default();
         let power = DrydockPower::new(
             self.api.clone(),
             self.instance.clone(),
@@ -202,7 +202,7 @@ impl DrydockEnvironmentProvider {
                 module_version: declared.module_version,
                 capabilities: capabilities.clone(),
                 agent_connection: None,
-                mounted,
+                mounted: mounted.unwrap_or_default(),
             },
             watch: self
                 .observations
@@ -240,18 +240,59 @@ impl DrydockEnvironmentProvider {
         }
     }
 
-    /// Bring the vessel to what this provision asks: its environment, through
+    /// Whom the vessel's processes run as, before any but the agent's own look-up runs: the
+    /// `owner` of its mounts, or the user its image declares. A vessel on its host's own
+    /// filesystem runs no image, and keeps its agent's user where that is unprivileged.
+    async fn give_user(
+        &self,
+        handle: &DrydockEnvironment,
+        agent: &AgentRunner,
+        owner: Option<flotilla_resources::EnvironmentUser>,
+        image_user: Option<String>,
+    ) -> Result<(), String> {
+        if agent.user().is_some() {
+            return Ok(());
+        }
+        let user = match owner {
+            Some(owner) => owner,
+            None if handle.capabilities.host_filesystem => return crew_user::unprivileged_agent(agent, &self.instance).await,
+            None => {
+                let declared = match image_user {
+                    Some(declared) => Some(declared),
+                    // The row a provision found by its label may leave out what inspect reports.
+                    None => self.api.inspect(&self.instance, &handle.backing).await.map_err(api_error)?.image_user,
+                };
+                crew_user::declared(agent, handle.image.as_str(), &self.module, declared.as_deref()).await?
+            }
+        };
+        agent.run_as(user);
+        Ok(())
+    }
+
+    /// Bring the vessel to what this provision asks: its user, its environment, through
     /// the agent, and the lab service reachable. Each step is idempotent, so
     /// re-adoption runs it again; a lab exposure already standing is left as
     /// drydock keeps it. Tools and sockets are the vessel layer's.
-    async fn set_up(&self, handle: &DrydockEnvironment) -> Result<(), String> {
+    async fn set_up(
+        &self,
+        handle: &DrydockEnvironment,
+        owner: Option<flotilla_resources::EnvironmentUser>,
+        image_user: Option<String>,
+    ) -> Result<(), String> {
         let agent = handle.agent.as_ref().ok_or("inventory handle has no vessel agent")?;
+        self.give_user(handle, agent, owner, image_user).await?;
         let environment = handle.env.read().expect("environment").clone();
         agent.configure_environment(environment).await?;
         if let Some((hostname, port)) = &self.lab_reach {
             handle.exposures.outward("lab", lab_request(hostname, *port, self.guest.lab_port)?).await?;
         }
-        ensure_directory(agent, &handle.capabilities.workspace_root).await
+        let workspace = &handle.capabilities.workspace_root;
+        ensure_directory(agent, workspace).await?;
+        // An image may ship its workspace as root's; a host's directory is not the vessel's to take.
+        match handle.capabilities.host_filesystem {
+            true => Ok(()),
+            false => agent.own_directory(workspace).await,
+        }
     }
 }
 
@@ -278,61 +319,6 @@ async fn ensure_directory(agent: &Arc<AgentRunner>, path: &Path) -> Result<(), S
 struct Prepared {
     prepared: wire::Prepared,
     spec: flotilla_resources::CloudSandboxEnvironmentSpec,
-}
-/// What a provisioned vessel was given of its storage host: the paths mounted, and whom its
-/// processes run as.
-struct Storage {
-    mounted: Vec<String>,
-    user: Option<flotilla_resources::EnvironmentUser>,
-}
-/// Whom a captured vessel's crew runs as when no unprivileged owner is named: any UID suits the
-/// image (ADR 0062), so long as it is not the guest's root, which keeps the agent's
-/// `CAP_NET_ADMIN` and reads the purser client secret (#4718).
-const CAPTURED_CREW_USER: flotilla_resources::EnvironmentUser = flotilla_resources::EnvironmentUser { uid: 1000, gid: 1000 };
-/// Whom a vessel runs as, as [`mount_user`] says; a captured vessel's crew is never the guest's
-/// root, so mounts it could work in only as root are unmet, and without mounts it runs as
-/// [`CAPTURED_CREW_USER`]. An unnamed user is the agent's, the guest's root.
-fn vessel_user(
-    captured: bool,
-    remaps_users: Option<bool>,
-    user: Option<flotilla_resources::EnvironmentUser>,
-    mounts: &[wire::Mount],
-    environment: &wire::Environment,
-) -> Result<Option<flotilla_resources::EnvironmentUser>, String> {
-    let user = mount_user(remaps_users, user, mounts, environment)?;
-    match user {
-        _ if !captured => Ok(user),
-        Some(user) if user.uid != 0 => Ok(Some(user)),
-        _ if !mounts.is_empty() => Err("a captured vessel's crew would work in its mounts as the guest's root".into()),
-        _ => Ok(Some(CAPTURED_CREW_USER)),
-    }
-}
-/// Whom a vessel given `mounts` runs as, where it can work in them: their owner `user` on an
-/// engine that keeps users as they are; on one that remaps them, the engine's own user, the
-/// guest's root, where the engine reports it owning every mount.
-fn mount_user(
-    remaps_users: Option<bool>,
-    user: Option<flotilla_resources::EnvironmentUser>,
-    mounts: &[wire::Mount],
-    environment: &wire::Environment,
-) -> Result<Option<flotilla_resources::EnvironmentUser>, String> {
-    const ENGINE_USER: flotilla_resources::EnvironmentUser = flotilla_resources::EnvironmentUser { uid: 0, gid: 0 };
-    if mounts.is_empty() {
-        return Ok(user);
-    }
-    match remaps_users {
-        Some(false) => Ok(user),
-        Some(true) => {
-            let reported = environment.mounts.as_deref().unwrap_or_default();
-            let engine_owns =
-                |mount: &wire::Mount| reported.iter().any(|mounted| mounted.target == mount.target && mounted.owner == Some(ENGINE_USER));
-            match mounts.iter().all(engine_owns) {
-                true => Ok(Some(ENGINE_USER)),
-                false => Err("the engine remaps users and does not report its own user owning every mount".into()),
-            }
-        }
-        None => Err("the engine does not say whether it remaps users".into()),
-    }
 }
 #[async_trait]
 impl EnvironmentProvider for DrydockEnvironmentProvider {
@@ -452,9 +438,8 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 .collect(),
         };
         let (mut created, mut environment) = self.provision_backing(&id, &request).await?;
-        let captured = prepared.spec.capture.is_some();
-        let user = match vessel_user(captured, remaps_users, prepared.spec.user, &request.mounts, &environment) {
-            Ok(user) => user,
+        let owner = match crew_user::mounts_owner(remaps_users, prepared.spec.user, &request.mounts, &environment) {
+            Ok(owner) => owner,
             // A vessel it cannot work in its mounts as their owner is made without them, and clones.
             Err(unmet) => {
                 tracing::warn!(instance = %self.instance, environment = %id, %unmet, "host checkouts unmet; the vessel clones");
@@ -464,10 +449,11 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                     self.api.destroy(&self.instance, &environment.id).await.map_err(api_error)?;
                     (created, environment) = self.provision_backing(&id, &request).await?;
                 }
-                captured.then_some(CAPTURED_CREW_USER)
+                None
             }
         };
-        let storage = Storage { mounted: request.mounts.iter().map(|mount| mount.target.clone()).collect(), user };
+        let mounted = request.mounts.iter().map(|mount| mount.target.clone()).collect();
+        let image_user = environment.image_user.clone();
         let mut env = prepared.spec.env.clone();
         env.extend(opts.tokens);
         let active = self.active.lock().await.get(&id).and_then(std::sync::Weak::upgrade);
@@ -476,14 +462,14 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
                 handle.created_for_setup.store(false, std::sync::atomic::Ordering::Release);
                 // Re-adoption must apply rotated tokens.
                 *handle.env.write().expect("environment") = env;
-                self.set_up(&handle).await.map_err(EnvironmentProvisionError::RetryAdoption)?;
+                self.set_up(&handle, owner, image_user).await.map_err(EnvironmentProvisionError::RetryAdoption)?;
                 return Ok(handle);
             }
         }
-        let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(storage))?;
+        let handle = self.handle(environment, prepared.spec.image.clone(), env, Some(mounted))?;
         handle.created_for_setup.store(created, std::sync::atomic::Ordering::Release);
         let setup = async {
-            self.set_up(&handle).await?;
+            self.set_up(&handle, owner, image_user).await?;
             Ok::<_, String>(())
         }
         .await;

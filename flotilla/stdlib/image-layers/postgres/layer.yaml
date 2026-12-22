@@ -3,7 +3,7 @@
 # so they carry no pins of their own. The launch prelude starts the server and
 # exports DATABASE_URL; the server lives and dies with the vessel.
 name: postgres
-version: 1.0.0
+version: 1.0.1
 tier: shared
 provides: [database:postgres]
 requires: []

@@ -11,7 +11,7 @@ use std::{
 };
 
 use flotilla_agent::{
-    account_access::{AccountProvisioners, EnvironmentKind},
+    account_access::{AccountDeclarations, AccountProvisioners, EnvironmentKind},
     adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
@@ -137,10 +137,12 @@ pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlterna
 /// records it and never computes containment over it (#3881).
 const ACCOUNT_SCOPE: &str = "account";
 
-/// What account access is resolved from: the grants, the credentials and repositories they
+/// What account access is resolved from: what the harnesses declare, the grants, the credentials and repositories they
 /// name, the placement hosts that hold credentials and the admitted workflows.
 #[derive(Clone)]
 pub struct AccountAccessReads {
+    /// The account access each registered harness declares.
+    pub declarations: AccountDeclarations,
     pub grants: Arc<dyn KindQueried<CredentialGrant>>,
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub repositories: Arc<dyn KindQueried<Repository>>,
@@ -158,9 +160,13 @@ pub fn placement_environment_kind(spec: &FulfilmentKindSpec, host: Option<&Resou
 
 /// The reason a candidate environment kind is refused: some requester's access has no plan
 /// there (#3881). The kind drops out of placement with this reason.
-pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> Result<Option<String>, String> {
+pub fn plan_refusal(
+    declarations: &AccountDeclarations,
+    workflow: &WorkflowTemplateSpec,
+    kind: EnvironmentKind,
+) -> Result<Option<String>, String> {
     let provisioners = AccountProvisioners::seeded();
-    for requester in requesters(workflow)? {
+    for requester in requesters(declarations, workflow)? {
         let provisioner = provisioners
             .for_access(&requester.access)
             .ok_or_else(|| format!("no registered implementation supplies `{}` for role `{}`", requester.access, requester.role))?;
@@ -172,19 +178,14 @@ pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> R
 }
 
 /// The requesters in a workflow whose items declare account access.
-fn requesters(workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
+fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
     let mut requesters = Vec::new();
     for vessel in &workflow.vessels {
         for crew in &vessel.crew {
             let CrewSource::Agent { selector, .. } = &crew.source else { continue };
             let requirement = AgentRequirement::of_selector(selector)?;
-            if let Some(access) = requirement.account_access() {
-                requesters.push(Requester {
-                    vessel: vessel.name.clone(),
-                    role: crew.role.clone(),
-                    item: requirement.adapter.clone(),
-                    access: access.clone(),
-                });
+            if let Some(access) = declarations.access(&requirement.adapter).cloned() {
+                requesters.push(Requester { vessel: vessel.name.clone(), role: crew.role.clone(), item: requirement.adapter, access });
             }
         }
     }
@@ -221,7 +222,7 @@ pub async fn current_alternatives(
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(workflow)?).await
+    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(&reads.declarations, workflow)?).await
 }
 
 /// `requesters`' alternatives as the grants stand now. A requester whose vessel the workflow does
@@ -486,7 +487,7 @@ pub async fn usable_accounts(
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<BTreeMap<String, BTreeMap<String, AccountsFor>>, String> {
-    let access_of = |harness: &str| flotilla_agent::account_access::declared_account_access(harness);
+    let access_of = |harness: &str| reads.declarations.access(harness).cloned();
     let mut roles: Vec<(String, String)> = Vec::new();
     let vessel_crew = workflow.vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |crew| (vessel.name.as_str(), crew)));
     for (vessel, crew) in workflow.roles.iter().map(|crew| ("", crew)).chain(vessel_crew) {
@@ -640,27 +641,27 @@ pub fn select(
     judged: &Judged,
     random: &dyn RandomSource,
 ) -> Result<Selected, String> {
-    let mut working = account_working(alternatives, judged);
-    let chosen = choose(alternatives, pin, judged, random);
+    let (mut working, choice) = weigh_accounts(alternatives, pin, judged);
+    let chosen = choice.and_then(|choice| choose(choice, pin, random));
     match &chosen {
-        Ok((credential, selection, odds)) => {
-            working.odds = odds.clone();
-            working.drawn = Some(credential.0.to_string());
-            if let Selection::Pin { pinned_by } = selection {
-                working.pinned_by = Some(pinned_by.to_string());
-            }
-        }
+        Ok((credential, _)) => working.drawn = Some(credential.0.to_string()),
         Err(refusal) => working.refusal = Some(refusal.clone()),
     }
     log_account_draw(&alternatives.requester.role, random.seed(), &working);
-    let (credential, selection, _) = chosen?;
+    let (credential, selection) = chosen?;
     Ok(Selected { credential, selection, working })
 }
 
-/// The account draw's working before the choice: the candidates, the exclusions and the paces.
-fn account_working(alternatives: &RequesterAlternatives, judged: &Judged) -> AccountWorking {
+/// The account draw's working before anything is drawn: the candidates, the exclusions and the
+/// paces, and each usable candidate's chance under `pin`, or why none can be chosen; with the
+/// choice it settles. A preview reports this working, and a start draws from it.
+pub fn weigh_accounts(
+    alternatives: &RequesterAlternatives,
+    pin: Option<(&str, &str)>,
+    judged: &Judged,
+) -> (AccountWorking, Result<AccountChoice, String>) {
     let requester = &alternatives.requester;
-    AccountWorking {
+    let mut working = AccountWorking {
         requirement: requester.access.0.to_string(),
         item: requester.item.clone(),
         vessel: requester.vessel.clone(),
@@ -668,7 +669,20 @@ fn account_working(alternatives: &RequesterAlternatives, judged: &Judged) -> Acc
         excluded: alternatives.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
         paces: judged.of(alternatives.candidates.keys().map(|name| &*name.0)),
         ..AccountWorking::default()
+    };
+    let choice = account_choice(alternatives, pin.map(|(pin, _)| pin), judged);
+    match &choice {
+        Ok(AccountChoice::Pinned(credential)) => {
+            working.odds = BTreeMap::from([(credential.0.to_string(), 1.0)]);
+            working.pinned_by = pin.map(|(_, pinned_by)| pinned_by.to_owned());
+        }
+        Ok(AccountChoice::Draw { usable, weights }) => {
+            let total: f64 = weights.iter().sum();
+            working.odds = usable.iter().zip(weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
+        }
+        Err(refusal) => working.refusal = Some(refusal.clone()),
     }
+    (working, choice)
 }
 
 /// The account draw's working, on the `dispatch.account` span the OpenTelemetry path exports, as
@@ -686,15 +700,40 @@ fn log_account_draw(role: &str, seed: u64, working: &AccountWorking) {
     }
 }
 
-/// The credential, how it was chosen and each usable candidate's chance, or why none can be.
-fn choose(
-    alternatives: &RequesterAlternatives,
-    pin: Option<(&str, &str)>,
-    judged: &Judged,
-    random: &dyn RandomSource,
-) -> Result<(CredentialName, Selection, BTreeMap<String, f64>), String> {
+/// The credential `choice` settles on and how: the pin, or a draw by the weights.
+fn choose(choice: AccountChoice, pin: Option<(&str, &str)>, random: &dyn RandomSource) -> Result<(CredentialName, Selection), String> {
+    let (usable, weights) = match choice {
+        AccountChoice::Pinned(credential) => {
+            let pinned_by = pin.map_or_else(String::new, |(_, pinned_by)| pinned_by.to_owned());
+            return Ok((credential, Selection::Pin { pinned_by: pinned_by.into() }));
+        }
+        AccountChoice::Draw { usable, weights } => (usable, weights),
+    };
+    let index = if weights.iter().all(|weight| *weight == weights[0]) {
+        random.below(u32::try_from(usable.len()).map_err(|_| "too many candidates for a draw".to_string())?) as usize
+    } else {
+        crate::agent_draw::pick(&weights, random)
+    };
+    let total: f64 = weights.iter().sum();
+    let chance_ppm = Some(flotilla_resources::account_access::ppm_of(weights[index] / total));
+    let credential = usable[index].clone();
+    let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
+    Ok((credential, Selection::Draw { index, chance_ppm }))
+}
+
+/// What a requester's account is chosen from: its pin, or the usable candidates drawn among by
+/// their weights.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountChoice {
+    Pinned(CredentialName),
+    Draw { usable: Vec<CredentialName>, weights: Vec<f64> },
+}
+
+/// The choice open to `alternatives` under `pin`, each usable candidate weighed by its pace in
+/// `judged`; a pin it cannot use, or no usable candidate, refuses it.
+fn account_choice(alternatives: &RequesterAlternatives, pin: Option<&str>, judged: &Judged) -> Result<AccountChoice, String> {
     let requester = &alternatives.requester;
-    if let Some((pin, pinned_by)) = pin {
+    if let Some(pin) = pin {
         let credential = CredentialName(pin.to_string().into());
         if !alternatives.candidates.contains_key(&credential) {
             return Err(format!(
@@ -705,25 +744,14 @@ fn choose(
         if let Some(reason) = alternatives.exclusions.get(&credential) {
             return Err(format!("account pin `{pin}` for role `{}` is refused: {reason}", requester.role));
         }
-        let odds = BTreeMap::from([(pin.to_owned(), 1.0)]);
-        return Ok((credential, Selection::Pin { pinned_by: pinned_by.to_string().into() }, odds));
+        return Ok(AccountChoice::Pinned(credential));
     }
-    let usable = alternatives.usable();
+    let usable: Vec<CredentialName> = alternatives.usable().into_iter().cloned().collect();
     if usable.is_empty() {
         return Err(format!("role `{}` has no usable credential for `{}`", requester.role, requester.access));
     }
-    let weights = judged.weights(&usable);
-    let index = if weights.iter().all(|weight| *weight == weights[0]) {
-        random.below(u32::try_from(usable.len()).map_err(|_| "too many candidates for a draw".to_string())?) as usize
-    } else {
-        crate::agent_draw::pick(&weights, random)
-    };
-    let total: f64 = weights.iter().sum();
-    let odds: BTreeMap<String, f64> = usable.iter().zip(&weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
-    let chance_ppm = Some(flotilla_resources::account_access::ppm_of(weights[index] / total));
-    let credential = usable[index].clone();
-    let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
-    Ok((credential, Selection::Draw { index, chance_ppm }, odds))
+    let weights = judged.weights(&usable.iter().collect::<Vec<_>>());
+    Ok(AccountChoice::Draw { usable, weights })
 }
 
 /// Build the record for a selection.
@@ -774,19 +802,12 @@ pub async fn choose_bindings(
     random: &dyn RandomSource,
     now: Timestamp,
 ) -> Result<ChosenBindings, String> {
-    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
-    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
-    let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
-    if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
-        return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
-    }
+    let (alternatives, judged) =
+        account_alternatives(reads, accounts, namespace, project_ref, repositories, workflow, placements, fallback, pins, usage, now)
+            .await?;
     let mut pending = Vec::new();
     let mut workings = Vec::new();
-    for alternative in &mut alternatives {
-        let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
-        if let Some((spec, decision)) = placement {
-            check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
-        }
+    for alternative in &alternatives {
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
         let selected = select(alternative, pin, &judged, random)?;
         let mut working = selected.working.clone();
@@ -804,6 +825,38 @@ pub async fn choose_bindings(
 pub struct ChosenBindings {
     pub pending: Vec<PendingBinding>,
     pub workings: Vec<(String, AccountWorking)>,
+}
+
+/// Each account requester of `workflow`, with the credentials granted for it and why each is not
+/// usable: at a usage limit, under the reserve, or not held where its vessel is placed; and their
+/// usage, which the draw weighs them by. A pin naming a role with no requester refuses.
+#[allow(clippy::too_many_arguments)]
+pub async fn account_alternatives(
+    reads: &AccountAccessReads,
+    accounts: &dyn AccountRecords,
+    namespace: &str,
+    project_ref: Option<&str>,
+    repositories: &[ConvoyRepositorySpec],
+    workflow: &WorkflowTemplateSpec,
+    placements: &BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
+    fallback: Option<(&FulfilmentKindSpec, &PlacementDecision)>,
+    pins: &BTreeMap<String, String>,
+    usage: Usage<'_>,
+    now: Timestamp,
+) -> Result<(Vec<RequesterAlternatives>, Judged), String> {
+    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
+    let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
+    if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
+        return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
+    }
+    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
+    for alternative in &mut alternatives {
+        let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
+        if let Some((spec, decision)) = placement {
+            check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
+        }
+    }
+    Ok((alternatives, judged))
 }
 
 /// The reason a withdrawn authorization records (#3882).
@@ -896,7 +949,6 @@ pub async fn reconcile_convoy_bindings(
     let Some(workflow) = admitted_workflow(&*reads.templates, namespace, convoy).await? else { return Ok((changes, Vec::new())) };
     let mut alternatives =
         current_alternatives(reads, namespace, Some(&convoy.spec.project_ref), &convoy.spec.repositories, &workflow).await?;
-    let limits = accounts.reported_limits(namespace, &convoy.metadata.name).await?;
     for binding in bindings.iter().filter(|binding| binding.spec.state.value.is_open()) {
         let change = reconcile_open_binding(accounts, namespace, binding, &alternatives, now).await?;
         let ended = matches!(change, Some(BindingChange::Revoked(_)));
@@ -906,7 +958,7 @@ pub async fn reconcile_convoy_bindings(
         }
         // The limit is recorded on a binding read at the version this pass's writes left.
         let current = if change.is_some() { reread(accounts, namespace, binding).await? } else { binding.clone() };
-        if let Some(notice) = observe_reported_limit(accounts, namespace, &current, &limits).await? {
+        if let Some(notice) = observe_reported_limit(accounts, namespace, &current).await? {
             changes.push((binding.name.clone(), BindingChange::LimitObserved(notice)));
         }
     }
@@ -996,41 +1048,14 @@ async fn reconcile_open_binding(
     Ok(change)
 }
 
-/// Records on open `binding` the usage limit its requester's harness reports (#4906); the binding
-/// records only one reported while it was open, as a notice from before a rebind is the previous
-/// credential's. Nor does it record the very limit (the same notice and reset) an earlier binding
-/// of the requester recorded (#5046): a harness repeating, after a move, the notice that moved it
-/// says nothing of the new account, and would otherwise move it again. Answers the notice when it
-/// was appended.
-async fn observe_reported_limit(
-    accounts: &dyn AccountRecords,
-    namespace: &str,
-    binding: &BindingRecord,
-    limits: &BTreeMap<String, UsageLimitEntry>,
-) -> Result<Option<String>, String> {
-    let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
-    let Some(limit) = limits.get(&role) else { return Ok(None) };
-    let earlier: Vec<CredentialName> = accounts
-        .convoy_bindings(namespace, &convoy, true)
-        .await?
-        .into_iter()
-        .filter(|earlier| earlier.name != binding.name && earlier.spec.requester == binding.spec.requester)
-        .filter(|earlier| earlier.spec.requirement == binding.spec.requirement && !earlier.spec.state.value.is_open())
-        .map(|earlier| earlier.spec.credential)
-        .filter(|credential| *credential != binding.spec.credential)
-        .collect();
-    if !earlier.is_empty() {
-        let recorded = accounts.credential_limits(namespace).await?;
-        let repeated = earlier
-            .iter()
-            .filter_map(|credential| recorded.get(credential))
-            .any(|held| *held.notice == *limit.notice && held.resets_at == limit.resets_at);
-        if repeated {
-            return Ok(None);
-        }
-    }
+/// Records on open `binding` the usage limit a harness running on it reports (#4906). Another
+/// account's harness, such as one a rebind has yet to stop, reports nothing of this one, and one
+/// that ran on this one is believed whatever its notice says (#5139): two accounts may give the
+/// same notice and reset. Answers the notice when it was appended.
+async fn observe_reported_limit(accounts: &dyn AccountRecords, namespace: &str, binding: &BindingRecord) -> Result<Option<String>, String> {
+    let Some(limit) = accounts.reported_limit(namespace, binding).await? else { return Ok(None) };
     let notice = limit.notice.to_string();
-    Ok(accounts.observe_limit(namespace, binding, limit.clone()).await?.then_some(notice))
+    Ok(accounts.observe_limit(namespace, binding, limit).await?.then_some(notice))
 }
 
 /// `binding` as its convoy's bindings read now.
@@ -1102,8 +1127,7 @@ pub async fn role_accounts(
     // binding this rebind closes, so the draw below skips its credential (#4906).
     let current = match current {
         Some(current) => {
-            let limits = accounts.reported_limits(namespace, convoy_name).await?;
-            if observe_reported_limit(accounts, namespace, &current, &limits).await?.is_some() {
+            if observe_reported_limit(accounts, namespace, &current).await?.is_some() {
                 Some(reread(accounts, namespace, &current).await?)
             } else {
                 Some(current)

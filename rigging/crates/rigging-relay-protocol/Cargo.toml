@@ -2,7 +2,7 @@
 name = "rigging-relay-protocol"
 version = "0.1.0"
 publish = false
-description = "Wire types of the webhook relay: stream frames, the consumer ack, admin bodies and source configuration"
+description = "Wire types of the webhook relay: stream frames, the consumer ack, admin bodies, source configuration and GitHub App installation tokens"
 
 # Read by the relay Worker (wasm32) and by every daemon that consumes its stream.
 edition = "2024"

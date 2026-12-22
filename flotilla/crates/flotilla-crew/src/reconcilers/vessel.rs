@@ -13,6 +13,7 @@ use std::{
     sync::Arc,
 };
 
+use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_agent::adapter::{adapter_enabling_env, required_agent_adapters, CrewBriefTemplateResolver};
 use flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL;
 use flotilla_protocol::{CanonicalHostId, LifecycleReading, PlacementDecision};
@@ -93,6 +94,8 @@ pub struct VesselPlanning {
     lifecycle_reads: Arc<dyn LifecycleReads>,
     /// The account kinds' records: a crew whose binding ended waits.
     accounts: Arc<dyn AccountRecords>,
+    /// The account access each registered harness declares.
+    account_declarations: AccountDeclarations,
     /// Keyed and indexed reads of the repositories, the engine's: no pass lists the kind.
     repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     /// Set once a vessel's dependencies may be read from the home that placed it.
@@ -114,12 +117,14 @@ impl VesselPlanning {
         reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
+        account_declarations: AccountDeclarations,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
     ) -> Self {
         Self {
             reads,
             lifecycle_reads: Arc::new(NoLifecycleReads),
             accounts,
+            account_declarations,
             repository_records,
             local_host_ref: None,
             additional_host_refs: Default::default(),
@@ -144,12 +149,12 @@ impl VesselPlanning {
         let CrewSource::Agent { selector, .. } = &process.source else { return Ok(None) };
         let Some(access) = flotilla_agent::adapter::AgentRequirement::of_selector(selector)
             .ok()
-            .and_then(|requirement| requirement.account_access().cloned())
+            .and_then(|requirement| self.account_declarations.access(&requirement.adapter))
         else {
             return Ok(None);
         };
         let binding =
-            self.accounts.requester_binding(&self.namespace, convoy, &process.role, &access).await.map_err(ResourceError::other)?;
+            self.accounts.requester_binding(&self.namespace, convoy, &process.role, access).await.map_err(ResourceError::other)?;
         Ok(binding.and_then(|binding| {
             binding
                 .spec
@@ -232,12 +237,13 @@ impl VesselPlanning {
         reads: VesselPlanningReads,
         namespace: &str,
         accounts: Arc<dyn AccountRecords>,
+        account_declarations: AccountDeclarations,
         repository_records: Arc<dyn flotilla_resources::repository_records::RepositoryRecords>,
         config_dir: impl Into<PathBuf>,
     ) -> Self {
         Self {
             brief_templates: CrewBriefTemplateResolver::with_config_dir(config_dir),
-            ..Self::new(reads, namespace, accounts, repository_records)
+            ..Self::new(reads, namespace, accounts, account_declarations, repository_records)
         }
     }
 
@@ -1957,7 +1963,13 @@ mod tests {
                 crew_defaults: engine.listed(),
             },
         };
-        VesselPlanning::new(reads, namespace, Arc::clone(&engine.ports.accounts), Arc::clone(&engine.ports.repositories))
+        VesselPlanning::new(
+            reads,
+            namespace,
+            Arc::clone(&engine.ports.accounts),
+            flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
+            Arc::clone(&engine.ports.repositories),
+        )
     }
 
     // #2682: deduplicate shared parents, retain every own-admin overlay, and

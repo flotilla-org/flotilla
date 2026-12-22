@@ -28,9 +28,9 @@ use std::{
     time::Duration,
 };
 
-use flotilla_agent::adapter::KEPT_PROMISES_HEADING;
+use flotilla_agent::{adapter::KEPT_PROMISES_HEADING, hooks::CLAUDE_CODE_STATUS_LINE_EVENT};
 use flotilla_agent_connector::Speaker;
-use flotilla_config::dummy_fleet::DummyFleetConfig;
+use flotilla_config::dummy_fleet::{DummyAccountConfig, DummyFleetConfig};
 use flotilla_environment::environment::dummy::dummy_draw;
 use flotilla_protocol::{
     commands::{CommandValue, CrewPromiseOperation, CrewSupervisionAction, StallProposedDisposition, StallReason},
@@ -240,6 +240,9 @@ pub(crate) struct CrewIdentity {
     pub(crate) home: Option<String>,
     /// The daemon socket its launch names, as a host-direct launch does.
     pub(crate) daemon_socket: Option<String>,
+    /// The account it runs on, by its credential's name, where `[dummy_fleet.agent.accounts]`
+    /// configures it: read once, from the token it was started with, as Claude Code reads its own.
+    pub(crate) account: Option<String>,
 }
 
 impl CrewIdentity {
@@ -255,6 +258,7 @@ impl CrewIdentity {
             hooks: CrewHooks::from_environment(environment),
             home: flotilla_protocol::agent_choice::harness_home(crate::DUMMY_AGENT_ADAPTER, &get),
             daemon_socket: get("FLOTILLA_DAEMON_SOCKET"),
+            account: None,
         })
     }
 
@@ -285,6 +289,7 @@ impl CrewIdentity {
             hooks: self.hooks,
             home: self.home,
             daemon_socket: self.daemon_socket,
+            account: self.account,
         }
     }
 
@@ -321,6 +326,7 @@ impl From<&LaunchedCrew> for CrewIdentity {
             hooks: crew.hooks.clone(),
             home: crew.home.clone(),
             daemon_socket: crew.daemon_socket.clone(),
+            account: crew.account.clone(),
         }
     }
 }
@@ -520,10 +526,16 @@ impl Crew {
         }
     }
 
-    /// Fail or stall at the configured rates before doing any work.
+    /// How the crew's account behaves, where it is configured.
+    fn account(&self) -> Option<&DummyAccountConfig> {
+        self.fleet.config.agent.accounts.get(self.identity.account.as_ref()?)
+    }
+
+    /// Stop at the account's usage limit, or fail or stall at the configured rates, before doing
+    /// any work.
     async fn begin(&mut self) -> Option<Ending> {
         let agent = &self.fleet.config.agent;
-        if let Some(notice) = agent.usage_limit.clone() {
+        if let Some(notice) = self.account().and_then(|account| account.usage_limit.clone()).or_else(|| agent.usage_limit.clone()) {
             return Some(self.stop_at_usage_limit(&notice).await);
         }
         if agent.fail_rate <= 0.0 && agent.stall_rate <= 0.0 {
@@ -979,6 +991,22 @@ impl Crew {
             self.hook(if hook % 2 == 0 { "pre-tool-use" } else { "post-tool-use" }).await;
         }
         tokio::time::sleep(pause).await;
+        self.report_usage().await;
+    }
+
+    /// Claude Code's status line, which carries its account's usage windows once the API has
+    /// answered (#5045); nothing for an account with none configured.
+    async fn report_usage(&self) {
+        let Some(account) = self.account().filter(|account| !account.windows.is_empty()) else { return };
+        let windows = account.windows.iter().map(|(name, window)| {
+            let figures = serde_json::json!({ "used_percentage": window.used_percent, "resets_at": window.resets_at.timestamp() });
+            (name.clone(), figures)
+        });
+        let limits = serde_json::Value::Object(windows.collect());
+        let fields = serde_json::Map::from_iter([("rate_limits".to_owned(), limits)]);
+        if let Err(error) = self.fleet.hook_with(&self.link(), CLAUDE_CODE_STATUS_LINE_EVENT, fields).await {
+            tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew status line failed");
+        }
     }
 
     /// This turn's hook count: log-normal with the configured mean and median, at least two
@@ -1014,7 +1042,7 @@ impl Crew {
                 tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew hook failed");
             }
         }
-        self.session.set_working(false);
+        self.session.stop_at_limit();
         Ending::Stopped
     }
 

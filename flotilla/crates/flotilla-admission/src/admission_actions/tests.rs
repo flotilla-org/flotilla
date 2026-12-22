@@ -28,6 +28,7 @@ async fn project_on_repository(engine: &EngineReads, project: &str, repository: 
 
 async fn create_work_template(engine: &EngineReads) {
     let workflow = WorkflowTemplateSpec::builder()
+        .inputs(vec![flotilla_resources::InputDefinition { name: "task".into(), ..Default::default() }])
         .vessels(vec![VesselRequirement::builder()
             .name("work".into())
             .crew(vec![CrewSpec::builder()

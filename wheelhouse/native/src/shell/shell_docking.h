@@ -26,9 +26,11 @@ typedef enum RD_DockPresentation
 {
   RD_DockPresentation_Tabs,
   RD_DockPresentation_SectionHeader,
+  // One View and nothing to switch to: no tab bar.
+  RD_DockPresentation_Bare,
 } RD_DockPresentation;
 
-internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count);
+internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over);
 
 // The core's trait bits.
 typedef U32 RD_ViewTraits;

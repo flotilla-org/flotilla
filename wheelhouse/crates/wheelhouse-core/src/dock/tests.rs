@@ -123,11 +123,20 @@ fn the_rule_judges_a_proposed_layout() {
 
 #[test]
 fn hosts_present_and_classify_by_kind() {
-    assert_eq!(presentation(Some(HostKind::Sidebar), 1), Presentation::SectionHeader);
-    assert_eq!(presentation(Some(HostKind::Sidebar), 2), Presentation::SectionHeader);
-    assert_eq!(presentation(Some(HostKind::WorkspaceRegion), 1), Presentation::Tabs);
+    assert_eq!(presentation(Some(HostKind::Sidebar), 1, false), Presentation::SectionHeader);
+    assert_eq!(presentation(Some(HostKind::Sidebar), 2, true), Presentation::SectionHeader);
     assert_eq!(host_kind_from_owner(true), HostKind::Sidebar);
     assert_eq!(host_kind_from_owner(false), HostKind::WorkspaceRegion);
+}
+
+#[test]
+fn a_workspace_panel_shows_tabs_only_with_a_view_to_switch_to_or_one_dragged_over_it() {
+    for host in [Some(HostKind::WorkspaceRegion), None] {
+        assert_eq!(presentation(host, 0, false), Presentation::Bare);
+        assert_eq!(presentation(host, 1, false), Presentation::Bare);
+        assert_eq!(presentation(host, 1, true), Presentation::Tabs);
+        assert_eq!(presentation(host, 2, false), Presentation::Tabs);
+    }
 }
 
 #[test]

@@ -34,8 +34,10 @@ RUN set -eu; \
     locale-gen en_US.UTF-8; \
     rm -rf /var/lib/apt/lists/*
 
-# No user is baked in: the provider runs any UID and supplies HOME, which holds
-# all writable state (ADR 0062, A2/A4). /opt/flotilla/bin is reserved for the
+# The image declares the unprivileged user its crews run as (`USER`, last), with
+# whatever UID the image assigns it. A provider may still run any other UID, as
+# the owner of a vessel's mounts, and supplies HOME, which holds all writable
+# state (ADR 0062, A2/A4). /opt/flotilla/bin is reserved for the
 # provider-delivered flotilla CLI and cleat and stays first on PATH; layers
 # above restate it ahead of their own directories. Terminfo arrives with cleat
 # under /opt/flotilla/share/terminfo (A7/A8).
@@ -52,3 +54,5 @@ ENV SHELL=/bin/bash
 ENV LANG=en_US.UTF-8
 ENV PATH="/opt/flotilla/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 ENV TERMINFO_DIRS=/opt/flotilla/share/terminfo:/usr/share/terminfo
+RUN useradd --create-home --shell /bin/bash crew
+USER crew

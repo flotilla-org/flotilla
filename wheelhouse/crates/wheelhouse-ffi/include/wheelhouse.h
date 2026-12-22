@@ -436,6 +436,9 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A sidebar section's header holds all its panel's Views.
 #define WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER 1
 
+// One View and nothing to switch to: no tab bar.
+#define WHEELHOUSE_DOCK_PRESENTATION_BARE 2
+
 // A split panel: its children are the panels that name it as their parent,
 // in array order, laid out along its axis.
 #define WHEELHOUSE_PANEL_SPLIT 0
@@ -3778,8 +3781,9 @@ uint64_t wheelhouse_dock_view_level(const WheelhouseViewRegistration *registrati
                                     const WheelhouseDockHost *h);
 
 // How a host of `kind` (WHEELHOUSE_DOCK_HOST_*) shows a panel of
-// `tab_count` Views: WHEELHOUSE_DOCK_PRESENTATION_*.
-uint32_t wheelhouse_dock_presentation(uint32_t kind, size_t tab_count);
+// `tab_count` Views, with a View dragged over it when
+// `view_dragged_over` is nonzero: WHEELHOUSE_DOCK_PRESENTATION_*.
+uint32_t wheelhouse_dock_presentation(uint32_t kind, size_t tab_count, uint32_t view_dragged_over);
 
 // The kind of host a panel owner's panels are in (WHEELHOUSE_OWNER_*):
 // WHEELHOUSE_DOCK_HOST_*.
@@ -4928,6 +4932,15 @@ WheelhouseStrip *wheelhouse_strip_get(WheelhouseCore *h,
                                       char **error_out);
 
 void wheelhouse_strip_free(WheelhouseStrip *strip);
+
+// Whether the workspace of `subject` (NULL: a workspace with none) shows
+// its tool strip, with `views_not_showing` of its Views not on screen and
+// `layouts` Workspace Layouts.
+uint32_t wheelhouse_strip_shown(WheelhouseCore *h,
+                                const WheelhouseEntity *subject,
+                                size_t views_not_showing,
+                                size_t layouts,
+                                char **error_out);
 
 // How many canned tables there are.
 size_t wheelhouse_table_count(void);

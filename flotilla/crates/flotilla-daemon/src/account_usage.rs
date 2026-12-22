@@ -7,11 +7,10 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::UsageWindowReport;
-use flotilla_resources::account_access::requester_parts;
 use tracing::debug;
 
 /// The credential AgentSession `session`'s role is bound to for `item`, the harness adapter that
-/// declared the requirement (`claude-code`), if an open binding names one.
+/// declares the access (`claude-code`), if an open binding names one.
 pub(crate) async fn bound_credential(
     daemon: &InProcessDaemon,
     namespace: &str,
@@ -27,12 +26,11 @@ pub(crate) async fn bound_credential(
     let Some(record) = record else { return Ok(None) };
     let spec = record.spec();
     let (Some(convoy), Some(role)) = (spec.convoy.as_ref(), spec.role.as_ref()) else { return Ok(None) };
-    let bindings = daemon.account_records().convoy_bindings(namespace, convoy.name.as_ref(), true).await?;
-    Ok(bindings
-        .into_iter()
-        .filter(|binding| binding.spec.state.value.is_open() && binding.spec.item == item)
-        .find(|binding| requester_parts(&binding.spec.requester).is_some_and(|(_, bound)| bound == role.as_ref()))
-        .map(|binding| binding.spec.credential.0.to_string()))
+    let declarations = daemon.discovery_runtime().account_declarations();
+    let Some(access) = declarations.access(item) else { return Ok(None) };
+    // As its launch reads it: a binding is its convoy's home's, which need not be this host (#5188).
+    let binding = daemon.account_records().requester_binding(namespace, convoy.name.as_ref(), role.as_ref(), access).await?;
+    Ok(binding.filter(|binding| binding.spec.state.value.is_open()).map(|binding| binding.spec.credential.0.to_string()))
 }
 
 /// Records what AgentSession `session`, running `item`, reported, against the credential its
@@ -54,16 +52,20 @@ pub(crate) async fn record_session_usage(
     Ok(())
 }
 
-/// [`record_session_usage`] for the crew in terminal session `session_name`.
+/// [`record_session_usage`] for the crew in terminal session `session_name`, whose item is the
+/// adapter its launch runs, a harness may report over another's hooks, or `item`, the hook's own
+/// harness, when its launch recorded none.
 pub(crate) async fn record_terminal_usage(
     daemon: &InProcessDaemon,
     namespace: &str,
     session_name: &str,
-    item: &str,
+    item: Option<&str>,
     usage: &[UsageWindowReport],
 ) -> Result<(), String> {
     let launch = crate::agent_attention::current_launch(daemon.lifecycle_reads(), session_name).await?;
-    let Some(session) = launch.as_ref().and_then(|launch| launch.crew_id()) else { return Ok(()) };
+    let Some(launch) = launch.as_ref() else { return Ok(()) };
+    let item = launch.agent().map(|agent| agent.adapter.as_str()).or(item);
+    let Some((session, item)) = launch.crew_id().zip(item) else { return Ok(()) };
     record_session_usage(daemon, namespace, session, item, usage).await
 }
 

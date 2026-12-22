@@ -34,6 +34,7 @@ impl Fleet {
         let project = format!("project:{}", catalog::FLEET_PROJECT);
         let params = json!({
             "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
+            "workflow": flotilla_resources::TASK_WORKFLOW,
             "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
             "placement": DUMMY_FULFILMENT_KIND,
             "name": name,

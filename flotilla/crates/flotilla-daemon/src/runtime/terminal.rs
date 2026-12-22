@@ -39,6 +39,7 @@ use super::access_layer::{deliver_access, deliver_host_account, AccessDelivered,
 use super::account_access::AccountLaunch;
 use super::credentials::RuntimeSessionCapabilities;
 use super::environments::backing_gone_now;
+use super::last_output::last_output;
 use super::ssh_host_vessels::{apply_reach_environment, compose_session_environment, vessel_base, VesselAccess};
 use super::state::ControllerRuntimeState;
 use crate::blobs::BlobDigest;
@@ -451,6 +452,8 @@ impl TerminalControllerRuntime {
                         String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))?;
                 }
                 let requirement = AgentRequirement::of_selector(selector)?;
+                let declarations = self.state.daemon.discovery_runtime().account_declarations();
+                let access = declarations.access(&requirement.adapter);
                 let vcs = self.state.daemon.vcs_for_env_ref(&spec.env_ref, cwd.as_path()).await?;
                 let account = AccountLaunch {
                     namespace: &context.namespace,
@@ -468,7 +471,7 @@ impl TerminalControllerRuntime {
                     // updates; a vessel's base layer sets this already.
                     credential_env.retain(|(key, _)| key != "DISABLE_AUTOUPDATER");
                     credential_env.push(("DISABLE_AUTOUPDATER".to_string(), "1".to_string()));
-                    match requirement.account_access() {
+                    match access {
                         Some(access) => deliver_host_account(&self.state, &account, access, &*launch_runner()?).await?,
                         None => AccessDelivered::default(),
                     }
@@ -478,7 +481,7 @@ impl TerminalControllerRuntime {
                         account,
                         vessel_ref: &context.vessel_ref,
                         adapter: &requirement.adapter,
-                        access: requirement.account_access(),
+                        access,
                         // #3909: a place whose discovery found no harness takes the pinned one.
                         carries_harness: vessel.is_none() && registry.agent_adapters.get(&requirement.adapter).is_some(),
                     };
@@ -765,13 +768,18 @@ impl TerminalControllerRuntime {
         Ok(Some(observation))
     }
 
+    /// Why the agent of `launch`, which exited with `exit_code`, is not launched again: its harness
+    /// says it cannot work, or it is the last of [`LAUNCH_EXIT_LIMIT`] launches in a row whose
+    /// harness exited before it did anything.
     async fn agent_exit_failure(
         &self,
+        launch: &TerminalRecord,
         session_id: &str,
         spec: TerminalSessionTarget<'_>,
         exit_code: i32,
     ) -> Result<Option<String>, String> {
-        if exit_code == 0 {
+        let gives_up = self.exited_at_every_launch(launch)?;
+        if exit_code == 0 && !gives_up {
             return Ok(None);
         }
         let TerminalSessionSource::Agent { selector, .. } = &spec.source else { return Ok(None) };
@@ -790,7 +798,50 @@ impl TerminalControllerRuntime {
                 String::new()
             }
         };
-        Ok(adapter.classify_exit_failure(exit_code, &screen))
+        if let Some(reason) = adapter.classify_exit_failure(exit_code, &screen) {
+            return Ok(Some(reason));
+        }
+        if !gives_up {
+            return Ok(None);
+        }
+        let delivered = match &self.state.credential_store {
+            Some(store) => store.ledger_delivery_environment(&spec.env_ref).await?,
+            None => Default::default(),
+        };
+        let output = last_output(&screen, usize::from(CREW_SESSION_SIZE.columns), delivered.values().map(String::as_str))
+            .map_or_else(|| "it left no output".to_owned(), |output| format!("its last output:\n{output}"));
+        Ok(Some(format!(
+            "{} exited with code {exit_code} at launch, {LAUNCH_EXIT_LIMIT} times in a row, and is not launched again; {output}",
+            requirement.adapter
+        )))
+    }
+
+    /// Whether `launch`, which exited, and the launches of its session before it each exited before
+    /// their harness did anything, [`LAUNCH_EXIT_LIMIT`] in a row.
+    fn exited_at_every_launch(&self, launch: &TerminalRecord) -> Result<bool, String> {
+        let Some(vessel) = &launch.vessel else { return Ok(false) };
+        let reads = self.state.daemon.lifecycle_reads();
+        let sessions = reads.agent_sessions()?;
+        let mut launches: Vec<TerminalRecord> = reads
+            .terminals()?
+            .of_vessel(vessel)?
+            .into_iter()
+            .filter(|record| record.home == launch.home && record.session_name() == launch.session_name())
+            .filter(|record| record.launch_number() <= launch.launch_number())
+            .collect();
+        launches.sort_by_key(|record| std::cmp::Reverse(record.launch_number()));
+        launches.truncate(LAUNCH_EXIT_LIMIT);
+        if launches.len() < LAUNCH_EXIT_LIMIT {
+            return Ok(false);
+        }
+        for record in &launches {
+            let session = record.crew_id().map(|crew| sessions.read(crew, None)).transpose()?.flatten();
+            let did_nothing = session.is_some_and(|session| session.reading.activity.is_none());
+            if !did_nothing || (record.name != launch.name && !record.exited()) {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     pub(super) async fn observe_failure(&self, session_id: &str, spec: TerminalSessionTarget<'_>) -> Result<Option<String>, String> {
@@ -982,6 +1033,9 @@ impl TerminalControllerRuntime {
     }
 }
 
+/// How many launches in a row an agent's harness may exit from before it does anything.
+const LAUNCH_EXIT_LIMIT: usize = 3;
+
 pub(super) const CREW_SESSION_SIZE: TerminalSize = TerminalSize::new(200, 50);
 
 /// #4173: Claude Code's Bash tool runs in a declared shell, never one it picks from a
@@ -1128,7 +1182,7 @@ impl TerminalProvider for TerminalControllerRuntime {
 
     async fn exit_failure(&self, launch: &TerminalRecord, session_id: &str, code: i32) -> Result<Option<String>, String> {
         let view = self.session_view(launch).await?;
-        self.agent_exit_failure(session_id, (&view).into(), code).await
+        self.agent_exit_failure(launch, session_id, (&view).into(), code).await
     }
 
     async fn screen_failure(&self, launch: &TerminalRecord, session_id: &str) -> Result<Option<String>, String> {

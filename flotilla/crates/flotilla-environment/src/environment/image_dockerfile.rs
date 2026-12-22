@@ -4,6 +4,9 @@
 //! previous layer's output stage and the output stage gains its generated
 //! alias. Pins become per-stage `ARG`s emitted after every `FROM` line of their
 //! layer, and each layer's declared context files form one named build context.
+//!
+//! A layer declares the image's user with `USER` in its output stage. The last
+//! declaration is the image's; the layers above it still build as root.
 use std::collections::{BTreeMap, BTreeSet};
 
 use flotilla_resources::{ImageContextFile, ImageLayerSpec, ImageLayerTier};
@@ -15,6 +18,9 @@ pub const DOCKERFILE_SYNTAX: &str = "docker/dockerfile:1.17";
 
 /// The text substituted in fragment `FROM` lines.
 const BASE_PLACEHOLDER: &str = "${BASE}";
+
+/// The instruction a stage above a declared user starts with, so it builds as root.
+const BUILD_AS_ROOT: &str = "USER root\n";
 
 /// One generated build: the Dockerfile text, the named build contexts it
 /// references, and the build secret names its fragments mount.
@@ -55,6 +61,7 @@ pub fn generate_build(layers: &[ImageLayerSpec], architecture: &str) -> Result<G
     let mut dockerfile = format!("# syntax={DOCKERFILE_SYNTAX}\n");
     let mut contexts = Vec::new();
     let mut secrets = BTreeSet::new();
+    let mut image_user: Option<String> = None;
     for (index, layer) in layers.iter().enumerate() {
         layer.validate()?;
         let name = &layer.name;
@@ -65,9 +72,11 @@ pub fn generate_build(layers: &[ImageLayerSpec], architecture: &str) -> Result<G
         let output = layer_stage_name(index);
         let args = pin_args(layer, architecture)?;
         dockerfile.push_str(&format!("\n# flotilla layer {index}: {name} {}\n", layer.version));
+        let mut declared_user = None;
         let mut lines = layer.fragment.split_inclusive('\n').peekable();
         while let Some(line) = lines.next() {
             let Some(stage) = from_line(line) else {
+                declared_user = user_line(line).or(declared_user);
                 dockerfile.push_str(line);
                 if lines.peek().is_none() && !line.ends_with('\n') {
                     dockerfile.push('\n');
@@ -93,6 +102,15 @@ pub fn generate_build(layers: &[ImageLayerSpec], architecture: &str) -> Result<G
                 dockerfile.push_str(arg);
                 dockerfile.push('\n');
             }
+            declared_user = None;
+            if image_user.is_some() && stage.image == BASE_PLACEHOLDER {
+                dockerfile.push_str(BUILD_AS_ROOT);
+            }
+        }
+        let inherited = declared_user.is_none();
+        image_user = declared_user.map(str::to_owned).or(image_user);
+        if let (true, true, Some(user)) = (inherited, index + 1 == layers.len(), &image_user) {
+            dockerfile.push_str(&format!("USER {user}\n"));
         }
         if !layer.context_files.is_empty() {
             context_names.insert(name.clone());
@@ -125,6 +143,12 @@ fn from_line(line: &str) -> Option<FromLine<'_>> {
         _ => None,
     };
     Some(FromLine { image, alias })
+}
+
+/// The user a `USER` line declares.
+fn user_line(line: &str) -> Option<&str> {
+    let mut words = line.split_whitespace();
+    words.next()?.eq_ignore_ascii_case("USER").then(|| words.next())?
 }
 
 /// Split a line into its trimmed body and its original line ending. Trailing

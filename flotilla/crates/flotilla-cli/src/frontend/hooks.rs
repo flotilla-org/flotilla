@@ -127,12 +127,8 @@ pub async fn run_hooks_command(command: &HooksSubCommand) -> Result<()> {
     }
 }
 
-pub fn run_complete(line: &str, cursor_pos: usize) {
-    use clap::CommandFactory;
-    let mut root = Cli::command();
-    root.build();
-    let completions = flotilla_commands::complete::complete(&root, line, cursor_pos);
-    for item in completions {
+pub async fn run_complete(cli: &Cli, line: &str, cursor_pos: usize) {
+    for item in super::complete::complete_line(cli, line, cursor_pos).await {
         if let Some(desc) = &item.description {
             println!("{}\t{desc}", item.value);
         } else {

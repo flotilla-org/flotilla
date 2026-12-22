@@ -953,7 +953,7 @@ async fn ops_entries_materialization_scenario() {
     assert_eq!(workflows.get(NAMESPACE, &scoped_name).await.expect("converged workflow").spec, scoped.spec);
     let expected_override = AgentOverride {
         capability: "quartermaster".to_string(),
-        adapter: "claude-code".to_string(),
+        adapter: Some("claude-code".to_string()),
         model: Some("claude-fable-5-1".to_string()),
         shape: None,
     };

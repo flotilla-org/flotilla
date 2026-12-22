@@ -115,15 +115,21 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         )
         .with_environment_tools(fixed_environment_tools(temp.path())),
     );
-    let mut controller_handles =
-        spawn_controller_loops(kiwi_state, &kiwi_provisioning, NAMESPACE, ControllerSupervision::default(), RuntimeHealth::default(), None);
+    let mut controller_handles = spawn_controller_loops(
+        kiwi_state,
+        &kiwi_provisioning,
+        NAMESPACE,
+        ControllerSupervision::default(),
+        RuntimeHealth::default(),
+        Vec::new(),
+    );
     controller_handles.extend(spawn_controller_loops(
         feta_state,
         &feta_provisioning,
         NAMESPACE,
         ControllerSupervision::default(),
         RuntimeHealth::default(),
-        None,
+        Vec::new(),
     ));
     let bridge = tokio::spawn({
         let kiwi = Arc::clone(&kiwi);

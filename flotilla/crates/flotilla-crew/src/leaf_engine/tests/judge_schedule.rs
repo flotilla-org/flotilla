@@ -394,7 +394,7 @@ async fn a_turn_bound_reads_its_session_again_when_due() {
     elapse(2, &loop_task).await;
     let half = (TURN_INACTIVITY_BOUND.num_seconds() / 2) as u64;
     elapse(half, &loop_task).await;
-    case.home.agents.progress.tool("resumed-coder", clock.now());
+    case.home.agents.progress.tool(&case.home.fixture().terminals.record("resumed-coder").name, clock.now());
     let inactive = || async { case.status().await.stalls.iter().any(|stall| stall.evidence.starts_with("turn inactivity bound exceeded")) };
     elapse(half + 5, &loop_task).await;
     assert!(!inactive().await, "a turn that called a tool was judged silent: {:?}", case.status().await.stalls);

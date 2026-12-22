@@ -153,8 +153,12 @@ pub fn valid_workflow_template_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
         .exit(ExitDeclaration::standard_table())
         .inputs(vec![
-            InputDefinition { name: "feature".to_string(), description: Some("Brief description of the feature to implement".to_string()) },
-            InputDefinition { name: "branch".to_string(), description: Some("Target git branch".to_string()) },
+            InputDefinition {
+                name: "feature".to_string(),
+                description: Some("Brief description of the feature to implement".to_string()),
+                ..Default::default()
+            },
+            InputDefinition { name: "branch".to_string(), description: Some("Target git branch".to_string()), ..Default::default() },
         ])
         .vessels(vec![
             VesselRequirement::builder()

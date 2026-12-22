@@ -289,20 +289,34 @@ fn harness_options(resync: Duration) -> RuntimeOptions {
     }
 }
 
-/// The host's discovery: its directories under `dir`, the dummy fleet's markers when it runs crews
-/// host-direct, and the real forge providers behind its forges.
+/// The skill supply an installed generation carries (`FLOTILLA_SKILLS_DIR`), which a crew whose
+/// harness keeps a home needs to launch: one pinned source, which no crew here selects from.
+fn skill_supply(dir: &HostDir) -> std::path::PathBuf {
+    let skills = dir.path().join("generation/skills");
+    std::fs::create_dir_all(&skills).expect("skill supply directory");
+    let source = serde_json::json!({ "name": "skills", "repository": "https://forge.invalid/skills.git", "revision": "1".repeat(40) });
+    let manifest = serde_json::json!({ "schema_version": 5, "sources": [source] });
+    std::fs::write(skills.join(".flotilla-sources.json"), manifest.to_string()).expect("skill supply manifest");
+    skills
+}
+
+/// The host's discovery: its directories under `dir`, its skill supply, the dummy fleet's markers
+/// when it runs crews host-direct, and the real forge providers behind its forges.
 fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::DiscoveryRuntime {
     let mut discovery = fake_discovery_with_host_directories(dir.path());
     if composition.fearnought {
         Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors").push(Box::new(OnPath));
     }
+    let mut env = vec![
+        ("FLOTILLA_PROBE_MODELS", String::new()),
+        ("HOME", dir.path().display().to_string()),
+        ("FLOTILLA_SKILLS_DIR", skill_supply(dir).display().to_string()),
+    ];
     if composition.host_direct {
-        discovery.env = Arc::new(TestEnvVars::new([
-            ("FLOTILLA_PROBE_MODELS", String::new()),
-            ("HOME", dir.path().display().to_string()),
-            (DUMMY_FLEET_ENV, "1".to_string()),
-            ("FLOTILLA_ENVIRONMENT_ID", "host".to_string()),
-        ]));
+        env.extend([(DUMMY_FLEET_ENV, "1".to_string()), ("FLOTILLA_ENVIRONMENT_ID", "host".to_string())]);
+    }
+    discovery.env = Arc::new(TestEnvVars::new(env));
+    if composition.host_direct {
         let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
         detectors.extend([DUMMY_FLEET_ENV, "FLOTILLA_ENVIRONMENT_ID", "HOME"].map(|key| Box::new(EnvVarDetector::new(key)) as Box<_>));
         discovery.runner = Arc::new(DummyCrewInstalled(Arc::clone(&discovery.runner)));
@@ -314,9 +328,9 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     detectors.push(Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)));
     let factories = &mut discovery.factories;
     factories.change_requests =
-        vec![Box::new(GitHubChangeRequestFactory), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubChangeRequestFactory::default()), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
     factories.issue_trackers =
-        vec![Box::new(GitHubIssueProviderFactory), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubIssueProviderFactory::default()), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
     discovery
 }
 
