@@ -275,3 +275,208 @@ async fn the_stand_in_refuses_a_request_signed_with_another_secret() {
     assert!(error.contains("403"), "{error}");
     assert!(s3.keys().is_empty());
 }
+
+/// A crew's launches on a decided store at [`HOME`]: its terminal sessions and its feeders, each
+/// realised with its facts as their controllers realise them.
+struct Crew {
+    store: Arc<StoreHandle>,
+    terminals: flotilla_provisioning_testkit::terminals::TerminalsFixture,
+    processes: Arc<dyn flotilla_provisioning::engine::Lifecycles<flotilla_provisioning::stored::process::ProcessKind>>,
+    process_facts: flotilla_provisioning::engine::launch_log::StagedFacts<flotilla_provisioning::stored::process_facts::ProcessLaunchFacts>,
+    targets: Vec<Arc<dyn ArchiveTarget>>,
+}
+
+impl Crew {
+    fn new() -> Self {
+        use flotilla_engine_store::StoreLog;
+        use flotilla_provisioning::engine::{launch_log::LaunchLog, LifecycleHome};
+        let registry = crate::runtime::decided_registry().expect("registry");
+        let store = Arc::new(StoreHandle::new(
+            Store::open(rusqlite::Connection::open_in_memory().expect("SQLite"), HOME, registry).expect("store"),
+        ));
+        let terminals = flotilla_provisioning_testkit::terminals::TerminalsFixture::over(HOME, Arc::clone(&store));
+        let process_facts = flotilla_provisioning::engine::launch_log::StagedFacts::default();
+        let log = StoreLog::new(Arc::clone(&store));
+        let processes = Arc::new(LifecycleHome::new(
+            HOME,
+            Home::with_log(log.home(), LaunchLog::new(log.clone(), process_facts.clone())).expect("processes"),
+        ));
+        let s3 = S3StandIn::new();
+        let targets: Vec<Arc<dyn ArchiveTarget>> = vec![Arc::new(s3.store(SECRET_KEY))];
+        Self { store, terminals, processes, process_facts, targets }
+    }
+
+    /// A shipper over the crew's store archiving `kinds`.
+    fn shipper(&self, kinds: flotilla_engine_store::archive::ArchiveKinds) -> ArchiveShipper {
+        let clock: Arc<dyn Clock> = Arc::new(flotilla_store_testkit::PausedClock::start());
+        ArchiveShipper::new(Arc::clone(&self.store), kinds, self.targets.clone(), clock, Arc::new(|_| {}))
+    }
+
+    /// The agent terminal session of `role`, realised with its facts; released when `end`.
+    fn terminal(&self, role: &str, end: bool) -> String {
+        let launch = self.terminals.request(&flotilla_provisioning_testkit::terminals::TerminalsFixture::agent("work", role, "env"));
+        self.terminals.ready(&launch, &format!("cleat-{role}"), &flotilla_resources::terminal_records::TerminalLaunchFacts::default());
+        if end {
+            self.terminals.release(&launch);
+        }
+        launch
+    }
+
+    /// The feeder of `role`, realised with its facts; released when `end`.
+    fn feeder(&self, role: &str, end: bool) -> String {
+        use flotilla_provisioning::{
+            engine::Step,
+            stored::{
+                process::{ProcessKindTag, ProcessRequest},
+                process_facts::ProcessLaunchFacts,
+                terminal_facts::AgentLaunch,
+                Holder,
+            },
+        };
+        let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+        let request = ProcessRequest {
+            launch_of: format!("feeder-work-{role}").into(),
+            launch: 0,
+            kind: ProcessKindTag::Feeder,
+            environment: flotilla_schema::Ref::new("env", HOME),
+            holder: Holder::vessel("work"),
+            cwd: "/workspace".into(),
+            agent_session: None,
+            harness: "claude-code".into(),
+            model: None,
+            shape: "sdk".into(),
+            effort: None,
+            brief: flotilla_schema::Frozen::new(flotilla_resources::TerminalBrief {
+                path: "CLAUDE.md".into(),
+                content: "the brief".into(),
+                artifact_digest: None,
+                copies: Vec::new(),
+            })
+            .expect("freeze"),
+        };
+        let launch = self.processes.request(&format!("feeder-work-{role}"), request, now).expect("request").name().to_owned();
+        let agent = AgentLaunch { adapter: "claude-code".into(), model: None, stance: "trusted".into(), home: None, version: None };
+        self.process_facts.stage(&launch, ProcessLaunchFacts { agent });
+        self.processes.step(&launch, &Step::Realised { identity: format!("feeder-{role}") }, now).expect("realised");
+        if end {
+            self.processes.step(&launch, &Step::Released, now).expect("released");
+        }
+        launch
+    }
+
+    /// Whether the store holds a live row of `kind` named `name` here.
+    fn holds(&self, kind: KindCode, name: &str) -> bool {
+        let mut store = self.store.lock().unwrap();
+        let mut read = store.read().unwrap();
+        read.resolve(kind, name, HOME).unwrap().is_some_and(|id| read.load_snapshot(id).unwrap().is_some())
+    }
+
+    /// Whether the store still knows `kind`'s `name` here at all, deleted or not.
+    fn knows(&self, kind: KindCode, name: &str) -> bool {
+        let mut store = self.store.lock().unwrap();
+        let known = store.read().unwrap().resolve(kind, name, HOME).unwrap().is_some();
+        known
+    }
+
+    /// The bundle of `kind`'s `name` in the object store.
+    async fn bundle(&self, kind: KindCode, name: &str) -> Option<flotilla_engine_store::archive::Bundle> {
+        let identity = flotilla_schema::Identity { kind, name: name.to_owned(), home: HOME.to_owned() };
+        super::read_archived(&self.targets, &identity).await.expect("read")
+    }
+}
+
+const WEEK: Duration = Duration::from_secs(7 * 24 * 60 * 60);
+
+fn terminal_codes() -> (KindCode, KindCode) {
+    use flotilla_provisioning::stored::{terminal_facts::TerminalLaunchFacts, terminal_session::TerminalSession};
+    (Resource::<TerminalSession>::CODE, TerminalLaunchFacts::CODE)
+}
+
+fn process_codes() -> (KindCode, KindCode) {
+    use flotilla_provisioning::stored::{process::Process, process_facts::ProcessLaunchFacts};
+    (Resource::<Process>::CODE, ProcessLaunchFacts::CODE)
+}
+
+// Behaviour (#5055): a crew's ended terminal session and feeder ship a week after they end, each
+// with its launch's facts bundled beside it; once shipped, launch and facts are deleted together
+// and expunged together, and the facts read back from their own bundle.
+#[tokio::test(start_paused = true)]
+async fn a_crews_ended_launches_ship_with_their_facts() {
+    let crew = Crew::new();
+    let terminal = crew.terminal("coder", true);
+    let feeder = crew.feeder("coder", true);
+    let mut shipper = crew.shipper(super::archive_kinds());
+    let ((session, terminal_facts), (process, process_facts)) = (terminal_codes(), process_codes());
+    assert!(crew.holds(terminal_facts, &terminal) && crew.holds(process_facts, &feeder));
+
+    tokio::time::advance(WEEK + STEP).await;
+    let shipped = shipper.pass().await.expect("pass");
+    let mut names: Vec<_> = shipped.shipped.iter().map(|identity| identity.name.clone()).collect();
+    names.sort();
+    assert_eq!(names, [feeder.clone(), terminal.clone()]);
+    assert!(!crew.holds(terminal_facts, &terminal) && !crew.holds(process_facts, &feeder), "deleted with their launches");
+    for (kind, name) in [(session, &terminal), (terminal_facts, &terminal), (process, &feeder), (process_facts, &feeder)] {
+        let bundle = crew.bundle(kind, name).await.unwrap_or_else(|| panic!("{kind}/{name} has a bundle"));
+        assert_eq!(bundle.identity().kind, kind);
+    }
+
+    tokio::time::advance(EXPUNGE_GRACE).await;
+    let expunged = shipper.pass().await.expect("pass");
+    assert_eq!(expunged.expunged.len(), 2, "the two launches, each with its facts: {expunged:?}");
+    for (kind, name) in [(session, &terminal), (terminal_facts, &terminal), (process, &feeder), (process_facts, &feeder)] {
+        assert!(!crew.knows(kind, name), "{kind}/{name} expunged");
+    }
+}
+
+// Behaviour (#5055): a store whose launches an older archive shipped without their facts loses
+// those orphaned facts, each bundled under its own name. Facts of a live launch stay, and so do
+// facts whose launch has not reached this store.
+#[tokio::test(start_paused = true)]
+async fn orphaned_facts_are_shipped_and_live_or_unarrived_launches_keep_theirs() {
+    use flotilla_engine_store::archive::ArchiveKinds;
+    use flotilla_provisioning::stored::{process::Process, terminal_session::TerminalSession};
+    let crew = Crew::new();
+    let ended = crew.terminal("coder", true);
+    let ended_feeder = crew.feeder("coder", true);
+    let live = crew.terminal("reviewer", false);
+    let live_feeder = crew.feeder("reviewer", false);
+    let ((_, terminal_facts), (_, process_facts)) = (terminal_codes(), process_codes());
+    // Facts whose launch is still on its way: written here before the launch is.
+    {
+        let mut store = crew.store.lock().unwrap();
+        let mut write = store.write().unwrap();
+        let change = write
+            .open_change(&flotilla_schema::NewChange::new("test", Timestamp::from_datetime(&flotilla_resources::clock::now())))
+            .unwrap();
+        write
+            .insert(
+                "terminal-work-pending#99",
+                &flotilla_provisioning::stored::terminal_facts::TerminalLaunchFacts { endpoint: None, agent: None, build_jobs: None },
+                change,
+            )
+            .unwrap();
+        write.commit().unwrap();
+    }
+
+    // The archive as it was before #5055: the launches alone.
+    let mut older = crew.shipper(ArchiveKinds::new().with::<TerminalSession>().with::<Process>());
+    tokio::time::advance(WEEK + STEP).await;
+    assert_eq!(older.pass().await.expect("pass").shipped.len(), 2);
+    tokio::time::advance(EXPUNGE_GRACE).await;
+    assert_eq!(older.pass().await.expect("pass").expunged.len(), 2);
+    assert!(crew.holds(terminal_facts, &ended) && crew.holds(process_facts, &ended_feeder), "left behind");
+
+    let mut shipper = crew.shipper(super::archive_kinds());
+    let shipped = shipper.pass().await.expect("pass");
+    let mut orphans: Vec<_> = shipped.shipped.iter().map(|identity| (identity.kind, identity.name.clone())).collect();
+    orphans.sort();
+    let mut expected = vec![(terminal_facts, ended.clone()), (process_facts, ended_feeder.clone())];
+    expected.sort();
+    assert_eq!(orphans, expected, "only the orphans ship");
+    assert!(crew.bundle(terminal_facts, &ended).await.is_some() && crew.bundle(process_facts, &ended_feeder).await.is_some());
+    tokio::time::advance(EXPUNGE_GRACE).await;
+    assert_eq!(shipper.pass().await.expect("pass").expunged.len(), 2);
+    assert!(!crew.knows(terminal_facts, &ended) && !crew.knows(process_facts, &ended_feeder), "expunged");
+    assert!(crew.holds(terminal_facts, &live) && crew.holds(process_facts, &live_feeder), "a live launch keeps its facts");
+    assert!(crew.holds(terminal_facts, "terminal-work-pending#99"), "facts whose launch has not arrived stay");
+}

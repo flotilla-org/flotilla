@@ -279,6 +279,39 @@ pub struct AgentHookEvent {
     /// Absent on every other hook, and from an older hook client.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_notice: Option<String>,
+    /// The usage windows the harness reported with this event (#5045), as it reported them:
+    /// Claude Code's status line input carries them. Empty when it reported none, and from an
+    /// older hook client.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[builder(default)]
+    pub usage: Vec<UsageWindowReport>,
+}
+
+/// One usage window as a harness reported it (#5045): the vendor's own window name and figures,
+/// never derived or merged with another window. A window the harness did not report has no
+/// report: absent, not zero.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageWindowReport {
+    /// Where the reading came from, such as `claude-code-status-line`.
+    pub source: String,
+    /// The vendor's name for the window, such as Claude's `five_hour` or `seven_day`, or Codex's
+    /// `primary` or `secondary`.
+    pub window: String,
+    /// The vendor's id for the metered limit the window belongs to, when it names one: Codex's
+    /// `limit_id`, such as `codex`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    /// The window's length in minutes, when the vendor states it: Codex's `window_minutes`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<i64>,
+    /// The model the vendor names the window for; absent when it names none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    /// The share of the window used, in percent, as the vendor wrote the number.
+    pub used_percent: serde_json::Number,
+    /// When the window resets, in Unix seconds, when the vendor states it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

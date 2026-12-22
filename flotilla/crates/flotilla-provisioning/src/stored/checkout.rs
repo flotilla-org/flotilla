@@ -1,5 +1,6 @@
 //! Checkout: one writing role's branch, checked out in one environment (ADR 0064 Checkouts).
 
+use flotilla_engine_store::archive::Companion;
 use flotilla_schema::{IndexQuery, Ref, Stored, Text, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
@@ -122,6 +123,10 @@ pub struct CheckoutFacts {
     pub degraded: Option<Text>,
 }
 
+impl Companion for CheckoutFacts {
+    type Owner = Checkout;
+}
+
 /// The checkout's home's view of its integration: kind code `ki`, a plain record named and homed
 /// as its Checkout, written by that home's inspection only when an inspected value changes. A null
 /// condition is one the inspection could not judge.
@@ -157,6 +162,11 @@ pub struct CheckoutIntegration {
     pub landed_evidence: Option<LandedEvidence>,
     /// The digest of the checkout branch's ref on `origin`, read through Git transport.
     pub remote_digest: Option<Text>,
+}
+
+/// Its home's last inspection ends with the Checkout it inspected.
+impl Companion for CheckoutIntegration {
+    type Owner = Checkout;
 }
 
 /// The merged change request that landed the checkout's branch.

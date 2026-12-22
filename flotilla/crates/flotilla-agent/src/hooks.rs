@@ -28,6 +28,9 @@ pub struct ParsedHookEvent {
     /// The harness's own notice that it stopped the turn on an error (#4906): Claude Code's
     /// `StopFailure`. Absent for every other hook.
     pub stop_notice: Option<String>,
+    /// The usage windows the payload reported (#5045): Claude Code's status line input carries
+    /// them. Empty for every other hook.
+    pub usage: Vec<flotilla_protocol::UsageWindowReport>,
 }
 
 // ---------- Claude Code parser ----------
@@ -83,6 +86,7 @@ impl HarnessHookParser for CodexParser {
                 transcript_path: parsed.transcript_path,
                 native_codex_hook: true,
                 stop_notice: None,
+                usage: Vec::new(),
             });
         }
         // Shim `codex-notify-payload`: accepts homes and running crews installed with Codex's
@@ -98,6 +102,7 @@ impl HarnessHookParser for CodexParser {
             transcript_path: None,
             native_codex_hook: false,
             stop_notice: None,
+            usage: Vec::new(),
         })
     }
 }
@@ -169,6 +174,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
                 })
             }
             "session-end" => {
@@ -182,6 +188,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
                 })
             }
             "user-prompt-submit" | "pre-tool-use" | "post-tool-use" => {
@@ -195,6 +202,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
                 })
             }
             "post-tool-use-failure" => {
@@ -217,6 +225,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
                 })
             }
             "stop" => {
@@ -230,6 +239,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
                 })
             }
             "stop-failure" => {
@@ -248,6 +258,7 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice,
+                    usage: Vec::new(),
                 })
             }
             "notification" => {
@@ -269,6 +280,23 @@ impl HarnessHookParser for ClaudeCodeParser {
                     transcript_path: None,
                     native_codex_hook: false,
                     stop_notice: None,
+                    usage: Vec::new(),
+                })
+            }
+            CLAUDE_CODE_STATUS_LINE_EVENT => {
+                // The status line's input (#5045): not a hook, and no change to the agent's
+                // activity; only the usage windows it carries are read.
+                let input: serde_json::Value =
+                    serde_json::from_slice(payload).map_err(|e| format!("failed to parse status line input: {e}"))?;
+                Ok(ParsedHookEvent {
+                    event_type: AgentEventType::NoChange,
+                    session_id: None,
+                    model: None,
+                    cwd: None,
+                    transcript_path: None,
+                    native_codex_hook: false,
+                    stop_notice: None,
+                    usage: crate::usage::claude_code_status_line_usage(&input),
                 })
             }
             other => Err(format!("unknown Claude Code event type: {other}")),
@@ -305,6 +333,13 @@ struct ClaudeCodeHookSubscription {
     matcher: &'static str,
     event: &'static str,
 }
+
+/// The `flotilla hook claude-code <event>` argument Flotilla's status line command passes
+/// (#5045). Claude Code runs the status line on its own triggers, not as a hook, so it is no
+/// subscription; it is recorded under the native name [`CLAUDE_CODE_STATUS_LINE`].
+pub const CLAUDE_CODE_STATUS_LINE_EVENT: &str = "status-line";
+/// The settings key, and the cause recorded, for Claude Code's status line.
+pub const CLAUDE_CODE_STATUS_LINE: &str = "statusLine";
 
 /// Marks a hook command as Flotilla's, so installers can recognise entries they
 /// own without re-parsing the command line.
@@ -396,8 +431,18 @@ pub fn claude_code_hook_settings() -> serde_json::Value {
 }
 
 /// [`claude_code_hook_settings`] for a transport.
+///
+/// It also sets the session's status line to Flotilla's command, which hands Claude Code's
+/// status line input to the daemon for the usage windows it carries (#5045). A status line is
+/// always a command, whatever the hooks' transport: Claude Code offers no other kind.
 pub fn claude_code_hook_settings_over(transport: ClaudeCodeHookTransport<'_>) -> serde_json::Value {
-    serde_json::json!({ "hooks": claude_code_hook_entries_over(transport) })
+    serde_json::json!({
+        "hooks": claude_code_hook_entries_over(transport),
+        CLAUDE_CODE_STATUS_LINE: {
+            "type": "command",
+            "command": format!("{CLAUDE_CODE_HOOK_COMMAND_PREFIX} {CLAUDE_CODE_STATUS_LINE_EVENT}"),
+        },
+    })
 }
 
 /// Look up the parser for a given harness name.
@@ -444,6 +489,7 @@ pub fn hook_event(
         .maybe_transcript_path(parsed.transcript_path)
         .native_codex_hook(parsed.native_codex_hook)
         .maybe_stop_notice(parsed.stop_notice)
+        .usage(parsed.usage)
         .maybe_terminal(terminal)
         .build())
 }
@@ -615,7 +661,11 @@ pub fn update_codex_hooks(document: &mut toml_edit::DocumentMut, install: bool, 
 /// Configuration and cause attribution share the subscription tables.
 pub fn hook_event_name(harness: &AgentHarness, event: &str) -> Option<&'static str> {
     match harness {
-        AgentHarness::ClaudeCode => CLAUDE_CODE_HOOK_SUBSCRIPTIONS.iter().find(|s| s.event == event).map(|s| s.hook),
+        AgentHarness::ClaudeCode => CLAUDE_CODE_HOOK_SUBSCRIPTIONS
+            .iter()
+            .find(|s| s.event == event)
+            .map(|s| s.hook)
+            .or_else(|| (event == CLAUDE_CODE_STATUS_LINE_EVENT).then_some(CLAUDE_CODE_STATUS_LINE)),
         AgentHarness::Codex => CODEX_HOOK_SUBSCRIPTIONS
             .iter()
             .find(|(_, e, _)| *e == event)
@@ -840,6 +890,29 @@ mod tests {
         // attention rather than a healthy-looking phase.
         assert_eq!(hooks["Notification"][0]["matcher"], "permission_prompt");
         assert_eq!(hooks["Notification"][1]["matcher"], "elicitation_dialog");
+    }
+
+    // A managed crew's status line (#5045) is Flotilla's command under either hook transport,
+    // since Claude Code runs a status line only as a command, and the event it names hands the
+    // daemon the usage windows Claude Code's status line input carries, under the native name the
+    // daemon recognises as a status line.
+    #[test]
+    fn the_status_line_is_a_flotilla_command_that_carries_the_usage_windows() {
+        let input = include_str!("../tests/fixtures/claude-code-2.1.337/status-line-after-reply.json");
+        for transport in
+            [ClaudeCodeHookTransport::Command, ClaudeCodeHookTransport::Http { base_url: "http://127.0.0.1:7878/v1/hooks/claude-code" }]
+        {
+            let settings = claude_code_hook_settings_over(transport);
+            let status_line = &settings[CLAUDE_CODE_STATUS_LINE];
+            assert_eq!(status_line["type"], "command", "{transport:?}");
+            let command = status_line["command"].as_str().expect("a command");
+            let event = command.strip_prefix(CLAUDE_CODE_HOOK_COMMAND_PREFIX).expect("Flotilla's hook command").trim();
+            let parsed = hook_event("claude-code", event, input.as_bytes(), None, Some("crew")).expect("the event parses");
+            assert_eq!(parsed.hook_event.as_deref(), Some(CLAUDE_CODE_STATUS_LINE));
+            assert_eq!(parsed.event_type, AgentEventType::NoChange, "a status line changes no activity");
+            assert_eq!(parsed.usage, crate::usage::claude_code_status_line_usage(&serde_json::from_str(input).expect("JSON")));
+            assert!(!parsed.usage.is_empty());
+        }
     }
 
     // Every event that supports HTTP hooks posts to its route with the hook token;

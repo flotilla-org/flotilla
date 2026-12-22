@@ -1,7 +1,10 @@
 //! EnvironmentLaunchFacts: what one launch of an Environment was given, fixed when it was realised.
 
+use flotilla_engine_store::archive::Companion;
 use flotilla_resources::EnvironmentProviderDescriptor;
 use flotilla_schema::{Frozen, Stored, Text};
+
+use super::environment::Environment;
 
 /// The facts fixed for one launch of an Environment: kind code `el`, a plain record named and
 /// homed as the launch it describes (`name#n` at the provider's host). The Environment
@@ -25,6 +28,10 @@ pub struct EnvironmentLaunchFacts {
     /// A cloud provider's descriptor of the backing, stored once by content hash.
     #[store(frozen)]
     pub provider_descriptor: Option<Frozen<EnvironmentProviderDescriptor>>,
+}
+
+impl Companion for EnvironmentLaunchFacts {
+    type Owner = Environment;
 }
 
 /// [`flotilla_protocol::ConfiguredResourceLimits`] as one launch's columns.
