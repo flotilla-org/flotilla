@@ -1,6 +1,8 @@
 //! The Dashboard: its records, display variables, local sections, groups
 //! and refs, and sibling orders.
 use super::*;
+use wheelhouse_core::row_drop::RowPlace;
+use wheelhouse_core::sidebar::Intent;
 use wheelhouse_core::PlacementLoopKey;
 
 /// The names of the records the core holds, one per line (no trailing
@@ -275,4 +277,39 @@ fn local_fact_view(key: &str, value: &MetadataValue) -> LocalFact {
         MetadataValue::StringList(_) | MetadataValue::GroupPath(_) => {}
     }
     fact
+}
+
+/// A row dropped in its sibling run (the run `loop_key` names, a node's
+/// loop_key): beside `anchor` (after it when `after`), or, with
+/// `has_index`, at `index` among the run counting the row itself where it
+/// is. The row may be new to the run.
+#[repr(C)]
+pub struct RowPlaceView {
+    pub loop_key: Text,
+    pub entity: EntityView,
+    pub anchor: EntityView,
+    pub after: u32,
+    pub has_index: u32,
+    pub index: usize,
+}
+
+/// Place a dropped row and save its run's order (the core's place-row
+/// intent): WHEELHOUSE_INTENT_*, its request in `request_out`.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_place_row(
+    h: *mut WheelhouseCore,
+    row: *const RowPlaceView,
+    request_out: *mut u64,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    let result = run(h, error_out, |h| {
+        let row = row.as_ref().ok_or("null row")?;
+        let loop_key = PlacementLoopKey::decode(&row.loop_key.read()?).ok_or("invalid loop key")?;
+        let place = match row.has_index != 0 {
+            true => RowPlace::At { index: row.index },
+            false => RowPlace::Beside { anchor: row.anchor.read()?, after: row.after != 0 },
+        };
+        Ok(stream::apply(h, Intent::PlaceRow { loop_key, entity: row.entity.read()?, place }, request_out))
+    });
+    stream::receipt(result, error_out)
 }

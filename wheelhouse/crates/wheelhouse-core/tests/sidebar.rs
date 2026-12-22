@@ -1387,6 +1387,29 @@ fn host_sibling_order_reorders_a_run_and_merges_changes_by_data_order() {
     assert_eq!(shown[..2], [last, data_without_c[0].clone()]);
 }
 
+// A row dropped in its run, sent by name as a host sends it, lands where
+// the line showed and the run's order is saved: beside a sibling, or at an
+// index counting the row itself.
+#[test]
+fn a_placed_row_saves_its_runs_order() {
+    use wheelhouse_core::sidebar::{Intent, IntentReceipt};
+    let mut sidebar = sidebar();
+    sidebar.feed(101, ["a", "b", "c"].map(|id| vessel_patch(id, &id.to_uppercase())));
+    let base = vessel_ids(&sidebar);
+    let loop_key = sidebar.snapshot().surface.sections[0].nodes[0].children[0].loop_key.clone();
+    let mut place = |sidebar: &mut Sidebar, row: &str, place: serde_json::Value| {
+        let mut json = serde_json::json!({"action": "place-row", "loop_key": loop_key, "entity": entity("vessel", row)});
+        json.as_object_mut().unwrap().extend(place.as_object().unwrap().clone());
+        let intent: Intent = serde_json::from_value(json).unwrap();
+        assert!(matches!(sidebar.apply_intent(intent), IntentReceipt::Accepted { .. }));
+    };
+    let anchor = base[2].clone();
+    place(&mut sidebar, &base[0], serde_json::json!({"place": "beside", "anchor": entity("vessel", &anchor), "after": true}));
+    assert_eq!(vessel_ids(&sidebar), [1, 2, 0, 3].map(|i| base[i].clone()));
+    place(&mut sidebar, &base[0], serde_json::json!({"place": "at", "index": 0}));
+    assert_eq!(vessel_ids(&sidebar), base);
+}
+
 #[test]
 fn placement_loop_keys_round_trip_through_their_host_text() {
     let key =

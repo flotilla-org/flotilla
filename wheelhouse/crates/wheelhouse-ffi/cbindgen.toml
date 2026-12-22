@@ -83,6 +83,7 @@ typedef struct BinnacleGrid BinnacleGrid;"""
 "LocalSectionView" = "WheelhouseLocalSection"
 "LocalsView" = "WheelhouseLocals"
 "LocalIntentView" = "WheelhouseLocalIntent"
+"RowPlaceView" = "WheelhouseRowPlace"
 "PickerChoicesView" = "WheelhousePickerChoices"
 "PickerStartView" = "WheelhousePickerStart"
 # wheelhouse-text's output arrays, which wh_text_layout writes as they are.

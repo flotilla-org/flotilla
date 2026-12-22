@@ -335,11 +335,14 @@ struct UIShell_SidebarState
   // A group header double-clicked to rename: the release that ends the
   // double click is not another collapse.
   UI_Key header_click_swallow;
-  // A drop or Reset order waits for the end of render, which reads the model.
+  // A drop or Reset order waits for the end of render, which reads the
+  // model (uishell_sidebar_order_commit): the run, and the row placed in it,
+  // beside an anchor or at an index (no row: Reset order).
   B32 order_pending;
   String8 order_loop;
-  WheelhouseEntity *order;
-  U64 order_count;
+  WheelhouseEntity order_row, order_anchor;
+  B32 order_after, order_at;
+  U64 order_index;
   // Renaming a local section or group (uishell_local_groups.c): which, by
   // its handle (uishell_sidebar_local_handle), the edit, and whether the
   // field still needs focus. A delete awaiting confirmation, because
@@ -1068,13 +1071,26 @@ uishell_sidebar_siblings(Arena *arena, UIShell_SidebarState *state, String8 loop
   return count;
 }
 
-// An empty order returns the run to data order and forgets the saved list.
+// Sends the pending drop: the row placed in its run (the core's
+// place-row), or, with no row, the run returned to data order. A refusal
+// (the run gone meanwhile) changes nothing and is no error to show.
 internal void
-uishell_sidebar_set_order(UIShell_SidebarState *state, String8 loop, WheelhouseEntity *entities, U64 count)
+uishell_sidebar_order_commit(UIShell_SidebarState *state)
 {
-  if(!state->core || !loop.size) { return; }
+  if(!state->order_pending) { return; }
+  state->order_pending = 0;
+  if(!state->core || !state->order_loop.size) { return; }
   char *error = 0;
-  B32 ok = wheelhouse_set_sibling_order(state->core, uishell_sidebar_text(loop), entities, count, &error);
+  B32 ok = 1;
+  if(!state->order_row.kind.len) { ok = wheelhouse_set_sibling_order(state->core, uishell_sidebar_text(state->order_loop), 0, 0, &error); }
+  else
+  {
+    WheelhouseRowPlace row = {uishell_sidebar_text(state->order_loop), state->order_row, state->order_anchor,
+                              state->order_after != 0, state->order_at != 0, state->order_index};
+    U32 receipt = wheelhouse_place_row(state->core, &row, 0, &error);
+    if(receipt == WHEELHOUSE_INTENT_REFUSED) { wheelhouse_string_free(error); error = 0; }
+    ok = receipt != WHEELHOUSE_INTENT_INVALID;
+  }
   uishell_sidebar_result(state, ok, error);
   uishell_sidebar_refresh(state);
   rd_request_frame();
@@ -2663,7 +2679,7 @@ uishell_sidebar_order_reset_button(UIShell_SidebarState *state, String8 loop)
   {
     state->order_pending = 1;
     state->order_loop = push_str8_copy(ui_build_arena(), loop);
-    state->order = 0; state->order_count = 0;
+    state->order_row = (WheelhouseEntity){0};
     ui_ctx_menu_close();
   }
 }
@@ -5049,10 +5065,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
     if(action.some) { uishell_sidebar_perform(state, split, action); }
     if(state->order_pending)
     {
-      state->order_pending = 0;
       // An order can name a ghost or workspace the drop just made or moved.
       uishell_sidebar_publish(state, split);
-      uishell_sidebar_set_order(state, state->order_loop, state->order, state->order_count);
+      uishell_sidebar_order_commit(state);
     }
     if(prepare || action.some)
     {

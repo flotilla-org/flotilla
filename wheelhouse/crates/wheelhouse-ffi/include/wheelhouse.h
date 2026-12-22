@@ -1724,6 +1724,19 @@ typedef struct {
   size_t order_count;
 } WheelhouseDashboard;
 
+// A row dropped in its sibling run (the run `loop_key` names, a node's
+// loop_key): beside `anchor` (after it when `after`), or, with
+// `has_index`, at `index` among the run counting the row itself where it
+// is. The row may be new to the run.
+typedef struct {
+  WheelhouseText loop_key;
+  WheelhouseEntity entity;
+  WheelhouseEntity anchor;
+  uint32_t after;
+  uint32_t has_index;
+  size_t index;
+} WheelhouseRowPlace;
+
 // A View kind as the host's Renderers declare it.
 typedef struct {
   WheelhouseText name;
@@ -3719,6 +3732,13 @@ uint32_t wheelhouse_local_remove(WheelhouseCore *h,
 WheelhouseDashboard *wheelhouse_dashboard_get(WheelhouseCore *h, char **error_out);
 
 void wheelhouse_dashboard_free(WheelhouseDashboard *dashboard);
+
+// Place a dropped row and save its run's order (the core's place-row
+// intent): WHEELHOUSE_INTENT_*, its request in `request_out`.
+uint32_t wheelhouse_place_row(WheelhouseCore *h,
+                              const WheelhouseRowPlace *row,
+                              uint64_t *request_out,
+                              char **error_out);
 
 // The rule's verdict (WHEELHOUSE_DOCK_*) for a proposal; `view` NULL is
 // unregistered content. A malformed registration is RegisteredView with

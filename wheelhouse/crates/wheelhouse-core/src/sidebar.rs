@@ -22,6 +22,7 @@ use crate::{
     lifecycle::{self, Closed, EffectiveHome, Groups, Home, HomeEdit, Life},
     local_workspaces::{self, Published, Publisher},
     locals::{Edit, Locals},
+    row_drop::{self, RowPlace},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
     presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION},
@@ -179,6 +180,16 @@ pub enum Intent {
     ResetLevel {
         key: PlacementKey,
     },
+    /// Place a dropped row in its sibling run (the run `loop_key` names,
+    /// in shown order) and save the run's order: beside a sibling, or at an
+    /// index. The row may be new to the run, as a ghost or workspace just
+    /// dropped on a group is.
+    PlaceRow {
+        loop_key: PlacementLoopKey,
+        entity: EntityRef,
+        #[serde(flatten)]
+        place: RowPlace,
+    },
     /// Edit the local sections, groups and pins (locals.rs), by the edit's
     /// own name (`add-group`, `move-pin`, ...).
     #[serde(untagged)]
@@ -233,6 +244,7 @@ impl Intent {
             Self::SetLevelShow { .. } => "set-level-show",
             Self::SetLevelSort { .. } => "set-level-sort",
             Self::ResetLevel { .. } => "reset-level",
+            Self::PlaceRow { .. } => "place-row",
             Self::EditLocals(edit) => edit.name(),
         }
     }
@@ -1162,6 +1174,24 @@ impl Sidebar {
         self.state.apply_rail_ui_action(RailUiAction::SetSiblingOrder { loop_key, order });
         self.invalidate();
         Ok(())
+    }
+
+    /// The entities of the run `loop_key` names, in shown order.
+    fn sibling_run(&mut self, loop_key: &PlacementLoopKey) -> Vec<EntityRef> {
+        fn walk(nodes: &[Rc<PlacementNode>], loop_key: &PlacementLoopKey, run: &mut Vec<EntityRef>) {
+            for node in nodes {
+                if node.loop_key == *loop_key {
+                    run.push(node.entity.clone());
+                }
+                walk(&node.children, loop_key, run);
+            }
+        }
+        let snapshot = self.snapshot_shared();
+        let mut run = Vec::new();
+        for section in &snapshot.surface.sections {
+            walk(&section.nodes, loop_key, &mut run);
+        }
+        run
     }
 
     /// Set a declared display variable, or return it to its default with
@@ -2570,6 +2600,11 @@ impl Sidebar {
                 Ok(vec![])
             }
             Intent::EditLocals(edit) => self.edit_locals(edit),
+            Intent::PlaceRow { loop_key, entity, place } => {
+                let run = self.sibling_run(&loop_key);
+                self.set_sibling_order(loop_key, row_drop::place(&run, &entity, &place))?;
+                Ok(vec![])
+            }
             Intent::ResetLevel { key } => {
                 // What the level offers is read from the evaluation.
                 self.snapshot_shared();
