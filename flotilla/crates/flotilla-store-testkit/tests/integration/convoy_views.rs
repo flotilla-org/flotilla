@@ -20,16 +20,17 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
     convoy::admission::AdmissionDocument,
     convoy_records::{
-        ConvoyChange, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyNotes, ConvoyRecord, ConvoyRecords, CrewNotes, Ending, UnreadableLaunch,
+        ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyNotes, ConvoyRecord, ConvoyRecords, CrewNotes, Ending, UnreadableLaunch,
     },
     engine_records::{KindRecords, Since},
     held_joins::HeldJoins,
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads, ProvisioningKind},
     promises::{Promise, PromiseKind, PromiseSource, PromiseState},
     terminal_records::{
-        TerminalChange, TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal,
+        TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal,
     },
-    vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     workflow_template::{CrewSource, CrewSpec, Selector, VesselRequirement},
     Convoy, ConvoyAttention, ConvoyPhase, CrewWorkPhase, ReadWatchEvent, WorkPhase, WorkflowSnapshot,
 };
@@ -221,7 +222,7 @@ struct Convoys {
     read: AtomicUsize,
     /// Launches held that cannot be read, which a listing leaves out as it does retired ones.
     unreadable: Mutex<Vec<UnreadableLaunch>>,
-    told: tokio::sync::broadcast::Sender<ConvoyChange>,
+    told: tokio::sync::broadcast::Sender<RecordChange>,
 }
 
 impl Convoys {
@@ -243,7 +244,7 @@ impl Convoys {
     /// Writes `record` in place of its launch's, logs it and tells the followers, as a committed
     /// edge does.
     fn commit(&self, record: ConvoyRecord) {
-        let change = ConvoyChange::Changed { name: record.name.clone(), home: record.home.clone() };
+        let change = RecordChange::Changed { name: record.name.clone(), home: record.home.clone() };
         let mut records = self.records.lock().expect("records");
         records.retain(|held| (&held.name, &held.home) != (&record.name, &record.home));
         self.log.write(Written::Convoy, &record.name, &record.home);
@@ -306,10 +307,10 @@ impl ConvoyRecords for Convoys {
     fn memory(&self) -> &ConvoyMemory {
         &self.memory
     }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.told.subscribe()
     }
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<ConvoyChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         Some(Box::new(LogCursor { log: self.log.clone(), kind: Written::Convoy }))
     }
 }
@@ -318,7 +319,7 @@ struct Terminals {
     records: Mutex<Vec<TerminalRecord>>,
     observations: TerminalObservations,
     log: Log,
-    told: tokio::sync::broadcast::Sender<TerminalChange>,
+    told: tokio::sync::broadcast::Sender<RecordChange>,
 }
 
 impl Terminals {
@@ -336,7 +337,7 @@ impl Terminals {
     }
 
     fn commit(&self, record: TerminalRecord) {
-        let change = TerminalChange::Changed { name: record.name.clone(), home: record.home.clone() };
+        let change = RecordChange::Changed { name: record.name.clone(), home: record.home.clone() };
         let mut records = self.records.lock().expect("terminals");
         records.retain(|held| (&held.name, &held.home) != (&record.name, &record.home));
         self.log.write(Written::Terminal, &record.name, &record.home);
@@ -368,7 +369,7 @@ impl TerminalRecords for Terminals {
         Ok(self.records().into_iter().filter(|record| record.home == home).collect())
     }
     fn live(&self) -> Result<Vec<TerminalRecord>, String> {
-        Ok(self.records().into_iter().filter(|record| record.home == HERE && !record.ended()).collect())
+        Ok(self.records().into_iter().filter(|record| record.home == HERE && !record.reading.ended()).collect())
     }
     fn every(&self) -> Result<Vec<TerminalRecord>, String> {
         Ok(self.records())
@@ -388,10 +389,10 @@ impl TerminalRecords for Terminals {
     fn observations(&self) -> &TerminalObservations {
         &self.observations
     }
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<TerminalChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.told.subscribe()
     }
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<TerminalChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         Some(Box::new(LogCursor { log: self.log.clone(), kind: Written::Terminal }))
     }
 }
@@ -451,7 +452,7 @@ impl VesselRecords for Vessels {
     fn realise(&self, _name: &str, _realisation: flotilla_resources::vessel_records::LeaseRealisation) -> Result<(), String> {
         Err("not realised here".into())
     }
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<VesselChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         Some(Box::new(LogCursor { log: self.log.clone(), kind: Written::Vessel }))
     }
 }

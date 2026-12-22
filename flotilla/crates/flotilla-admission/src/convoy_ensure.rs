@@ -117,7 +117,7 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
             .into_iter()
             // An ended environment is dead: released, given up, or observed gone (Lost, or Failed
             // when its home said why). Exhaustion is not yet GiveUp.
-            .filter(|environment| !environment.ended())
+            .filter(|environment| !environment.reading.ended())
             .map(|environment| format!("Environment/{} is {}", environment.name, environment.reading.label()))
             .collect::<Vec<_>>();
         if not_dead.is_empty() {

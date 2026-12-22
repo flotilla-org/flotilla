@@ -315,8 +315,6 @@ fn pending(launch: &str, role: &str, credential: &str, at: Timestamp) -> flotill
         credential: CredentialName(credential.into()),
         account: None,
         grants: Default::default(),
-        candidates: [CredentialName(credential.into())].into(),
-        exclusions: Default::default(),
         selection: Selection::Pin { pinned_by: "convoy start --account".into() },
         epochs: Default::default(),
         opened_at: at,

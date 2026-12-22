@@ -6,6 +6,7 @@
 //! AgentSession is named as the launch. The launch records the agent choice that ran it, every
 //! segment filled; the thread it serves is its AgentSession's.
 
+use crate::lifecycle_reads::RecordChange;
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
@@ -86,27 +87,8 @@ impl FeederRecord {
 
     /// The launch number of its name, `<process>#<n>`.
     pub fn launch_number(&self) -> u64 {
-        self.name.rsplit_once('#').and_then(|(_, number)| number.parse().ok()).unwrap_or_default()
+        crate::launch_name::LaunchName::number_of(&self.name)
     }
-
-    /// Whether it has ended: stopped, lost, failed or given up.
-    pub fn has_ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::Released | LifecycleReading::GaveUp { .. }
-        )
-    }
-}
-
-/// A change to a feeder launch at some home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum FeederChange {
-    Changed {
-        name: String,
-        home: String,
-    },
-    /// The log could not say which: read again.
-    Rescanned,
 }
 
 /// The feeder port.
@@ -116,7 +98,7 @@ pub trait FeederRecords: Send + Sync {
     fn codes(&self) -> Vec<flotilla_schema::KindCode>;
     /// A cursor over the changes to its records in the log, at every home; none where the log
     /// cannot be followed from here.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<FeederChange>>>;
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>>;
     /// Launch `name` at this home, or a name's newest launch there.
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String>;
     /// Launch `name` held at `home`.
@@ -128,5 +110,5 @@ pub trait FeederRecords: Send + Sync {
     /// The launch serving `request`: its newest while that is live, else the next one. Its
     /// AgentSession is made with it.
     fn request(&self, request: FeederLaunchRequest) -> Result<String, String>;
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<FeederChange>;
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange>;
 }

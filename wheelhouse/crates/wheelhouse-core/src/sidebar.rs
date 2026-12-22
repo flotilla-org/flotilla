@@ -20,11 +20,14 @@ use crate::{
     detail::DetailCard,
     host::PaneObservation,
     lifecycle::{self, Closed, EffectiveHome, Groups, Home, HomeEdit, Life},
+    local_workspaces::{self, Published, Publisher},
+    locals::{Edit, Locals},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
     presentation::{system, PlacementNode, PresentationState, SurfaceSnapshot, UNPLACED_WORKSPACES_SECTION},
     profile,
     records::{recordable, DashboardRecord, DashboardState, RecordName, SubjectRecord},
+    row_drop::{self, RowPlace},
     sidebar_arrangement::{self, Declared, LocalSection, Report, SidebarArrangement, SidebarDoc, SidebarView},
     slots::{ArrangementCommit, ArrangementDoc, ArrangementView, Baseline, OverlayView, Resolve, SlotInfo, USER_PREFIX},
     state::{ControllerState, ControllerTab, EntityActivation, LevelOffers, RevisionEvaluation},
@@ -177,6 +180,20 @@ pub enum Intent {
     ResetLevel {
         key: PlacementKey,
     },
+    /// Place a dropped row in its sibling run (the run `loop_key` names,
+    /// in shown order) and save the run's order: beside a sibling, or at an
+    /// index. The row may be new to the run, as a ghost or workspace just
+    /// dropped on a group is.
+    PlaceRow {
+        loop_key: PlacementLoopKey,
+        entity: EntityRef,
+        #[serde(flatten)]
+        place: RowPlace,
+    },
+    /// Edit the local sections, groups and pins (locals.rs), by the edit's
+    /// own name (`add-group`, `move-pin`, ...).
+    #[serde(untagged)]
+    EditLocals(Edit),
 }
 
 /// One item of a level's view menu: what it says, how it shows, and the
@@ -227,6 +244,8 @@ impl Intent {
             Self::SetLevelShow { .. } => "set-level-show",
             Self::SetLevelSort { .. } => "set-level-sort",
             Self::ResetLevel { .. } => "reset-level",
+            Self::PlaceRow { .. } => "place-row",
+            Self::EditLocals(edit) => edit.name(),
         }
     }
 }
@@ -423,6 +442,22 @@ pub struct Sidebar {
     workspaces: BTreeMap<WorkspaceId, WorkspaceEntry>,
     /// Local sections, groups and refs, with their facts.
     local: BTreeMap<EntityRef, BTreeMap<String, MetadataValue>>,
+    /// `local` read as sections, groups and pins, and when that last changed.
+    locals: Locals,
+    locals_generation: u64,
+    /// The host wants a default group kept (see [`Locals::ensure_default`]).
+    keeps_default_group: bool,
+    /// Local workspaces published as the host's entities, once it asks
+    /// ([`publish_local_workspaces`](Self::publish_local_workspaces)).
+    publisher: Option<Publisher>,
+    /// When the observed tabs last changed.
+    tabs_generation: u64,
+    /// The Workspace ID the next close leaving none open opens
+    /// ([`set_spare_workspace`](Self::set_spare_workspace)).
+    spare_workspace: Option<WorkspaceId>,
+    /// When a workspace was last registered or forgotten, for
+    /// [`record_names_generation`](Self::record_names_generation).
+    records_changed: u64,
     /// Every revision and generation comes from this clock.
     clock: Clock,
     /// The Dashboard's state as of the last change (see
@@ -764,6 +799,9 @@ impl Sidebar {
                 .map(|w| ControllerTab { tab_id: w.id, position: w.position, name: w.name, active: w.selected })
                 .collect(),
         );
+        if changed {
+            self.tabs_generation = self.clock.tick();
+        }
         changed |= self.state.observe_panes(panes);
         let subjects = self.state.workspace_subjects();
         if changed {
@@ -787,6 +825,7 @@ impl Sidebar {
         if changed {
             self.refresh_content();
         }
+        self.publish_workspaces();
     }
 
     /// Replace terminal directory observations after supplying workspace topology.
@@ -810,6 +849,7 @@ impl Sidebar {
         let new = self.ensure_workspace(id);
         self.refresh_workspace_records();
         self.refresh_content();
+        self.publish_workspaces();
         new
     }
 
@@ -822,6 +862,9 @@ impl Sidebar {
         // A record's generation is nonzero from the start.
         entry.record.subject.restamp(&mut self.clock);
         self.workspaces.insert(id, entry);
+        self.records_changed = self.clock.tick();
+        // Which workspaces are registered is part of every Life's generation.
+        self.lives_changed = self.records_changed;
         true
     }
 
@@ -832,6 +875,8 @@ impl Sidebar {
         if forgotten {
             self.content_changed = self.clock.tick();
             self.lives_changed = self.content_changed;
+            self.records_changed = self.content_changed;
+            self.publish_workspaces();
         }
         forgotten
     }
@@ -847,7 +892,7 @@ impl Sidebar {
     /// subject workspace).
     pub fn workspace_life(&self, workspace: WorkspaceId) -> Result<(Life, Option<EffectiveHome>), String> {
         let record = self.workspace(workspace)?;
-        Ok((record.life.get().clone(), lifecycle::effective_home(record, &Groups::of(&self.local))))
+        Ok((record.life.get().clone(), lifecycle::effective_home(record, &Groups::of(&self.locals))))
     }
 
     /// Seed the lifecycle part of a record that has none (`kept` unknown:
@@ -855,9 +900,11 @@ impl Sidebar {
     /// host has. Returns whether it was seeded; a seeded part is the core's.
     pub fn seed_life(&mut self, workspace: WorkspaceId, kept: bool, home: Home) -> Result<bool, String> {
         let home = home.normalized();
-        self.with_workspace(workspace, |record, clock, _, _| {
+        let seeded = self.with_workspace(workspace, |record, clock, _, _| {
             Ok::<_, String>(record.life.get().kept.is_none() && record.life.follow(clock, |life| *life = Life { kept: Some(kept), home }))
-        })
+        });
+        self.publish_workspaces();
+        seeded
     }
 
     /// The name the core resolves for a registered workspace: the user's,
@@ -883,7 +930,7 @@ impl Sidebar {
             return Err(format!("workspace {id} is already registered"));
         }
         let mut home = home.normalized();
-        let groups = Groups::of(&self.local);
+        let groups = Groups::of(&self.locals);
         // A new workspace in the default group has no group of its own.
         if home.group.as_deref() == Some(groups.default_group()) {
             home.group = None;
@@ -1054,7 +1101,7 @@ impl Sidebar {
     /// Where the picker in `workspace` was opened: its Workspace Home.
     pub fn picker_origin(&self, workspace: WorkspaceId) -> Result<picker::Origin, String> {
         let record = self.workspace(workspace)?;
-        Ok(match lifecycle::effective_home(record, &Groups::of(&self.local)) {
+        Ok(match lifecycle::effective_home(record, &Groups::of(&self.locals)) {
             // A project row's home is its entity's ID, its address.
             Some(EffectiveHome::Project(project)) => {
                 picker::Origin::Project(project.strip_prefix("project:").unwrap_or(&project).to_owned())
@@ -1132,6 +1179,24 @@ impl Sidebar {
         Ok(())
     }
 
+    /// The entities of the run `loop_key` names, in shown order.
+    fn sibling_run(&mut self, loop_key: &PlacementLoopKey) -> Vec<EntityRef> {
+        fn walk(nodes: &[Rc<PlacementNode>], loop_key: &PlacementLoopKey, run: &mut Vec<EntityRef>) {
+            for node in nodes {
+                if node.loop_key == *loop_key {
+                    run.push(node.entity.clone());
+                }
+                walk(&node.children, loop_key, run);
+            }
+        }
+        let snapshot = self.snapshot_shared();
+        let mut run = Vec::new();
+        for section in &snapshot.surface.sections {
+            walk(&section.nodes, loop_key, &mut run);
+        }
+        run
+    }
+
     /// Set a declared display variable, or return it to its default with
     /// None, without a snapshot action. Unknown variables and values the
     /// declaration doesn't allow are rejected.
@@ -1167,13 +1232,10 @@ impl Sidebar {
             return Err("local facts are text, booleans, integers or entity references".into());
         }
         let patch = self.local_patch(&entity, Some(&facts));
-        let section = entity.kind != system::REF;
         let changed = self.local.get(&entity) != Some(&facts);
         self.local.insert(entity, facts);
         self.apply_local([patch], changed);
-        if section {
-            self.follow_sidebar_declarations();
-        }
+        self.locals_changed();
         Ok(())
     }
 
@@ -1195,10 +1257,163 @@ impl Sidebar {
             }
         }
         self.apply_local([patch], true);
-        if entity.kind != system::REF {
-            self.follow_sidebar_declarations();
-        }
+        self.locals_changed();
         true
+    }
+
+    /// The local sections, groups and pins.
+    pub fn locals(&self) -> &Locals {
+        &self.locals
+    }
+
+    /// Changes whenever [`locals`](Self::locals) does; cheap enough to read
+    /// every frame.
+    pub fn locals_generation(&self) -> u64 {
+        self.locals_generation
+    }
+
+    /// Keep a default group (native's sidebar hosts New workspace in it):
+    /// whenever the local groups change and none is the default, the core
+    /// makes the default section and group.
+    pub fn set_keeps_default_group(&mut self, keep: bool) {
+        self.keeps_default_group = keep;
+        self.locals_changed();
+    }
+
+    /// Edit the local sections, groups and pins as one change: one
+    /// generation, whatever it renumbers or retitles.
+    fn edit_locals(&mut self, edit: Edit) -> Result<Vec<HostEffect>, String> {
+        let next = self.locals.edited(edit, self.keeps_default_group)?;
+        self.commit_locals(next);
+        Ok(vec![])
+    }
+
+    /// Store `next` in place of the local entities [`locals`](Self::locals)
+    /// reads; entities it never read (a group whose section is gone) stay.
+    fn commit_locals(&mut self, next: Locals) {
+        let mut local = self.local.clone();
+        for entity in self.locals.entities().keys() {
+            local.remove(entity);
+        }
+        local.extend(next.entities());
+        let mut patches = vec![];
+        for entity in self.local.keys().filter(|entity| !local.contains_key(*entity)) {
+            patches.push(self.local_patch(entity, None));
+        }
+        for (entity, facts) in &local {
+            if self.local.get(entity) != Some(facts) {
+                patches.push(self.local_patch(entity, Some(facts)));
+            }
+        }
+        if patches.is_empty() {
+            return;
+        }
+        // Workspaces living in a group that went move to the default group.
+        let gone: BTreeSet<String> = self
+            .local
+            .keys()
+            .filter(|entity| entity.kind == system::GROUP && !local.contains_key(*entity))
+            .map(|entity| entity.id.clone())
+            .collect();
+        for entry in self.workspaces.values_mut() {
+            entry.record.life.follow(&mut self.clock, |life| {
+                if life.home.group.as_ref().is_some_and(|group| gone.contains(group)) {
+                    life.home.group = None;
+                }
+            });
+        }
+        self.local = local;
+        self.apply_local(patches, true);
+        self.read_locals();
+    }
+
+    /// Read the local entities again after they changed, making the
+    /// default group if it is kept and none is.
+    fn locals_changed(&mut self) {
+        self.read_locals();
+        if self.keeps_default_group {
+            let mut next = self.locals.clone();
+            if next.ensure_default() {
+                self.commit_locals(next);
+            }
+        }
+    }
+
+    /// Sections and groups are declared to the sidebar arrangement, which
+    /// follows them.
+    fn read_locals(&mut self) {
+        let locals = Locals::of(&self.local);
+        if locals != self.locals {
+            self.locals = locals;
+            self.locals_generation = self.clock.tick();
+            self.follow_sidebar_declarations();
+            self.publish_workspaces();
+        }
+    }
+
+    /// Publish each open local workspace as `provider`'s entity
+    /// (`.workspace`, its ID the Workspace ID), placed by its one home and
+    /// ordered as its tabs are, and name it on its tab; retract it once it
+    /// closes or gains a subject. Republished whenever the tabs, the Lives
+    /// or the local groups change.
+    pub fn publish_local_workspaces(&mut self, provider: &str) -> Result<(), String> {
+        if provider.is_empty() || provider == LOCAL_PROVIDER {
+            return Err(format!("a provider needs a name other than {:?}", LOCAL_PROVIDER));
+        }
+        self.publisher = Some(Publisher { provider: provider.to_owned(), ..Default::default() });
+        self.publish_workspaces();
+        Ok(())
+    }
+
+    /// Keep a workspace open: when a close or a removal leaves none open,
+    /// the same receipt opens `spare` as a new subjectless workspace in the
+    /// default group. The host supplies the ID, as it does every Workspace
+    /// ID; once used, none is opened until the host sets another.
+    pub fn set_spare_workspace(&mut self, spare: WorkspaceId) {
+        self.spare_workspace = Some(spare);
+    }
+
+    /// `effects` (a close's or a removal's), and then, if they leave no
+    /// workspace open, the spare's opening. The close stands whatever the
+    /// spare does: one the host already used opens nothing.
+    fn keep_one_open(&mut self, mut effects: Vec<HostEffect>) -> Vec<HostEffect> {
+        let closed = effects
+            .iter()
+            .filter_map(|effect| match effect {
+                HostEffect::CloseWorkspace { workspace, .. } => Some(*workspace),
+                _ => None,
+            })
+            .collect::<BTreeSet<_>>();
+        if self.state.workspaces().iter().any(|tab| !closed.contains(&tab.tab_id)) {
+            return effects;
+        }
+        if let Some(opened) = self.spare_workspace.take().and_then(|spare| self.new_workspace(spare, None, Home::default()).ok()) {
+            effects.extend(opened);
+        }
+        effects
+    }
+
+    fn publish_workspaces(&mut self) {
+        let key = (self.tabs_generation, self.life_generation(), self.locals_generation);
+        let Some(publisher) = &self.publisher else { return };
+        if publisher.key == Some(key) {
+            return;
+        }
+        let groups = Groups::of(&self.locals);
+        let mut next = BTreeMap::new();
+        for tab in self.state.workspaces() {
+            let Some(home) = self.workspaces.get(&tab.tab_id).and_then(|entry| lifecycle::effective_home(&entry.record, &groups)) else {
+                continue;
+            };
+            next.insert(tab.tab_id, Published { name: tab.name.clone(), position: next.len() as u64, home });
+        }
+        let patches = local_workspaces::patches(&publisher.sent, &next);
+        let provider = publisher.provider.clone();
+        self.publisher = Some(Publisher { provider: provider.clone(), key: Some(key), sent: next });
+        if !patches.is_empty() {
+            let now = self.now_ms();
+            self.apply_patches(now, Some(&provider), patches);
+        }
     }
 
     /// Saved sibling orders, by the loop key of the run each orders.
@@ -1309,6 +1524,12 @@ impl Sidebar {
             .collect()
     }
 
+    /// Changes whenever [`record_names`](Self::record_names) does; cheap
+    /// enough to read every frame.
+    pub fn record_names_generation(&self) -> u64 {
+        self.records_changed
+    }
+
     /// A record as text to store. Its format is private: only this
     /// the core reads it.
     pub fn export_record(&self, name: &str) -> Result<String, String> {
@@ -1379,7 +1600,9 @@ impl Sidebar {
                     self.state.apply_metadata_patch(patch);
                 }
                 self.maintain(true);
+                self.read_locals();
                 self.import_sidebar_arrangement(sidebar.unwrap_or_default());
+                self.locals_changed();
             }
             RecordName::Workspace(id) => {
                 let record = WorkspaceRecord::decode(text, &mut self.clock)?;
@@ -1387,6 +1610,7 @@ impl Sidebar {
                 // A path from this session is no longer the recorded one.
                 self.retained_paths.remove(&id);
                 self.workspaces.insert(id, WorkspaceEntry { record, observed: BTreeSet::new(), subject_name: None });
+                self.records_changed = self.clock.tick();
                 self.maintain(true);
             }
         }
@@ -1559,7 +1783,7 @@ impl Sidebar {
     /// mood, Workspace Subject or Workspace Home, panel tree as shown, and the
     /// current Views of its Slots.
     pub fn semantic_workspaces(&self) -> Vec<Node> {
-        let groups = Groups::of(&self.local);
+        let groups = Groups::of(&self.locals);
         self.workspaces
             .iter()
             .map(|(&id, entry)| {
@@ -1838,27 +2062,14 @@ impl Sidebar {
     /// What the template and local sections declare, for the sidebar
     /// arrangement.
     fn sidebar_declared(&self) -> Declared {
-        let sections_with_default: BTreeSet<&str> = self
-            .local
-            .iter()
-            .filter(|(entity, facts)| entity.kind == system::GROUP && matches!(facts.get(system::DEFAULT), Some(MetadataValue::Bool(true))))
-            .filter_map(|(_, facts)| match facts.get(system::SECTION) {
-                Some(MetadataValue::EntityRefs(refs)) if refs.len() == 1 => Some(refs[0].id.as_str()),
-                _ => None,
-            })
-            .collect();
         let local: Vec<LocalSection> = self
-            .local
+            .locals
+            .sections
             .iter()
-            .filter(|(entity, _)| entity.kind == system::SECTION)
-            .map(|(entity, facts)| LocalSection {
-                id: entity.id.clone(),
-                position: match facts.get(".position") {
-                    Some(MetadataValue::Integer(n)) => Some(*n),
-                    Some(MetadataValue::Text(text)) => text.trim().parse().ok(),
-                    _ => None,
-                },
-                default: sections_with_default.contains(entity.id.as_str()),
+            .map(|section| LocalSection {
+                id: section.id.clone(),
+                position: section.position.and_then(|position| i64::try_from(position).ok()),
+                default: section.groups.iter().any(|group| group.default),
             })
             .collect();
         Declared::new(&self.state.sidebar_regions(), &local)
@@ -2200,7 +2411,9 @@ impl Sidebar {
     /// Apply an intent. An accepted one is listed in every subscription's
     /// next delta, which holds all it changed.
     pub fn apply_intent(&mut self, intent: Intent) -> IntentReceipt {
-        match self.perform(intent) {
+        let performed = self.perform(intent);
+        self.publish_workspaces();
+        match performed {
             Ok(effects) => {
                 self.next_intent += 1;
                 let request = self.next_intent;
@@ -2380,13 +2593,19 @@ impl Sidebar {
                 Ok(vec![])
             }
             Intent::NewWorkspace { workspace, name, home } => self.new_workspace(workspace, name, home),
-            Intent::CloseWorkspace { workspace, keep } => self.close_workspace(workspace, keep),
+            Intent::CloseWorkspace { workspace, keep } => {
+                let effects = self.close_workspace(workspace, keep)?;
+                Ok(self.keep_one_open(effects))
+            }
             Intent::SetWorkspaceHome { workspace, edit } => self.set_workspace_home(workspace, edit),
             Intent::RenameWorkspace { workspace, name } => self.rename_workspace(workspace, name.filter(|name| !name.is_empty())),
             Intent::SetWorkspaceMood { workspace, mood } => self.set_workspace_mood(workspace, mood.filter(|mood| !mood.is_empty())),
             Intent::StartConvoy { workspace, start } => self.start_convoy(workspace, start),
             Intent::AdoptStartedConvoy { workspace } => self.adopt_started_convoy(workspace),
-            Intent::RemoveEnded { entity } => self.remove_ended(&entity),
+            Intent::RemoveEnded { entity } => {
+                let effects = self.remove_ended(&entity)?;
+                Ok(self.keep_one_open(effects))
+            }
             Intent::SetLevelShow { key, name, show } => {
                 // What the level offers is read from the evaluation.
                 self.snapshot_shared();
@@ -2407,6 +2626,12 @@ impl Sidebar {
                 }
                 self.state.apply_rail_ui_action(RailUiAction::SetLevelSort { key, sort });
                 self.invalidate();
+                Ok(vec![])
+            }
+            Intent::EditLocals(edit) => self.edit_locals(edit),
+            Intent::PlaceRow { loop_key, entity, place } => {
+                let run = self.sibling_run(&loop_key);
+                self.set_sibling_order(loop_key, row_drop::place(&run, &entity, &place))?;
                 Ok(vec![])
             }
             Intent::ResetLevel { key } => {
@@ -2457,6 +2682,7 @@ impl Sidebar {
         self.invalidate();
         self.refresh_workspace_records();
         self.refresh_content();
+        self.publish_workspaces();
         true
     }
 

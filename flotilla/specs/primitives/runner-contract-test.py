@@ -74,7 +74,7 @@ echo 'Model checking completed. No error has been found'
                 # Each fixture owns its output; the parent runner may already have populated its directory.
                 self.env['QUINT_RUN_DIR'] = str(self.root / f'{step}-run')
                 self.env['FAIL_STEP'] = step
-                result = self.run_script(script, '--skip-store')
+                result = self.run_script(script)
                 self.assertEqual(result.returncode, 17, result.stderr)
                 self.assertIn(f'.{step}.log', result.stderr)
                 self.assertIn(f'diagnostic-{step}-stdout', result.stderr)
@@ -82,19 +82,23 @@ echo 'Model checking completed. No error has been found'
 
     def test_each_quick_part_propagates_a_failing_check(self):
         # The split must fail the PR when any selected check fails (#3925).
-        # These stubs stand in for the formal-tool and Cargo process boundaries.
+        # These stubs stand in for the formal tools and the Buck-built test binaries.
         jar = self.root / 'apalache.jar'
         jar.touch()
         self.env['APALACHE_JAR'] = str(jar)
-        for tool in ('quint', 'java', 'cargo', 'python3'):
+        for tool in ('quint', 'java', 'python3', 'rust-test'):
             self.stub(tool, 'echo injected-check-failure >&2; exit 17')
-        for part in ('scenarios', 'graphs', 'engine', 'mutants', 'contracts', 'store'):
+        (self.root / 'graphs').mkdir()
+        self.env['QUINT_TRACE_DIR'] = str(self.root)
+        self.env['QUINT_GRAPH_DIR'] = str(self.root / 'graphs')
+        for binary in ('ENGINE_CONFORMANCE', 'ENGINE_REPLAY', 'PROVISIONING', 'FOLLOWER', 'CREW', 'INBOX'):
+            self.env[f'QUINT_TEST_{binary}'] = str(self.bin / 'rust-test')
+        for part in ('scenarios', 'traces', 'graphs', 'engine', 'mutants', 'contracts', 'store'):
             with self.subTest(part=part):
                 run = self.root / part
                 self.env['QUINT_RUN_DIR'] = str(run)
                 if part == 'store':
-                    (run / 'graphs').mkdir(parents=True)
-                    result = self.run_script(HERE / 'store-conformance.sh', str(run))
+                    result = self.run_script(HERE / 'store-conformance.sh')
                 else:
                     result = self.run_script(HERE / 'check.sh', '--part', part)
                 self.assertEqual(result.returncode, 17, result.stderr)

@@ -31,8 +31,9 @@ use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart};
 use flotilla_resources::{
-    feeder_records::{FeederChange, FeederRecord},
-    terminal_records::{AgentLaunch, TerminalChange, TerminalRecord},
+    feeder_records::FeederRecord,
+    lifecycle_reads::RecordChange,
+    terminal_records::{AgentLaunch, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
@@ -83,6 +84,10 @@ pub(super) fn spawn_session_logs(
         ..Settings::default()
     };
     state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
+    // Each launch's decision document is kept beside the session logs (#5047).
+    if !stores.is_empty() {
+        state.daemon.admission().set_decision_documents(Arc::new(super::decisions::FleetDecisions::new(stores.clone())));
+    }
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
@@ -108,12 +113,12 @@ async fn ship(mut logs: Shippers) {
     loop {
         tokio::select! {
             change = feeders.recv() => match change {
-                Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
             change = terminals.recv() => match change {
-                Ok(TerminalChange::Changed { home: at, .. }) if at != home => {}
-                Ok(TerminalChange::Changed { .. } | TerminalChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Ok(RecordChange::Changed { home: at, .. }) if at != home => {}
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
             Ok(()) = registered.changed() => logs.follow_live().await,

@@ -30,8 +30,6 @@ pub(super) fn pending_binding(
         credential: CredentialName(credential.into()),
         account: Some(account.into()),
         grants: BTreeMap::from([(GrantName("claude-max-contained".into()), GrantScope { scope: "account".into() })]),
-        candidates: BTreeSet::from([CredentialName(credential.into())]),
-        exclusions: BTreeMap::new(),
         selection: Selection::Pin { pinned_by: "test".into() },
         epochs,
         opened_at,

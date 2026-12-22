@@ -2,9 +2,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use async_trait::async_trait;
-use flotilla_agent::adapter::{
-    append_convoy_work_context, build_convoy_crew_brief_with_options, CrewAssignment, CrewBriefMember, CrewBriefTemplateResolver,
-};
+use flotilla_agent::adapter::{seat_members, CrewBriefTemplateResolver, SeatBrief};
 use flotilla_messaging::ReceiverCatalog;
 use flotilla_messaging::{CharterBriefInput, CharterBriefRenderer, CharterProseRenderer};
 use flotilla_resources::{CrewSource, ResourceError, TerminalSessionSource, VESSEL_LABEL};
@@ -54,41 +52,34 @@ impl CharterBriefRenderer for LiveCharterBriefRenderer {
         );
         options.apply_cascade(Some(&cascade), input.role);
         options.has_credential_scope = requirement.is_some_and(|requirement| !requirement.credential_scopes.is_empty());
-        let members = requirement
-            .into_iter()
-            .flat_map(|requirement| {
-                // Match first-turn eager/latent launch labels; the address book
-                // below separately reports current holders from live records.
-                requirement.crew.iter().enumerate().map(move |(index, process)| CrewBriefMember {
-                    role: process.role.clone(),
-                    state: if requirement.starts_eagerly(index) { "active" } else { "latent" }.into(),
-                    is_agent: matches!(process.source, CrewSource::Agent { .. }),
-                    vessel: None,
-                })
-            })
-            .chain(flotilla_agent::adapter::other_vessel_members(
-                convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map_or(&[][..], |workflow| &workflow.vessels),
-                vessel,
-            ))
-            .collect::<Vec<_>>();
-        let assignment = match prompt {
-            Some(prompt) => CrewAssignment::Prompt(prompt),
-            None if !convoy.spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-            None if convoy.spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
-            None => CrewAssignment::Unassigned,
-        };
-        let mut brief = build_convoy_crew_brief_with_options(convoy, context, vessel, input.role, assignment, &members, &options)
-            .map_err(ResourceError::invalid)?;
+        let vessels =
+            convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map_or(&[][..], |workflow| &workflow.vessels);
+        // Match first-turn eager/latent launch labels; the address book
+        // separately reports current holders from live records.
+        let members = seat_members(requirement, vessel, vessels, &|index, _| {
+            requirement.is_some_and(|requirement| requirement.starts_eagerly(index))
+        });
         let repositories = requirement
             .and_then(|requirement| requirement.repository_refs.clone())
             .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
         let empty_scopes = Default::default();
         let scopes = requirement.map(|requirement| &requirement.credential_scopes).unwrap_or(&empty_scopes);
-        append_convoy_work_context(&mut brief.content, convoy, &repositories, scopes, Some(&input.holder.spec.cwd));
         let address = flotilla_resources::crew_role_address(&input.project.metadata.name, &convoy.metadata.name, vessel, input.role);
         let book = flotilla_messaging::crew_address_book(&self.receivers, &self.cascades, &context.namespace, &address).await?;
-        brief.content.push('\n');
-        brief.content.push_str(&book.render());
+        let brief = SeatBrief {
+            convoy,
+            context,
+            vessel,
+            role: input.role,
+            prompt,
+            members: &members,
+            options: &options,
+            repository_refs: &repositories,
+            credential_scopes: scopes,
+            work_dir: Some(&input.holder.spec.cwd),
+        }
+        .render(&book)
+        .map_err(ResourceError::invalid)?;
         Ok(brief.content)
     }
 }

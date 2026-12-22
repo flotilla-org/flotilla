@@ -36,7 +36,7 @@ fn weights() -> DispatchWeightsSpec {
             ("dummy".to_owned(), harness(3.0, &[("strong", "dummy-strong")])),
             ("terminal-only".to_owned(), harness(1.0, &[("plain", "plain")])),
         ]),
-        surface_default: Default::default(),
+        ..Default::default()
     }
 }
 
@@ -412,7 +412,7 @@ async fn at_limit(fixture: &HandlerContractFixture, name: &str, hours: i64) -> S
     let candidate = Candidate { account: None, grants: BTreeMap::new(), epoch: 1, binaries: Default::default() };
     let alternatives =
         RequesterAlternatives { requester, candidates: BTreeMap::from([(credential.clone(), candidate)]), exclusions: BTreeMap::new() };
-    let selected = Selected { credential, selection: Selection::Draw { index: 0 } };
+    let selected = Selected { credential, selection: Selection::Draw { index: 0, chance_ppm: None }, working: Default::default() };
     let pending = binding_record(Some("project"), &convoy, &alternatives, selected, now).expect("binding");
     accounts.open("flotilla", vec![pending]).await.expect("open");
     let binding = accounts.requester_binding("flotilla", &convoy, "coder", &access).await.expect("read").expect("bound");

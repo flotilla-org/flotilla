@@ -13,7 +13,7 @@ fn run() -> Result<()> {
         #[cfg(all(feature = "cef", target_os = "macos"))]
         return luchs::cef::run(cli, stop);
         #[cfg(not(all(feature = "cef", target_os = "macos")))]
-        return Err("CEF requires the optional macOS spike build: scripts/build-cef.py".into());
+        return Err("CEF requires the optional macOS spike build: //luchs:LuchsCEF.app".into());
     }
     luchs::source::run(cli, stop)
 }

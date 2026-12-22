@@ -23,6 +23,29 @@ pub trait AiUtility: Send + Sync {
     }
 }
 
+/// The naming prompts, shared by the API and CLI utilities so both ask the same question.
+pub(crate) fn branch_name_prompt(context: &str) -> String {
+    format!("Suggest a short git branch name for this context. Output ONLY the branch name, nothing else. Use kebab-case: {context}")
+}
+
+pub(crate) fn convoy_names_prompt(context: &str) -> String {
+    format!(
+        "Suggest a coherent short convoy resource name and git branch name for this context. \
+         Return ONLY JSON with string fields name and branch. Use lowercase kebab-case; the branch may contain one slash: {context}"
+    )
+}
+
+/// A branch name from a naming reply, without the quotes a model may wrap it in.
+pub(crate) fn parse_branch_name(output: &str) -> Result<String, String> {
+    let branch = output.trim().trim_matches(|c| c == '`' || c == '"' || c == '\'').trim().to_string();
+    if branch.is_empty() {
+        Err("claude returned empty output".to_string())
+    } else {
+        tracing::info!(%branch, "ai: suggested branch name");
+        Ok(branch)
+    }
+}
+
 pub(crate) fn parse_convoy_names(output: &str) -> Result<ConvoyNames, String> {
     let output = output.trim().trim_matches('`').trim();
     let output = output.strip_prefix("json").map(str::trim).unwrap_or(output);

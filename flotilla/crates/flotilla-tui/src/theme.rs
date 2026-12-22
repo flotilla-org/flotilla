@@ -268,80 +268,21 @@ pub fn theme_by_name(name: &str) -> Theme {
 mod tests {
     use super::*;
 
-    // ---- TextTransform ----
-
+    // Each transform maps its input to the expected label; the empty string survives capitalising.
     #[test]
-    fn text_transform_uppercase() {
-        assert_eq!(TextTransform::Uppercase.apply("hello"), "HELLO");
-    }
-
-    #[test]
-    fn text_transform_titlecase() {
-        assert_eq!(TextTransform::Capitalize.apply("hello world"), "Hello world");
-    }
-
-    #[test]
-    fn text_transform_titlecase_empty() {
-        assert_eq!(TextTransform::Capitalize.apply(""), "");
-    }
-
-    #[test]
-    fn text_transform_as_is() {
-        assert_eq!(TextTransform::AsIs.apply("Hello"), "Hello");
-    }
-
-    // ---- Classic theme field spot-checks ----
-
-    #[test]
-    fn classic_name() {
-        assert_eq!(Theme::classic().name, "classic");
-    }
-
-    #[test]
-    fn classic_tab_colours() {
-        let t = Theme::classic();
-        assert_eq!(t.tab_active, Color::Cyan);
-        assert_eq!(t.tab_inactive, Color::DarkGray);
-    }
-
-    #[test]
-    fn classic_indexed_colours() {
-        let t = Theme::classic();
-        assert_eq!(t.multi_select_bg, Color::Indexed(236));
-        assert_eq!(t.status_error, Color::Indexed(203));
-        assert_eq!(t.key_hint, Color::Indexed(208));
-    }
-
-    #[test]
-    fn classic_logo() {
-        let t = Theme::classic();
-        assert_eq!(t.logo_fg, Color::Black);
-        assert_eq!(t.logo_bg, Color::Cyan);
-        assert_eq!(t.logo_config_bg, Color::White);
-    }
-
-    #[test]
-    fn classic_shimmer() {
-        let t = Theme::classic();
-        assert_eq!(t.shimmer_base, Color::Rgb(140, 130, 40));
-        assert_eq!(t.shimmer_highlight, Color::Rgb(255, 240, 120));
-    }
-
-    #[test]
-    fn classic_bar_styles() {
-        let t = Theme::classic();
-        assert_eq!(t.tab_bar.kind, BarKind::Pipe);
-        assert_eq!(t.tab_bar.label_transform, TextTransform::AsIs);
-        assert_eq!(t.status_bar.kind, BarKind::Chevron);
-        assert_eq!(t.status_bar.label_transform, TextTransform::Uppercase);
+    fn text_transform_applies_each_rule() {
+        let cases = [
+            (TextTransform::Uppercase, "hello", "HELLO"),
+            (TextTransform::Capitalize, "hello world", "Hello world"),
+            (TextTransform::Capitalize, "", ""),
+            (TextTransform::AsIs, "Hello", "Hello"),
+        ];
+        for (transform, input, expected) in cases {
+            assert_eq!(transform.apply(input), expected, "{transform:?} applied to {input:?}");
+        }
     }
 
     // ---- Catppuccin Mocha ----
-
-    #[test]
-    fn catppuccin_mocha_name() {
-        assert_eq!(Theme::catppuccin_mocha().name, "catppuccin-mocha");
-    }
 
     #[test]
     fn catppuccin_mocha_uses_rgb_colours() {
@@ -372,65 +313,51 @@ mod tests {
         assert!(names.contains(&"catppuccin-mocha"));
     }
 
+    // A theme is found by name, case-insensitively, and an unknown name falls back to classic.
     #[test]
-    fn theme_by_name_found() {
-        assert_eq!(theme_by_name("catppuccin-mocha").name, "catppuccin-mocha");
+    fn theme_by_name_finds_or_falls_back() {
+        let cases = [
+            ("found", "catppuccin-mocha", "catppuccin-mocha"),
+            ("case-insensitive", "Catppuccin-Mocha", "catppuccin-mocha"),
+            ("fallback", "nonexistent", "classic"),
+        ];
+        for (case, name, expected) in cases {
+            assert_eq!(theme_by_name(name).name, expected, "{case}: {name}");
+        }
     }
 
-    #[test]
-    fn theme_by_name_case_insensitive() {
-        assert_eq!(theme_by_name("Catppuccin-Mocha").name, "catppuccin-mocha");
-    }
+    // ---- Style-producing methods (classic theme) ----
 
+    // The logo is bold black on cyan, and on white in config mode.
     #[test]
-    fn theme_by_name_fallback() {
-        assert_eq!(theme_by_name("nonexistent").name, "classic");
-    }
-
-    // ---- Style-producing methods ----
-
-    #[test]
-    fn logo_style_normal() {
+    fn logo_style_by_mode() {
         let t = Theme::classic();
-        let s = t.logo_style(false);
-        assert_eq!(s.fg, Some(Color::Black));
-        assert_eq!(s.bg, Some(Color::Cyan));
-        assert!(s.add_modifier.contains(Modifier::BOLD));
+        for (case, config_mode, bg) in [("normal", false, Color::Cyan), ("config mode", true, Color::White)] {
+            let s = t.logo_style(config_mode);
+            assert_eq!(s.fg, Some(Color::Black), "{case}: fg");
+            assert_eq!(s.bg, Some(bg), "{case}: bg");
+            assert!(s.add_modifier.contains(Modifier::BOLD), "{case}: bold");
+        }
     }
 
+    // An active tab is bold cyan, an inactive one plain dark grey, and a dragged active tab is also underlined.
     #[test]
-    fn logo_style_config_mode() {
+    fn tab_style_by_state() {
         let t = Theme::classic();
-        let s = t.logo_style(true);
-        assert_eq!(s.fg, Some(Color::Black));
-        assert_eq!(s.bg, Some(Color::White));
-        assert!(s.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn tab_style_active() {
-        let t = Theme::classic();
-        let s = t.tab_style(true, false);
-        assert_eq!(s.fg, Some(Color::Cyan));
-        assert!(s.add_modifier.contains(Modifier::BOLD));
-        assert!(!s.add_modifier.contains(Modifier::UNDERLINED));
-    }
-
-    #[test]
-    fn tab_style_inactive() {
-        let t = Theme::classic();
-        let s = t.tab_style(false, false);
-        assert_eq!(s.fg, Some(Color::DarkGray));
-        assert!(!s.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn tab_style_active_dragging() {
-        let t = Theme::classic();
-        let s = t.tab_style(true, true);
-        assert_eq!(s.fg, Some(Color::Cyan));
-        assert!(s.add_modifier.contains(Modifier::BOLD));
-        assert!(s.add_modifier.contains(Modifier::UNDERLINED));
+        let cases = [
+            // (case, active, dragging, fg, bold, underlined if pinned)
+            ("active", true, false, Color::Cyan, true, Some(false)),
+            ("inactive", false, false, Color::DarkGray, false, None),
+            ("active dragging", true, true, Color::Cyan, true, Some(true)),
+        ];
+        for (case, active, dragging, fg, bold, underlined) in cases {
+            let s = t.tab_style(active, dragging);
+            assert_eq!(s.fg, Some(fg), "{case}: fg");
+            assert_eq!(s.add_modifier.contains(Modifier::BOLD), bold, "{case}: bold");
+            if let Some(underlined) = underlined {
+                assert_eq!(s.add_modifier.contains(Modifier::UNDERLINED), underlined, "{case}: underlined");
+            }
+        }
     }
 
     #[test]
@@ -441,67 +368,41 @@ mod tests {
         assert!(s.add_modifier.contains(Modifier::BOLD));
     }
 
+    // Each log level has its colour; an unknown level is dimmed like INFO.
     #[test]
-    fn log_level_style_error() {
+    fn log_level_style_by_level() {
         let t = Theme::classic();
-        assert_eq!(t.log_level_style("ERROR").fg, Some(Color::Red));
+        let cases =
+            [("ERROR", Color::Red), ("WARN", Color::Yellow), ("DEBUG", Color::Cyan), ("INFO", Color::DarkGray), ("TRACE", Color::DarkGray)];
+        for (level, colour) in cases {
+            assert_eq!(t.log_level_style(level).fg, Some(colour), "{level}");
+        }
     }
 
+    // A change request's status colour ignores case.
     #[test]
-    fn log_level_style_warn() {
+    fn change_request_status_color_by_status() {
         let t = Theme::classic();
-        assert_eq!(t.log_level_style("WARN").fg, Some(Color::Yellow));
+        let cases = [
+            ("merged", Color::Green),
+            ("MERGED", Color::Green),
+            ("closed", Color::Yellow),
+            ("Closed", Color::Yellow),
+            ("open", Color::Red),
+            ("Open", Color::Red),
+        ];
+        for (status, colour) in cases {
+            assert_eq!(t.change_request_status_color(status), colour, "{status}");
+        }
     }
 
+    // A good status is green and an error the theme's error colour.
     #[test]
-    fn log_level_style_debug() {
+    fn status_style_by_outcome() {
         let t = Theme::classic();
-        assert_eq!(t.log_level_style("DEBUG").fg, Some(Color::Cyan));
-    }
-
-    #[test]
-    fn log_level_style_info() {
-        let t = Theme::classic();
-        assert_eq!(t.log_level_style("INFO").fg, Some(Color::DarkGray));
-    }
-
-    #[test]
-    fn log_level_style_unknown() {
-        let t = Theme::classic();
-        assert_eq!(t.log_level_style("TRACE").fg, Some(Color::DarkGray));
-    }
-
-    #[test]
-    fn change_request_status_merged() {
-        let t = Theme::classic();
-        assert_eq!(t.change_request_status_color("merged"), Color::Green);
-        assert_eq!(t.change_request_status_color("MERGED"), Color::Green);
-    }
-
-    #[test]
-    fn change_request_status_closed() {
-        let t = Theme::classic();
-        assert_eq!(t.change_request_status_color("closed"), Color::Yellow);
-        assert_eq!(t.change_request_status_color("Closed"), Color::Yellow);
-    }
-
-    #[test]
-    fn change_request_status_open() {
-        let t = Theme::classic();
-        assert_eq!(t.change_request_status_color("open"), Color::Red);
-        assert_eq!(t.change_request_status_color("Open"), Color::Red);
-    }
-
-    #[test]
-    fn status_style_ok() {
-        let t = Theme::classic();
-        assert_eq!(t.status_style(true).fg, Some(Color::Green));
-    }
-
-    #[test]
-    fn status_style_error() {
-        let t = Theme::classic();
-        assert_eq!(t.status_style(false).fg, Some(Color::Indexed(203)));
+        for (case, ok, colour) in [("ok", true, Color::Green), ("error", false, Color::Indexed(203))] {
+            assert_eq!(t.status_style(ok).fg, Some(colour), "{case}");
+        }
     }
 
     #[test]

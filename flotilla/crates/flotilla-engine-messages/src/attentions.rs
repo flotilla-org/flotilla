@@ -335,6 +335,9 @@ impl MessagePrimitives {
             Fact::Stalled { role, .. } => {
                 Cause::Stalled { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
+            Fact::AccountLimit { role, .. } => {
+                Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+            }
         };
         Ok((cause, inbox))
     }

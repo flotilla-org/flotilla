@@ -5,6 +5,7 @@
 //! reads one host by that name. There is no list: the later placement auction replaces what serves
 //! this port without touching the planners.
 
+use crate::lifecycle_reads::RecordChange;
 use crate::{
     vessel_records::{HostCap, LeaseRealisation},
     HostConnection, HostStatus,
@@ -36,15 +37,6 @@ impl HostFacts {
     }
 }
 
-/// What a Host change tells the planners' wakes.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum HostChange {
-    /// The host of this name changed.
-    Changed { name: String },
-    /// Any host may have changed: a home's records were read afresh.
-    Rescanned,
-}
-
 /// How many changes a slow follower of a [`HostRecords`] may fall behind by; one that lags wakes
 /// every waiter, as a rescan does.
 pub const HOST_CHANGES: usize = 256;
@@ -54,5 +46,5 @@ pub trait HostRecords: Send + Sync {
     /// The host named `name`, if one is held.
     fn get(&self, name: &str) -> Result<Option<HostFacts>, String>;
     /// The hosts' changes from now on, as their records are written or replicated here.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<HostChange>;
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange>;
 }

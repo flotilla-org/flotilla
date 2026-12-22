@@ -175,12 +175,12 @@ pub fn run(options: BundleOptions) -> Result<(), BundleError> {
             });
         }
         run_status_owned("cargo", &build_command_args(options.release, &packages))?;
-        run_status_owned("swift", &macos_helper::swift_build_args(&target_dir, options.release))?;
+        run_status_owned("buck2", &macos_helper::buck_build_args(&target_dir))?;
     }
 
     let daemon_bin = profile_dir.join("portholed");
     let cli_bin = profile_dir.join("porthole");
-    let helper_bin = macos_helper::built_helper_path(&target_dir, options.release);
+    let helper_bin = macos_helper::built_helper_path(&target_dir);
     let bridge_bin = bridge_binary_from(std::env::var_os("JACKSTAY_BRIDGE_BIN"), &profile_dir);
     ensure_file(&daemon_bin)?;
     ensure_file(&cli_bin)?;

@@ -206,7 +206,10 @@ impl VesselPlanning {
     /// The environment launch `obj` runs in: the one held for it, else the one it would request.
     fn own_environment_name(&self, obj: &ResourceObject<Vessel>) -> Result<String, ResourceError> {
         let held = self.environments()?.held(&obj.metadata.name).map_err(ResourceError::other)?;
-        Ok(held.into_iter().find(|environment| !environment.ended()).map_or_else(|| environment_name(&obj.metadata.name), |held| held.name))
+        Ok(held
+            .into_iter()
+            .find(|environment| !environment.reading.ended())
+            .map_or_else(|| environment_name(&obj.metadata.name), |held| held.name))
     }
 
     /// Requests the vessel's environment, held for its lease: the environment's launch waits on
@@ -610,7 +613,12 @@ fn held_checkout(checkout: &flotilla_resources::checkout_records::CheckoutRecord
 
 /// Environment `environment` as a holding.
 fn held_environment(environment: &EnvironmentRecord) -> Held {
-    Held { kind: HeldKind::Environment, launch: environment.name.clone(), home: environment.home.clone(), ready: environment.is_ready() }
+    Held {
+        kind: HeldKind::Environment,
+        launch: environment.name.clone(),
+        home: environment.home.clone(),
+        ready: environment.reading.is_ready(),
+    }
 }
 
 /// What a ready vessel's crews are seated with: read by the pass that found it ready.
@@ -785,7 +793,7 @@ impl VesselPlanning {
                 None => return Ok(VesselPrepared::failed(format!("environment {clone_env_ref} is not a host_direct environment"))),
             };
             held.push(held_environment(&clone_env));
-            if !clone_env.is_ready() {
+            if !clone_env.reading.is_ready() {
                 return Ok(VesselPrepared::provisioning(
                     &placement,
                     placement_decision.clone(),
@@ -1623,7 +1631,7 @@ impl ConvoyVesselWake {
     /// Every source of wakes, merged. A source that fails to read a change reads it again at its
     /// store's next commit, so none ends while its store is open.
     async fn woken(&self, namespace: &str) -> Result<futures::stream::BoxStream<'static, ConvoyWoken>, ResourceError> {
-        use flotilla_resources::{convoy_records::ConvoyChange, terminal_records::TerminalChange, vessel_records::VesselChange};
+        use flotilla_resources::lifecycle_reads::RecordChange;
         use futures::StreamExt;
 
         let records = self.reads.convoys().map_err(ResourceError::other)?;
@@ -1634,20 +1642,20 @@ impl ConvoyVesselWake {
         });
         let convoys = broadcast_wakes(records.changes(), |change| {
             Some(match change {
-                ConvoyChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Convoy { name, home }),
-                ConvoyChange::Rescanned => ConvoyWoken::Every,
+                RecordChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Convoy { name, home }),
+                RecordChange::Rescanned => ConvoyWoken::Every,
             })
         });
         let vessels = broadcast_wakes(self.reads.vessels().map_err(ResourceError::other)?.changes(), |change| {
             Some(match change {
-                VesselChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Vessel { name, home }),
-                VesselChange::Rescanned => ConvoyWoken::Every,
+                RecordChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Vessel { name, home }),
+                RecordChange::Rescanned => ConvoyWoken::Every,
             })
         });
         let sessions = broadcast_wakes(self.reads.terminals().map_err(ResourceError::other)?.changes(), |change| {
             Some(match change {
-                TerminalChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Session { name, home }),
-                TerminalChange::Rescanned => ConvoyWoken::Every,
+                RecordChange::Changed { name, home } => ConvoyWoken::Launch(Composed::Session { name, home }),
+                RecordChange::Rescanned => ConvoyWoken::Every,
             })
         });
         // An artifact wakes the vessels of the convoy it belongs to: a crew's brief it waits for.
@@ -1728,7 +1736,7 @@ impl ConvoyVesselWake {
                 Some(convoy) => vessels.of_convoy(convoy)?.into_iter().filter(|record| record.home == here).collect(),
                 None => vessels.at(&here)?,
             };
-            Ok(records.into_iter().filter(|record| !record.ended()).collect::<Vec<_>>())
+            Ok(records.into_iter().filter(|record| !record.reading.ended()).collect::<Vec<_>>())
         }))
         .await
         .map_err(|error| error.to_string())?

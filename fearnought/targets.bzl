@@ -1,0 +1,20 @@
+"""fearnought's hand-written Buck targets; the generated BUCK calls `targets()`."""
+
+load("//buck2/script_test:defs.bzl", "script_test")
+
+def targets():
+    # Each feeder's own tests, then fearnought-client against the real server
+    # running each feeder: the feeders integration test's ignored cases, which
+    # need Node and Python (ci/test-feeders.sh).
+    script_test(
+        name = "feeder-tests",
+        cmd = ["bash", "ci/test-feeders.sh"],
+        srcs = native.glob(["ci/test-feeders.sh", "feeders/**"]),
+        env = {
+            "CARGO_BIN_EXE_fearnought-test-feeder": "$(location :fearnought-bin-fearnought-test-feeder)",
+            "FEEDERS_TEST": "$(location :fearnought-test-feeders)",
+        },
+        # The Codex feeder uses Node's own WebSocket client (Node 22 or later).
+        path = ["$(location toolchains//node:node)/bin"],
+        target_compatible_with = ["prelude//os:linux"],
+    )

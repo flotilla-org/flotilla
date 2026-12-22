@@ -526,7 +526,7 @@ async fn transient_environment_liveness_error_remains_ready_for_retry() {
     assert!(error.contains("temporarily unavailable") && error.contains("will retry"));
     assert_eq!(observed_backings(&state), [], "an uncertain probe tells the Environment controller nothing");
     let environment = engine_environments(&daemon).environments.find(env_id.as_str()).expect("read").expect("environment record");
-    assert!(environment.is_ready());
+    assert!(environment.reading.is_ready());
     assert!(daemon.environment_registry_for_environment(&env_id).is_none());
 }
 
@@ -735,7 +735,7 @@ async fn cloud_unknown_does_not_abort_gone_sibling() {
         }]
     );
     for name in ["a-unknown", "c-stale"] {
-        assert!(environments.environments.find(name).unwrap().unwrap().is_ready(), "{name} stays ready");
+        assert!(environments.environments.find(name).unwrap().unwrap().reading.is_ready(), "{name} stays ready");
     }
 }
 

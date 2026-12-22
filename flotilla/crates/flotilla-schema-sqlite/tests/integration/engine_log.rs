@@ -241,6 +241,7 @@ fn snapshots_load_as_saved_and_a_missing_or_damaged_part_refuses_one() {
 // Behaviour: a document is deleted only when no entry names it and the state (as the caller says)
 // does not: removing an archived record's entries unlinks the documents only they named, raises the
 // floor past them, and the next position never falls back onto a removed one, also after reopening.
+// A log keeping no snapshot past the records removes nothing (#5105).
 #[test]
 fn a_document_goes_only_when_neither_state_nor_an_entry_names_it() {
     let entries = one_message_log();
@@ -253,6 +254,9 @@ fn a_document_goes_only_when_neither_state_nor_an_entry_names_it() {
     let named: Vec<Hash> = entries.iter().flat_map(|entry| entry.documents().map(|(hash, _)| *hash)).collect();
     assert!(!named.is_empty(), "a message names documents");
     assert_eq!(log.collect_documents(&|_| false).expect("collect"), 0, "every document is named by an entry");
+    assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "no snapshot is past the record yet");
+    assert_eq!(log.info(LOCAL).expect("info").expect("held").floor, 0);
+    log.save_snapshot(LOCAL, next - 1, Timestamp(1), Vec::new()).expect("a snapshot past both");
     let removed = log.remove_record(LOCAL, "ms", "m2").expect("remove") + log.remove_record(LOCAL, "ms", "m1").expect("remove");
     assert!(removed >= 2, "the records' entries go: {removed}");
     assert_eq!(documents(&log), 0);

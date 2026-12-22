@@ -253,7 +253,7 @@ pub(crate) fn seat_launches(
     }
     let terminals = newest_launches(launches).into_values().map(|launch| SeatLaunch {
         session: launch.session_name().to_owned(),
-        live: launch.is_agent() && !launch.ended(),
+        live: launch.is_agent() && !launch.reading.ended(),
         vessel: launch.vessel.clone().unwrap_or_default(),
         role: launch.role.clone(),
         name: launch.name,
@@ -261,7 +261,7 @@ pub(crate) fn seat_launches(
     });
     let feeders = flotilla_resources::vessel_records::newest_feeder_launches(&fed).into_iter().map(|launch| SeatLaunch {
         session: flotilla_resources::feeder_records::launched(&launch.name).to_owned(),
-        live: !launch.has_ended(),
+        live: !launch.reading.ended(),
         role: role.to_owned(),
         vessel: launch.vessel.clone(),
         name: launch.name.clone(),

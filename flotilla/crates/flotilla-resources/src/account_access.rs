@@ -72,10 +72,17 @@ pub enum Selection {
     /// operator's `convoy start` option, or a rebind.
     #[store(code = "pn")]
     Pin { pinned_by: Text },
-    /// A uniform draw over the authorized, usable candidates, from the injected random source:
-    /// `index` is into the candidates less the exclusions, in sorted order.
+    /// A draw over the authorized, usable candidates, from the injected random source: `index`
+    /// is into the candidates less the exclusions, in sorted order. `chance_ppm` is the chance the
+    /// drawn account had, in parts per million (one in seven is 142857); none for a binding drawn
+    /// before it was recorded (#5047). The launch's decision document holds every candidate's odds
+    /// and each exclusion's reason.
     #[store(code = "dr")]
-    Draw { index: u32 },
+    Draw {
+        index: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        chance_ppm: Option<u32>,
+    },
 }
 
 /// A binding's state. The time it entered the state is the `State`'s `since`: when Closed or
@@ -151,11 +158,8 @@ pub struct AccountBindingSpec {
     /// Every grant authorizing this credential for this requester, with its scope. Updated when a
     /// grant is withdrawn while another still authorizes the credential.
     pub grants: BTreeMap<GrantName, GrantScope>,
-    /// The selection record: every authorized candidate, the exclusions with their reasons, and
-    /// how the result was chosen. Exclusions are a subset of the candidates (an authorized
-    /// candidate known to be unusable); a draw is over the candidates less the exclusions.
-    pub candidates: BTreeSet<CredentialName>,
-    pub exclusions: BTreeMap<CredentialName, String>,
+    /// How the credential was chosen. The candidates it was chosen from, their odds and why each
+    /// other was ruled out are the launch's decision document's (#5047), not the binding's.
     pub selection: Selection,
     /// The epoch lineage, oldest first.
     pub epochs: Records<EpochEntry>,
@@ -252,6 +256,12 @@ pub fn binding_name(convoy: &str, role: &str, access: &AccessName) -> String {
     format!("{convoy}.{role}.{}", access.0.replace(':', "-"))
 }
 
+/// The stored name of the binding of requester `requester` (its [`binding_name`]) opened at
+/// `opened_at`: each opening is a record of its own.
+pub fn opened_binding_name(requester: &str, opened_at: Timestamp) -> String {
+    format!("{requester}.{}", opened_at.micros())
+}
+
 /// The requester's role address (`project:<p>/convoy:<c>/role:<r>`).
 pub fn requester_address(project: Option<&str>, convoy: &str, role: &str) -> Result<Address, String> {
     let convoy = match project {
@@ -276,16 +286,25 @@ pub fn requester_parts(requester: &Address) -> Option<(String, String)> {
 }
 
 impl AccountBindingSpec {
-    /// How the binding was chosen, for display: `pinned by <who>` or `drawn: <i> of <n> usable`.
+    /// How the binding was chosen, for display: `pinned by <who>`, `drawn with chance 14.3%`, or
+    /// `drawn` for a binding drawn before its chance was recorded.
     pub fn describe_selection(&self) -> String {
         match &self.selection {
             Selection::Pin { pinned_by } => format!("pinned by {pinned_by}"),
-            Selection::Draw { index } => {
-                let usable = self.candidates.iter().filter(|name| !self.exclusions.contains_key(*name)).count();
-                format!("drawn: {} of {usable} usable", index + 1)
-            }
+            Selection::Draw { chance_ppm: Some(ppm), .. } => format!("drawn with chance {}", percent_of_ppm(*ppm)),
+            Selection::Draw { chance_ppm: None, .. } => "drawn".to_owned(),
         }
     }
+}
+
+/// A chance in parts per million, rounded to the nearest (#5047): what a binding records.
+pub fn ppm_of(probability: f64) -> u32 {
+    (probability.clamp(0.0, 1.0) * 1_000_000.0).round() as u32
+}
+
+/// A chance in parts per million as a percentage with one decimal: `142857` is `14.3%`.
+pub fn percent_of_ppm(ppm: u32) -> String {
+    format!("{:.1}%", f64::from(ppm) / 10_000.0)
 }
 
 /// A requester's home for one harness under a place's durable home base (#4012):
@@ -384,6 +403,9 @@ pub struct ProvisionRecord {
     pub spec: AccountProvisionSpec,
 }
 
+/// The reason an explicit rebind closes the binding it replaces.
+pub const REBIND_REASON: &str = "rebind";
+
 /// A binding chosen for its requester, before it is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingBinding {
@@ -465,6 +487,18 @@ pub trait AccountRecords: Send + Sync {
         opened: PendingBinding,
         delivered_until: Option<Timestamp>,
         now: Timestamp,
+    ) -> Result<(), String> {
+        self.rebind_because(namespace, opened, delivered_until, now, REBIND_REASON).await
+    }
+    /// [`Self::rebind`], closing the open binding for `reason`: a move at a usage limit records
+    /// why (#5046).
+    async fn rebind_because(
+        &self,
+        namespace: &str,
+        opened: PendingBinding,
+        delivered_until: Option<Timestamp>,
+        now: Timestamp,
+        reason: &str,
     ) -> Result<(), String>;
     /// This home's provision `name`.
     async fn provision(&self, namespace: &str, name: &str) -> Result<Option<ProvisionRecord>, String>;

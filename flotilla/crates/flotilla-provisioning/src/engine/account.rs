@@ -50,7 +50,7 @@ const SESSION: KindCode = <Resource<AgentSession> as Kind>::CODE;
 
 /// The engine's name of a requester's binding opened at `opened_at`.
 pub fn engine_binding_name(requester: &str, opened_at: Timestamp) -> String {
-    format!("{requester}.{}", opened_at.micros())
+    flotilla_resources::account_access::opened_binding_name(requester, opened_at)
 }
 
 type Binding = Found<Resource<AccountBinding>>;
@@ -303,8 +303,6 @@ pub fn binding_spec(old: &AccountBindingSpec) -> BindingSpec {
         credential: old.credential.clone(),
         account: old.account.as_deref().map(Text::from),
         grants: old.grants.clone(),
-        candidates: old.candidates.clone(),
-        exclusions: old.exclusions.iter().map(|(name, reason)| (name.clone(), reason.into())).collect(),
         selection: old.selection.clone(),
         epochs: old.epochs.clone(),
         // The old shape records no limits.
@@ -349,8 +347,6 @@ fn record(binding: &Resource<AccountBinding>, home: &str) -> BindingRecord {
             credential: spec.credential.clone(),
             account: spec.account.as_deref().map(String::from),
             grants: spec.grants.clone(),
-            candidates: spec.candidates.clone(),
-            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.clone(), reason.to_string())).collect(),
             selection: spec.selection.clone(),
             epochs: spec.epochs.clone(),
             opened_at: spec.opened_at,
@@ -519,12 +515,13 @@ impl AccountRecords for EngineAccounts {
     /// Closes the requester's open binding and opens the next in one write, which checks that no
     /// other binding of the requirement is open. A requester with none open is bound by the create
     /// alone.
-    async fn rebind(
+    async fn rebind_because(
         &self,
         _namespace: &str,
         opened: PendingBinding,
         delivered_until: Option<Timestamp>,
         now: Timestamp,
+        reason: &str,
     ) -> Result<(), String> {
         let next = opening_of(&opened);
         let name = next.name().to_owned();
@@ -539,7 +536,7 @@ impl AccountRecords for EngineAccounts {
         let log = BindingLog { inner: self.log.clone(), opening: next, opened: Mutex::default() };
         let rebind = Home::with_log(self.home.clone(), log).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
         rebind
-            .apply(&current, Close { reason: "rebind".to_string(), delivered_until }, &(), now)
+            .apply(&current, Close { reason: reason.to_owned(), delivered_until }, &(), now)
             .map_err(|error| format!("rebind account binding `{current}` to `{name}`: {error:?}"))?;
         let opened = rebind.log().opened.lock().unwrap_or_else(PoisonError::into_inner).take();
         opened.map(drop).ok_or_else(|| format!("account binding `{name}` was not opened by its rebind"))

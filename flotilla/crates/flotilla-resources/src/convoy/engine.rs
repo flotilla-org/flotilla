@@ -381,8 +381,7 @@ pub fn standing_name(project: &str, role: &str) -> Result<String, String> {
 
 /// What launch `name` is a launch of, and its number; `None` for a name that is no launch.
 pub fn split_launch(name: &str) -> Option<(&str, u64)> {
-    let (of, n) = name.rsplit_once('#')?;
-    Some((of, n.parse().ok()?))
+    crate::launch_name::LaunchName::parse(name).map(|launch| (launch.of, launch.number))
 }
 
 /// The standing role launch `launch` is of, as its project and role; `None` for a finite convoy's.

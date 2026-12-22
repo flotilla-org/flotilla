@@ -11,7 +11,7 @@ use std::{
 
 use conversation_events::{Event, Outcome, RunFinished, StateSnapshot, STATUS, STATUS_IDLE, STATUS_REQUIRES_ACTION, STATUS_RUNNING};
 use fearnought_client::{Endpoint, Route, Update, Watch};
-use flotilla_resources::feeder_records::{FeederChange, FeederRecord};
+use flotilla_resources::{feeder_records::FeederRecord, lifecycle_reads::RecordChange};
 use flotilla_state_machines::machines::agent_session::Activity;
 use tokio::{
     sync::{broadcast::error::RecvError, mpsc},
@@ -87,7 +87,7 @@ pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinH
         loop {
             tokio::select! {
                 change = changes.recv() => match change {
-                    Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => {
+                    Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => {
                         follow(&state, &mut watched, &woken).await;
                     }
                     Err(RecvError::Closed) => return,

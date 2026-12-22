@@ -9,7 +9,8 @@ Run from the repository root. Makes one temporary directory for the whole run,
 runs each entry for the OS in file order (macOS and Windows kill one that
 outlives 120 s; Linux's `timeout` does), stops at the first failure with its
 exit status, and removes the directory at the end. --dry-run writes the
-directory as the literal $task_dir. Windows runs its list through
+directory as the literal $task_dir. --binary names the app, ./build/wheelhouse
+by default; $binary in a command expands to it. Windows runs its list through
 tools/run-windows-diagnostics.ps1, which takes the names from --names.
 Standard library only (3.11+, for tomllib).
 """
@@ -35,7 +36,8 @@ BINARY = "./build/wheelhouse"
 TIMEOUT_SECONDS = 120
 LINUX_WRAPPER = ["timeout", f"{TIMEOUT_SECONDS}s", "xvfb-run", "-a"]
 TASK_DIR = "$task_dir"
-FLAG = re.compile(r"[a-z][a-z0-9_]*")
+BINARY_WORD = "$binary"
+FLAG =re.compile(r"[a-z][a-z0-9_]*")
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 FLAG_KEYS = {"flag", "prefix", "pre_args", "args", "env", "os"}
 COMMAND_KEYS = {"command", "env", "os"}
@@ -114,14 +116,14 @@ def for_os(entries, os_name):
     return [entry for entry in entries if os_name in entry["os"]]
 
 
-def command_line(entry, os_name):
+def command_line(entry, os_name, binary=BINARY):
     """The entry's command line as shell text, with $task_dir unexpanded."""
     if "command" in entry:
-        return entry["command"]
+        return entry["command"].replace(BINARY_WORD, shlex.quote(binary))
     prefix = entry["prefix"]
     stem = f"{prefix}-" if prefix else ""
     words = [
-        BINARY,
+        shlex.quote(binary),
         f'--user:"{TASK_DIR}/{stem}user"',
         f'--project:"{TASK_DIR}/{stem}project"',
         *entry.get("pre_args", []),
@@ -133,9 +135,9 @@ def command_line(entry, os_name):
     return " ".join(words)
 
 
-def display(entry, os_name):
+def display(entry, os_name, binary=BINARY):
     env = [f"{key}={value}" for key, value in entry.get("env", {}).items()]
-    return " ".join(env + [command_line(entry, os_name)])
+    return " ".join(env + [command_line(entry, os_name, binary)])
 
 
 def run_entry(argv, env, timeout):
@@ -159,16 +161,17 @@ def run_entry(argv, env, timeout):
             return None
 
 
-def run(entries, os_name, timeout=TIMEOUT_SECONDS):
+def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
     task_dir = tempfile.mkdtemp(prefix="wheelhouse-ui-diagnostics-")
     try:
         for entry in entries:
-            line = display(entry, os_name)
+            line = display(entry, os_name, binary)
             print(f"+ {line}", flush=True)
             # mkdtemp paths have no quotes or spaces, so plain substitution keeps the words.
-            argv = shlex.split(command_line(entry, os_name).replace(TASK_DIR, task_dir))
+            argv = shlex.split(command_line(entry, os_name, binary).replace(TASK_DIR, task_dir))
             env = dict(os.environ)
-            env.update((key, value.replace(TASK_DIR, task_dir)) for key, value in entry.get("env", {}).items())
+            env.update((key, value.replace(TASK_DIR, task_dir).replace(BINARY_WORD, binary))
+                       for key, value in entry.get("env", {}).items())
             # Linux's `timeout` wrapper is the limit there, so its exit 124 stays the report.
             status = run_entry(argv, env, None if os_name == "linux" else timeout)
             if status is None:
@@ -190,6 +193,7 @@ def main(argv=None):
     mode.add_argument("--dry-run", action="store_true", help="print the commands instead of running them")
     mode.add_argument("--names", action="store_true", help="print the flag names, one per line")
     parser.add_argument("--list", type=pathlib.Path, default=DEFAULT_LIST, help="list file (default: ci/ui-diagnostics.toml)")
+    parser.add_argument("--binary", default=BINARY, help=f"the app (default: {BINARY})")
     parser.add_argument("--timeout", type=float, default=TIMEOUT_SECONDS, help=argparse.SUPPRESS)  # for the tests
     args = parser.parse_args(argv)
     try:
@@ -209,9 +213,9 @@ def main(argv=None):
         return 1
     if args.dry_run:
         for entry in entries:
-            print(display(entry, args.os_name))
+            print(display(entry, args.os_name, args.binary))
         return 0
-    return run(entries, args.os_name, args.timeout)
+    return run(entries, args.os_name, args.timeout, args.binary)
 
 
 if __name__ == "__main__":

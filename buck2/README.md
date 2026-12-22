@@ -65,7 +65,10 @@ For a package `p` in project `proj`:
 - `//proj:p`: its library (or proc macro);
 - `//proj:p-bin-<bin>`: each binary;
 - `//proj:p-unittest`, `//proj:p-bin-<bin>-unittest`: the library's and binaries' unit tests;
-- `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`).
+- `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`). One that takes minutes is
+  built once and run as several tests side by side, `//proj:p-test-<name>-1` and on, which
+  `//proj:p-test-<name>` names together: `TEST_SHARDS` in `gen_first_party.py` gives the number.
+  Raise it when a shard takes 5 minutes on CI, which ends a test at 15 (#5156).
 
 Third-party crates are `//third-party:<crate>`; a crate the tree uses at two versions has the
 older ones renamed (`base64-0_22`).
@@ -115,11 +118,11 @@ On Windows, `:wheelhouse-windows` is a directory: `wheelhouse.exe` with `conpty.
 
 ```bat
 buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse\build
-cd wheelhouse
-python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+buck2 test -j 1 //wheelhouse:jackstay-geometry //wheelhouse:ui-diagnostics //wheelhouse:ui-diagnostics-preview //wheelhouse:conpty-bundled //wheelhouse:conpty-inbox
 ```
 
-or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+(`-j 1`: the UI tests drive one desktop, as buck2.yml's Windows job runs them), or
+`native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
 open windows.
 
 `buck2/check_windows_graph.py` checks the Windows graph without building it (on Windows the
@@ -156,7 +159,7 @@ What those scripts read from Git or Cargo under Cargo comes from Buck instead:
 
 | Script | Under Cargo | Under Buck |
 |---|---|---|
-| `flotilla`, `flotilla-tui`, `flotilla-table` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
+| `flotilla`, `flotilla-tui`, `flotilla-table`, `flotilla-mcp`, `flotilla-vessel` build id | `cargo tree`, `git log`, a hash of the sources | `FLOTILLA_BUILD_ID_FILE`: `//flotilla:flotilla-build-id`, a digest of the sources the binaries compile and the lock |
 | `flotilla-resources` stdlib source tokens | `cargo tree`, `git log` | `FLOTILLA_TREE_COMMIT` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped) and `FLOTILLA_TREE_DIRECTORIES` from the generator |
 | `cleat` build identity | `git log`, `git status` | `CLEAT_STAMP_GIT_SHA` from `-c flotilla.tree_commit=<sha>` (all zeros unstamped, so a drain has a revision to compare), `CLEAT_STAMP_GIT_DIRTY` from `-c flotilla.tree_dirty=true\|false` (`unknown` unstamped) |
 | `cleat` build profile | Cargo's `PROFILE` | `PROFILE`: `release` under `-c flotilla.release=true`, otherwise `debug` |

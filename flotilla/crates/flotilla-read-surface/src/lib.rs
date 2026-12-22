@@ -643,4 +643,8 @@ impl flotilla_resources::reached::Reached for LateReached {
         let Some(reached) = self.0.upgrade().and_then(|serving| serving.reached.get().cloned()) else { return };
         reached.at_least(tokens).await
     }
+
+    fn holds(&self, home: &str) -> bool {
+        self.0.upgrade().and_then(|serving| serving.reached.get().cloned()).is_some_and(|reached| reached.holds(home))
+    }
 }

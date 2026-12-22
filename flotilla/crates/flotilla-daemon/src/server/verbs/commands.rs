@@ -18,7 +18,7 @@ use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::Requ
 
 /// Convoy commands run here, where the verb route runs the verb: a command whose record is
 /// homed elsewhere is refused naming that home, not passed on. A convoy start, whose project is
-/// held everywhere, runs at the project's home.
+/// held everywhere, runs at the project's home, and a capabilities query at its session's home.
 pub(crate) struct RoutedCommands {
     pub router: RemoteCommandRouter,
     pub daemon: Arc<InProcessDaemon>,
@@ -34,6 +34,12 @@ impl ConvoyCommands for RoutedCommands {
             // not be this host (#5078). It is called there as the command route calls it, with
             // the caller's starter stamped here, where the caller's session is read.
             let command = self.daemon.with_starter(command, Some(caller)).await;
+            return self.router.run_at_home(command, caller.clone()).await;
+        }
+        if matches!(command.action, CommandAction::QueryCrewCapabilities { .. }) {
+            // A capability card is its session's delivery, read where the session runs, which
+            // need not be the convoy's home where the route runs the verb (#5116). The home asks
+            // the session's home for it on the caller's behalf, as the command route does.
             return self.router.run_at_home(command, caller.clone()).await;
         }
         self.router.run_here(command, caller.clone()).await
@@ -114,7 +120,7 @@ impl Homes for HomeCalls {
         let on_behalf_of = self.daemon.on_behalf_of(caller).await;
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(on_behalf_of) };
         match calls.call(home, call, &mut |_| {}).await {
-            Called::Answered(value) => match *value {
+            Called::Answered(value, _) => match *value {
                 CommandValue::VerbInvoked { invoked } => Ok(invoked),
                 CommandValue::Error { message } => Err(NotRun::Refused(message)),
                 value => Err(NotRun::Refused(format!("the home answered with no outcome: {value:?}"))),

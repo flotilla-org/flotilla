@@ -34,6 +34,7 @@ pub mod query_registry;
 pub mod read_projections;
 pub mod resource_explain;
 pub mod salience;
+mod scoped_rows;
 mod scoped_store;
 mod standing_roles;
 pub mod terminal_health;

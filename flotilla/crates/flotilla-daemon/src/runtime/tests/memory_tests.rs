@@ -205,7 +205,7 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
         panic!("expected explanation, got {result:?}");
     };
     assert_eq!(explanation.environment_observations["work"], observation);
-    assert!(!checkouts.record("recoverable-work").ended(), "failure must retain work");
+    assert!(!checkouts.record("recoverable-work").reading.ended(), "failure must retain work");
 }
 
 // A failed observation has no separate liveness authority: Unknown preserves
@@ -239,7 +239,7 @@ async fn observation_error_preserves_backing_and_retries() {
         assert!(result.expect_err("unknown inspection failure retries").contains("will retry"));
         assert_eq!(observed_backings(&state), [], "an unknown inspection tells the Environment controller nothing");
         let environment = engine_environments(&daemon).environments.find(env_id.as_str()).expect("read").expect("environment");
-        assert!(environment.is_ready());
+        assert!(environment.reading.is_ready());
         // An unknown inspection observes nothing.
         let reads = daemon.lifecycle_reads();
         assert_eq!(reads.environments().expect("environments").observations().get(env_id.as_str()), None);

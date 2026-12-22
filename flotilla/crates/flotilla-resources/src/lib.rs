@@ -8,6 +8,7 @@ pub mod account_usage;
 pub mod agent_activity;
 pub use agent_activity::crew_attention;
 pub mod account_access;
+pub mod decision_documents;
 pub use access_delivery::{AccessDelivery, AccessDeliverySpec};
 pub use account_access::{AccountBinding, AccountBindingSpec, AccountProvision, AccountProvisionSpec};
 #[doc(hidden)]
@@ -57,7 +58,7 @@ pub mod delivery_hold;
 pub mod digest;
 pub mod dispatch_weights;
 pub use dispatch_weights::{
-    convoy_features, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow, FeatureSource,
+    convoy_features, AtLimit, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow, FeatureSource,
     HarnessWeights, Weight,
 };
 pub mod discovered_checkouts;
@@ -87,6 +88,7 @@ pub mod host_records;
 pub mod image_build_records;
 mod issue;
 pub mod labels;
+pub mod launch_name;
 mod leaf;
 pub mod lifecycle_reads;
 mod manifest_root;
@@ -122,6 +124,7 @@ mod status_patch;
 pub mod terminal_records;
 #[doc(hidden)]
 pub mod terminal_session;
+pub mod turn_header;
 #[doc(hidden)]
 #[doc(hidden)]
 pub mod vessel;

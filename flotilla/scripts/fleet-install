@@ -2111,6 +2111,7 @@ rollback() {
   prepare_linux_daemon_service
   prepare_darwin_daemon_service
   daemon_preflight "$previous"
+  FLEET_INSTALL_STARTUP_SINCE="$(startup_timestamp)" || die 'cannot confirm the rollback health without a startup timestamp'
   atomic_link "releases/$previous" "$CURRENT_LINK"
   atomic_link "releases/$current" "$PREVIOUS_LINK"
   restart_linux_daemon_service
@@ -2118,6 +2119,15 @@ rollback() {
   end_darwin_install_window
   record_roll "$previous" "$current" 'fleet-install rollback' \
     || printf 'fleet-install: could not record the roll in %s\n' "$ROLL_LOG" >&2
+  # The same confirmation an install runs (#5116). A rollback has nothing further back to
+  # restore, so an unhealthy daemon is reported and the rollback exits non-zero.
+  if ((DAEMON_SERVICE_DISABLED)); then
+    printf 'fleet-install: health confirmation skipped while flotillad dev mode is active\n'
+  elif wait_for_daemon_generation "$previous"; then
+    printf 'fleet-install: generation %s confirmed healthy\n' "$previous"
+  else
+    die "UNHEALTHY: rolled back to generation $previous, but its flotillad failed health confirmation (the daemon-health check above names the refusal); $previous stays current and $current is previous; inspect the daemon's log and fix forward with a healthy generation"
+  fi
   check_siblings "$RELEASES_DIR/$previous" "$previous"
 }
 

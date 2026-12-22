@@ -1703,6 +1703,9 @@ impl InProcessDaemon {
             .manifest_roots(Arc::clone(&manifest_roots))
             .standing_roles(Arc::clone(&standing_roles))
             .build();
+        // What this daemon's crews report of their accounts' usage (#5045), which the account draw
+        // reads (#5046).
+        let account_usage = Arc::new(flotilla_resources::account_usage::AccountUsage::default());
         let daemon = Arc::new_cyclic(|self_weak| Self {
             dispatch_board_cache,
             repos: Arc::clone(&repos),
@@ -1757,6 +1760,10 @@ impl InProcessDaemon {
                 .clock(Arc::clone(&clock))
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
                 .convoys(Arc::clone(&convoy_engine_path))
+                .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
+                .usage_readings(std::sync::RwLock::new(
+                    Arc::clone(&account_usage) as Arc<dyn flotilla_resources::account_usage::UsageReadings>
+                ))
                 .build(),
             convoy_ensures,
             convoy_teardown,
@@ -1766,7 +1773,7 @@ impl InProcessDaemon {
             message_receivers: projection_ports::MessageReceivers(Arc::clone(&messages)),
             messages,
             crew_progress: Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(clock.now())),
-            account_usage: Arc::default(),
+            account_usage,
             convoy_engine_path,
             engine_convoys: convoys,
             convoy_records,
@@ -2360,7 +2367,7 @@ impl InProcessDaemon {
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.of_repository(&repository)))
             .await
             .map_err(|error| error.to_string())??;
-        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.ended()))
+        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
     }
 
     async fn resolve_declared_repository(&self, observed: RepositorySpec) -> Result<RepositorySpec, String> {
@@ -3613,7 +3620,16 @@ impl InProcessDaemon {
             Some(caller) if caller.host.is_some() => {
                 intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
             }
-            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => self.starter(&crew.crew_id).await,
+            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => {
+                let starter = self.starter(&crew.crew_id).await;
+                if starter.is_none() {
+                    // A starter is fixed at admission (#5113): a crew whose session names no
+                    // harness thread yet (its first hook is not recorded here) starts a convoy no
+                    // seat started, which it then reaches only as its project's crew.
+                    warn!(crew = %crew.crew_id, "the starting crew's session names no thread here yet; the convoy records no starter");
+                }
+                starter
+            }
             _ => None,
         };
         command
@@ -4409,6 +4425,7 @@ impl InProcessDaemon {
             accounts: &*self.accounts,
             manifest_roots: &*self.manifest_roots,
             attentions: self.attentions(),
+            decisions: self.admission.decision_documents(),
         }
     }
 
@@ -4801,7 +4818,7 @@ impl InProcessDaemon {
             .map_err(|error| error.to_string())??;
         let worked_in = flotilla_resources::checkout_records::latest_launches(launches)
             .into_values()
-            .filter(|checkout| checkout.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
+            .filter(|checkout| checkout.reading.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
         for checkout in worked_in {
             primitives
                 .inspect_checkout(namespace, &checkout.home, checkout.checkout_name())
@@ -5755,7 +5772,9 @@ impl InProcessDaemon {
             }
             CommandAction::QueryMessageContacts { context, title } => {
                 let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title.as_deref()).await;
-                let contacts = book.and_then(|book| Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?)));
+                let contacts = book.and_then(|book| {
+                    Ok((flotilla_agent::prompts::address_book(&book), serde_json::to_value(book).map_err(|error| error.to_string())?))
+                });
                 answer(contacts, |(text, book)| CommandValue::MessageContacts { text, book })
             }
             CommandAction::QueryCrewList { context } => {
@@ -5763,6 +5782,10 @@ impl InProcessDaemon {
             }
             CommandAction::QueryExplainConvoy { namespace, name } => {
                 answer(self.explain_convoy_internal(namespace.as_deref(), name).await, |v| CommandValue::ConvoyExplanation(Box::new(v)))
+            }
+            CommandAction::QueryDecisionDocument { launch } => {
+                let read = read_projections::explained_decisions(&*self.admission.decision_documents(), launch).await;
+                Some(Ok(CommandValue::Decisions(Box::new(read))))
             }
             CommandAction::QueryIssues { repo, params, page, count } => Some(
                 async {
@@ -6202,7 +6225,9 @@ impl ProjectOperations for InProcessDaemon {
     }
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
         if let Some(daemon) = self.self_weak.upgrade() {
-            tokio::spawn(flotilla_schema::reads::attributed(flotilla_schema::reads::caller("convoy start"), async move {
+            // Its admission's commits count for what the command that spawned it collects: a
+            // call's answer names them (#5113).
+            tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
                 daemon.supervise_convoy_start(task).await;
             }));
             true

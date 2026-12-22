@@ -19,6 +19,8 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_terminal::TerminalEnvVars;
 
+use crate::prompts;
+
 mod fleet_canary;
 
 /// Shared delimiter for the appended card and oversized-brief fallback.
@@ -28,13 +30,6 @@ pub const CAPABILITIES_HEADING: &str = "\n\n## Your capabilities";
 pub const KEPT_PROMISES_HEADING: &str = "## Promises your role has kept";
 pub const TRUSTED_IMPLICIT_STANCE: &str = "trusted-implicit";
 pub const DEFAULT_CREW_BRIEF_TEMPLATE: &str = "crew.md";
-const BUILTIN_CREW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/crew.md");
-const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/interactive-session.md");
-const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/diff-review.md");
-const BUILTIN_SHEPHERD_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/shepherd.md");
-const BUILTIN_TASK_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/task.md");
-const BUILTIN_CONVERSATION_BRIEF_TEMPLATE: &str = include_str!("adapter/templates/conversation.md");
-const BUILTIN_FORK_STANCE_BRIEF_LAYER: &str = include_str!("adapter/templates/fork-stance.md");
 const BRIEF_TEMPLATE_DIR: &str = "brief-templates";
 
 pub fn crew_brief_path(role: &str) -> String {
@@ -288,11 +283,11 @@ fn build_crew_brief_with_options(
         },
     )?;
     if !options.charter_prose.is_empty() || options.charter_commit.is_some() {
-        content.push_str("\n\n## Project charter\n\n");
-        if let Some(commit) = &options.charter_commit {
-            content.push_str(&format!("Charter revision: `{commit}`\n\n"));
-        }
-        content.push_str(&options.charter_prose);
+        content.push_str("\n\n");
+        content.push_str(&prompts::render(
+            prompts::CHARTER,
+            minijinja::context! { charter_commit => options.charter_commit, charter_prose => options.charter_prose },
+        ));
     }
     if !content.ends_with('\n') {
         content.push('\n');
@@ -300,9 +295,9 @@ fn build_crew_brief_with_options(
     Ok(flotilla_resources::TerminalBrief { artifact_digest: None, path: crew_brief_path(role), content, copies: Vec::new() })
 }
 
-/// Production entry point: deriving the standing variant from the convoy here
-/// keeps call sites from accidentally rendering a dispatched brief for one.
-pub fn build_convoy_crew_brief_with_options(
+/// Deriving the standing variant from the convoy here keeps a render from
+/// accidentally producing a dispatched brief for one.
+pub(crate) fn build_convoy_crew_brief_with_options(
     convoy: &ResourceObject<Convoy>,
     context: &flotilla_resources::TerminalCrewContext,
     vessel: &str,
@@ -314,37 +309,93 @@ pub fn build_convoy_crew_brief_with_options(
     build_crew_brief_with_options(context, vessel, role, assignment, members, &options.clone().for_convoy(convoy))
 }
 
+impl<'a> CrewAssignment<'a> {
+    /// The assignment of a seat whose crew spec carries `prompt`, aboard `convoy`.
+    pub fn of_seat(prompt: Option<&'a str>, convoy: &ResourceObject<Convoy>) -> Self {
+        match prompt {
+            Some(prompt) => CrewAssignment::Prompt(prompt),
+            None if !convoy.spec.issues.is_empty() => CrewAssignment::CarriedIssue,
+            None if convoy.spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
+            None => CrewAssignment::Unassigned,
+        }
+    }
+}
+
+/// The crew a seat's brief lists: `own`'s crew (`requirement`, each active where `starts_active`
+/// says so), then the crew of the convoy's other `vessels`.
+pub fn seat_members(
+    requirement: Option<&flotilla_resources::VesselRequirement>,
+    own: &str,
+    vessels: &[flotilla_resources::VesselRequirement],
+    starts_active: &dyn Fn(usize, &flotilla_resources::CrewSpec) -> bool,
+) -> Vec<CrewBriefMember> {
+    requirement
+        .into_iter()
+        .flat_map(|requirement| {
+            requirement.crew.iter().enumerate().map(|(index, member)| CrewBriefMember {
+                role: member.role.clone(),
+                state: if starts_active(index, member) { "active" } else { "latent" }.to_string(),
+                is_agent: matches!(member.source, flotilla_resources::CrewSource::Agent { .. }),
+                vessel: None,
+            })
+        })
+        .chain(other_vessel_members(vessels, own))
+        .collect()
+}
+
+/// One seat's launch brief: what every brief pipeline (admission's brief artifact, a vessel's
+/// seating, a handoff and a charter notice) assembles, in one order. The role template renders
+/// first, then the charter, the convoy's work context and the seat's address book.
+#[derive(Debug, Clone, Copy)]
+pub struct SeatBrief<'a> {
+    pub convoy: &'a ResourceObject<Convoy>,
+    pub context: &'a flotilla_resources::TerminalCrewContext,
+    pub vessel: &'a str,
+    pub role: &'a str,
+    /// The seat's crew spec prompt; with none, the convoy's carried work is the assignment.
+    pub prompt: Option<&'a str>,
+    pub members: &'a [CrewBriefMember],
+    pub options: &'a CrewBriefRenderOptions,
+    pub repository_refs: &'a [flotilla_resources::RepositoryKey],
+    pub credential_scopes: &'a BTreeMap<String, BTreeSet<flotilla_resources::RepositoryKey>>,
+    /// The seat's work directory, once placement has chosen it.
+    pub work_dir: Option<&'a str>,
+}
+
+impl SeatBrief<'_> {
+    /// The brief, ending in `address_book` (a `flotilla_messaging::CrewAddressBook`, passed as a
+    /// value so this crate needs no messaging dependency).
+    pub fn render(&self, address_book: &impl Serialize) -> Result<TerminalBrief, String> {
+        let mut brief = build_convoy_crew_brief_with_options(
+            self.convoy,
+            self.context,
+            self.vessel,
+            self.role,
+            CrewAssignment::of_seat(self.prompt, self.convoy),
+            self.members,
+            self.options,
+        )?;
+        append_convoy_work_context(&mut brief.content, self.convoy, self.repository_refs, self.credential_scopes, self.work_dir);
+        brief.content.push('\n');
+        brief.content.push_str(&prompts::address_book(address_book));
+        Ok(brief)
+    }
+}
+
 fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBriefTemplateContext<'_>) -> Result<String, String> {
-    let mut env = minijinja::Environment::new();
-    // Demote only the document title; preserve the fenced artifact heading verbatim.
-    env.add_global(
-        "decision_ledger_guidance",
-        include_str!("../../../docs/agents/decision-ledger.md").replacen("# Decision ledger\n", "### Ledger template and guidance\n", 1),
-    );
-    env.add_template(BUILTIN_CREW_BRIEF_TEMPLATE_NAME, BUILTIN_CREW_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in crew brief template: {err}"))?;
-    env.add_template(BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME, BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in interactive-session brief template: {err}"))?;
-    env.add_template(BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME, BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in diff-review brief template: {err}"))?;
-    env.add_template(BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME, BUILTIN_SHEPHERD_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in shepherd brief template: {err}"))?;
-    env.add_template(BUILTIN_TASK_BRIEF_TEMPLATE_NAME, BUILTIN_TASK_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in task brief template: {err}"))?;
-    env.add_template(BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME, BUILTIN_CONVERSATION_BRIEF_TEMPLATE)
-        .map_err(|err| format!("load built-in conversation brief template: {err}"))?;
+    let mut env = prompts::environment();
     let mut skip_overrides = 0;
     let mut current_template = match options.template.as_str() {
-        DEFAULT_CREW_BRIEF_TEMPLATE => BUILTIN_CREW_BRIEF_TEMPLATE_NAME.to_string(),
-        "interactive-session" | "interactive-session.md" => BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME.to_string(),
-        "diff-review" | "diff-review.md" => BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME.to_string(),
-        "shepherd" | "shepherd.md" => BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME.to_string(),
-        "task" | "task.md" => BUILTIN_TASK_BRIEF_TEMPLATE_NAME.to_string(),
-        "conversation" | "conversation.md" => BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME.to_string(),
+        DEFAULT_CREW_BRIEF_TEMPLATE => prompts::CREW.to_string(),
+        "interactive-session" | "interactive-session.md" => prompts::INTERACTIVE_SESSION.to_string(),
+        "diff-review" | "diff-review.md" => prompts::DIFF_REVIEW.to_string(),
+        "shepherd" | "shepherd.md" => prompts::SHEPHERD.to_string(),
+        "task" | "task.md" => prompts::TASK.to_string(),
+        "conversation" | "conversation.md" => prompts::CONVERSATION.to_string(),
         custom if !options.overrides.is_empty() => {
             let first = &options.overrides[0];
             if is_block_only_override(&first.source) {
-                BUILTIN_CREW_BRIEF_TEMPLATE_NAME.to_string()
+                prompts::CREW.to_string()
             } else {
                 skip_overrides = 1;
                 let name = format!("override/base/{custom}");
@@ -370,7 +421,7 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
     }
     if options.fork_stance {
         let name = format!("builtin/fork-stance/{}", options.template);
-        let source = format!("{{% extends \"{current_template}\" %}}\n{BUILTIN_FORK_STANCE_BRIEF_LAYER}");
+        let source = format!("{{% extends \"{current_template}\" %}}\n{}", prompts::FORK_STANCE);
         env.add_template_owned(name.clone(), source).map_err(|err| format!("load built-in fork-stance brief layer: {err}"))?;
         current_template = name;
     }
@@ -378,13 +429,6 @@ fn render_crew_brief_template(options: &CrewBriefRenderOptions, context: &CrewBr
         .and_then(|template| template.render(context))
         .map_err(|err| format!("render crew brief template {}: {err}", options.template))
 }
-
-const BUILTIN_CREW_BRIEF_TEMPLATE_NAME: &str = "builtin/crew.md";
-const BUILTIN_INTERACTIVE_SESSION_BRIEF_TEMPLATE_NAME: &str = "builtin/interactive-session.md";
-const BUILTIN_DIFF_REVIEW_BRIEF_TEMPLATE_NAME: &str = "builtin/diff-review.md";
-const BUILTIN_SHEPHERD_BRIEF_TEMPLATE_NAME: &str = "builtin/shepherd.md";
-const BUILTIN_TASK_BRIEF_TEMPLATE_NAME: &str = "builtin/task.md";
-const BUILTIN_CONVERSATION_BRIEF_TEMPLATE_NAME: &str = "builtin/conversation.md";
 
 fn layered_override_source(parent: &str, source: &str) -> String {
     if !is_block_only_override(source) {
@@ -423,120 +467,148 @@ pub fn multi_repository_checkouts<'a>(
         .collect()
 }
 
+#[derive(Serialize)]
+struct WorkContextRepository<'a> {
+    repo_ref: String,
+    url: &'a str,
+    target_ref: &'a str,
+    checkout: Option<&'a str>,
+    subpaths: Vec<WorkContextSubpath<'a>>,
+}
+
+#[derive(Serialize)]
+struct WorkContextSubpath<'a> {
+    name: &'a str,
+    path: String,
+}
+
+#[derive(Serialize)]
+struct WorkContextScope<'a> {
+    credential: &'a str,
+    issues_only: bool,
+    repositories: Vec<WorkContextScopeRepository<'a>>,
+}
+
+#[derive(Serialize)]
+struct WorkContextScopeRepository<'a> {
+    repo_ref: String,
+    url: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct WorkContextIssue<'a> {
+    service: String,
+    scope: &'a str,
+    id: &'a str,
+    as_of: String,
+    title: &'a str,
+    state: String,
+    labels: String,
+    body: Option<&'a str>,
+}
+
 /// Appends the convoy's work context (branch, repositories, issue snapshots,
 /// human instruction) to a crew brief. Every brief whose assignment is
 /// [`CrewAssignment::CarriedIssue`] must pass through here — the assignment text
 /// points at the issue snapshot section this writes.
-pub fn append_convoy_work_context(
+pub(crate) fn append_convoy_work_context(
     content: &mut String,
     convoy: &flotilla_resources::ResourceObject<flotilla_resources::Convoy>,
     repository_refs: &[flotilla_resources::RepositoryKey],
     credential_scopes: &BTreeMap<String, BTreeSet<flotilla_resources::RepositoryKey>>,
     work_dir: Option<&str>,
 ) {
-    content.push_str("\n\n## Work context\n\n");
-    if let Some(branch) = &convoy.spec.r#ref {
-        content.push_str(&format!("- Branch: `{branch}`\n"));
-    }
-    content.push_str(&format!(
-        "- Island Project: `{}` — resolve current repositories and roles with `flotilla crew list` on each orientation sweep.\n",
-        convoy.spec.project_ref
-    ));
+    let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.spec, repository_refs, dir)).unwrap_or_default();
     // Governors orient against live project membership. Delivery crews
     // retain admitted repository URLs and target refs as their delivery contract.
-    if convoy.spec.role != "governor" {
-        content.push_str("- Repositories:\n");
-        let checkouts = work_dir.map(|dir| multi_repository_checkouts(&convoy.spec, repository_refs, dir)).unwrap_or_default();
-        for repository in convoy.spec.repositories.iter().filter(|repository| repository_refs.contains(&repository.repo_ref)) {
-            content.push_str(&format!("  - `{}` — {} (target `{}`)\n", repository.repo_ref, repository.url, repository.target_ref));
-            let checkout = checkouts.iter().find(|(checked_out, _)| checked_out.repo_ref == repository.repo_ref).map(|(_, path)| path);
-            if let Some(path) = checkout {
-                let branch = convoy.spec.r#ref.as_deref().map(|branch| format!(", branch `{branch}`")).unwrap_or_default();
-                content.push_str(&format!("    checkout `{path}`{branch}, remote {}\n", repository.url));
-            }
-            // #4847: the crew starts at the checkout root, which holds the whole repository;
-            // the brief names where in it the Project lives. #4851 D7: a brief rendered without
-            // the work directory (admission's brief artifact, before placement chooses it) names
-            // each path from the work directory the crew starts in.
-            if !repository.subpaths.is_empty() {
+    let repositories = (convoy.spec.role != "governor").then(|| {
+        convoy
+            .spec
+            .repositories
+            .iter()
+            .filter(|repository| repository_refs.contains(&repository.repo_ref))
+            .map(|repository| {
+                let checkout =
+                    checkouts.iter().find(|(checked_out, _)| checked_out.repo_ref == repository.repo_ref).map(|(_, path)| path.as_str());
+                // #4847: the crew starts at the checkout root, which holds the whole repository;
+                // the brief names where in it the Project lives. #4851 D7: a brief rendered without
+                // the work directory (admission's brief artifact, before placement chooses it) names
+                // each path from the work directory the crew starts in.
                 let root = match (checkout, work_dir) {
                     (Some(checkout), _) => checkout.trim_end_matches('/').to_owned(),
                     (None, Some(work_dir)) => work_dir.trim_end_matches('/').to_owned(),
                     (None, None) if convoy.spec.repositories.len() > 1 => format!("./{}", repository.workspace_slug),
                     (None, None) => ".".to_owned(),
                 };
-                let subpaths = repository
-                    .subpaths
-                    .iter()
-                    .map(|subpath| format!("`{subpath}` (`{root}/{}`)", subpath.trim_matches('/')))
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                let label = if repository.subpaths.len() == 1 { "Project subpath" } else { "Project subpaths" };
-                let relative = if work_dir.is_none() { ", each path from the work directory you start in" } else { "" };
-                content.push_str(&format!(
-                    "    {label} {subpaths}: the checkout holds the whole repository, and the Project lives in this part of it{relative}.\n"
-                ));
-            }
-        }
-        if let Some(dir) = work_dir.filter(|_| !checkouts.is_empty()) {
-            content.push_str(&format!(
-                "  The work directory `{dir}` is the common parent of these checkouts and is not itself a git repository; run git commands inside a checkout.\n"
-            ));
-        }
-    }
-    if !credential_scopes.is_empty() {
-        content.push_str("- Minted credential repository scope:\n");
-        for (credential, scope) in credential_scopes {
-            if credential.ends_with(flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX) {
-                // The issues-only token for the crew's own tracker when its issue lives outside the code
-                // repositories (#4949). It is no code scope: the stall rule below does not apply to it.
-                content.push_str(&format!(
-                    "  - `{credential}` (issues-only; permissions: issues: write, metadata: read): for the crew's own issue tracker. \
-                     Commenting on and labelling the crew's issue with it is expected; it cannot push or open pull requests, and it \
-                     does not count as a code scope for the access check above:\n"
-                ));
-            } else {
-                content.push_str(&format!("  - `{credential}`:\n"));
-            }
-            for repo_ref in scope {
-                let repository = convoy.spec.repositories.iter().find(|repository| &repository.repo_ref == repo_ref);
-                match repository {
-                    Some(repository) => content.push_str(&format!("    - `{}` — {}\n", repository.repo_ref, repository.url)),
-                    None => content.push_str(&format!("    - `{repo_ref}`\n")),
+                WorkContextRepository {
+                    repo_ref: repository.repo_ref.to_string(),
+                    url: &repository.url,
+                    target_ref: &repository.target_ref,
+                    checkout,
+                    subpaths: repository
+                        .subpaths
+                        .iter()
+                        .map(|subpath| WorkContextSubpath { name: subpath, path: format!("{root}/{}", subpath.trim_matches('/')) })
+                        .collect(),
                 }
-            }
-        }
-    }
-    if let Some(change_request) = &convoy.spec.change_request {
-        content.push_str(&format!(
-            "- Bound pull request: `#{}` — {} (`{}`)\n",
-            change_request.id, change_request.title, change_request.repository_ref
-        ));
-    }
-    if !convoy.spec.issues.is_empty() {
-        let header = if convoy.spec.issues.len() == 1 { "Issue snapshot" } else { "Issue snapshots" };
-        content.push_str(&format!("\n## {header}\n\n"));
-    }
-    for issue in &convoy.spec.issues {
-        content.push_str(&format!(
-            "Source-qualified reference: `{}` / `{}` / `{}`\n\n",
-            issue.reference.source.service, issue.reference.source.scope, issue.reference.id
-        ));
-        content.push_str(&format!("Snapshot as of `{}`.\n\n", issue.snapshot.as_of.to_rfc3339()));
-        content.push_str(&format!("### {}\n\n", issue.snapshot.title));
-        content.push_str(&format!("State: `{:?}`\n\n", issue.snapshot.state).to_lowercase());
-        content.push_str(&format!("Labels: {}\n\n", issue.snapshot.labels.join(", ")));
-        if let Some(body) = &issue.snapshot.body {
-            content.push_str(body);
-            content.push('\n');
-        }
-        content.push('\n');
-    }
-    if let Some(instruction) = &convoy.spec.instruction {
-        content.push_str("\n## Human instruction\n\n");
-        content.push_str(instruction);
-        content.push('\n');
-    }
+            })
+            .collect::<Vec<_>>()
+    });
+    let credential_scopes = credential_scopes
+        .iter()
+        .map(|(credential, scope)| WorkContextScope {
+            credential,
+            // The issues-only token for the crew's own tracker when its issue lives outside the code
+            // repositories (#4949). It is no code scope: the stall rule does not apply to it.
+            issues_only: credential.ends_with(flotilla_resources::ISSUE_TRACKER_CREDENTIAL_SUFFIX),
+            repositories: scope
+                .iter()
+                .map(|repo_ref| WorkContextScopeRepository {
+                    repo_ref: repo_ref.to_string(),
+                    url: convoy
+                        .spec
+                        .repositories
+                        .iter()
+                        .find(|repository| &repository.repo_ref == repo_ref)
+                        .map(|repository| repository.url.as_str()),
+                })
+                .collect(),
+        })
+        .collect::<Vec<_>>();
+    let issues = convoy
+        .spec
+        .issues
+        .iter()
+        .map(|issue| WorkContextIssue {
+            service: issue.reference.source.service.to_string(),
+            scope: &issue.reference.source.scope,
+            id: &issue.reference.id,
+            as_of: issue.snapshot.as_of.to_rfc3339(),
+            title: &issue.snapshot.title,
+            state: format!("{:?}", issue.snapshot.state).to_lowercase(),
+            labels: issue.snapshot.labels.join(", "),
+            body: issue.snapshot.body.as_deref(),
+        })
+        .collect::<Vec<_>>();
+    content.push_str("\n\n");
+    content.push_str(&prompts::render(
+        prompts::WORK_CONTEXT,
+        minijinja::context! {
+            branch => convoy.spec.r#ref,
+            project => convoy.spec.project_ref,
+            repositories,
+            work_dir,
+            common_parent => work_dir.filter(|_| !checkouts.is_empty()),
+            credential_scopes,
+            change_request => convoy.spec.change_request.as_ref().map(|change_request| minijinja::context! {
+                id => change_request.id,
+                title => change_request.title,
+                repository_ref => change_request.repository_ref.to_string(),
+            }),
+            issues,
+            instruction => convoy.spec.instruction,
+        },
+    ));
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1784,68 +1856,19 @@ mod tests {
         )
         .content;
 
-        // Glue: every dispatched brief carries the canonical guidance without a project checkout.
-        // The renderer may demote the document title, but must preserve the artifact heading.
+        // The snapshot pins the brief's wording byte for byte: the canonical decision-ledger guidance
+        // (carried without a project checkout), the settlement order and the PR rules.
+        // Glue: the renderer demotes the document title, so the docs file must still open with it.
         assert!(include_str!("../../../docs/agents/decision-ledger.md").starts_with("# Decision ledger\n"));
-        assert!(content.contains("```markdown\n## Decision ledger\n"));
-        let guidance = include_str!("../../../docs/agents/decision-ledger.md").replacen(
-            "# Decision ledger\n",
-            "### Ledger template and guidance\n",
-            1,
-        );
-        assert!(content.contains(guidance.trim()));
         assert_eq!(content.matches("**Brief silence:**").count(), 1);
-        assert!(!content.contains("\n# Decision ledger\n"));
-        assert!(!content.contains("\n\n\nFor repository assignments"));
-        assert!(!content.contains("See `docs/agents/decision-ledger.md`"));
-        assert!(content.contains("## Decision ledger"));
-        assert!(content.contains("ordered least-confident first"));
-        assert!(content.contains("**Brief silence:**"));
-        assert!(content.contains("**Choice:**"));
-        assert!(content.contains("**Alternative:**"));
-        assert!(content.contains("**If asking were free:**"));
-        assert!(content.contains("The trailing `### Friction` section is optional"));
-        assert!(content.contains("each field is one line"));
-        assert!(content.contains("entries are numbered `1.`, `2.`, … in order"));
-        assert!(content.contains("flotilla artifact put --kind decision-ledger <path>"));
         // Settlement admits the ledger only after a clean final shepherd snapshot.
         // Select the brief section before the canonical fenced example, which repeats its heading.
         let settlement = content.split_once("\n## Decision ledger\n").expect("ledger section").1;
-        // #2690: settlement gives pending checks a yield path before the clean snapshot gate.
-        // Glue: fixed brief wording is checked through the real template renderer.
-        assert!(settlement.contains(SETTLEMENT_YIELD));
         let clean = settlement.find("Only after the final shepherd snapshot is clean").expect("clean snapshot gate");
         let put = settlement.find("flotilla artifact put --kind decision-ledger <path>").expect("artifact put");
         let complete = settlement.find("Your part ends when every promise is kept or retracted").expect("promise settlement");
         assert!(clean < put && put < complete);
-        assert!(settlement.contains("checks settled green, every review item answered, and no conflict"));
-        assert!(settlement.contains("You may draft the ledger file while working"));
-        assert!(settlement.contains("The ledger artifact keeps its promise"));
-        assert!(settlement.contains("take a new clean final snapshot before resubmitting the ledger"));
         assert_eq!(content.matches("follows the settlement order in `## Decision ledger`").count(), 1);
-        assert!(content.contains("Follow the settlement order in `## Decision ledger`: submit your PR"));
-        assert!(content.contains("Only an operator may force settlement, with `crew complete --force`."));
-        assert!(content.contains("Background delegates and sub-agents must never run those verbs"));
-        assert!(content.contains("Crews never enact failure"));
-        assert!(content.contains("--propose <resume|reduce-scope|fail>"));
-        assert!(!content.contains("crew fail"));
-        assert!(content.contains("## Assignment\n\nFix the flux capacitor."));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
-        assert!(content.contains("ready for review unless the human instruction says draft"));
-        assert!(content.contains("a draft stays a draft until every condition it was given is met"));
-        assert!(!content.contains("never a draft"));
-        assert!(content
-            .contains("with a bracketed pattern (`[c]argo`) so the calling shell is not matched. Commit before running a mutation check."));
-        assert!(content.contains("Put review fixes in new commits; rewrite history only when asked."));
-        assert!(content.contains("If the target branch itself does not compile, look for an open fix first"));
-        assert!(content.contains("If CI fails on a test this PR does not touch, rerun the failed job once and note the rerun in the PR"));
-        assert!(!content.contains("mark it ready"));
-        assert!(content.contains("Every item in every review is in scope"));
-        assert!(content.contains("Reply to each finding with a fix and commit, concrete reasoning, or a filed follow-up issue number"));
-        assert!(content.contains("While checks are pending, report the PR URL and current state, then yield at the turn boundary."));
-        assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
-        assert!(content.contains("merely behind the target branch is ready as it is"));
-        assert!(!content.contains("three rebase attempts"));
         insta::assert_snapshot!("dispatched_crew_brief", content);
     }
 
@@ -1882,17 +1905,8 @@ mod tests {
         .expect("render standing brief")
         .content;
 
-        assert!(!content.contains("flotilla crew complete"));
-        assert!(!content.contains("flotilla crew fail"));
-        assert!(!content.contains("flotilla crew stall"));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
-        assert!(content.contains("Open a pull request (ready for review unless the human instruction says draft)"));
-        assert!(content.contains("ADR carry:"));
-        assert!(content.contains("yield at the turn boundary"));
-        assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
-        assert!(!content.contains("three rebase attempts"));
-        assert!(content.contains("Governors begin every orientation sweep with this command"));
-        assert!(content.contains("The Project is the current island charter"));
+        // The snapshot pins the wording: no completion, failure or stall verbs, the PR rules and the
+        // governor's orientation sweep over the island charter.
         insta::assert_snapshot!("standing_crew_brief", content);
     }
 

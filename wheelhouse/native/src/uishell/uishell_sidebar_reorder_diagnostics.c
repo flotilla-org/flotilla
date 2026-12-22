@@ -349,7 +349,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     {
       UIShell_LocalPin pin = {.ghost = string_from_guid(scratch.arena, make_guid()), .compact = 1,
         .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_cstring(existing[i]))};
-      uishell_sidebar_local_put_pin(&state, &pin, area, i);
+      uishell_sidebar_local_add_pin(&state, &pin, area, i);
       ghosts[i] = pin.ghost;
     }
     uishell_sidebar_publish(&state, &split);
@@ -473,7 +473,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     ReorderCheck(str8_match(migrated->string, str8_lit("sidebar_section"), 0) &&
                  rd_view_address_match(migrated_panel->selected, rd_view_address_from_cfg(migrated)) &&
                  uishell_sidebar_section_collapsed(migrated) &&
-                 group && str8_match(uishell_sidebar_local_title(scratch.arena, group->section), str8_lit("Docked pins"), 0) &&
+                 group && str8_match(group->section->label, str8_lit("Docked pins"), 0) &&
                  pin && str8_match(pin->ghost, str8_lit("docked-pin"), 0) && str8_match(uishell_sidebar_string(pin->target.id), str8_lit("c1"), 0) &&
                  !uishell_sidebar_pin_expanded(pin),
                  "a docked pinned area migrates in place into a section and group, keeping its pins and state");
@@ -484,7 +484,8 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   // A reordered run's row offers Reset order, which returns it to data order.
   UIShell_ReorderDrag menu = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c3"), v2f32(0, 0), str8_zero(), 0, UIShell_ReorderMode_RightClick, str8_zero());
   ReorderCheck(menu.menu, "reordered row opens its menu");
-  uishell_sidebar_set_order(&state, loop, 0, 0);
+  state.order_pending = 1; state.order_loop = loop; state.order_row = (WheelhouseEntity){0};
+  uishell_sidebar_order_commit(&state);
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "reset returns data order");
   ReorderCheck(!uishell_sidebar_order_saved(&state, loop), "reset forgets the saved run");
 

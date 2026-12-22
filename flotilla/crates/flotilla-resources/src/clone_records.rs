@@ -7,6 +7,7 @@
 //! next launch, and each checkout names the launch it was made from. Nothing here is stored in
 //! this shape.
 
+use crate::lifecycle_reads::RecordChange;
 use flotilla_protocol::LifecycleReading;
 
 use crate::{CloneSpec, RepositoryKey, RepositorySpec};
@@ -33,41 +34,17 @@ impl CloneRecord {
     pub fn clone_name(&self) -> &str {
         launched(&self.name)
     }
-
-    pub fn is_ready(&self) -> bool {
-        matches!(self.reading, LifecycleReading::Ready { .. })
-    }
-
-    /// Whether it has ended: released, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
-    }
 }
 
 /// The clone a launch (`<clone>#<n>`) is of; a name with no launch number is a clone's own.
 pub fn launched(name: &str) -> &str {
-    match name.rsplit_once('#') {
-        Some((clone, n)) if n.parse::<u32>().is_ok() => clone,
-        _ => name,
-    }
+    crate::launch_name::LaunchName::launch_of(name)
 }
 
 /// The clone of `repository` in environment `environment`: `clone-<key>`, keyed by the
 /// repository's identity (its forge repository, or its canonical remote), not by a transport.
 pub fn clone_name(repository: &RepositorySpec, environment: &str) -> Result<String, String> {
     Ok(format!("clone-{}", repository.clone_key(environment)?))
-}
-
-/// What changed among the clones, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CloneChange {
-    /// The launch of this name changed.
-    Changed(String),
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
 }
 
 /// What a `reconcile-now` of a clone did.
@@ -104,12 +81,12 @@ pub trait CloneRecords: Send + Sync {
     fn renew(&self, clone: &str) -> Result<CloneRenewal, String>;
     /// The clones' changes from now on, as their records are written or replicated here. Where
     /// none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<CloneChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the clones' changes from now on, read from the log; none where no log is
     /// held.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<CloneChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
 }

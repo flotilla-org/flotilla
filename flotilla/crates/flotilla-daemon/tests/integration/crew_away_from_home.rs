@@ -20,7 +20,9 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandAction, CommandValue,
 };
-use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource};
+use flotilla_resources::{
+    Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource,
+};
 use serde_json::{json, Value};
 
 /// The kind `here` declares for its own host, through which `there` places vessels on `here`.
@@ -77,7 +79,8 @@ impl Away {
         convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}")).metadata.name
     }
 
-    /// The crew of `role` in convoy `convoy`, once its session runs on `here`.
+    /// The crew of `role` in convoy `convoy`, once its session runs on `here` and its harness has
+    /// named its thread there, as a crew's first hook does before it calls anything.
     async fn crew(&self, convoy: &str, role: &str) -> Crew {
         let ours = |session: &ResourceObject<TerminalSession>| {
             session.spec.role == role
@@ -88,6 +91,13 @@ impl Away {
         let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { unreachable!("an agent session") };
         let socket = self.here.vendor().forward_target(&session.spec.env_ref).expect("the crew's vessel runs on here");
         let crew_id = session.status.as_ref().and_then(|status| status.crew.as_ref()).expect("its crew").id.clone();
+        let text =
+            |row: &flotilla_protocol::table::Row, column: &str| row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned();
+        self.here
+            .wait_row("the crew's session identified", "agent_session", "", |row| {
+                text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
+            })
+            .await;
         let claims = BTreeMap::from([
             ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
             ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
@@ -147,6 +157,19 @@ fn convoy_address(record: &str) -> String {
     flotilla_address::Address::root(flotilla_address::Kind::Convoy, record).expect("a convoy address").to_string()
 }
 
+fn crew_launched(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+    move |convoy| {
+        convoy.metadata.name == name
+            && convoy.status.as_ref().is_some_and(|status| {
+                status
+                    .crew_work
+                    .values()
+                    .flat_map(|crew| crew.values())
+                    .any(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled))
+            })
+    }
+}
+
 fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
     move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
 }
@@ -175,22 +198,25 @@ async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told
 #[tokio::test(start_paused = true)]
 async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more() {
     let away = away().await;
-    // A worker that asks a question no one answers keeps its seat while the test acts as it.
-    let own = away.start("own", "reporter ask=Hold-on?").await;
+    // A worker that runs until its convoy is stopped keeps its seat while the test acts as it: a
+    // reporter takes any turn, such as a nudge, as its answer and lands, its vessel with it.
+    let own = away.start("own", "supervisor").await;
     let other = away.start("other", "reporter ask=Hold-on?").await;
     let crew = away.crew(&own, "worker").await;
     let fleet = format!("project:{}", catalog::FLEET_PROJECT);
 
     let started = crew.done("convoy.start", &fleet, task("child", "reporter ask=Which-file?")).await;
     let child = started["convoy"].as_str().expect("the started convoy's address").to_owned();
-    // Admitted at the project's home, the child is reached here once here holds its copy.
-    away.here.wait("the child's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "child").await;
+    // Admitted at the project's home, the child is held here once the start answers (#5113).
     let waited = crew.done("convoy.wait", &child, json!({ "timeout": "1" })).await;
     assert!(waited["convoys"][0]["error"].is_null(), "{waited}");
+    // A message goes to the child's crew, so it is sent once that crew has launched; whether the
+    // crew may send it was answered above, however far the launch had got.
+    let record = away.record("child").await;
+    away.there.wait("the child's crew launched", crew_launched(&record)).await;
     crew.done("message.send", &child, json!({ "text": "Look under src/." })).await;
     crew.done("convoy.resume", &child, json!({ "prompt": "It is in src/lib.rs." })).await;
     crew.done("convoy.abandon", &child, json!({ "reason": "done with it" })).await;
-    let record = away.record("child").await;
     away.there.wait("the child abandoned at its home", in_phase(&record, ConvoyPhase::Abandoned)).await;
 
     // What its child starts it reaches too: the walk up the starters reads the child's copy here.
@@ -250,4 +276,17 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     supervisor.done("convoy.explain", &convoy_address(&asker), json!({})).await;
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     assert_eq!(away.there.counts().sessions_launched, 0, "every crew ran on here");
+}
+
+// Behaviour (#5116): a crew on a host away from its convoy's home reads its capability card. The
+// card is its session's delivery, held where the session runs, so the convoy's home, where the
+// verb route takes the call, passes it to the session's home rather than refusing it.
+#[tokio::test(start_paused = true)]
+async fn a_crew_away_from_its_convoys_home_reads_its_capabilities() {
+    let away = away().await;
+    let own = away.start("own", "reporter ask=Hold-on?").await;
+    let crew = away.crew(&own, "worker").await;
+    let card = crew.done("convoy.capabilities", &convoy_address(&own), json!({})).await;
+    let card = card.as_str().map(str::to_owned).unwrap_or_else(|| card.to_string());
+    assert!(card.contains("You act as `worker`"), "{card}");
 }

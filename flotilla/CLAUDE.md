@@ -76,7 +76,7 @@ rejects production testkit dependencies and production `test-util`, and runs in 
 adding dependencies. The build-graph check resolves the full Cargo graph to enforce the boundary on the Rigging crates, which are path dependencies in this tree. Optional TLS providers and sandbox skips remain opt-in.
 Workspace tests require Python 3.9+ and Cargo on PATH (`python` on Windows, `python3` elsewhere) for this guard.
 
-`flotilla-store-testkit` and `flotilla-crew` collect their integration tests in `tests/integration/main.rs`.
+`flotilla-store-testkit`, `flotilla-crew`, `flotilla-engine-messages` and `flotilla-provisioning` collect their integration tests in `tests/integration/main.rs`.
 The daemon `daemon_allocations` target stays separate because it installs a process-wide counting allocator.
 `flotilla-daemon` uses that target for general integration tests and `tests/request_session_pair/main.rs` for routing scenarios.
 Run `cargo test -p <package> --locked --test integration` for the integration target, and
@@ -139,7 +139,7 @@ User actions flow: **TableIntent/UI action → Command → daemon executor → p
 | `flotilla-forgejo-providers` | Forgejo change-request tracker, issue provider and factories |
 | `flotilla-change-request` | Forge-neutral change-request tracker and observation-source traits, observation decoding and branch-absence observer |
 | `flotilla-issue-tracker` | Forge-neutral source-addressed issue-provider trait, mission-field decoding and provider contract |
-| `flotilla-agent` | Agent harness adapters and registry, crew brief rendering, hook parsing and installation, agent state store, process-exit receipts |
+| `flotilla-agent` | Agent harness adapters and registry, crew brief rendering (`SeatBrief`), every built-in agent prompt as a template in one minijinja environment (`prompts`), hook parsing and installation, agent state store, process-exit receipts |
 | `flotilla-agent-connector` | The traits a harness connector implements (session shapes and launch, hook parsing, state readings marked native or inferred, per-operation and per-version transport declarations, per-version session logs and their stream key), value types, state arbitration and the `TransportRouter` that picks one agent transport per delivery; no resource types or store (#2951, #3545) |
 | `flotilla-dummy-fleet` | Load-testing dummies installed behind `daemon.toml` `[dummy_fleet]`: scripted crews in an in-process terminal pool and agent adapter, a dummy VCS, a dummy forge's change-request tracker, and the workflow/policy catalog (#3206); the dummy environment provider (a container and a cloud-sandbox vendor, each controllable through `DummyVendor`) lives in `flotilla-environment` |
 | `flotilla-fake-forge` | Rehearsal-only fake Forgejo service (#3374): one shared in-memory forge behind the strict Forgejo API the providers use, an HTTPS admin API for scenario drivers, seed generation and the in-process `HttpClient` the provider contract tests run against |

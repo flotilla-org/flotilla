@@ -280,8 +280,6 @@ impl Fixture {
             credential: CredentialName("cred".into()),
             account: None,
             grants: BTreeMap::new(),
-            candidates: BTreeSet::from([CredentialName("cred".into())]),
-            exclusions: BTreeMap::new(),
             selection: Selection::Pin { pinned_by: "test".into() },
             epochs,
             opened_at,

@@ -136,6 +136,11 @@ TEST_INPUTS = {
 # `cargo clippy --all-targets` checks both; a test that runs an example names
 # it in TEST_RUN_ENV.
 
+# Integration tests that take minutes, and how many tests side by side to run
+# each as (sharded_rust_test in defs.bzl). CI ends a test at 15 minutes; keep
+# each shard under 5 (buck2/README.md).
+TEST_SHARDS = {"flotilla-daemon-test-integration": 8}
+
 # What a crate's tests run or read that Cargo would find by running Cargo or
 # through its target/ layout: another package's binary, an example, a static
 # library, the workspace's dependency graph. Each is a dependency of the
@@ -206,6 +211,8 @@ BUILDSCRIPT_ENV = {
         "PROFILE": PROFILE,
     },
     "flotilla": BUILD_ID_ENV,
+    # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
+    "flotilla-cli": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,
@@ -761,17 +768,19 @@ buildscript_run(
                 + '        "DEFAULT": [],\n    })')
 
     def target(rule, tname, t, deps, ndeps, srcs, tenv, extra="", flags=None):
-        rules.append(f"""{rule}(
-    name = {q(tname)},
+        is_test = rule == "rust_test"
+        shards = TEST_SHARDS.get(tname) if is_test else None
+        rules.append(f"""{"sharded_rust_test" if shards else rule}(
+    name = {q(tname)},{f"{chr(10)}    shards = {shards}," if shards else ""}
     srcs = {srcs},
     crate = {q(t['name'].replace('-', '_'))},
     crate_root = {q(os.path.relpath(t['src_path'], proj_dir))},
     edition = {q(t['edition'])},
     features = {features},
     env = {fmt_dict(tenv)},
-    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if rule in ("rust_binary", "rust_test") else ""},
+    rustc_flags = {fmt_list(rustc_flags + pkg_flags + (flags or []))}{link_args(rule, t) if is_test or rule == "rust_binary" else ""},
     deps = {fmt_sel_list(deps)},
-    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if rule == "rust_test" else ""}{RUNTIME_SHARED_LIBS if rule in ("rust_binary", "rust_test") else ""}
+    named_deps = {fmt_sel_dict(ndeps)},{clippy_attr}{"" if "compatible_with" in extra else variant_compat}{extra}{test_run_env if is_test else ""}{RUNTIME_SHARED_LIBS if is_test or rule == "rust_binary" else ""}
     visibility = ["PUBLIC"],
 )
 """)
@@ -978,6 +987,9 @@ for proj, rules in sorted(out.items()):
     hand = os.path.isfile(os.path.join(ROOT, proj, "targets.bzl"))
     with open(os.path.join(ROOT, proj, "BUCK"), "w") as f:
         clippy = 'load("@prelude//rust:clippy_configuration.bzl", "clippy_configuration")\n' if clippy_toml(proj) else ""
-        f.write(HEADER.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
+        header = HEADER
+        if any(rule.startswith("sharded_rust_test(") for rule in rules):
+            header = header.replace('"rustfmt_check")', '"rustfmt_check", "sharded_rust_test")')
+        f.write(header.replace("load(", clippy + "load(", 1) + (HAND_WRITTEN.splitlines()[0] + "\n" if hand else "") + "\n" + "\n".join(rules)
                 + ("\n" + "\n".join(HAND_WRITTEN.splitlines()[1:]) + "\n" if hand else ""))
 print(json.dumps(dict(summary, projects=len(out))), file=sys.stderr)

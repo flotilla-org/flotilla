@@ -25,9 +25,10 @@ use std::{
 };
 
 use crate::{
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, LifecycleReads, Told},
-    terminal_records::{launched, TerminalChange, TerminalRecord},
-    vessel_records::{VesselChange, VesselRecord},
+    terminal_records::{launched, TerminalRecord},
+    vessel_records::VesselRecord,
 };
 
 /// How many changes the journal keeps: a view further behind composes everything again from
@@ -120,8 +121,8 @@ struct Held {
 }
 
 struct Cursors {
-    vessels: Option<Box<dyn ChangeCursor<VesselChange>>>,
-    terminals: Option<Box<dyn ChangeCursor<TerminalChange>>>,
+    vessels: Option<Box<dyn ChangeCursor<RecordChange>>>,
+    terminals: Option<Box<dyn ChangeCursor<RecordChange>>>,
 }
 
 fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -314,16 +315,16 @@ impl Held {
         if let Some(cursor) = cursors.vessels.as_mut() {
             for change in cursor.pass()? {
                 match change {
-                    VesselChange::Changed { name, home } => vessels.push((name, home)),
-                    VesselChange::Rescanned => rescanned = true,
+                    RecordChange::Changed { name, home } => vessels.push((name, home)),
+                    RecordChange::Rescanned => rescanned = true,
                 }
             }
         }
         if let Some(cursor) = cursors.terminals.as_mut() {
             for change in cursor.pass()? {
                 match change {
-                    TerminalChange::Changed { name, home } => terminals.push((name, home)),
-                    TerminalChange::Rescanned => rescanned = true,
+                    RecordChange::Changed { name, home } => terminals.push((name, home)),
+                    RecordChange::Rescanned => rescanned = true,
                 }
             }
         }
@@ -404,7 +405,7 @@ impl Held {
 
     fn hold_vessel(&mut self, record: VesselRecord, changed: Option<u64>) {
         let key = (record.name.clone(), record.home.clone());
-        if record.ended() {
+        if record.reading.ended() {
             self.ended_vessels.insert(key.clone());
         }
         self.vessels.insert(key, Launch { record, changed });
@@ -415,7 +416,7 @@ impl Held {
         if let Some(vessel) = record.vessel.clone() {
             self.by_vessel.entry(vessel).or_default().push(key.clone());
         }
-        if record.ended() {
+        if record.reading.ended() {
             self.ended_terminals.insert(key.clone());
         }
         self.terminals.insert(key, Launch { record, changed });
@@ -491,7 +492,7 @@ impl Held {
     fn terminal_needed(&self, launch: &Launch<TerminalRecord>) -> bool {
         let record = &launch.record;
         // A live Vessel launch's sessions are all listed.
-        if record.vessel.as_deref().is_some_and(|vessel| self.named_vessels(vessel).any(|(_, held)| !held.record.ended())) {
+        if record.vessel.as_deref().is_some_and(|vessel| self.named_vessels(vessel).any(|(_, held)| !held.record.reading.ended())) {
             return true;
         }
         let session = launched(&record.name);

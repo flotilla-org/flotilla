@@ -224,6 +224,8 @@ pub struct ReadProjections<'a> {
     pub manifest_roots: &'a dyn flotilla_resources::manifest_roots::ManifestRoots,
     /// The attentions.
     pub attentions: Arc<dyn Attentions>,
+    /// Where each launch's decision document is kept (#5047).
+    pub decisions: Arc<dyn flotilla_resources::decision_documents::DecisionDocuments>,
 }
 
 impl ReadProjections<'_> {
@@ -1137,6 +1139,7 @@ impl ReadProjections<'_> {
             accounts: self.accounts,
             manifest_roots: self.manifest_roots,
             attentions: Arc::clone(&self.attentions),
+            decisions: Arc::clone(&self.decisions),
         }
     }
 
@@ -1878,6 +1881,8 @@ impl ReadProjections<'_> {
         warnings.extend(message_controller_warnings(&*self.reads.hosts, namespace, host_names).await?);
         warnings.sort();
         warnings.dedup();
+        // A launch with no account binding and no agent draw keeps no document: nothing was drawn.
+        let decisions = Some(explained_decisions(&*self.decisions, &convoy.metadata.name).await);
         let explanation = ConvoyExplanation {
             warnings,
             dispatch_scores: BTreeMap::new(),
@@ -2010,7 +2015,8 @@ impl ReadProjections<'_> {
             decision_ledgers,
             artifacts,
             settlement,
-            account_bindings: account_binding_evidence(self.accounts, namespace, &convoy.metadata.name).await?,
+            account_bindings: account_binding_evidence(self.accounts, namespace, &convoy.metadata.name, decisions.as_ref()).await?,
+            decisions,
             access_deliveries: access_delivery_evidence(&*self.reads.access_deliveries, self.lifecycles, namespace, &convoy.metadata.name)
                 .await?,
         };
@@ -2276,13 +2282,47 @@ pub async fn access_delivery_evidence(
     Ok(explained)
 }
 
+/// Launch `launch`'s decision document (#5047), or why it cannot be read: a missing document is
+/// unavailable, never an empty one, so it is not read as "no other options".
+pub async fn explained_decisions(
+    documents: &dyn flotilla_resources::decision_documents::DecisionDocuments,
+    launch: &str,
+) -> flotilla_protocol::ExplainedDecisions {
+    use flotilla_protocol::ExplainedDecisions;
+    match documents.read(launch).await {
+        Ok(Some(document)) => ExplainedDecisions::Kept { document: Box::new(document) },
+        Ok(None) => ExplainedDecisions::Unavailable {
+            launch: launch.to_owned(),
+            reason: "no blob store holds its decision document: it was not written, or not yet".to_owned(),
+        },
+        Err(reason) => ExplainedDecisions::Unavailable { launch: launch.to_owned(), reason },
+    }
+}
+
 /// Every account binding of a convoy's requesters, open and retired, with its provisions
-/// (#3907): `convoy explain` shows the selected account, how it was chosen and where it is.
+/// (#3907): `convoy explain` shows the selected account, how it was chosen and where it is. The
+/// candidates and exclusions are the launch's draw's, from its decision document (#5047) when it
+/// was read.
+/// The account draw in `document` that opened binding `binding` of `role`, if it is the document's:
+/// a binding a roll retired, or one a rebind opened, was not part of the document's draw (#5047).
+fn account_working_of<'a>(
+    document: &'a flotilla_protocol::decisions::DecisionDocument,
+    role: &str,
+    binding: &str,
+) -> Option<&'a flotilla_protocol::decisions::AccountWorking> {
+    document.roles.get(role)?.accounts.iter().find(|working| working.binding.as_deref() == Some(binding))
+}
+
 pub async fn account_binding_evidence(
     accounts: &dyn flotilla_resources::account_access::AccountRecords,
     namespace: &str,
     convoy: &str,
+    decisions: Option<&flotilla_protocol::ExplainedDecisions>,
 ) -> Result<Vec<flotilla_protocol::ExplainedAccountBinding>, String> {
+    let document = match decisions {
+        Some(flotilla_protocol::ExplainedDecisions::Kept { document }) => Some(&**document),
+        _ => None,
+    };
     use flotilla_resources::account_access::{requester_parts, BindingState, UpdateMode};
     let bindings = accounts.convoy_bindings(namespace, convoy, false).await?;
     if bindings.is_empty() {
@@ -2294,6 +2334,7 @@ pub async fn account_binding_evidence(
     for binding in bindings {
         let spec = &binding.spec;
         let role = requester_parts(&spec.requester).map(|(_, role)| role).unwrap_or_default();
+        let drawn = document.and_then(|document| account_working_of(document, &role, &binding.name));
         let (state, delivered_until) = match &spec.state.value {
             BindingState::Open => ("open", None),
             BindingState::Closed { delivered_until, .. } => ("closed", delivered_until.as_ref()),
@@ -2333,8 +2374,8 @@ pub async fn account_binding_evidence(
             reason: spec.state.value.reason().map(str::to_string),
             delivered_until: delivered_until.and_then(|at| at.to_datetime()).map(|at| at.to_rfc3339()),
             selection: spec.describe_selection(),
-            candidates: spec.candidates.iter().map(|name| name.0.to_string()).collect(),
-            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
+            candidates: drawn.map(|working| working.candidates.clone()).unwrap_or_default(),
+            exclusions: drawn.map(|working| working.excluded.clone()).unwrap_or_default(),
             grants: spec.grants.keys().map(|name| name.0.to_string()).collect(),
             epochs: spec.epochs.iter().map(|row| row.record.epoch.to_string()).collect(),
             provisions: binding_provisions,
@@ -2583,5 +2624,40 @@ mod access_delivery_tests {
 
         let found = access_delivery_evidence(&*deliveries, lifecycles.as_ref(), "flotilla", "convoy-a").await.expect("deliveries");
         assert_eq!((&found[0].agent_connection, &found[0].agent_connection_error), (&None, &None), "{found:?}");
+    }
+}
+
+#[cfg(test)]
+mod account_working_tests {
+    use flotilla_protocol::decisions::{AccountWorking, DecisionDocument, RoleDecision, DECISION_FORMAT};
+
+    use super::account_working_of;
+
+    // Behaviour (#5047): explain lists a binding's candidates and exclusions only from the draw that
+    // opened it. A binding of the same role and requirement that the document's draw did not open,
+    // such as the one a roll retired or one a rebind opened, gets none, rather than another draw's.
+    #[test]
+    fn only_the_binding_a_draw_opened_takes_its_working() {
+        let working = AccountWorking {
+            requirement: "claude:subscription".into(),
+            candidates: vec!["claude-a".into(), "claude-b".into()],
+            excluded: [("claude-b".to_owned(), "at its usage limit".to_owned())].into(),
+            drawn: Some("claude-a".into()),
+            binding: Some("c1.coder.claude-subscription.200".into()),
+            ..AccountWorking::default()
+        };
+        let role = RoleDecision { accounts: vec![working.clone()], ..RoleDecision::default() };
+        let document = DecisionDocument {
+            format: DECISION_FORMAT,
+            launch: "c1".into(),
+            decided_at: "2026-12-22T12:00:00Z".into(),
+            weights_version: None,
+            seed: 1,
+            roles: [("coder".to_owned(), role)].into(),
+        };
+        assert_eq!(account_working_of(&document, "coder", "c1.coder.claude-subscription.200"), Some(&working));
+        assert_eq!(account_working_of(&document, "coder", "c1.coder.claude-subscription.100"), None, "the binding the roll retired");
+        assert_eq!(account_working_of(&document, "coder", "c1.coder.claude-subscription.300"), None, "a rebind's binding");
+        assert_eq!(account_working_of(&document, "reviewer", "c1.coder.claude-subscription.200"), None);
     }
 }

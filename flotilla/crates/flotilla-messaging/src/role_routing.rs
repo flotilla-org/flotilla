@@ -2,10 +2,7 @@ use flotilla_resources::*;
 
 // Live subscription routing. Role names carry no routing semantics: local
 // presence, inherited shape, ancestry and subscription priority determine reach.
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fmt::Write,
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -37,28 +34,6 @@ pub struct CrewAddressBook {
     /// What `--title` resolved to (#4959), when it was asked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub titled: Option<crate::TitledContacts>,
-}
-
-impl CrewAddressBook {
-    pub fn render(&self) -> String {
-        let mut text = format!("## Address book\n\nOwn address: `{}`\n\nSupervision path:\n", self.own_address);
-        for contact in &self.supervision {
-            writeln!(text, "- `{}` (supervisor, project `{}`)", contact.address, contact.project).expect("String write");
-        }
-        if let Some(issue) = &self.routing_issue {
-            writeln!(text, "- Routing configuration: {issue}").expect("String write");
-        } else if self.supervision.is_empty() {
-            text.push_str("- No current subscriber; inspect the charter's subscriptions and holder declarations.\n");
-        }
-        for contact in &self.contacts {
-            writeln!(text, "- `{}` ({:?}, project `{}`)", contact.address, contact.relation, contact.project).expect("String write");
-        }
-        if let Some(titled) = &self.titled {
-            text.push_str(&titled.render());
-        }
-        text.push_str("\nRefresh with `flotilla message contacts`.\n");
-        text
-    }
 }
 
 /// `topic:<project>/<name>` is an address, independent of any role spelling.

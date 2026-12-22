@@ -39,7 +39,7 @@ pub async fn sweep_terminal_orphans<P: TerminalProvider + ?Sized>(records: &dyn 
     let mut errors = Vec::new();
     let mut listed: BTreeMap<(String, String), Option<Vec<String>>> = BTreeMap::new();
     for (name, launches) in launches {
-        if launches.iter().any(|launch| !launch.ended()) {
+        if launches.iter().any(|launch| !launch.reading.ended()) {
             continue;
         }
         let Some(latest) = launches.into_iter().max_by_key(|launch| launch.requested_at) else { continue };

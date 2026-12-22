@@ -587,7 +587,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
             .here()
             .expect("checkouts here")
             .into_iter()
-            .find(|checkout| !checkout.ended() && matches!(checkout.spec, flotilla_resources::CheckoutSpec::Observed(_)))
+            .find(|checkout| !checkout.reading.ended() && matches!(checkout.spec, flotilla_resources::CheckoutSpec::Observed(_)))
             .expect("adopted checkout");
         checkouts
             .checkouts
