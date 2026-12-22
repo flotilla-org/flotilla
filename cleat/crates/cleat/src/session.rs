@@ -55,6 +55,9 @@ const SESSION_DAEMON_SERVICING_TICK: Duration = Duration::from_millis(10);
 const SESSION_DAEMON_IDLE_LINGER: Duration = Duration::from_secs(120);
 const SESSION_HTTP_HANDSHAKE_DEADLINE: Duration = Duration::from_millis(250);
 const SESSION_HTTP_RESPONSE_WRITE_DEADLINE: Duration = Duration::from_millis(250);
+/// How long a subscription waits for the output coordinator, which another
+/// daemon normally holds for milliseconds, before its client is told it is busy.
+const OUTPUT_ADMISSION_DEADLINE: Duration = Duration::from_secs(2);
 const TERMINATE_SIGNAL: i32 = 15;
 const SESSION_DAEMON_REGISTRATION_CHECK_INTERVAL: Duration = Duration::from_secs(1);
 const SCREEN_STABLE_CHANGED_CELL_TOLERANCE: usize = 16;
@@ -2460,6 +2463,7 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
     let mut pending_terminations: Vec<PendingTermination> = Vec::new();
     let mut packet_clients: Vec<PacketClient> = Vec::new();
     let mut pending_http_handshakes: Vec<PendingHttpHandshake> = Vec::new();
+    let mut http_requests: VecDeque<PendingHttpRequest> = VecDeque::new();
     let mut next_packet_client_id: u64 = 1;
     let mut exited_session: Option<(String, bool)> = None;
     let mut faulted_session: Option<String> = None;
@@ -2533,32 +2537,9 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                 }
                 Ok(HttpHandshakePoll::Ready(request)) => {
                     did_work = true;
-                    let pending = pending_http_handshakes.swap_remove(handshake_index);
-                    let mut stream = pending.into_stream();
-                    if set_stream_nonblocking(&stream, false).is_err() {
-                        continue;
-                    }
-                    let mut http_state = HttpRequestState {
-                        #[cfg(unix)]
-                        pending_terminations: &mut pending_terminations,
-                        layout: &layout,
-                        draining: &mut draining,
-                        sessions: &mut sessions,
-                        packet_clients: &mut packet_clients,
-                        next_packet_client_id: &mut next_packet_client_id,
-                        #[cfg(unix)]
-                        transfers: &mut transfers,
-                    };
-                    let mut response_committed = false;
-                    if let Err(err) =
-                        handle_http_request(root, daemon_name, &mut stream, *request, &mut http_state, &mut response_committed)
-                    {
-                        if !response_committed {
-                            let _ = http_uds::write_error(&mut stream, StatusCode::INTERNAL_SERVER_ERROR, &err);
-                        }
-                    }
-                    if !sessions.is_empty() {
-                        idle_since = None;
+                    let stream = pending_http_handshakes.swap_remove(handshake_index).into_stream();
+                    if set_stream_nonblocking(&stream, false).is_ok() {
+                        http_requests.push_back(PendingHttpRequest { stream, request, admission: AdmissionWait::default() });
                     }
                 }
                 Err(err) => {
@@ -2570,6 +2551,39 @@ pub fn run_session_daemon(root: &Path, daemon_name: &str) -> Result<(), String> 
                         let _ = http_uds::write_error(&mut stream, StatusCode::INTERNAL_SERVER_ERROR, &format!("read HTTP request: {err}"));
                     }
                 }
+            }
+        }
+
+        // Requests still waiting for output admission go round again.
+        for _ in 0..http_requests.len() {
+            let Some(mut pending) = http_requests.pop_front() else { break };
+            let mut http_state = HttpRequestState {
+                #[cfg(unix)]
+                pending_terminations: &mut pending_terminations,
+                layout: &layout,
+                draining: &mut draining,
+                sessions: &mut sessions,
+                packet_clients: &mut packet_clients,
+                next_packet_client_id: &mut next_packet_client_id,
+                #[cfg(unix)]
+                transfers: &mut transfers,
+                admission: &mut pending.admission,
+            };
+            let mut response_committed = false;
+            if let Err(err) =
+                handle_http_request(root, daemon_name, &mut pending.stream, &pending.request, &mut http_state, &mut response_committed)
+            {
+                if !response_committed {
+                    let _ = http_uds::write_error(&mut pending.stream, StatusCode::INTERNAL_SERVER_ERROR, &err);
+                }
+            }
+            if pending.admission.parked {
+                http_requests.push_back(pending);
+            } else {
+                did_work = true;
+            }
+            if !sessions.is_empty() {
+                idle_since = None;
             }
         }
 
@@ -3559,6 +3573,7 @@ struct HttpRequestState<'a> {
     next_packet_client_id: &'a mut u64,
     #[cfg(unix)]
     transfers: &'a mut transfer_host::TransferHub,
+    admission: &'a mut AdmissionWait,
 }
 
 #[cfg(any(unix, windows))]
@@ -3568,6 +3583,37 @@ struct PendingHttpHandshake {
     deadline: Instant,
     #[cfg(windows)]
     reader: crate::platform::ipc::OverlappedRead,
+}
+
+/// A parsed request, kept while it waits for output admission.
+struct PendingHttpRequest {
+    stream: SessionStream,
+    request: Box<http_uds::HttpRequest>,
+    admission: AdmissionWait,
+}
+
+/// A subscription's wait for the output coordinator. A request or packet frame
+/// that finds another daemon holding it changes nothing, is parked, and is
+/// handled again on a later tick, so the daemon never blocks on the lock.
+#[derive(Default)]
+struct AdmissionWait {
+    deadline: Option<Instant>,
+    parked: bool,
+}
+
+impl AdmissionWait {
+    /// Admit a subscription. `None` parks it: the caller returns having done
+    /// nothing. After [`OUTPUT_ADMISSION_DEADLINE`] a busy coordinator is an error.
+    fn admit<T>(
+        &mut self,
+        admit: impl FnOnce() -> Result<T, crate::output_admission::AdmissionError>,
+    ) -> Option<Result<T, crate::output_admission::AdmissionError>> {
+        let admitted = admit();
+        let now = Instant::now();
+        self.parked = matches!(admitted, Err(crate::output_admission::AdmissionError::Busy))
+            && now < *self.deadline.get_or_insert(now + OUTPUT_ADMISSION_DEADLINE);
+        (!self.parked).then_some(admitted)
+    }
 }
 
 enum HttpHandshakePoll {
@@ -3643,17 +3689,17 @@ fn handle_http_request(
     _root: &Path,
     _daemon_id: &str,
     stream: &mut SessionStream,
-    request: http_uds::HttpRequest,
+    request: &http_uds::HttpRequest,
     state: &mut HttpRequestState<'_>,
     response_committed: &mut bool,
 ) -> Result<(), String> {
     // All output transports require an explicit upgraded-client declaration.
     // Validate before touching a session, sending a replay or granting a role.
     let output_context = if matches!(
-        http_uds::route(&request),
+        http_uds::route(request),
         http_uds::Route::SessionAttach { .. } | http_uds::Route::SessionWatch { .. } | http_uds::Route::PacketConnect
     ) {
-        match crate::output_admission::verify(&request, stream) {
+        match crate::output_admission::verify(request, stream) {
             Ok(context) => Some(context),
             Err(message) => {
                 return http_uds::write_error(stream, StatusCode::UPGRADE_REQUIRED, &message)
@@ -3663,9 +3709,9 @@ fn handle_http_request(
     } else {
         None
     };
-    let route = http_uds::route(&request);
+    let route = http_uds::route(request);
     if let Some(id) = route.session_id() {
-        let holder_epoch = match http_uds::request_hosting_epoch(&request) {
+        let holder_epoch = match http_uds::request_hosting_epoch(request) {
             Ok(epoch) => epoch,
             Err(err) => {
                 return http_uds::write_error(stream, StatusCode::BAD_REQUEST, &err)
@@ -3789,7 +3835,7 @@ fn handle_http_request(
         http_uds::Route::Transfer | http_uds::Route::EmbeddedTransfer => {
             #[cfg(unix)]
             let embedded = matches!(route, http_uds::Route::EmbeddedTransfer);
-            if !http_uds::request_has_upgrade_token(&request, http_uds::TRANSFER_UPGRADE) {
+            if !http_uds::request_has_upgrade_token(request, http_uds::TRANSFER_UPGRADE) {
                 return http_uds::write_error(stream, StatusCode::BAD_REQUEST, "missing Upgrade: cleat-transfer/1")
                     .map_err(|err| format!("write HTTP transfer upgrade error: {err}"));
             }
@@ -3812,7 +3858,7 @@ fn handle_http_request(
                 let Some(hosted) = state.sessions.get_mut(&id) else {
                     return write_http_not_found(stream);
                 };
-                if hosted.transferring || hosted.actor.observation().exited() || http_uds::request_hosting_epoch(&request)?.is_none() {
+                if hosted.transferring || hosted.actor.observation().exited() || http_uds::request_hosting_epoch(request)?.is_none() {
                     return http_uds::write_error(
                         stream,
                         StatusCode::CONFLICT,
@@ -3933,7 +3979,7 @@ fn handle_http_request(
                 .map_err(|err| format!("write HTTP session create response: {err}"))
         }
         http_uds::Route::PacketConnect => {
-            if !http_uds::request_has_upgrade_token(&request, "cleat-packet/1") {
+            if !http_uds::request_has_upgrade_token(request, "cleat-packet/1") {
                 http_uds::write_error(stream, StatusCode::BAD_REQUEST, "missing Upgrade: cleat-packet/1")
                     .map_err(|err| format!("write HTTP packet upgrade error: {err}"))?;
                 return Ok(());
@@ -3974,9 +4020,13 @@ fn handle_http_request(
             client.recognizer_roles = subscribe.recognizer_roles;
             client.views = subscribe.views && advertised_hello().version >= crate::packet::VIEWS_PROTOCOL_VERSION;
             if let Some(activity) = &activity {
-                if let Err(message) = client.admit_activity(state.layout, &activity.sessions) {
-                    return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
-                        .map_err(|err| format!("write activity admission error: {err}"));
+                match state.admission.admit(|| client.admit_activity(state.layout, &activity.sessions)) {
+                    None => return Ok(()),
+                    Some(Ok(())) => {}
+                    Some(Err(message)) => {
+                        return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
+                            .map_err(|err| format!("write activity admission error: {err}"));
+                    }
                 }
             }
             client.enqueue_control(
@@ -4026,14 +4076,15 @@ fn handle_http_request(
             };
             let body: http_uds::AttachRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP attach request: {err}"))?;
-            let output_lease =
-                match crate::output_admission::admit(output_context.as_ref().expect("validated output context"), state.layout, &id) {
-                    Ok(lease) => lease,
-                    Err(message) => {
-                        return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
-                            .map_err(|err| format!("write output cycle error: {err}"))
-                    }
-                };
+            let context = output_context.as_ref().expect("validated output context");
+            let output_lease = match state.admission.admit(|| crate::output_admission::admit(context, state.layout, &id)) {
+                None => return Ok(()),
+                Some(Ok(lease)) => lease,
+                Some(Err(message)) => {
+                    return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
+                        .map_err(|err| format!("write output cycle error: {err}"))
+                }
+            };
             vacate_dead_packet_controller(hosted, state.packet_clients);
             let seat_is_held = hosted.active_client.is_some() || hosted.packet_control.has_controllers();
             if seat_is_held && body.strict {
@@ -4127,14 +4178,15 @@ fn handle_http_request(
             };
             let body: http_uds::AttachRequest =
                 serde_json::from_slice(request.body()).map_err(|err| format!("parse HTTP watch request: {err}"))?;
-            let output_lease =
-                match crate::output_admission::admit(output_context.as_ref().expect("validated output context"), state.layout, &id) {
-                    Ok(lease) => lease,
-                    Err(message) => {
-                        return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
-                            .map_err(|err| format!("write output cycle error: {err}"))
-                    }
-                };
+            let context = output_context.as_ref().expect("validated output context");
+            let output_lease = match state.admission.admit(|| crate::output_admission::admit(context, state.layout, &id)) {
+                None => return Ok(()),
+                Some(Ok(lease)) => lease,
+                Some(Err(message)) => {
+                    return http_uds::write_error(stream, StatusCode::CONFLICT, &message.to_string())
+                        .map_err(|err| format!("write output cycle error: {err}"))
+                }
+            };
             let capabilities = attach_capabilities_from_http(body.capabilities);
             let replay = hosted.actor.replay_payload(capabilities)?;
             let watch_stream = stream.try_clone().map_err(|err| format!("clone HTTP watch stream: {err}"))?;
@@ -4828,6 +4880,10 @@ struct PacketClient {
     pending_output: PendingOutput,
     input_reader: ActiveClientReader,
     input_buffer: Vec<u8>,
+    /// The front frame opens a channel and waits for output admission; those
+    /// behind it depend on it or on one another's order.
+    deferred_frames: VecDeque<PacketFrame>,
+    admission: AdmissionWait,
     channels: HashMap<u32, PacketSessionChannel>,
     selectors: Vec<String>,
     screen_activity_stable_ms: Option<u64>,
@@ -4979,6 +5035,8 @@ impl PacketClient {
             activity_output_leases: HashMap::new(),
             input_reader,
             input_buffer: Vec::new(),
+            deferred_frames: VecDeque::new(),
+            admission: AdmissionWait::default(),
             channels: HashMap::new(),
             selectors,
             screen_activity_stable_ms,
@@ -5150,18 +5208,37 @@ fn service_packet_clients(
             continue;
         }
 
+        // Deferred frames go first; until they are done, only frames on
+        // channels they do not address overtake them.
+        let mut arrived = std::mem::take(&mut pending);
+        pending.append(&mut packet_clients[index].deferred_frames);
+        pending.append(&mut arrived);
         while let Some(frame) = pending.pop_front() {
-            did_work = true;
+            let client = &mut packet_clients[index];
+            if must_follow(&frame, &client.deferred_frames) {
+                client.deferred_frames.push_back(frame);
+                continue;
+            }
+            let retry = (frame.channel == CHANNEL_CONTROL).then(|| frame.clone());
             // A frame-handling error is scoped to the client that sent the
             // frame (its channel bookkeeping is suspect from here on): drop
             // that client, keep the daemon and its sessions running.
             match handle_packet_frame(layout, sessions, packet_clients, index, frame) {
                 Ok(updates) => {
+                    if std::mem::take(&mut packet_clients[index].admission.parked) {
+                        packet_clients[index].deferred_frames.extend(retry);
+                        continue;
+                    }
+                    did_work = true;
+                    if retry.is_some() {
+                        packet_clients[index].admission = AdmissionWait::default();
+                    }
                     for entry in updates {
                         broadcast_directory_upsert(entry, packet_clients)?;
                     }
                 }
                 Err(err) => {
+                    did_work = true;
                     eprintln!("dropping packet client after frame error: {err}");
                     packet_clients[index].dead = true;
                     break;
@@ -5171,6 +5248,26 @@ fn service_packet_clients(
         index += 1;
     }
     Ok(did_work)
+}
+
+/// Whether `frame` has to wait behind `deferred`: control frames keep their
+/// order, and a channel's frames follow the control frame that addresses it.
+fn must_follow(frame: &PacketFrame, deferred: &VecDeque<PacketFrame>) -> bool {
+    !deferred.is_empty()
+        && (frame.channel == CHANNEL_CONTROL
+            || deferred.iter().any(|earlier| earlier.channel == frame.channel || controlled_channel(earlier) == Some(frame.channel)))
+}
+
+/// The channel a client's control frame opens or closes.
+fn controlled_channel(frame: &PacketFrame) -> Option<u32> {
+    match (frame.channel, frame.msg_type) {
+        (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => frame.decode::<OpenChannel>().ok().map(|open| open.channel),
+        (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
+            frame.decode::<crate::packet::OpenAttachment>().ok().map(|open| open.channel)
+        }
+        (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => frame.decode::<CloseChannel>().ok().map(|close| close.channel),
+        _ => None,
+    }
 }
 
 /// Free controller slots held by a disconnected packet client and re-announce
@@ -5643,9 +5740,11 @@ fn open_packet_channel(
         return Ok(());
     }
 
-    let output_lease = match crate::output_admission::admit(&packet_clients[index].output_context, layout, &open.session_id) {
-        Ok(lease) => lease,
-        Err(message) => {
+    let PacketClient { admission, output_context, .. } = &mut packet_clients[index];
+    let output_lease = match admission.admit(|| crate::output_admission::admit(output_context, layout, &open.session_id)) {
+        None => return Ok(()),
+        Some(Ok(lease)) => lease,
+        Some(Err(message)) => {
             packet_clients[index]
                 .enqueue_control(MSG_CONTROL_ERROR, &ControlError { channel: open.channel, message: message.to_string() })?;
             return Ok(());

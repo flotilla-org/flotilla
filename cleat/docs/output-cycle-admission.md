@@ -74,9 +74,12 @@ not reuse an external connection to forward output into a session.
 The graph stores dependencies from containing source session to watched target.
 Before inserting an edge, admission searches for a path from target back to
 source. A per-user OS file lock serializes the check plus lease publication
-across local daemons and runtime roots. Acquisition is nonblocking: contention
-returns a `coordinator busy; retry output admission` error without stalling
-the daemon event loop. Activity membership checks retry on the next daemon
+across local daemons and runtime roots. Acquisition is nonblocking, so
+contention never stalls the daemon event loop: a stream upgrade or channel open
+that finds the coordinator busy is parked and tried again on each daemon tick,
+and frames that depend on a parked channel open stay behind it. Only a
+coordinator held for two seconds returns the `coordinator busy; retry output
+admission` error. Activity membership checks retry on the next daemon
 tick when busy, retaining their leases and emitting no activity events until
 admission succeeds. A real cycle stops the subscription with an error. Each
 stream or packet channel owns a

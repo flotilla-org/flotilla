@@ -16,8 +16,8 @@ use cleat::{
     vt::VtEngineKind,
 };
 
-// Admission deliberately fails fast on coordinator contention. Isolate the
-// independent fixtures; the simultaneous-attempt test supplies its own race.
+// Some tests hold the coordinator every daemon of this user shares. Isolate the
+// fixtures; the simultaneous-attempt test supplies its own race.
 static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 struct Session {
@@ -45,6 +45,12 @@ impl Session {
         .to_string()
     }
     fn connect(&self, action: &str, context: Option<&str>) -> (UnixStream, String) {
+        let mut stream = self.request(action, context);
+        let head = read_head(&mut stream);
+        (stream, head)
+    }
+    /// Send `action`'s request without reading the response.
+    fn request(&self, action: &str, context: Option<&str>) -> UnixStream {
         let mut stream = UnixStream::connect(self.layout.socket_path()).unwrap();
         stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
         let (path, upgrade, body) = if action == "connect" || action == "activity" || action == "filtered-activity" {
@@ -67,19 +73,44 @@ impl Session {
         };
         let context_header = context.map(|c| format!("x-cleat-output-context: {c}\r\n")).unwrap_or_default();
         write!(stream, "POST {path} HTTP/1.1\r\nHost: cleat\r\nConnection: Upgrade\r\nUpgrade: {upgrade}\r\n{context_header}Content-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-        let mut head = Vec::new();
-        while !head.ends_with(b"\r\n\r\n") {
-            let mut byte = [0];
-            stream.read_exact(&mut byte).unwrap();
-            head.push(byte[0]);
-        }
-        (stream, String::from_utf8(head).unwrap())
+        stream
     }
 }
 impl Drop for Session {
     fn drop(&mut self) {
         let _ = self.service.kill("same");
     }
+}
+
+fn read_head(stream: &mut impl Read) -> String {
+    let mut head = Vec::new();
+    while !head.ends_with(b"\r\n\r\n") {
+        let mut byte = [0];
+        stream.read_exact(&mut byte).unwrap();
+        head.push(byte[0]);
+    }
+    String::from_utf8(head).unwrap()
+}
+
+/// Hold the documented coordinator lock, as another daemon admitting a subscription does.
+fn hold_coordinator() -> std::fs::File {
+    let directory = std::path::PathBuf::from(format!("/tmp/cleat-output-{}", unsafe { libc::geteuid() }));
+    std::fs::create_dir_all(&directory).unwrap();
+    let lock =
+        std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(directory.join("admission.lock")).unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
+fn open_channel(packet: &mut UnixStream, channel: u32) {
+    let open = OpenChannel {
+        channel,
+        session_id: "same".into(),
+        role: ChannelRole::Watcher,
+        take: false,
+        identity: AttachmentIdentity::default(),
+    };
+    PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &open).unwrap().write(packet).unwrap();
 }
 
 fn rejected(session: &Session, action: &str, context: Option<&str>, status: u16, message: &str) {
@@ -135,7 +166,10 @@ fn remote_cli_watch_prints_cycle_protection_warning() {
         let deadline = Instant::now() + Duration::from_secs(5);
         let diagnostic = loop {
             let diagnostic = std::fs::read_to_string(&stderr).unwrap();
-            if diagnostic.contains("cleat: warning:") || Instant::now() >= deadline {
+            // The line arrives in pieces; it is complete at its newline.
+            if diagnostic.split_inclusive('\n').any(|line| line.contains("cleat: warning:") && line.ends_with('\n'))
+                || Instant::now() >= deadline
+            {
                 break diagnostic;
             }
             std::thread::sleep(Duration::from_millis(10));
@@ -236,16 +270,15 @@ fn output_admission_client_process() {
     let Ok(socket) = std::env::var("CLEAT_TEST_OUTPUT_SOCKET") else { return };
     let context = std::env::var("CLEAT_TEST_OUTPUT_CONTEXT").unwrap();
     let mut stream = UnixStream::connect(socket).unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
     let body = r#"{"cols":80,"rows":1,"capabilities":{"color_level":"true_color","kitty_keyboard":false}}"#;
     write!(stream, "POST /sessions/same/watch HTTP/1.1\r\nHost: cleat\r\nUpgrade: cleat-attach/1\r\nConnection: Upgrade\r\nx-cleat-output-context: {context}\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
-    let mut head = Vec::new();
-    while !head.ends_with(b"\r\n\r\n") {
-        let mut byte = [0];
-        stream.read_exact(&mut byte).unwrap();
-        head.push(byte[0]);
-    }
-    std::fs::write(std::env::var("CLEAT_TEST_OUTPUT_READY").unwrap(), &head).unwrap();
-    if head.starts_with(b"HTTP/1.1 101") {
+    let head = read_head(&mut stream);
+    // Written past the test harness's capture, for the parent to read.
+    let mut stdout = std::io::stdout();
+    stdout.write_all(head.as_bytes()).unwrap();
+    stdout.flush().unwrap();
+    if head.starts_with("HTTP/1.1 101") {
         loop {
             std::thread::park_timeout(Duration::from_secs(1));
         }
@@ -262,7 +295,6 @@ fn output_admission_cleans_up_killed_clients_and_verifies_linux_peer_coordinates
         if lie && !cfg!(target_os = "linux") {
             continue;
         }
-        let ready = a._root.path().join(format!("{kind}-ready"));
         let mut child = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "output_admission_client_process"])
             .env("CLEAT_RUNTIME_DIR", a.layout.root())
@@ -274,17 +306,22 @@ fn output_admission_cleans_up_killed_clients_and_verifies_linux_peer_coordinates
                 "CLEAT_TEST_OUTPUT_CONTEXT",
                 if kind == "session" { a.context() } else { format!(r#"{{"version":1,"context":{{"kind":"{kind}"}}}}"#) },
             )
-            .env("CLEAT_TEST_OUTPUT_READY", &ready)
+            .stdout(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !ready.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
+        // Ends at the response's blank line, or at EOF when the client died;
+        // the client's own panic goes to this test's stderr.
+        let mut stdout = child.stdout.take().unwrap();
+        let mut output = Vec::new();
+        let mut byte = [0];
+        while !output.ends_with(b"\r\n\r\n") && stdout.read(&mut byte).unwrap() == 1 {
+            output.push(byte[0]);
         }
-        let response = std::fs::read_to_string(&ready);
         let _ = child.kill();
         child.wait().unwrap();
-        let response = response.unwrap();
+        let output = String::from_utf8(output).unwrap();
+        // The harness's own lines come first.
+        let response = output.find("HTTP/1.1").map(|start| &output[start..]).unwrap_or_else(|| panic!("{kind} client ended: {output}"));
         assert!(response.starts_with(if lie { "HTTP/1.1 426" } else { "HTTP/1.1 101" }), "{response}");
         if kind == "remote" {
             assert!(response.contains("x-cleat-output-warning:"), "{response}");
@@ -337,20 +374,7 @@ fn output_admission_packet_watcher_blocks_reverse_stream_until_channel_close() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    PacketFrame::new(
-        CHANNEL_CONTROL,
-        MSG_CONTROL_OPEN_CHANNEL,
-        &OpenChannel {
-            channel: 1,
-            session_id: "same".into(),
-            role: ChannelRole::Watcher,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        },
-    )
-    .unwrap()
-    .write(&mut packet)
-    .unwrap();
+    open_channel(&mut packet, 1);
     assert_eq!(PacketFrame::read(&mut packet).unwrap().msg_type, MSG_SESSION_ROLE);
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
     PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, &CloseChannel { channel: 1, reason: None })
@@ -377,20 +401,7 @@ fn output_admission_failed_packet_open_does_not_leave_a_lease() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    PacketFrame::new(
-        CHANNEL_CONTROL,
-        MSG_CONTROL_OPEN_CHANNEL,
-        &OpenChannel {
-            channel: 1,
-            session_id: "same".into(),
-            role: ChannelRole::Watcher,
-            take: false,
-            identity: AttachmentIdentity::default(),
-        },
-    )
-    .unwrap()
-    .write(&mut packet)
-    .unwrap();
+    open_channel(&mut packet, 1);
     let frame = PacketFrame::read(&mut packet).unwrap();
     assert_eq!(frame.msg_type, MSG_CONTROL_ERROR, "passthrough cannot render a packet channel");
     let (_ba, head) = a.connect("watch", Some(&b.context()));
@@ -432,11 +443,7 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
     // Hold the documented shared coordinator while a new member becomes
     // eligible. Existing clients must remain usable and receive no unadmitted
     // activity events; the next tick after unlock must complete admission.
-    let directory = std::path::PathBuf::from(format!("/tmp/cleat-output-{}", unsafe { libc::geteuid() }));
-    std::fs::create_dir_all(&directory).unwrap();
-    let lock =
-        std::fs::OpenOptions::new().create(true).truncate(false).read(true).write(true).open(directory.join("admission.lock")).unwrap();
-    lock.lock().unwrap();
+    let lock = hold_coordinator();
     b.service.update_tags("same", vec!["observe".into()], vec![]).unwrap();
     packet.set_read_timeout(Some(Duration::from_millis(150))).unwrap();
     loop {
@@ -458,4 +465,56 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
     assert_eq!(frame.msg_type, cleat::packet::MSG_CONTROL_ACTIVITY_EVENT);
     assert!(matches!(frame.decode::<cleat::packet::ActivityEvent>().unwrap(), cleat::packet::ActivityEvent::MembershipAdded { .. }));
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
+}
+
+// While another daemon holds the coordinator, every kind of subscription waits
+// for its verdict instead of being refused, the daemon goes on serving others,
+// and frames sent behind a waiting channel open keep their order.
+#[test]
+fn output_admission_waits_for_a_busy_coordinator_without_stalling_the_daemon() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Session::new("one");
+    let b = Session::new("two");
+    for (action, context, verdict) in [
+        ("watch", a.context(), "HTTP/1.1 101"),
+        ("attach", a.context(), "HTTP/1.1 101"),
+        ("activity", a.context(), "HTTP/1.1 101"),
+        ("watch", b.context(), "HTTP/1.1 409"),
+    ] {
+        let lock = hold_coordinator();
+        let mut waiting = b.request(action, Some(&context));
+        // Served in order, so an answer means the request before it was tried.
+        b.service.inspect("same").unwrap();
+        waiting.set_nonblocking(true).unwrap();
+        let early = waiting.read(&mut [0]);
+        assert!(matches!(&early, Err(e) if e.kind() == std::io::ErrorKind::WouldBlock), "{action} was answered while busy: {early:?}");
+        waiting.set_nonblocking(false).unwrap();
+        lock.unlock().unwrap();
+        let head = read_head(&mut waiting);
+        assert!(head.starts_with(verdict), "{action}: {head}");
+    }
+
+    let (mut packet, head) = b.connect("connect", Some(&a.context()));
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    PacketFrame::read(&mut packet).unwrap();
+    PacketFrame::read(&mut packet).unwrap();
+    let lock = hold_coordinator();
+    // The passthrough engine renders no channel, so each open that is admitted
+    // is answered with an error naming its channel.
+    open_channel(&mut packet, 1);
+    open_channel(&mut packet, 2);
+    // The second answer comes a whole pass after the frames were sent.
+    b.service.inspect("same").unwrap();
+    b.service.inspect("same").unwrap();
+    lock.unlock().unwrap();
+    for channel in [1, 2] {
+        let error = loop {
+            let frame = PacketFrame::read(&mut packet).unwrap();
+            if frame.msg_type == MSG_CONTROL_ERROR {
+                break frame.decode::<ControlError>().unwrap();
+            }
+        };
+        assert_eq!(error.channel, channel);
+        assert!(!error.message.contains("busy"), "{}", error.message);
+    }
 }
