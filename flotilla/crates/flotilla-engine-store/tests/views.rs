@@ -250,7 +250,7 @@ async fn a_subscriber_that_waited_for_a_write_takes_it() {
     let views = views(&service);
     let mut subscription = views.subscribe([<Resource<AgentSession> as Kind>::CODE]);
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
-    for n in 0..200 {
+    for n in 0..1000 {
         let version = sessions
             .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
             .expect("session")
