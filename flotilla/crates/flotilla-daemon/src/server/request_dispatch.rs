@@ -641,12 +641,9 @@ async fn agent_hook(
     // in memory for `/metrics`; a status line reports nothing else, and runs far more often than
     // any hook, so it takes no other path.
     if let Some((daemon, terminal)) = daemon.as_ref().zip(event.terminal.as_ref()).filter(|_| !event.usage.is_empty()) {
-        if let Some(item) = flotilla_agent::hooks::hook_harness_name(&event.harness) {
-            let recorded =
-                crate::account_usage::record_terminal_usage(daemon, &terminal.namespace, &terminal.session_name, item, &event.usage);
-            if let Err(error) = recorded.await {
-                debug!(session = %terminal.session_name, %error, "failed to record reported usage");
-            }
+        let recorded = crate::account_usage::record_terminal_usage(daemon, &terminal.namespace, &terminal.session_name, &event.usage);
+        if let Err(error) = recorded.await {
+            debug!(session = %terminal.session_name, %error, "failed to record reported usage");
         }
     }
     if event.hook_event.as_deref() == Some(flotilla_agent::hooks::CLAUDE_CODE_STATUS_LINE) {

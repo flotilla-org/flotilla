@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-use flotilla_config::dummy_fleet::DummyFleetConfig;
+use flotilla_agent::account_access::AccountProvisioners;
+use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
         DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyVendorJournal, DUMMY_CLOUD_ENVIRONMENT_INSTANCE,
@@ -55,6 +56,13 @@ pub struct DummyFleet {
     pub(crate) hosts: Mutex<BTreeSet<String>>,
 }
 
+/// The account access `config` has the dummy harness declare, as the provisioner that supplies it
+/// names it; none when none does.
+pub(crate) fn account_access(config: &DummyAgentConfig) -> Option<&'static str> {
+    let access = flotilla_resources::account_access::AccessName(config.account_access.clone()?.into());
+    AccountProvisioners::seeded().for_access(&access).map(|provisioner| provisioner.access())
+}
+
 impl DummyFleet {
     /// A fleet whose shared forge, if configured, is reached over HTTPS. Nothing it holds
     /// outlives it.
@@ -66,6 +74,14 @@ impl DummyFleet {
     /// The fleet whose state file is in `state_dir`: it holds what the fleet there held when
     /// its process ended, and records its changes there. Its crews resume once it is attached.
     pub fn open(config: DummyFleetConfig, state_dir: &Path) -> Result<Arc<Self>, String> {
+        if account_access(&config.agent).is_none() {
+            if let Some(access) = &config.agent.account_access {
+                return Err(format!("[dummy_fleet.agent] account_access: no provisioner supplies `{access}`"));
+            }
+            if !config.agent.accounts.is_empty() {
+                return Err("[dummy_fleet.agent.accounts] needs account_access: without it no dummy crew has an account".into());
+            }
+        }
         let fleet = Self::new(config);
         std::fs::create_dir_all(state_dir).map_err(|error| format!("create {}: {error}", state_dir.display()))?;
         let path = state_dir.join(state::STATE_FILE);
