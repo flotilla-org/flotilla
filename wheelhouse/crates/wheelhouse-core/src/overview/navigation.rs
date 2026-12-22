@@ -74,6 +74,10 @@ impl Navigation {
         SpatialPose { blend: self.transition.blend(), ..self.pose }
     }
 
+    pub fn matches_revision(&self, revision: u64) -> bool {
+        self.pose.mode != 0 && self.revision == revision
+    }
+
     pub fn moving(&self) -> bool {
         self.transition.moving() || (self.pose.focus != 0. && self.pose.focus != 1.)
     }
