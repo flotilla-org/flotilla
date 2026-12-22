@@ -229,6 +229,7 @@ impl<M: Machine> Vessels<M> {
             timestamp: None,
             vendor: found.vendor,
             mounts: None,
+            image_user: None,
         }
     }
     /// Start the vessel's agent and return once it answers hello.

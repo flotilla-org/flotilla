@@ -517,6 +517,7 @@ impl Sail {
                 .map(|t| t.with_timezone(&chrono::Utc).into()),
             vendor: Some(VendorState { state: v.status.into(), reason: v.error_message.or(v.reason), tags }),
             mounts: None,
+            image_user: None,
         })
     }
 }

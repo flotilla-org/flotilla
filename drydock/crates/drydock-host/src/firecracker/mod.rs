@@ -227,6 +227,7 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
             tags: Some(BTreeMap::from([("kernel".to_owned(), record.kernel)])),
         }),
         mounts: None,
+        image_user: None,
     }
 }
 
@@ -377,6 +378,7 @@ impl Firecracker {
                 tags: Some(BTreeMap::from([("kernel".to_owned(), record.kernel)])),
             }),
             mounts: None,
+            image_user: None,
         })
     }
 

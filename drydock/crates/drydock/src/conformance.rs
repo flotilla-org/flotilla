@@ -60,6 +60,7 @@ pub enum Scenario {
     Destroy,
     Metering,
     Storage,
+    ImageUser,
     HostFixtures,
 }
 impl Scenario {
@@ -76,6 +77,7 @@ impl Scenario {
         Self::Destroy,
         Self::Metering,
         Self::Storage,
+        Self::ImageUser,
         Self::HostFixtures,
     ];
 }
@@ -395,6 +397,7 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
         Scenario::Refusal,
         Scenario::Egress,
         Scenario::Destroy,
+        Scenario::ImageUser,
         Scenario::HostFixtures,
     ]
     .into_iter()
@@ -426,6 +429,9 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
     if let Some(environment) = &environment {
         if options.selected(Scenario::Lifecycle) {
             target.lifecycle(environment, &mut report, &mut owned_ids).await;
+        }
+        if options.selected(Scenario::ImageUser) {
+            image_user::image_user(&target, environment, &mut report).await;
         }
         let mut resumed =
             if options.selected(Scenario::Observation) { target.observation(environment, &mut report, &mut records).await } else { None };
@@ -1303,13 +1309,14 @@ async fn reach(client: &Client, provider: &str, id: &str, options: &Options, age
         let stream = client.relay(provider, id).await.map_err(SafeError::category)?;
         return tokio::time::timeout(Duration::from_secs(options.timeouts.probe_seconds), agent_hello(stream))
             .await
-            .map_err(SafeError::category)?;
+            .map_err(SafeError::category)?
+            .map(drop);
     }
     Err("reach requires a recipe round-trip probe (or hermetic echo relay)".into())
 }
 /// A relayed connection to a vessel's agent carries its hello over plain HTTP/1.1.
 /// (The local module's readiness probe speaks the same request; the crates share no code.)
-async fn agent_hello(mut stream: impl AsyncReadExt + AsyncWriteExt + Unpin) -> Result<()> {
+async fn agent_hello(mut stream: impl AsyncReadExt + AsyncWriteExt + Unpin) -> Result<serde_json::Value> {
     stream.write_all(b"GET /hello HTTP/1.1\r\nhost: agent\r\nconnection: close\r\n\r\n").await.map_err(SafeError::category)?;
     let mut reply = Vec::new();
     (&mut stream).take(65536).read_to_end(&mut reply).await.map_err(SafeError::category)?;
@@ -1317,10 +1324,8 @@ async fn agent_hello(mut stream: impl AsyncReadExt + AsyncWriteExt + Unpin) -> R
     // The body is the hello JSON; taking the outermost braces is deliberately lenient about chunk framing.
     let body =
         reply.find('{').zip(reply.rfind('}')).and_then(|(start, end)| serde_json::from_str::<serde_json::Value>(&reply[start..=end]).ok());
-    require(
-        reply.starts_with("HTTP/1.1 200") && body.is_some_and(|hello| hello["fingerprint"].is_string()),
-        "relay did not carry the agent's hello",
-    )
+    body.filter(|hello| reply.starts_with("HTTP/1.1 200") && hello["fingerprint"].is_string())
+        .ok_or_else(|| "relay did not carry the agent's hello".into())
 }
 async fn egress(client: &Client, provider: &str, environment: &Environment, options: &Options) -> Result<()> {
     require(environment.egress == Enforcement::Enforced, "Enforced declaration downgraded")?;
@@ -1578,6 +1583,7 @@ mod tests {
 }
 
 mod host;
+mod image_user;
 use host::host_fixtures;
 pub use host::{configuration_contract, error_contract, lifecycle_sequence, optional_contract, poll_contract, stream_contract};
 

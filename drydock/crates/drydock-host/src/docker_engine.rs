@@ -132,6 +132,8 @@ struct State {
 #[serde(rename_all = "PascalCase")]
 struct Config {
     labels: Option<BTreeMap<String, String>>,
+    /// The image's, which the container was created without naming another.
+    user: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -413,6 +415,7 @@ impl DockerEngine {
             timestamp: None,
             vendor: Some(VendorState { state, reason: None, tags: labels }),
             mounts: None,
+            image_user: None,
         }
     }
     /// Inspect's row: the list row's words, with the exit code, the memory
@@ -432,7 +435,9 @@ impl DockerEngine {
             _ => None,
         };
         let (network, asked) = v.host_config.map_or((None, None), |h| (h.network_mode, h.mounts));
-        let mut environment = self.environment(v.id.into(), s.status.into(), v.config.and_then(|c| c.labels), network, platform);
+        let (labels, user) = v.config.map_or((None, None), |c| (c.labels, Some(c.user.unwrap_or_default())));
+        let mut environment = self.environment(v.id.into(), s.status.into(), labels, network, platform);
+        environment.image_user = user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
         if let Some(vendor) = &mut environment.vendor {
