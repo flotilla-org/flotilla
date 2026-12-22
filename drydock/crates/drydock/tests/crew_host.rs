@@ -9,6 +9,7 @@ mod engine;
 mod tender_support;
 use drydock::{
     client::{Client, Error},
+    conformance::{self, Options, ResourceOptions, Scenario},
     daemon::ProviderApi,
 };
 use drydock_protocol::*;
@@ -27,10 +28,7 @@ async fn over(engine: &Engine, settings: &str) -> (Drydock, tempfile::TempDir) {
     let dir = private_dir();
     let socket = dir.path().join("engine.sock");
     engine.serve(&socket);
-    let config = format!(
-        "[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}', {settings}}}\n",
-        socket.display()
-    );
+    let config = format!("[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}', {settings}}}\n", socket.display());
     (Drydock::start(&config, None).await, dir)
 }
 /// Makes a crew's container of 3 GiB, and answers why it failed if it was not made.
@@ -94,18 +92,28 @@ async fn a_slice_the_engine_cannot_use_is_refused() {
 
 // drydock#382: where the engine remaps users, a mounted host path's owner is
 // the one the guest sees, which the engine states of the path itself and not
-// of what is in it. An engine that remaps nobody is not asked.
+// of what is in it. A rootless engine states the guest's ids; one with
+// userns-remap its machine's, of which only the guest's root can be told. An
+// engine that remaps nobody is not asked.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remapping_engine_says_who_owns_a_mount() {
-    for (options, owner) in [(json!(["name=rootless"]), Some(Owner { uid: 0, gid: 65534 })), (json!([]), None)] {
-        let info = json!({"SecurityOptions": options, "CgroupDriver": "systemd"});
-        let engine = Engine { info, owner: (0, 65534), ..Default::default() };
+    let owner = |uid, gid| Some(Owner { uid, gid });
+    for (option, stated, seen) in [
+        ("name=rootless", (0, 0), owner(0, 0)),
+        ("name=rootless", (1000, 65534), owner(1000, 65534)),
+        ("name=userns", (231072, 231073), owner(0, 0)),
+        ("name=userns", (0, 0), None),
+        ("name=userns", (231072, 0), None),
+        ("name=seccomp", (0, 0), None),
+    ] {
+        let info = json!({"SecurityOptions": [option], "CgroupDriver": "systemd", "DockerRootDir": "/var/lib/docker/231072.231073"});
+        let engine = Engine { info, owner: stated, ..Default::default() };
         let (drydock, _dir) = over(&engine, "").await;
         let mount = json!({"storage": {"kind": "host_path", "path": "/srv/work"}, "target": "/work", "read_only": false});
         let failure = make(&drydock.local(), "crew", json!([mount])).await;
         assert!(failure.is_none(), "{failure:?}");
         let mounts = drydock.local().inspect("engine", "c0").await.unwrap().mounts.unwrap();
-        assert_eq!(mounts.iter().map(|m| m.owner).collect::<Vec<_>>(), [owner]);
+        assert_eq!(mounts.iter().map(|m| m.owner).collect::<Vec<_>>(), [seen], "{option} {stated:?}");
     }
 }
 
@@ -141,5 +149,70 @@ async fn an_engines_events_are_followed_and_its_list_repairs_them() {
             engine.tell(0, "die", json!({"exitCode": "1", "image": "i", "name": "n"}));
         }
         stopped(&mut records).await;
+    }
+}
+
+/// Runs these conformance scenarios, and answers each check that failed.
+async fn failing(client: &Client, provider: &str, scenarios: &[Scenario], options: Value) -> Vec<String> {
+    let mut run = json!({"scenarios": scenarios, "echo_relay": false, "timeouts": {"probe_seconds": 1}, "request": {
+        "label": "conformance", "size": {"cpus": 1.0, "memory_bytes": GIB}, "prepared": {"provider": provider, "id": "p",
+            "platform": {"os": "linux", "architecture": "amd64"}, "image_digest": format!("crew@sha256:{}", "0".repeat(64)),
+            "tools_digest": format!("tools@sha256:{}", "0".repeat(64))}}});
+    run.as_object_mut().unwrap().extend(options.as_object().unwrap().clone());
+    let options: Options = serde_json::from_value(run).unwrap();
+    let report = conformance::run(client, provider, &options).await;
+    assert!(!report.checks.is_empty());
+    report.checks.into_iter().filter(|check| !check.passed).map(|check| check.name).collect()
+}
+
+// #5158: conformance fails an instance whose environments are not in the slice
+// it names or have another weight, whose engine keeps quiet about a kill for
+// memory, or that places what its machine has no memory for, unless it says it
+// overcommits; and an overcommitting one that refuses.
+#[tokio::test(flavor = "multi_thread")]
+async fn conformance_holds_an_instance_to_its_machine_settings() {
+    let provider = |name: &str, more: &str| {
+        format!(
+            "[providers.{name}]\nmodule='reference'\nownership='owned_account'\n{more}\nsettings={{owned=true, fixture=true, \
+             machine_memory={{limit_bytes={}}}, resources={{slice='crews.slice', cpu_shares=512}}}}\n",
+            10 * GIB
+        )
+    };
+    let drydock = Drydock::start(&(provider("strict", "") + &provider("over", "overcommit=true")), None).await;
+    let client = drydock.local();
+    let probe = |command: &[&str]| ResourceOptions {
+        slice: Some("crews.slice".into()),
+        cpu_shares: Some(512),
+        out_of_memory_probe: Some(ExecRequest { command: command.iter().map(|word| word.to_string()).collect(), user: None }),
+        overcommit: Some(false),
+    };
+    let kills = probe(&["drydock-fixture", "out_of_memory"]);
+    for (name, resources, expected) in [
+        ("strict", kills.clone(), vec![]),
+        ("over", ResourceOptions { overcommit: Some(true), ..kills.clone() }, vec![]),
+        ("strict", ResourceOptions { overcommit: Some(true), ..kills.clone() }, vec!["machine_memory"]),
+        ("over", kills.clone(), vec!["machine_memory"]),
+        ("strict", ResourceOptions { slice: Some("other.slice".into()), ..kills.clone() }, vec!["resources"]),
+        ("strict", ResourceOptions { cpu_shares: Some(1024), ..kills.clone() }, vec!["resources"]),
+        ("strict", probe(&["echo", "nothing"]), vec!["out_of_memory"]),
+    ] {
+        let failed = failing(&client, name, &[Scenario::Resources], json!({"resources": resources})).await;
+        assert_eq!(failed, expected, "{name} {resources:?}");
+        assert!(client.list(name).await.unwrap().is_empty());
+    }
+}
+
+// drydock#382: conformance fails a remapping engine that reports another
+// owner of the mount than the one the run names. The host's own API, since
+// this engine runs no agent for drydockd.
+#[tokio::test(flavor = "multi_thread")]
+async fn conformance_checks_who_owns_a_mount() {
+    let info = json!({"SecurityOptions": ["name=rootless"], "CgroupDriver": "systemd"});
+    let engine = Engine { info, ..Default::default() };
+    let (drydock, _dir) = over(&engine, "").await;
+    let storage = json!([{"kind": "host_path", "path": "/srv/work"}]);
+    for (uid, expected) in [(0, vec![]), (1000, vec!["storage_host_path".to_owned()])] {
+        let options = json!({"storage": storage, "storage_owner": {"uid": uid, "gid": 0}});
+        assert_eq!(failing(&drydock.vendor(), "engine", &[Scenario::Storage], options).await, expected);
     }
 }

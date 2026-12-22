@@ -28,7 +28,7 @@ pub struct Engine {
     pub info: Value,
     /// What a container's `/stats` answers.
     pub stats: Value,
-    /// The user and group that own every path mounted, as the guest sees them.
+    /// The user and group that own every path mounted, as an archive states them.
     pub owner: (u64, u64),
     pub events: broadcast::Sender<String>,
 }
@@ -60,7 +60,8 @@ impl Engine {
     fn send(&self, container: &Value, action: &str, mut attributes: Value) {
         attributes.as_object_mut().unwrap().extend(container["Config"]["Labels"].as_object().unwrap().clone());
         let at = chrono::Utc::now().timestamp_nanos_opt().unwrap();
-        let event = json!({"Type": "container", "Action": action, "Actor": {"ID": container["Id"], "Attributes": attributes}, "timeNano": at});
+        let event =
+            json!({"Type": "container", "Action": action, "Actor": {"ID": container["Id"], "Attributes": attributes}, "timeNano": at});
         let _ = self.events.send(format!("{event}\n"));
     }
     async fn answer(self, request: Request) -> Response {
@@ -85,6 +86,7 @@ impl Engine {
                 });
                 Body::from_stream(events.boxed()).into_response()
             }
+            ("POST", ["images", "create"]) => StatusCode::OK.into_response(),
             ("GET", ["images", ..]) => Json(json!({"Id": "sha256:i", "Os": "linux", "Architecture": "amd64"})).into_response(),
             ("GET", ["containers", "json"]) => {
                 let row = |c: &Value| {

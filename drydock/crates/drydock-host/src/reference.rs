@@ -128,6 +128,10 @@ struct ReferenceSettings {
     /// describes, as those on an engine or a host of the user's own do.
     #[serde(default)]
     machine_memory: Option<MachineMemory>,
+    /// What every environment's inspect states of its resources, with its
+    /// granted memory as the limit and the fixture's kills for memory.
+    #[serde(default)]
+    resources: Option<Resources>,
     /// Declare the endpoints carried from the modelled machine, for tests of
     /// instances on one machine. No stream opens.
     #[serde(default)]
@@ -364,7 +368,7 @@ impl Provider for Reference {
             self.mountable(&state, &id, mount)?;
         }
         let s = Environment {
-            resources: None,
+            resources: self.settings.resources.clone().map(|stated| Resources { memory_limit_bytes: Some(r.size.memory_bytes), ..stated }),
             id,
             label: Some(r.label),
             caller: r.caller,
@@ -399,6 +403,7 @@ impl Provider for Reference {
             .map(|environment| Environment {
                 egress_measured: true,
                 timestamp: state.provider_timestamp.map(Into::into),
+                resources: None,
                 ..self.observed(&state, environment)
             })
             .collect())
@@ -541,6 +546,11 @@ impl Exec for Reference {
                         state.running_since.insert(target.into(), chrono::Utc::now());
                     }
                     state.environments.get_mut(target).ok_or_else(|| refused("unknown fixture target"))?.state = observation;
+                    serde_json::Value::Null
+                }
+                "out_of_memory" => {
+                    let killed = state.environments.get_mut(target).ok_or_else(|| refused("unknown fixture target"))?;
+                    killed.resources.get_or_insert_default().out_of_memory = Some(true);
                     serde_json::Value::Null
                 }
                 "pause" => {

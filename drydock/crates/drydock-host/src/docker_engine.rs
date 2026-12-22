@@ -88,6 +88,8 @@ struct Info {
     memory_total: Option<u64>,
     #[serde(rename = "SecurityOptions")]
     security_options: Option<Vec<String>>,
+    #[serde(rename = "DockerRootDir")]
+    root: Option<String>,
     #[serde(rename = "CgroupDriver")]
     cgroup_driver: Option<String>,
 }
@@ -257,7 +259,16 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { endpoint: None, tls: None, slice: None, cpu_shares: None, poll_seconds: 30, pull_seconds: 600, exec_seconds: 60, upload_seconds: 300 }
+        Self {
+            endpoint: None,
+            tls: None,
+            slice: None,
+            cpu_shares: None,
+            poll_seconds: 30,
+            pull_seconds: 600,
+            exec_seconds: 60,
+            upload_seconds: 300,
+        }
     }
 }
 
@@ -321,7 +332,7 @@ impl Module for DockerEngineModule {
             stated: Mutex::new(Stated {
                 readiness: Readiness::Unknown { reason: "Docker Engine has not been asked yet".into() },
                 platform: None,
-                remaps_users: None,
+                users: None,
             }),
             images: Mutex::default(),
             sizes: Mutex::default(),
@@ -346,7 +357,31 @@ pub struct DockerEngine {
 struct Stated {
     readiness: Readiness,
     platform: Option<Platform>,
-    remaps_users: Option<bool>,
+    users: Option<Users>,
+}
+
+/// How the engine's guests' users are its machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Users {
+    /// The same ids.
+    Same,
+    /// The engine runs as a user, in the guests' own user namespace, so the
+    /// ids it states are the guest's.
+    Rootless,
+    /// The engine runs as the machine's root (`userns-remap`) and states its
+    /// machine's ids: these are the guest root's, when it says.
+    Remapped(Option<Owner>),
+}
+impl Users {
+    /// `owner` as the engine states it, as the guest sees it. The engine says
+    /// where a remapped range starts and not where it ends, so of those only
+    /// root is known.
+    fn seen(self, owner: Owner) -> Option<Owner> {
+        match self {
+            Self::Same | Self::Rootless => Some(owner),
+            Self::Remapped(root) => (root == Some(owner)).then_some(Owner { uid: 0, gid: 0 }),
+        }
+    }
 }
 
 /// An OCI platform from the engine's words, when they make one.
@@ -444,11 +479,20 @@ fn archive_owner(head: &[u8]) -> Option<Owner> {
     let id = |stated: std::io::Result<u64>| u32::try_from(stated.ok()?).ok();
     Some(Owner { uid: id(entry.header().uid())?, gid: id(entry.header().gid())? })
 }
-/// Whether the engine says it maps the guest's uids to others on its machine:
-/// user-namespaced or rootless. Absent when its info does not say.
-fn remaps_users(info: Info) -> Option<bool> {
+/// How the engine says it maps the guest's uids to its machine's. Absent when
+/// its info does not say. A remapping engine keeps its state in a directory it
+/// names by the guest root's ids there, `<uid>.<gid>`.
+fn users(info: Info) -> Option<Users> {
     let options = info.security_options?;
-    Some(options.iter().flat_map(|o| o.split(',')).any(|part| matches!(part, "name=userns" | "name=rootless")))
+    let has = |name: &str| options.iter().flat_map(|o| o.split(',')).any(|part| part == name);
+    if has("name=rootless") {
+        return Some(Users::Rootless);
+    }
+    let root = || {
+        let (uid, gid) = info.root.as_deref()?.rsplit('/').next()?.split_once('.')?;
+        Some(Owner { uid: uid.parse().ok()?, gid: gid.parse().ok()? })
+    };
+    Some(if has("name=userns") { Users::Remapped(root()) } else { Users::Same })
 }
 fn egress_model() -> EgressModel {
     EgressModel {
@@ -533,10 +577,12 @@ impl DockerEngine {
             }
         }
     }
-    /// Who owns what is mounted at `target`, as the guest sees it: the owner
-    /// the engine writes in the path's archive, whose first entry is the path
-    /// itself. The engine reads it on its own machine and maps it as it maps
-    /// the guest's users. None when it cannot be read.
+    fn users(&self) -> Option<Users> {
+        self.stated.lock().unwrap_or_else(PoisonError::into_inner).users
+    }
+    /// Who owns what is mounted at `target`, in the engine's own ids: the
+    /// owner of its archive's first entry, which is the path itself. None
+    /// when it cannot be read.
     async fn owner(&self, id: &str, target: &str) -> Option<Owner> {
         let read = async {
             let mut url = self.container_url(id, &["archive"])?;
@@ -592,9 +638,9 @@ impl DockerEngine {
         environment.image_user = image_user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
-        if self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users == Some(true) {
+        if let Some(users) = self.users().filter(|users| *users != Users::Same) {
             for mounted in environment.mounts.iter_mut().flatten().filter(|m| matches!(m.mount.storage, Storage::HostPath { .. })) {
-                mounted.owner = self.owner(&environment.id, &mounted.mount.target).await;
+                mounted.owner = self.owner(&environment.id, &mounted.mount.target).await.and_then(|owner| users.seen(owner));
             }
         }
         if matches!(&*s.status, "running" | "paused") {
@@ -678,7 +724,7 @@ impl Provider for DockerEngine {
             quota: true,
             machine_memory: true,
             storage: storage(),
-            remaps_users: self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users,
+            remaps_users: self.users().map(|users| users != Users::Same),
             ..remote
         }
     }
@@ -699,22 +745,16 @@ impl Provider for DockerEngine {
     async fn refresh_readiness(&self, c: &Credentials) {
         let Ok(url) = self.url(&["version"]) else { return };
         // A failed info keeps what the engine said before.
-        let known = self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users;
+        let known = self.users();
         let stated = match self.api.get::<Version>(url, c).await {
             Ok(v) => {
                 let info = match self.url(&["info"]) {
                     Ok(url) => self.api.get::<Info>(url, c).await.ok(),
                     Err(_) => None,
                 };
-                Stated {
-                    readiness: Readiness::Ready,
-                    platform: stated_platform(v.os, v.arch),
-                    remaps_users: info.map_or(known, remaps_users),
-                }
+                Stated { readiness: Readiness::Ready, platform: stated_platform(v.os, v.arch), users: info.map_or(known, users) }
             }
-            Err(error) => {
-                Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), remaps_users: known }
-            }
+            Err(error) => Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), users: known },
         };
         *self.stated.lock().unwrap_or_else(PoisonError::into_inner) = stated;
     }
@@ -774,7 +814,8 @@ impl Provider for DockerEngine {
             return Err(refused(reason).into());
         }
         if let (Some(slice), Some(driver)) = (&self.settings.slice, info.cgroup_driver.as_deref().filter(|driver| *driver != "systemd")) {
-            let reason = format!("Docker Engine cannot put a container in {slice}: its cgroup driver is {driver}, and a slice needs systemd");
+            let reason =
+                format!("Docker Engine cannot put a container in {slice}: its cgroup driver is {driver}, and a slice needs systemd");
             return Err(refused(reason).into());
         }
         let caller = r.caller.as_ref().map(Caller::to_string);
@@ -1084,6 +1125,7 @@ mod tests {
     fn info(memory: Option<bool>, cpu: Option<bool>, warnings: &[&str]) -> Info {
         let warnings = Some(warnings.iter().map(|w| w.to_string()).collect());
         Info {
+            root: None,
             cgroup_driver: None,
             memory_limit: memory,
             swap_limit: None,
@@ -1104,10 +1146,10 @@ mod tests {
             security_options: options.map(|o| o.iter().map(|s| s.to_string()).collect()),
             ..info(None, None, &[])
         };
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(true));
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin", "name=rootless,profile=x"]))), Some(true));
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin"]))), Some(false));
-        assert_eq!(remaps_users(with(None)), None);
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(Users::Remapped(None)));
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=rootless,profile=x"]))), Some(Users::Rootless));
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin"]))), Some(Users::Same));
+        assert_eq!(users(with(None)), None);
     }
 
     // Only the mounts a container was created with are its mounts: an

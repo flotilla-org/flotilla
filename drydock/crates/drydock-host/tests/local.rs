@@ -629,7 +629,8 @@ async fn local_passes_conformance() {
         .await
         .unwrap();
     let options = Options {
-        resources: Default::default(), storage_owner: None,
+        resources: Default::default(),
+        storage_owner: None,
         request: ProvisionRequest {
             caller: None,
             label: "conformance".into(),

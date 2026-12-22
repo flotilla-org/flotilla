@@ -92,7 +92,8 @@ settings = {{ seed_unlabelled = true }}
     .unwrap();
     let size = Size { cpus: 1., memory_bytes: 1024, disk_bytes: None };
     let options = Options {
-        resources: Default::default(), storage_owner: None,
+        resources: Default::default(),
+        storage_owner: None,
         request: ProvisionRequest {
             caller: None,
             label: "typescript-conformance".into(),

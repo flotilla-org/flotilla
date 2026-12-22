@@ -52,11 +52,7 @@ fn as_set(asked: &ResourceOptions, row: &Environment, stated: &Resources) -> Res
 }
 
 async fn another(target: &Target<'_>, name: &str, size: Size, owned: &mut Owned) -> std::result::Result<Environment, ProvisionError> {
-    let request = ProvisionRequest {
-        label: owned.label(ProbeLabel::Auxiliary(name.into())),
-        size,
-        ..target.options.request.clone()
-    };
+    let request = ProvisionRequest { label: owned.label(ProbeLabel::Auxiliary(name.into())), size, ..target.options.request.clone() };
     let made = target.client.provision(target.provider, &request).await;
     match &made {
         Ok(Provisioned::Created(row) | Provisioned::Existing(row)) => owned.insert(row.id.clone()),
@@ -69,8 +65,7 @@ async fn another(target: &Target<'_>, name: &str, size: Size, owned: &mut Owned)
 /// In an environment of its own, since the probe may end it.
 async fn out_of_memory(target: &Target<'_>, probe: &ExecRequest, owned: &mut Owned) -> Result<()> {
     let (client, provider) = (target.client, target.provider);
-    let environment =
-        another(target, "out-of-memory", target.options.request.size.clone(), owned).await.map_err(|e| e.category())?;
+    let environment = another(target, "out-of-memory", target.options.request.size.clone(), owned).await.map_err(|e| e.category())?;
     let killed = async {
         let mut stream = client.exec(provider, &environment.id, probe).await.map_err(SafeError::category)?;
         // Its output says nothing the engine does not.
