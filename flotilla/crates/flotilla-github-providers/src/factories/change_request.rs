@@ -1,6 +1,6 @@
 //! Change-request factory for GitHub pull requests.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use flotilla_discovery_api::provider_config::ProviderConfigView;
@@ -12,6 +12,7 @@ use flotilla_discovery_api::UnmetRequirement;
 use flotilla_forge_github::discovery::github_repo_slug;
 use flotilla_forge_github::github::GhApiClient;
 use flotilla_forge_github::github::GH_ACCOUNT_STATE;
+use flotilla_forge_github::github_poll::ForgeCache;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::execution_context::AccountState;
 use flotilla_provider_runtime::CommandRunner;
@@ -23,7 +24,11 @@ use flotilla_change_request::ChangeRequestTracker;
 // GitHubChangeRequestFactory
 // ---------------------------------------------------------------------------
 
-pub struct GitHubChangeRequestFactory;
+/// Rebuilds its provider for each observation, and holds what they observed between them.
+#[derive(Default)]
+pub struct GitHubChangeRequestFactory {
+    cache: OnceLock<ForgeCache>,
+}
 
 #[async_trait]
 impl Factory for GitHubChangeRequestFactory {
@@ -53,9 +58,9 @@ impl Factory for GitHubChangeRequestFactory {
         runner: Arc<dyn CommandRunner>,
     ) -> Result<Arc<dyn ChangeRequestTracker>, Vec<UnmetRequirement>> {
         let repo_slug = github_repo_slug(env)?;
-        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(config.state_dir().as_path().join("forge-cache/github/rest")));
-        let mut provider = GitHubChangeRequest::new("github".into(), repo_slug, api, runner)
-            .with_poll_directory(config.state_dir().as_path().join("forge-cache/github/observations"));
+        let cache = self.cache.get_or_init(|| ForgeCache::under(config.state_dir().as_path(), "observations"));
+        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(cache.rest.clone()));
+        let mut provider = GitHubChangeRequest::new("github".into(), repo_slug, api, runner).with_polls(cache.polls.clone());
         let settings = config.load_config_for_probe().await.map_err(|error| vec![UnmetRequirement::MissingConfig(error)])?.change_request;
         if let Some(login) = settings.review_bot_login {
             provider = provider.with_review_bot_login(login);
@@ -108,7 +113,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubChangeRequestFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubChangeRequestFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         assert!(result.is_ok());
     }
 
@@ -118,7 +123,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubChangeRequestFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubChangeRequestFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         let unmet = result.err().expect("should fail without gh binary");
         assert!(unmet.contains(&UnmetRequirement::MissingBinary("gh".into())));
         assert!(!unmet.contains(&UnmetRequirement::MissingRemoteHost("github.com".into())));
@@ -130,7 +135,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubChangeRequestFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubChangeRequestFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         let unmet = result.err().expect("should fail without remote host");
         assert!(unmet.contains(&UnmetRequirement::MissingRemoteHost("github.com".into())));
         assert!(!unmet.contains(&UnmetRequirement::MissingBinary("gh".into())));
@@ -142,7 +147,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubChangeRequestFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubChangeRequestFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         let unmet = result.err().expect("should fail with both missing");
         assert!(unmet.contains(&UnmetRequirement::MissingBinary("gh".into())));
         assert!(unmet.contains(&UnmetRequirement::MissingRemoteHost("github.com".into())));
@@ -151,7 +156,7 @@ mod tests {
 
     #[tokio::test]
     async fn github_change_request_factory_descriptor() {
-        let desc = GitHubChangeRequestFactory.descriptor();
+        let desc = GitHubChangeRequestFactory::default().descriptor();
         assert_eq!(desc.backend, "github");
         assert_eq!(desc.implementation, "github");
         assert_eq!(desc.display_name, "GitHub Pull Requests");

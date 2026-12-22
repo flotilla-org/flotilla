@@ -12,7 +12,7 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::ObservationError;
 
-use crate::github_poll;
+use crate::cache_directory::CacheDirectory;
 
 /// `gh`'s login and configuration home, and the variables that authenticate
 /// it directly.
@@ -72,6 +72,14 @@ pub struct GhApiResponse {
     pub total_count: Option<u32>,
 }
 
+impl GhApiResponse {
+    /// Whether this is a 304 to a request that named `held`: whoever kept that reply's reading
+    /// still has it, and there is no body to read again.
+    pub fn unchanged_since(&self, held: Option<&str>) -> bool {
+        self.status == 304 && held.is_some() && self.etag.as_deref() == held
+    }
+}
+
 /// REST-only failure envelope; admission sees only `error`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GhApiFailure {
@@ -85,6 +93,13 @@ pub struct GhApiFailureResponse {
     pub headers: HashMap<String, String>,
     pub body: String,
     pub legacy_error: String,
+}
+
+impl GhApiFailure {
+    /// The text a caller of [`GhApi::get_with_headers`] sees for this failure.
+    pub fn legacy_message(self) -> String {
+        self.response.map(|response| response.legacy_error).unwrap_or_else(|| self.error.to_string())
+    }
 }
 
 impl From<ObservationError> for GhApiFailure {
@@ -379,6 +394,17 @@ pub trait GhApi: Send + Sync {
     async fn get_classified_response(&self, endpoint: &str, repo_root: &Path, label: &ChannelLabel) -> Result<GhApiResponse, GhApiFailure> {
         self.get_classified_with_headers(endpoint, repo_root, label).await.map_err(Into::into)
     }
+    /// For a caller that keeps its own reading of the reply and the ETag it came with: a 304 to
+    /// `held` carries no body, and the body of any other reply is not kept.
+    async fn get_if_changed(
+        &self,
+        endpoint: &str,
+        repo_root: &Path,
+        label: &ChannelLabel,
+        _held: Option<&str>,
+    ) -> Result<GhApiResponse, GhApiFailure> {
+        self.get_classified_response(endpoint, repo_root, label).await
+    }
 }
 
 /// Cache entry: ETag + the JSON response body from last 200.
@@ -394,23 +420,37 @@ enum RestErrorMode {
     Classified,
 }
 
-/// Client that wraps `gh api` with ETag-based conditional request caching.
+/// Client that wraps `gh api` with ETag-based conditional request caching. Replies are kept in
+/// the persistent directory where there is one, and otherwise in memory.
 pub struct GhApiClient {
-    cache: Mutex<HashMap<String, CacheEntry>>,
+    cache: Mutex<HashMap<String, Arc<CacheEntry>>>,
     runner: Arc<dyn CommandRunner>,
-    persistence: Option<std::path::PathBuf>,
+    persistence: Option<CacheDirectory>,
 }
 
 impl GhApiClient {
     /// Per-endpoint files avoid losing another provider's conditional cache.
-    pub fn with_persistence(mut self, directory: std::path::PathBuf) -> Self {
-        self.persistence = Some(directory);
+    pub fn with_persistence(mut self, directory: impl Into<CacheDirectory>) -> Self {
+        self.persistence = Some(directory.into());
         self
     }
 
-    fn cache_path(&self, endpoint: &str) -> Option<std::path::PathBuf> {
-        use sha2::{Digest, Sha256};
-        self.persistence.as_ref().map(|directory| directory.join(format!("{:x}.json", Sha256::digest(endpoint.as_bytes()))))
+    fn cached(&self, endpoint: &str) -> Option<Arc<CacheEntry>> {
+        match &self.persistence {
+            // An unreadable entry is a missing one: the request is made without its ETag.
+            Some(directory) => directory.read(endpoint).ok().flatten().map(Arc::new),
+            None => self.cache.lock().unwrap_or_else(|p| p.into_inner()).get(endpoint).cloned(),
+        }
+    }
+
+    fn keep(&self, endpoint: &str, entry: CacheEntry) -> Result<(), String> {
+        match &self.persistence {
+            Some(directory) => directory.write(endpoint, &entry),
+            None => {
+                self.cache.lock().unwrap_or_else(|p| p.into_inner()).insert(endpoint.to_owned(), Arc::new(entry));
+                Ok(())
+            }
+        }
     }
 
     pub fn new(runner: Arc<dyn CommandRunner>) -> Self {
@@ -447,49 +487,64 @@ impl GhApi for GhApiClient {
     ) -> Result<GhApiResponse, GhApiFailure> {
         self.fetch(endpoint, repo_root, RestErrorMode::Classified).await
     }
+
+    async fn get_if_changed(
+        &self,
+        endpoint: &str,
+        repo_root: &Path,
+        _label: &ChannelLabel,
+        held: Option<&str>,
+    ) -> Result<GhApiResponse, GhApiFailure> {
+        let mut response = self.request(endpoint, repo_root, RestErrorMode::Classified, held).await?;
+        if response.status == 304 {
+            response.etag = held.map(str::to_owned);
+        }
+        Ok(response)
+    }
 }
 
 impl GhApiClient {
     async fn fetch(&self, endpoint: &str, repo_root: &Path, error_mode: RestErrorMode) -> Result<GhApiResponse, GhApiFailure> {
-        if let Some(path) = self.cache_path(endpoint) {
-            if let Ok(bytes) = std::fs::read(path) {
-                if let Ok(entry) = serde_json::from_slice::<CacheEntry>(&bytes) {
-                    self.cache.lock().unwrap_or_else(|p| p.into_inner()).insert(endpoint.into(), entry);
-                }
-            }
+        let cached = self.cached(endpoint);
+        let response = self.request(endpoint, repo_root, error_mode, cached.as_ref().map(|entry| entry.etag.as_str())).await?;
+        if response.status == 304 {
+            let entry = cached.ok_or("304 but no cached response")?;
+            return Ok(GhApiResponse {
+                status: 304,
+                etag: Some(entry.etag.clone()),
+                body: entry.body.clone(),
+                has_next_page: entry.has_next_page,
+                total_count: None,
+            });
         }
-        // Build args
-        let cached_etag = {
-            let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            cache.get(endpoint).map(|e| e.etag.clone())
-        };
+        if let Some(etag) = &response.etag {
+            let entry = CacheEntry { etag: etag.clone(), body: response.body.clone(), has_next_page: response.has_next_page };
+            self.keep(endpoint, entry)?;
+        }
+        Ok(response)
+    }
 
-        let mut args = vec!["api".to_string(), "--include".to_string(), endpoint.to_string()];
-        if let Some(ref etag) = cached_etag {
-            args.push("-H".to_string());
-            args.push(format!("If-None-Match: {}", etag));
+    /// One `gh api` read, conditional on `etag` where there is one; a 304 is returned as it came.
+    async fn request(
+        &self,
+        endpoint: &str,
+        repo_root: &Path,
+        error_mode: RestErrorMode,
+        etag: Option<&str>,
+    ) -> Result<GhApiResponse, GhApiFailure> {
+        let condition = etag.map(|etag| format!("If-None-Match: {etag}"));
+        let mut args = vec!["api", "--include", endpoint];
+        if let Some(condition) = &condition {
+            args.extend(["-H", condition]);
         }
 
-        let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-
-        let output = run_output!(self.runner, "gh", &args_refs, repo_root)?;
+        let output = run_output!(self.runner, "gh", &args, repo_root)?;
 
         // Always parse stdout — gh api --include writes headers even on 304
         let (parsed, headers) = parse_gh_api_response_with_headers(&output.stdout);
 
         if parsed.status == 304 {
-            // Serve from cache
-            let cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            if let Some(entry) = cache.get(endpoint) {
-                return Ok(GhApiResponse {
-                    status: 304,
-                    etag: Some(entry.etag.clone()),
-                    body: entry.body.clone(),
-                    has_next_page: entry.has_next_page,
-                    total_count: None,
-                });
-            }
-            return Err("304 but no cached response".into());
+            return Ok(parsed);
         }
 
         if !output.success() {
@@ -510,15 +565,6 @@ impl GhApiClient {
             let response = (parsed.status != 0)
                 .then(|| Box::new(GhApiFailureResponse { status: parsed.status, headers, body: parsed.body, legacy_error }));
             return Err(GhApiFailure { error, response });
-        }
-
-        if let Some(ref etag) = parsed.etag {
-            let mut cache = self.cache.lock().unwrap_or_else(|p| p.into_inner());
-            let entry = CacheEntry { etag: etag.clone(), body: parsed.body.clone(), has_next_page: parsed.has_next_page };
-            if let Some(path) = self.cache_path(endpoint) {
-                github_poll::persist(&path, &entry).map_err(GhApiFailure::from)?;
-            }
-            cache.insert(endpoint.to_string(), entry);
         }
 
         Ok(parsed)

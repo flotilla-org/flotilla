@@ -1,6 +1,6 @@
 //! Issue-provider factory for GitHub issues.
 
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use async_trait::async_trait;
 use flotilla_discovery_api::provider_config::ProviderConfigView;
@@ -11,6 +11,7 @@ use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
 use flotilla_forge_github::github::GhApiClient;
 use flotilla_forge_github::github::GH_ACCOUNT_STATE;
+use flotilla_forge_github::github_poll::ForgeCache;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_provider_runtime::execution_context::AccountState;
 use flotilla_provider_runtime::CommandRunner;
@@ -22,7 +23,11 @@ use flotilla_issue_tracker::IssueProvider;
 // GitHubIssueProviderFactory
 // ---------------------------------------------------------------------------
 
-pub struct GitHubIssueProviderFactory;
+/// Holds the boards its providers read, across the times they are rebuilt.
+#[derive(Default)]
+pub struct GitHubIssueProviderFactory {
+    cache: OnceLock<ForgeCache>,
+}
 
 #[async_trait]
 impl Factory for GitHubIssueProviderFactory {
@@ -47,11 +52,9 @@ impl Factory for GitHubIssueProviderFactory {
         if env.find_binary("gh").is_none() {
             return Err(vec![UnmetRequirement::MissingBinary("gh".into())]);
         }
-        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(config.state_dir().as_path().join("forge-cache/github/rest")));
-        Ok(Arc::new(
-            GitHubIssueProvider::new(api, runner, config.base_path().as_path())
-                .with_poll_directory(config.state_dir().as_path().join("forge-cache/github/boards")),
-        ))
+        let cache = self.cache.get_or_init(|| ForgeCache::under(config.state_dir().as_path(), "boards"));
+        let api = Arc::new(GhApiClient::new(runner.clone()).with_persistence(cache.rest.clone()));
+        Ok(Arc::new(GitHubIssueProvider::new(api, runner, config.base_path().as_path()).with_polls(cache.polls.clone())))
     }
 }
 
@@ -98,7 +101,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubIssueProviderFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubIssueProviderFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         assert!(result.is_ok());
     }
 
@@ -108,7 +111,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubIssueProviderFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubIssueProviderFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         let unmet = result.err().expect("should fail without gh binary");
         assert!(unmet.contains(&UnmetRequirement::MissingBinary("gh".into())));
         assert!(!unmet.contains(&UnmetRequirement::MissingRemoteHost("github.com".into())));
@@ -120,7 +123,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubIssueProviderFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubIssueProviderFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         assert!(result.is_ok(), "a source-addressed provider should be available without repository detector state");
     }
 
@@ -135,7 +138,7 @@ mod tests {
             "HTTP/2.0 200 OK\n\n{\"number\":42,\"title\":\"Issue\",\"body\":null,\"state\":\"open\",\"labels\":[]}",
         ));
         let probe_checkout = ExecutionEnvironmentPath::new("/first-checkout");
-        let provider = GitHubIssueProviderFactory
+        let provider = GitHubIssueProviderFactory::default()
             .probe(&bag, &config, &probe_checkout, runner.clone())
             .await
             .expect("GitHub issue provider should be available");
@@ -158,7 +161,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("failed to create tempdir");
         let config = TestConfig::new(dir.path());
         let runner = Arc::new(MockRunner::new(vec![]));
-        let result = GitHubIssueProviderFactory.probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
+        let result = GitHubIssueProviderFactory::default().probe(&bag, &config, &ExecutionEnvironmentPath::new("/repo"), runner).await;
         let unmet = result.err().expect("should fail without gh");
         assert!(unmet.contains(&UnmetRequirement::MissingBinary("gh".into())));
         assert_eq!(unmet.len(), 1);
@@ -166,7 +169,7 @@ mod tests {
 
     #[tokio::test]
     async fn github_issue_tracker_factory_descriptor() {
-        let desc = GitHubIssueProviderFactory.descriptor();
+        let desc = GitHubIssueProviderFactory::default().descriptor();
         assert_eq!(desc.backend, "github");
         assert_eq!(desc.implementation, "github");
         assert_eq!(desc.display_name, "GitHub Issues");

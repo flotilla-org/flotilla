@@ -8,9 +8,10 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_forge_github::cache_directory::CacheDirectory;
 use flotilla_forge_github::github::rate_limit_reset;
 use flotilla_forge_github::github::GhApiClient;
-use flotilla_forge_github::github_poll::BoardState;
+use flotilla_forge_github::github_poll::PollState;
 use flotilla_protocol::IssueSource;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
@@ -132,7 +133,12 @@ fn source() -> IssueSource {
 }
 fn provider(forge: Arc<dyn CommandRunner>, directory: &Path) -> GitHubIssueProvider {
     GitHubIssueProvider::new(Arc::new(GhApiClient::new(forge.clone()).with_persistence(directory.join("rest"))), forge, Path::new("/"))
-        .with_poll_directory(directory.into())
+        .with_polls(directory.to_path_buf())
+}
+
+/// The board as a restarted daemon finds it.
+fn stored(directory: &Path) -> PollState {
+    CacheDirectory::from(directory.to_path_buf()).read("team/repo").expect("readable").unwrap_or_default()
 }
 
 // #2928: deadlines shorter than a full inventory walk must converge after
@@ -147,15 +153,15 @@ async fn board_deadlines_and_restarts_converge_with_bounded_bulk_calls() {
     let mut timeouts = 0;
     loop {
         let provider = GitHubIssueProvider::new(Arc::new(GhApiClient::new(metered.clone())), metered.clone(), Path::new("/"))
-            .with_poll_directory(directory.path().into());
+            .with_polls(directory.path().to_path_buf());
         let result = tokio::time::timeout(Duration::from_millis(25), provider.dispatch_board(&source())).await;
-        let state = provider.poll.load("team/repo").expect("stored progress");
-        assert!(state.issues.details.len() > previous, "each interrupted refresh makes durable progress");
-        previous = state.issues.details.len();
+        let state = stored(directory.path());
+        assert!(state.issues.details().count() > previous, "each interrupted refresh makes durable progress");
+        previous = state.issues.details().count();
         if let Ok(board) = result {
             let board = board.expect("complete board");
             assert_eq!(board.issues.len(), 125);
-            assert!(state.pending.is_none());
+            assert!(state.pending().is_none());
             break;
         }
         timeouts += 1;
@@ -185,8 +191,8 @@ fn board_bulk_boundaries_read_every_batch(tc: hegel::TestCase) {
         let first = provider(forge.clone(), directory.path());
         let result = first.dispatch_board(&source()).await;
         assert_eq!(forge.calls.load(Ordering::SeqCst), count.div_ceil(BOARD_BATCH_SIZE));
-        let state = first.poll.load("team/repo").expect("durable batch");
-        assert_eq!(state.issues.details.len(), count);
+        let state = stored(directory.path());
+        assert_eq!(state.issues.details().count(), count);
         assert!(result.is_ok());
         // #3313: fields ride the existing paginated REST inventory. No per-ticket
         // field requests are allowed, including for a large native-detail batch.
@@ -210,9 +216,9 @@ async fn board_truncated_native_window_is_not_committed() {
         *forge.invalid.lock().expect("invalid response") = Some(field);
         let provider = provider(forge.clone(), directory.path());
         assert!(provider.dispatch_board(&source()).await.expect_err("truncated window").contains("truncated"));
-        let state = provider.poll.load("team/repo").expect("state");
-        assert!(state.issues.cursor.is_none());
-        assert_eq!(state.pending.expect("pending retry").issues.len(), 1);
+        let state = stored(directory.path());
+        assert!(state.issues.cursor().is_none());
+        assert_eq!(state.pending().expect("pending retry").issues.len(), 1);
     }
     *forge.invalid.lock().expect("invalid response") = None;
     assert_eq!(provider(forge, directory.path()).dispatch_board(&source()).await.expect("recovered").issues.len(), 1);
@@ -226,8 +232,8 @@ fn board_previous_generation_stored_shape_is_decodable() {
         "issues":{"cursor":null,"revisions":{},"details":{},"items":{},"check_revisions":{}},
         "pulls":{"cursor":null,"revisions":{},"details":{},"items":{},"check_revisions":{}}
     });
-    let state: BoardState = serde_json::from_value(old).expect("previous-generation record");
-    assert!(state.pending.is_none());
+    let state: PollState = serde_json::from_value(old).expect("previous-generation record");
+    assert!(state.pending().is_none());
     let encoded: Value = serde_json::to_value(state).expect("new stored record");
     assert!(encoded.get("pending").is_some());
 }
@@ -340,7 +346,7 @@ async fn board_incremental_closures_resolve_cached_blockers_and_linked_prs() {
             metered.clone(),
             Path::new("/"),
         )
-        .with_poll_directory(directory.path().join("board"))
+        .with_polls(directory.path().join("board"))
     };
     let first = make().dispatch_board(&source()).await.expect("initial open inventory");
     assert_eq!(first.issues.len(), 2);
@@ -360,7 +366,15 @@ async fn board_incremental_closures_resolve_cached_blockers_and_linked_prs() {
     assert_eq!(first.pull_requests.iter().find(|pr| pr.id == "11").expect("linked closed PR").state, "merged");
     // Rediscovery/restart retains details and conditional HTTP bodies.
     let restarted = make();
-    for _ in 0..2 {
+    let file = || {
+        let mut files = std::fs::read_dir(directory.path().join("board")).expect("board files");
+        files.next().expect("one board").expect("entry").path()
+    };
+    for quiet in [false, true] {
+        if quiet {
+            // #5149: a quiet pass neither reads nor writes the file of a board it holds.
+            std::fs::write(file(), "unread").expect("replace");
+        }
         let board = restarted.dispatch_board(&source()).await.expect("incremental close/quiet pass");
         assert_eq!(board.issues.len(), 1);
         // A same-second field change updates scoring without another GraphQL read.
@@ -369,6 +383,15 @@ async fn board_incremental_closures_resolve_cached_blockers_and_linked_prs() {
         assert_eq!(board.pull_requests.len(), 1, "unlinked closed PR10 is dropped");
         assert_eq!(board.pull_requests[0].id, "11");
         assert_eq!(runner.graphql_calls.load(Ordering::SeqCst), 1, "no timed re-read of unchanged open details");
+        if quiet {
+            assert_eq!(std::fs::read_to_string(file()).expect("file"), "unread");
+        } else {
+            // #5149: what closed is dropped from the board's file.
+            let left = stored(&directory.path().join("board"));
+            assert!(left.issues.item("7").is_some());
+            assert!(left.issues.item("8").is_none() && left.issues.detail("8").is_none() && left.issues.revision("8").is_none());
+            assert!(left.pulls.item("10").is_none() && left.pulls.revision("10").is_none());
+        }
     }
     let row = budgets.rows("test").into_iter().find(|row| row.budget == "GraphQL").expect("shared GraphQL budget");
     assert_eq!((row.calls, row.reported_cost), (1, 2));
@@ -404,14 +427,14 @@ async fn board_rate_limit_reports_githubs_retry_time_and_keeps_the_inventory() {
         let directory = tempfile::tempdir().expect("cache");
         let make = || {
             GitHubIssueProvider::new(Arc::new(GhApiClient::new(runner.clone())), runner.clone(), Path::new("/"))
-                .with_poll_directory(directory.path().into())
+                .with_polls(directory.path().to_path_buf())
         };
         let first = make();
         let error = first.dispatch_board(&source()).await.expect_err("rate limited");
         let deadline = rate_limit_reset(&error).expect("GitHub's retry time");
-        let state = first.poll.load("team/repo").expect("durable inventory");
-        assert_eq!(state.pending.as_ref().expect("unfinished inventory").issues.len(), 1);
-        assert!(state.issues.details.is_empty());
+        let state = stored(directory.path());
+        assert_eq!(state.pending().expect("unfinished inventory").issues.len(), 1);
+        assert!(state.issues.details().next().is_none());
         if remaining == 0 {
             assert_eq!(deadline.timestamp(), reset.timestamp());
         } else {
@@ -444,7 +467,7 @@ async fn board_rate_limit_without_a_retry_time_reports_none() {
     let runner = Arc::new(ScriptForge { requests: Mutex::new(requests.into()), graphql_calls: AtomicUsize::new(0) });
     let directory = tempfile::tempdir().expect("cache");
     let provider = GitHubIssueProvider::new(Arc::new(GhApiClient::new(runner.clone())), runner.clone(), Path::new("/"))
-        .with_poll_directory(directory.path().into());
+        .with_polls(directory.path().to_path_buf());
     let error = provider.dispatch_board(&source()).await.expect_err("rate limited");
     assert!(error.contains("retry_source=unavailable, retry_at=unavailable"), "{error}");
     assert_eq!(rate_limit_reset(&error), None);
@@ -466,9 +489,9 @@ async fn board_empty_inventory_enters_incremental_state_across_restart() {
     let directory = tempfile::tempdir().unwrap();
     let first = provider(forge.clone(), directory.path());
     assert!(first.dispatch_board(&source()).await.unwrap().issues.is_empty());
-    let state = first.poll.load("team/repo").unwrap();
-    let cursor: chrono::DateTime<chrono::Utc> = state.issues.cursor.as_ref().expect("empty issue cursor").parse().unwrap();
-    assert_eq!(state.pulls.cursor, state.issues.cursor);
+    let state = stored(directory.path());
+    let cursor: chrono::DateTime<chrono::Utc> = state.issues.cursor().expect("empty issue cursor").parse().unwrap();
+    assert_eq!(state.pulls.cursor(), state.issues.cursor());
     let since =
         urlencoding::encode(&(cursor - chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).into_owned();
     let old = json!({"number":1,"state":"closed","updated_at":(cursor - chrono::Duration::days(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)});
@@ -529,8 +552,8 @@ async fn board_ci_rollup_waits_for_pr_revision_change() {
     let directory = tempfile::tempdir().unwrap();
     let first = provider(forge.clone(), directory.path());
     assert_eq!(first.dispatch_board(&source()).await.unwrap().pull_requests[0].ci, "pending");
-    let state = first.poll.load("team/repo").unwrap();
-    let cursor: chrono::DateTime<chrono::Utc> = state.issues.cursor.unwrap().parse().unwrap();
+    let state = stored(directory.path());
+    let cursor: chrono::DateTime<chrono::Utc> = state.issues.cursor().unwrap().parse().unwrap();
     let since =
         urlencoding::encode(&(cursor - chrono::Duration::seconds(1)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).into_owned();
     // The forge now has a successful rollup, but the PR listing revision is
@@ -573,15 +596,18 @@ async fn board_legacy_rest_inventory_refills_once_without_native_refetch() {
     let runner = Arc::new(ScriptForge { requests: Mutex::new(requests.into()), graphql_calls: AtomicUsize::new(0) });
     let directory = tempfile::tempdir().expect("legacy cache");
     let provider = provider(runner.clone(), directory.path());
-    let mut legacy = BoardState::default();
-    legacy.issues.cursor = Some("2026-10-08T00:00:00Z".into());
-    for id in [7, 8] {
+    let legacy = |id: u64| {
         let mut detail = issue_detail(id);
         super::normalize_board_detail("issue", &mut detail).expect("cached native shape");
-        legacy.issues.details.insert(id.to_string(), detail);
-        legacy.issues.revisions.insert(id.to_string(), "2026-10-08T00:00:00Z".into());
-    }
-    provider.poll.save("team/repo", &legacy).expect("stored legacy cache");
+        (id.to_string(), detail)
+    };
+    let details = Value::Object([7, 8].map(legacy).into_iter().collect());
+    let collection = json!({"cursor":"2026-10-08T00:00:00Z","details":details,
+        "revisions":{"7":"2026-10-08T00:00:00Z","8":"2026-10-08T00:00:00Z"}});
+    let empty = json!({"cursor":null,"details":{},"revisions":{}});
+    CacheDirectory::from(directory.path().to_path_buf())
+        .write("team/repo", &json!({"issues":collection,"pulls":empty}))
+        .expect("stored legacy cache");
     for _ in 0..3 {
         let board = provider.dispatch_board(&source()).await.expect("bulk refill and quiet delta");
         assert_eq!(board.issues.len(), 1);
@@ -687,4 +713,46 @@ fn board_check_facts_cover_every_page_of_checks(tc: hegel::TestCase) {
         }
         assert_eq!(forge.graphql_calls.load(Ordering::SeqCst), longest.div_ceil(100).max(1));
     });
+}
+
+// #5149: a board from an older build, holding GitHub's whole items and closed ones, is served as
+// it was without reading any native detail again, and keeps only what the board reads.
+#[tokio::test]
+async fn board_from_an_older_build_is_reduced_without_native_refetch() {
+    let listing = |kind, state| format!("repos/team/repo/{kind}?state={state}&sort=updated&direction=desc&per_page=100&page=1");
+    let at = "2026-10-08T00:00:00Z";
+    let item = |number: u64, state: &str| {
+        json!({"number":number,"state":state,"updated_at":at,"body":"a long text","user":{"login":"someone"},
+        "issue_field_values":[{"issue_field_name":"Priority","value":1,"single_select_option":{"name":"Low","color":"red"}},
+            {"issue_field_name":"Unrelated","value":"text"}]})
+    };
+    let runs = json!([{"status":"COMPLETED","conclusion":"SUCCESS"},{"status":"COMPLETED","conclusion":"SUCCESS"},{"status":"COMPLETED","conclusion":"FAILURE"}]);
+    let mut issue = issue_detail(7);
+    super::normalize_board_detail("issue", &mut issue).expect("cached native shape");
+    let older = json!({
+        "issues":{"cursor":at,"revisions":{"7":at,"8":at},"details":{"7":issue},"items":{"7":item(7,"open"),"8":item(8,"closed")},"check_revisions":{}},
+        "pulls":{"cursor":at,"revisions":{"10":at},"items":{"10":item(10,"open")},"check_revisions":{},"details":{"10":{
+            "number":10,"state":"OPEN","url":"https://github.com/team/repo/pull/10","mergedAt":null,"mergeStateStatus":"CLEAN",
+            "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":runs}}}}]},"statusCheckRollup":runs}}}
+    });
+    let requests = vec![
+        (listing("issues", "all"), rest("issues", json!([item(7, "open"), item(8, "closed")]))),
+        (
+            format!("{}&since=2026-10-07T23%3A59%3A59Z", listing("issues", "all")),
+            rest("delta", json!([item(7, "open"), item(8, "closed")])),
+        ),
+        (listing("pulls", "all"), rest("pulls", json!([item(10, "open")]))),
+    ];
+    let runner = Arc::new(ScriptForge { requests: Mutex::new(requests.into()), graphql_calls: AtomicUsize::new(0) });
+    let directory = tempfile::tempdir().expect("cache");
+    CacheDirectory::from(directory.path().to_path_buf()).write("team/repo", &older).expect("older cache");
+    let board = provider(runner.clone(), directory.path()).dispatch_board(&source()).await.expect("board");
+    assert_eq!(board.issues.iter().map(|issue| issue.id.as_str()).collect::<Vec<_>>(), ["7"]);
+    assert_eq!(board.issues[0].mission_fields.priority, Some(flotilla_protocol::Priority::Low));
+    assert_eq!(board.pull_requests[0].ci, "failure");
+    assert_eq!(runner.graphql_calls.load(Ordering::SeqCst), 0);
+    let left = serde_json::to_string(&stored(directory.path())).expect("encoded");
+    for dropped in ["a long text", "someone", "color", "Unrelated", "commits", "\"8\""] {
+        assert!(!left.contains(dropped), "{dropped} is not read, so not kept: {left}");
+    }
 }
