@@ -15,13 +15,38 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 | --- | --- | --- |
 | [#5043](https://github.com/flotilla-org/flotilla/pull/5043) | main | Membership and category order |
 | [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
-| [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Hold for adapter. Per-window navigation and safe clicks |
+| [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Host adapter, per-window navigation and safe clicks |
 
 Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `5f72d3f` the generator exercises Binnacle category order with repeated and missing ranks. All 67 grouping tests and Clippy passed. The profile draft now runs the HTML placement reference in ordinary Rust tests. At `5fba27e` core passed 575 tests with six skipped. After moving spatial bindings to the navigation draft, `5cc26e6` passed all 55 overview tests, four allocation tests, Clippy and 186 browser comparisons. Profile load and open measured 3,859 allocations and 1,000 steady scene reads measured zero. These are local checks. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
-Keep navigation `c682cb4` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. The [fallback inspector](#fallback-inspector) now keeps its detail limits separate. Its native controls still need the facet and detail APIs. Preserve those and the remaining private and ancestry-based presentation formats when porting the host. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
+Navigation `c2220ef` includes the [portable adapter](#portable-navigation-adapter). The previous cut at `c682cb4` passed 62 overview tests and five allocation tests. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. The [fallback inspector](#fallback-inspector) now keeps its detail limits separate. Its native controls still need the facet and detail APIs. Preserve those and the remaining private and ancestry-based presentation formats when porting the host. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
 The combined branch includes main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+
+### Portable navigation adapter
+
+The [adapter](../../crates/wheelhouse-ffi/src/overview/navigation.rs) is byte-identical
+to the file in the #5053 cut at `c2220ef`. It prepares the per-window
+scene, advances the camera, routes gestures, resolves activation and
+reconciles keyboard focus. The native trial passes the Z binding explicitly
+to `wheelhouse_spatial_prepare`. Projection, texture delivery, the shared
+clock and interrupted-flight contributions stay in the combined trial.
+The draft does not enable a new UI.
+
+Both builds ran the same public API exercise on two ordinary workspaces.
+The first prepare allocated twice. A thousand warm prepare, camera and
+focus reads allocated nothing. The test also covers a replaced producer,
+an early or stale activation, a dragged press, descent, Up and clipping.
+All eight allocation tests passed with the optional renderer enabled.
+
+The signed combined host repeated [linked returns](#linked-returns) with
+32 of 32 identical phase images against `01222e9`. All 14 moving samples
+shared across the two rate pairs matched. The six keyboard runs in
+`tools/prism-overview/verify-keyboard.py` passed on Flat, Wall and Globe,
+including stale Return and a workspace activation on each. Inputs were
+scripted. The portable draft alone has no renderer or native controls for
+these spatial views. All three draft cuts merge cleanly in memory with
+`8d5be7c`.
 
 ### Fallback inspector
 

@@ -15,6 +15,7 @@ use std::{
     },
 };
 use wheelhouse_core::item_actions::{primary_action, ItemAction};
+use wheelhouse_core::overview::{navigation::Navigation, spatial::SpatialInputs};
 use wheelhouse_core::subject_source::{subject_kind, SubjectVerb};
 use wheelhouse_core::{
     detail::{DetailCard, DetailField},
@@ -155,8 +156,8 @@ pub struct WheelhouseCore {
     effects: Vec<HostEffect>,
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
-    navigation: wheelhouse_core::overview::navigation::Navigation,
-    spatial_inputs: wheelhouse_core::overview::spatial::SpatialInputs,
+    navigation: Navigation,
+    spatial_inputs: SpatialInputs,
     resolved_presentation: overview::ResolvedPresentation,
     presentation_book: Option<wheelhouse_core::overview::document::Book>,
     #[cfg(feature = "overview-fleet")]

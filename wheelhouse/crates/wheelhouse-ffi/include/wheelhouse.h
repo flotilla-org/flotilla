@@ -2109,6 +2109,20 @@ typedef struct {
   float extent;
 } WheelhouseSummaryMark;
 
+// One rectangle in source coordinates and its transform for drawing and picking.
+typedef struct {
+  float bounds[4];
+  float clip[16];
+  uint32_t visible;
+} WheelhousePanel;
+
+typedef struct {
+  size_t count;
+  size_t first_cluster;
+  uint32_t uses_clusters;
+  float sphere[16];
+} WheelhouseProjection;
+
 // Native label budget and identity. Scene records remain in Rust.
 typedef struct {
   size_t tile_count;
@@ -2142,20 +2156,6 @@ typedef struct {
   uint64_t cluster;
   uint64_t item;
 } WheelhouseSpatialPick;
-
-// One rectangle in source coordinates and its transform for drawing and picking.
-typedef struct {
-  float bounds[4];
-  float clip[16];
-  uint32_t visible;
-} WheelhousePanel;
-
-typedef struct {
-  size_t count;
-  size_t first_cluster;
-  uint32_t uses_clusters;
-  float sphere[16];
-} WheelhouseProjection;
 
 // A window's keyboard focus. Indexes are only valid for a single draw.
 typedef struct {
@@ -4014,36 +4014,6 @@ uint32_t wheelhouse_presentation_summary(WheelhouseCore *h,
                                          size_t count,
                                          double *maximum);
 
-uint32_t wheelhouse_spatial_inputs(WheelhouseCore *h, WheelhouseSpatialInputs *out);
-
-uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
-                                     uint64_t revision,
-                                     uint32_t inspect,
-                                     uint64_t group,
-                                     uint64_t cluster,
-                                     uint64_t item,
-                                     WheelhouseDestination *out);
-
-// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
-uint32_t wheelhouse_spatial_camera(WheelhouseCore *h,
-                                   uint32_t mode,
-                                   uint64_t group,
-                                   double now_ms,
-                                   uint32_t motion,
-                                   WheelhouseSpatialPose *out);
-
-uint32_t wheelhouse_spatial_up(WheelhouseCore *h, WheelhouseSpatialPose *out);
-
-uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
-
-uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
-
-uint32_t wheelhouse_spatial_begin_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
-
-uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
-
-uint32_t wheelhouse_spatial_finish_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
-
 #if defined(WH_PRISM)
 // Submit through the optional macOS Prism worker. The caller retains any
 // returned Metal texture before the next call. A negative result requests fallback.
@@ -4113,6 +4083,46 @@ uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
                                   WheelhouseOverviewRect *output,
                                   size_t capacity);
 #endif
+
+// Refresh the per-window scene after overview update. Enable depth for a bound Z axis.
+uint32_t wheelhouse_spatial_prepare(WheelhouseCore *h,
+                                    uint32_t depth,
+                                    WheelhouseSpatialInputs *out);
+
+// Resolve the displayed occurrence at the prepared revision. Inspect leaves the path unchanged.
+uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
+                                     uint64_t revision,
+                                     uint32_t inspect,
+                                     uint64_t group,
+                                     uint64_t cluster,
+                                     uint64_t item,
+                                     WheelhouseDestination *out);
+
+// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
+uint32_t wheelhouse_spatial_camera(WheelhouseCore *h,
+                                   uint32_t mode,
+                                   uint64_t group,
+                                   double now_ms,
+                                   uint32_t motion,
+                                   WheelhouseSpatialPose *out);
+
+// Return the new pose after moving up one branch. Zero means already at the root.
+uint32_t wheelhouse_spatial_up(WheelhouseCore *h, WheelhouseSpatialPose *out);
+
+// Cancel a gesture and clear the path when leaving the view.
+uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
+
+// Multiply the lens zoom by a positive finite factor.
+uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
+
+// Begin a gesture on the displayed occurrence. A zero generation starts an empty drag.
+uint32_t wheelhouse_spatial_begin_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
+
+// Drag by a cumulative displacement in viewport units. A drag cancels click activation.
+uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
+
+// Return one for a click on the original occurrence in the same producer generation.
+uint32_t wheelhouse_spatial_finish_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
 
 // Resolve or step a cursor using clipped tile rectangles in viewport units.
 // A zero direction only reconciles the previous occurrence. Missing targets

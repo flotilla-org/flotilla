@@ -84,7 +84,7 @@ wh_world_ui(RD_WindowState *ws,UIShell_Overview *o,UI_Box *scene,UIShell_Overvie
   s->lens_mode=0;
   B32 fitted=f->mode==WHEELHOUSE_OVERVIEW_GROUP && f->group<f->group_count;
   WheelhouseSpatialInputs inputs={0};
-  if(!wheelhouse_spatial_inputs(s->core,&inputs) || inputs.revision!=f->content_version){return 0;}
+  if(!wheelhouse_spatial_prepare(s->core,o->style.axis_z.len!=0,&inputs) || inputs.revision!=f->content_version){return 0;}
   U64 group=fitted?f->groups[f->group].group_id:0;
   U32 camera=wheelhouse_spatial_camera(s->core,mode,group,o->now_ms,o->motion,&s->world_pose);
   if(!camera){return 0;}
