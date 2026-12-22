@@ -62,6 +62,7 @@ fn sandbox(provider: &str, state: Observation, vendor: &str) -> Environment {
         timestamp: None,
         vendor: Some(VendorState { state: vendor.into(), reason: None, tags: Some([(OWNER_TAG.to_owned(), provider.to_owned())].into()) }),
         mounts: None,
+        image_user: None,
     }
 }
 #[async_trait::async_trait]

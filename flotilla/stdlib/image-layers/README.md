@@ -20,6 +20,12 @@ project, at `<charter path>/image/` in its charter (its named ops home). A
 project defining both is refused, naming both locations. Removing the
 directory removes the layer.
 
+The image's user is the last `USER` a layer declares in its output stage;
+`base-ubuntu-24.04` declares one. A drydock vessel's crew runs as that user, so
+a base layer of your own must declare one, and not root. The layers above it
+still build as root: the generator starts their stages with `USER root` and
+ends the image as the declared user.
+
 Context files are UTF-8 text, carried inline in the `ImageLayer` definition
 (at most 256 KiB per layer) so the image identity hashes their contents
 directly. Binary assets are not context files: fetch them in the fragment from

@@ -261,12 +261,22 @@ async fn a_crew_sees_the_convoys_other_vessels_crew() {
     assert_eq!(members, [("governor", None), ("aide", Some(aide.as_str()))]);
 }
 
+// An environment its provider cannot make fails its convoy, whose explanation gives the
+// provider's own reason.
 #[tokio::test(start_paused = true)]
 async fn an_environment_that_fails_to_realise_fails_its_convoy() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+    fleet
+        .wait("Failed, with its reason", |found: &ResourceObject<Convoy>| {
+            in_phase(&name, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.message.is_some())
+        })
+        .await;
     assert_eq!(fleet.counts().sessions_launched, 0);
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name };
+    let CommandValue::ConvoyExplanation(explanation) = fleet.execute(explain).await else { panic!("an explanation") };
+    let message = explanation.message.expect("why it failed");
+    assert!(message.contains("failed to realise (configured failure rate)"), "{message}");
 }
 
 fn supervise(convoy: &str, operation: CrewSupervisionAction) -> CommandAction {
@@ -664,6 +674,7 @@ async fn a_start_with_only_a_brief_lands_its_task_on_the_report() {
     // start draws from the dispatch weights.
     let params = serde_json::json!({
         "brief": format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} reporter"),
+        "workflow": flotilla_resources::TASK_WORKFLOW,
         "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
         "placement": DUMMY_FULFILMENT_KIND,
     });
@@ -696,6 +707,7 @@ async fn a_start_needing_what_no_candidate_offers_is_refused_with_its_reason() {
     let project = format!("project:{}", catalog::FLEET_PROJECT);
     let params = serde_json::json!({
         "brief": "Train the model.",
+        "workflow": flotilla_resources::TASK_WORKFLOW,
         "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
         "needs": "hardware:gpu",
     });

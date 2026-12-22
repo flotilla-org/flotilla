@@ -1,11 +1,12 @@
 # OS base (ADR 0062, decision A2). The version is `<release>.<apt refresh
-# date>`: bumping either the index digest or the refresh date is a new version.
+# date>[.<revision>]`: bumping the index digest, the refresh date or the
+# fragment is a new version.
 # Resolve `from` when the definition is updated, never at admission:
 #   from: Docker-Content-Digest of registry-1.docker.io/v2/library/ubuntu/manifests/24.04
 #         requested as an OCI image index (multi-arch), not a per-platform manifest.
 # Bump the refresh date at each fleet roll to pick up the archive's updates.
 name: base-ubuntu-24.04
-version: 24.04.20261209
+version: 24.04.20261209.1
 tier: base
 from: ubuntu:24.04@sha256:534baea6a22c03a63003dbc8dbe78fe34bc0d7e595d9a9dc9834884ff530eb55
 provides: [os:ubuntu, os:ubuntu@24.04]
@@ -34,6 +35,9 @@ probe: |
   test -x /usr/sbin/nft
   locale -a | grep -qx 'en_US.utf8'
   test "$SHELL" = /bin/bash
+  # The unprivileged user the image declares.
+  test "$(id -u crew)" -ne 0
+  test -d "$(getent passwd crew | cut -d: -f6)"
   test "$LANG" = en_US.UTF-8
   case ":$PATH:" in :/opt/flotilla/bin:*) ;; *) echo "PATH must start with /opt/flotilla/bin: $PATH" >&2; exit 1 ;; esac
   # Probes run unprivileged on the final image, so this also catches a layer

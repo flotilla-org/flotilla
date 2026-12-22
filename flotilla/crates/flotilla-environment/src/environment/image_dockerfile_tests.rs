@@ -69,6 +69,8 @@ fn expected_args(layer: &ImageLayerSpec, architecture: &str) -> Vec<String> {
 fn assert_structure(layers: &[ImageLayerSpec], architecture: &str, dockerfile: &str) {
     let mut out = dockerfile.split_inclusive('\n');
     assert_eq!(out.next(), Some(format!("# syntax={DOCKERFILE_SYNTAX}\n").as_str()));
+    let declares = |layer: &ImageLayerSpec| layer.fragment.lines().rev().find_map(|line| line.strip_prefix("USER ").map(str::to_owned));
+    let mut user: Option<String> = None;
     for (index, layer) in layers.iter().enumerate() {
         assert_eq!(out.next(), Some("\n"));
         assert_eq!(out.next(), Some(format!("# flotilla layer {index}: {} {}\n", layer.name, layer.version).as_str()));
@@ -93,8 +95,18 @@ fn assert_structure(layers: &[ImageLayerSpec], architecture: &str, dockerfile: &
             for arg in &args {
                 assert_eq!(out.next(), Some(arg.as_str()), "pin ARGs follow every FROM line");
             }
+            if user.is_some() && line.contains("${BASE}") {
+                assert_eq!(out.next(), Some("USER root\n"), "a layer above a declared user builds as root");
+            }
         }
         assert_eq!(outputs, 1, "each layer has exactly one output stage");
+        let declared = declares(layer);
+        if let (None, Some(user)) = (&declared, &user) {
+            if index + 1 == layers.len() {
+                assert_eq!(out.next(), Some(format!("USER {user}\n").as_str()), "the image ends as its declared user");
+            }
+        }
+        user = declared.or(user);
     }
     assert_eq!(out.next(), None);
 }
@@ -252,6 +264,20 @@ const BODY_LINES: &[&str] = &[
     "RUN --mount=type=secret,id=token cat /run/secrets/token",
 ];
 
+// Every shipped composition declares an unprivileged user, whatever layers it selects.
+#[test]
+fn stdlib_images_declare_an_unprivileged_user() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../stdlib/image-layers");
+    let base = read_layer(&root.join("base-ubuntu-24.04"));
+    let harness = read_layer(&root.join("harness-claude-code"));
+    for layers in [vec![base.clone()], vec![base, harness]] {
+        let generated = generate_build(&layers, "amd64").expect("generates");
+        let last = generated.dockerfile.lines().rev().find_map(|line| line.strip_prefix("USER ")).expect("a declared user");
+        assert!(!["root", "0"].contains(&last), "{last}");
+        assert!(generated.dockerfile.contains(&format!("useradd --create-home --shell /bin/bash {last}")), "the image defines {last}");
+    }
+}
+
 // Generated span: 1..5 layers (base plus shared/agent-runtime), each with 0..2
 // aliased `${BASE}` or `scratch` stages before its output stage, FROM keywords
 // in any case and spacing, CRLF and missing final newlines, 0..3 body lines
@@ -287,6 +313,9 @@ fn generated_dockerfile_is_deterministic_chained_and_preserves_fragments(tc: heg
         let ending = if tc.draw(gs::booleans()) { "\r\n" } else { "\n" };
         fragment.push_str(&format!("{keyword}{gap}${{BASE}}{ending}"));
         fragment.push_str(&body(&tc));
+        if tc.draw(gs::booleans()) {
+            fragment.push_str(&format!("USER user{index}\n"));
+        }
         if tc.draw(gs::booleans()) {
             fragment.push_str("RUN true");
         }

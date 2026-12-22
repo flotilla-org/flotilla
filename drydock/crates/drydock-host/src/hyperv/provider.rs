@@ -397,6 +397,7 @@ impl HyperV {
             timestamp: None,
             vendor: Some(VendorState { state: vendor, reason: words, tags: Some(tags) }),
             mounts: None,
+            image_user: None,
         }
     }
     async fn find(&self, id: &str) -> Result<Environment> {

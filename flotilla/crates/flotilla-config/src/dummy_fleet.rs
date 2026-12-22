@@ -173,6 +173,10 @@ pub struct DummyAgentConfig {
     /// [`Self::accounts`] gives a notice of its own stops with that one.
     #[serde(default)]
     pub usage_limit: Option<String>,
+    /// What a crew's harness prints before it exits with code 1 at every launch, as Claude Code
+    /// does where it refuses to run.
+    #[serde(default)]
+    pub exits_at_launch: Option<String>,
     /// The account access the dummy harness declares, as a real one does in its registration,
     /// such as `claude:subscription` (#5140). Its crews then start only on an account granted to
     /// them: a placeholder credential will do. Every host that admits or places the fleet's
@@ -222,6 +226,7 @@ impl Default for DummyAgentConfig {
             hooks_per_turn: default_hooks_per_turn(),
             hooks_per_turn_median: default_hooks_per_turn_median(),
             usage_limit: None,
+            exits_at_launch: None,
             account_access: None,
             accounts: BTreeMap::new(),
         }

@@ -52,30 +52,30 @@ use tracing::{debug, info, warn};
 use super::state::ControllerRuntimeState;
 use crate::blobs::FleetStore;
 
+/// The fleet's blob stores, by location.
+pub(super) type Stores = Vec<(String, Arc<dyn ObjectStore>)>;
+
+/// The stores of `[[blob_stores]]`; none, with a warning, when one cannot be reached.
+pub(super) fn connect(configured: &[flotilla_config::BlobStoreConfig]) -> Stores {
+    configured
+        .iter()
+        .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
+        .collect::<Result<_, _>>()
+        .unwrap_or_else(|error| {
+            warn!(%error, "a blob store cannot be reached: no session log is shipped");
+            Vec::new()
+        })
+}
+
 /// The `session_logs` table, and the task shipping session logs when this host has a fleet store
-/// to ship them to: `stores` where given, else its `[[blob_stores]]`.
-pub(super) fn spawn_session_logs(
-    state: Arc<ControllerRuntimeState>,
-    stores: Option<Vec<(String, Arc<dyn ObjectStore>)>>,
-) -> Option<JoinHandle<()>> {
+/// to ship them to: `stores`.
+pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Stores) -> Option<JoinHandle<()>> {
     let config = match state.config.load_daemon_config() {
         Ok(config) => config,
         Err(error) => {
             warn!(%error, "daemon config unreadable: no session log is shipped");
             return None;
         }
-    };
-    let stores = match stores {
-        Some(stores) => stores,
-        None => config
-            .blob_stores
-            .iter()
-            .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap_or_else(|error| {
-                warn!(%error, "a blob store cannot be reached: no session log is shipped");
-                Vec::new()
-            }),
     };
     let settings = Settings {
         chunk_bytes: config.session_logs.chunk_bytes,
@@ -84,10 +84,6 @@ pub(super) fn spawn_session_logs(
         ..Settings::default()
     };
     state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
-    // Each launch's decision document is kept beside the session logs (#5047).
-    if !stores.is_empty() {
-        state.daemon.admission().set_decision_documents(Arc::new(super::decisions::FleetDecisions::new(stores.clone())));
-    }
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");

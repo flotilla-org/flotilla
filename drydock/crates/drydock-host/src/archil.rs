@@ -375,6 +375,7 @@ impl Archil {
             timestamp: time.and_then(|t| DateTime::parse_from_rfc3339(&t).ok()).map(|t| t.with_timezone(&chrono::Utc).into()),
             vendor: Some(VendorState { state: v.status.into(), reason: v.exit_reason.filter(|r| !r.is_empty()), tags: v.labels }),
             mounts: None,
+            image_user: None,
         }
     }
 }

@@ -33,6 +33,7 @@ fn serialized_values_match_the_document() {
         timestamp: Some("2026-01-01T00:00:00Z".parse().unwrap()),
         vendor: None,
         mounts: None,
+        image_user: None,
     };
     let size = Size { cpus: 1., memory_bytes: 1024, disk_bytes: None };
     let prepared = Prepared {
