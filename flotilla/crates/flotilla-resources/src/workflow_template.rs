@@ -27,6 +27,10 @@ pub struct WorkflowTemplateSpec {
     #[builder(default)]
     #[serde(default)]
     pub inputs: Vec<InputDefinition>,
+    /// How the workflow is offered to a person starting a convoy. Without it the workflow starts
+    /// by name but is not offered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start: Option<WorkflowStart>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub exit: Option<ExitDeclaration>,
     /// The surface the workflow's agents are drawn for when the start pins none (#4958): a
@@ -379,11 +383,136 @@ mod legacy_template {
     }
 }
 
+/// What a person picking a workflow to start is shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkflowStart {
+    pub label: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    /// The question the start's brief answers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InputDefinition {
     pub name: String,
     #[serde(default)]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, rename = "type", skip_serializing_if = "InputType::is_text")]
+    pub input_type: InputType,
+    /// The values a `choice` input takes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default: Option<String>,
+    /// Absent is required.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InputType {
+    #[default]
+    Text,
+    Choice,
+    Flag,
+}
+
+impl InputType {
+    fn is_text(&self) -> bool {
+        *self == Self::Text
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::Choice => "choice",
+            Self::Flag => "flag",
+        }
+    }
+}
+
+impl InputDefinition {
+    pub fn is_required(&self) -> bool {
+        self.required.unwrap_or(true)
+    }
+
+    /// Why `value` is not one this input takes.
+    fn refuse(&self, value: &str) -> Option<String> {
+        match self.input_type {
+            InputType::Text => None,
+            InputType::Choice if self.options.iter().any(|option| option == value) => None,
+            InputType::Choice => Some(format!("`{value}` is not one of {}", self.options.join(", "))),
+            InputType::Flag if matches!(value, "true" | "false") => None,
+            InputType::Flag => Some(format!("`{value}` is not true or false")),
+        }
+    }
+
+    /// What is wrong with the declaration itself.
+    fn malformed(&self) -> Option<String> {
+        if self.input_type == InputType::Choice && self.options.is_empty() {
+            return Some("a choice input lists its options".into());
+        }
+        if self.input_type != InputType::Choice && !self.options.is_empty() {
+            return Some(format!("a {} input lists no options", self.input_type.as_str()));
+        }
+        self.default.as_deref().and_then(|default| self.refuse(default)).map(|reason| format!("its default {reason}"))
+    }
+}
+
+/// An input a start cannot be admitted with, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InputRefusal {
+    pub input: String,
+    pub reason: String,
+}
+
+impl std::fmt::Display for InputRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "input `{}`: {}", self.input, self.reason)
+    }
+}
+
+/// The value of each input `spec` declares, given `given` by a start: the given value, else the
+/// default. Each input given that the workflow does not declare, given twice, or with a value the
+/// input does not take, and each required one with no value, is refused.
+pub fn resolve_inputs(spec: &WorkflowTemplateSpec, given: &[(String, String)]) -> (BTreeMap<String, String>, Vec<InputRefusal>) {
+    let mut values = BTreeMap::new();
+    let mut refusals = Vec::new();
+    let refuse = |input: &str, reason: String| InputRefusal { input: input.to_owned(), reason };
+    for (name, value) in given {
+        let Some(input) = spec.inputs.iter().find(|input| input.name == *name) else {
+            refusals.push(refuse(name, "the workflow declares no such input".into()));
+            continue;
+        };
+        if values.insert(name.clone(), value.clone()).is_some() {
+            refusals.push(refuse(name, "it is given twice".into()));
+        } else if let Some(reason) = input.refuse(value) {
+            refusals.push(refuse(name, reason));
+        }
+    }
+    for input in &spec.inputs {
+        let value = values.get(&input.name).filter(|value| !value.trim().is_empty()).cloned().or_else(|| input.default.clone());
+        match value {
+            Some(value) => {
+                values.insert(input.name.clone(), value);
+            }
+            None if input.is_required() => {
+                values.remove(&input.name);
+                refusals.push(refuse(&input.name, "this workflow needs it".into()));
+            }
+            // An optional input left out is empty, or false for a flag.
+            None => {
+                let empty = if input.input_type == InputType::Flag { "false" } else { "" };
+                values.insert(input.name.clone(), empty.to_owned());
+            }
+        }
+    }
+    (values, refusals)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -755,6 +884,11 @@ pub fn current_builtin_workflow_name(name: &str) -> &str {
 
 pub fn single_agent_workflow_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
+        .start(WorkflowStart {
+            label: "Make a change".into(),
+            help: Some("One agent takes it to a pull request".into()),
+            prompt: Some("What should change?".into()),
+        })
         .exit(ExitDeclaration::standard_table())
         .turn_delivery(standard_review_turn_delivery("work", "coder"))
         .vessels(vec![VesselRequirement::builder()
@@ -796,6 +930,11 @@ pub const TASK_WORKFLOW: &str = "task";
 
 pub fn task_workflow_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
+        .start(WorkflowStart {
+            label: "Do a job, report back".into(),
+            help: Some("One agent, no pull request".into()),
+            prompt: Some("What do you need done?".into()),
+        })
         .exit(ExitDeclaration::Claim(ClaimExit))
         .vessels(vec![VesselRequirement::builder()
             .name("work".to_string())
@@ -822,6 +961,11 @@ pub const CONVERSATION_WORKFLOW: &str = "conversation";
 /// holds it open until a person or its own crew ends it.
 pub fn conversation_workflow_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
+        .start(WorkflowStart {
+            label: "Talk it through".into(),
+            help: Some("One agent, open until you end it".into()),
+            prompt: Some("What do you want to talk about?".into()),
+        })
         .exit(ExitDeclaration::Claim(ClaimExit))
         .surface(crate::DispatchSurface::AgentView)
         .vessels(vec![VesselRequirement::builder()
@@ -876,6 +1020,11 @@ pub fn implement_review_workflow_spec() -> WorkflowTemplateSpec {
         turn_delivery.insert(format!("reviewer-{source}"), rule);
     }
     WorkflowTemplateSpec::builder()
+        .start(WorkflowStart {
+            label: "Make a change, reviewed".into(),
+            help: Some("A second agent reviews the first".into()),
+            prompt: Some("What should change?".into()),
+        })
         .exit(ExitDeclaration::standard_table())
         .turn_delivery(turn_delivery)
         .vessels(vec![VesselRequirement::builder()
@@ -973,6 +1122,7 @@ pub enum ValidationError {
     UnknownDependency { vessel: String, missing: String },
     DependencyCycle { cycle: Vec<String> },
     DuplicateInputName { name: String },
+    InvalidInput { name: String, reason: String },
     MalformedInterpolation { location: InterpolationLocation, text: String },
     UnknownInputReference { location: InterpolationLocation, name: String },
     UnknownWorkflowField { location: InterpolationLocation, name: String },
@@ -1055,6 +1205,7 @@ impl std::fmt::Display for ValidationError {
             ValidationError::UnknownDependency { vessel, missing } => write!(f, "vessel `{vessel}` depends on unknown vessel `{missing}`"),
             ValidationError::DependencyCycle { cycle } => write!(f, "dependency cycle: {}", cycle.join(" -> ")),
             ValidationError::DuplicateInputName { name } => write!(f, "duplicate input name `{name}`"),
+            ValidationError::InvalidInput { name, reason } => write!(f, "input `{name}`: {reason}"),
             ValidationError::MalformedInterpolation { location, text } => {
                 write!(f, "malformed interpolation `{{{{{text}}}}}` at {location}")
             }
@@ -1205,6 +1356,9 @@ fn collect_inputs(spec: &WorkflowTemplateSpec, errors: &mut Vec<ValidationError>
     for input in &spec.inputs {
         if !declared_inputs.insert(input.name.clone()) {
             push_error(errors, ValidationError::DuplicateInputName { name: input.name.clone() });
+        }
+        if let Some(reason) = input.malformed() {
+            push_error(errors, ValidationError::InvalidInput { name: input.name.clone(), reason });
         }
     }
     declared_inputs
@@ -1494,7 +1648,11 @@ pub fn builtin_workflow_templates() -> Vec<(&'static str, WorkflowTemplateSpec)>
             "scratch",
             WorkflowTemplateSpec::builder()
                 .exit(ExitDeclaration::standard_table())
-                .inputs(vec![InputDefinition { name: "topic".to_string(), description: Some("Short label for this convoy".into()) }])
+                .inputs(vec![InputDefinition {
+                    name: "topic".to_string(),
+                    description: Some("Short label for this convoy".into()),
+                    ..Default::default()
+                }])
                 .vessels(vec![VesselRequirement::builder()
                     .name("work".to_string())
                     .crew(vec![CrewSpec::builder()
@@ -1620,7 +1778,7 @@ mod tests {
 
     fn valid_spec() -> WorkflowTemplateSpec {
         WorkflowTemplateSpec::builder()
-            .inputs(vec![InputDefinition { name: "feature".to_string(), description: None }])
+            .inputs(vec![InputDefinition { name: "feature".to_string(), ..Default::default() }])
             .vessels(vec![
                 VesselRequirement::builder()
                     .name("implement".to_string())
@@ -1698,7 +1856,7 @@ mod tests {
     #[test]
     fn validate_rejects_duplicate_input_names() {
         let mut spec = valid_spec();
-        spec.inputs.push(InputDefinition { name: "feature".to_string(), description: Some("duplicate".to_string()) });
+        spec.inputs.push(InputDefinition { name: "feature".to_string(), description: Some("duplicate".to_string()), ..Default::default() });
 
         let errors = validate(&spec).expect_err("duplicate inputs should fail");
         assert!(errors.contains(&ValidationError::DuplicateInputName { name: "feature".to_string() }));

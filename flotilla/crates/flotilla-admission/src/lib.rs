@@ -12,6 +12,7 @@ pub mod homes;
 pub mod image_build;
 pub mod kinds;
 pub mod ports;
+pub mod preview;
 pub mod project_image_layers;
 pub mod project_ops;
 pub mod provider_placement;

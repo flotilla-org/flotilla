@@ -42,3 +42,7 @@
   help: Start a convoy in the project from a brief
   key: s
   picks: one
+- verb: convoy.preview
+  label: Preview a start
+  help: What a start would use, where each value comes from, and what it would refuse
+  picks: one
