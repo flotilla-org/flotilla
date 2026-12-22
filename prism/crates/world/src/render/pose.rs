@@ -373,9 +373,6 @@ fn independent_renderer_can_use_a_model_already_resident_elsewhere(
     };
     let (a, _qa) = make_device()?;
     let (b, _qb) = make_device()?;
-    // Buffer IDs can coincide in independent instances. Seed the other
-    // device with a different allocation order as well.
-    let _padding = buffer(&a, 256, BufferUsages::VERTEX);
     let mut geometry = prism_core::resident::Geometry::default();
     geometry.resize(3, prism_core::resident::Vertex::zeroed());
     let shared = geometry.buffer(&a);
@@ -392,13 +389,20 @@ fn independent_renderer_can_use_a_model_already_resident_elsewhere(
         joints: vec![0; 3],
         joint_count: 1,
     };
-    let own = Controls::upload(
-        &b,
-        &mesh,
-        false,
-        RendererOptions::default().single_device_models,
-    );
-    assert_eq!(own.raw.size(), shared.size());
+    let local = |device: &Device| {
+        Controls::upload(
+            device,
+            &mesh,
+            false,
+            RendererOptions::default().single_device_models,
+        )
+    };
+    // Compare handles only within one device. The default must bypass
+    // the shared cache even when the cached handle would be valid.
+    let own = local(&a);
+    assert_ne!(own.raw, shared);
+    // Creating a bind group on the second device also validates ownership.
+    let _other = local(&b);
     let same = Controls::upload(&a, &mesh, false, true);
     assert_eq!(same.raw, shared);
     Ok(())

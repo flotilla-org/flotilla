@@ -536,6 +536,9 @@ impl<'a> BasinSurface<'a> {
     pub const MAX_SAMPLES: usize = STANDARD.width * STANDARD.rows;
 
     /// Validate a complete row-major snapshot before changing a mesh.
+    /// External observers may receive these samples across a process boundary.
+    /// Heights must be finite and within ±1,000,000 metres to bound normal
+    /// arithmetic. Optional foam is fractional coverage from zero to one.
     pub fn from_samples(levels: &'a [f32], coverage: &'a [f32]) -> Option<Self> {
         let n = levels.len();
         if !(2 * Self::WIDTH..=Self::MAX_SAMPLES).contains(&n)
@@ -561,27 +564,21 @@ impl<'a> BasinSurface<'a> {
         }
         super::basin::basin(mesh);
         let start = mesh.indices.len() as u32;
-        self.append_water(mesh);
+        STANDARD.append_sheet(mesh, self.levels, self.coverage);
+        if self.levels.len() < Self::MAX_SAMPLES {
+            extend_flat_row(mesh, Self::WIDTH);
+        }
         mesh.water_indices = start..mesh.indices.len() as u32;
         Ok(())
     }
+}
 
-    fn append_water(self, mesh: &mut Mesh) {
+impl Lattice {
+    fn append_sheet(self, mesh: &mut Mesh, levels: &[f32], coverage: &[f32]) {
         let base = mesh.vertices.len();
-        grid(
-            mesh,
-            Self::WIDTH,
-            self.levels,
-            [STANDARD.step; 2],
-            -12.,
-            true,
-            None,
-        );
-        for (vertex, &foam) in mesh.vertices[base..].iter_mut().zip(self.coverage) {
+        grid(mesh, self.width, levels, [self.step; 2], -12., true, None);
+        for (vertex, &foam) in mesh.vertices[base..].iter_mut().zip(coverage) {
             vertex.normal[3] = foam;
-        }
-        if self.levels.len() < Self::MAX_SAMPLES {
-            extend_flat_row(mesh, Self::WIDTH);
         }
     }
 }
@@ -957,50 +954,28 @@ impl Fluid {
         let mut pool = self.pool(ground);
         let Lattice {
             width,
-            step,
             rows: max_rows,
+            ..
         } = pool.lattice;
         let start_water = mesh.indices.len() as u32;
-        let water = &pool.levels;
-        let rows = water.len() / width;
-        if ground.basin
-            && !ground.sea
-            && ground.course.is_straight()
-            && width == STANDARD.width
-            && ground.twin.is_none()
-        {
-            let coverage = if self.foam.is_empty() {
-                Vec::new()
-            } else {
-                self.coverage(pool.lattice, rows)
-            };
-            BasinSurface {
-                levels: water,
-                coverage: &coverage,
-            }
-            .append_water(mesh);
-            pool.basin_coverage = Some(coverage);
-            mesh.water_indices = start_water..mesh.indices.len() as u32;
-            return pool;
-        }
+        let rows = pool.levels.len() / width;
+        let coverage = if ground.sea || !self.foam.is_empty() {
+            self.coverage(pool.lattice, rows)
+        } else {
+            Vec::new()
+        };
         if ground.sea {
-            ocean(mesh, &pool, ground, &self.coverage(pool.lattice, rows));
+            ocean(mesh, &pool, ground, &coverage);
         } else {
             let base = mesh.vertices.len();
-            grid(mesh, width, water, [step; 2], -12., true, None);
+            pool.lattice.append_sheet(mesh, &pool.levels, &coverage);
             if ground.twin.is_some() {
                 // Water over the two raised lanes has a finite wash line.
                 for v in &mut mesh.vertices[base..] {
                     v.position[3] = 1.25;
                 }
-            }
-            if !self.foam.is_empty() {
-                for (vertex, coverage) in mesh.vertices[base..]
-                    .iter_mut()
-                    .zip(self.coverage(pool.lattice, rows))
-                {
-                    vertex.normal[3] = coverage;
-                }
+            } else if ground.basin && ground.course.is_straight() && width == STANDARD.width {
+                pool.basin_coverage = Some(coverage);
             }
         }
         if rows < max_rows && !ground.course.is_straight() {
