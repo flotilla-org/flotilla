@@ -25,19 +25,28 @@ const NOTICE: &str = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (U
 /// its fleet weights saying `at_limit`, and one convoy started on it; answers the fixture and the
 /// launch.
 async fn started(at_limit: AtLimit, seed: u64) -> (HandlerContractFixture, String) {
+    let fixture = project(DispatchWeightsSpec { at_limit, ..DispatchWeightsSpec::builtin() }).await;
+    let launch = start(&fixture, seed, "limited").await.expect("started");
+    (fixture, launch)
+}
+
+/// The account pin fixture's project, its fleet weights `weights`.
+pub(crate) async fn project(weights: DispatchWeightsSpec) -> HandlerContractFixture {
     let (written, _launches) = tokio::sync::mpsc::unbounded_channel();
     let (release, held) = tokio::sync::oneshot::channel();
     let _ = release.send(());
     let fixture = crate::account_pin_tests::fixture(written, held).await;
-    let weights = DispatchWeightsSpec { at_limit, ..DispatchWeightsSpec::builtin() };
     let meta = InputMeta::builder().name(FLEET_WEIGHTS.into()).build();
     fixture.engine.reads().listed::<DispatchWeights>().create("flotilla", &meta, weights).await.expect("weights");
+    fixture
+}
+
+/// Starts convoy `name` on the project with the draws seeded by `seed`; answers its launch.
+pub(crate) async fn start(fixture: &HandlerContractFixture, seed: u64, name: &str) -> Result<String, String> {
     fixture.owner.set_account_random(Arc::new(SeededRandom::new(seed)));
-    let intent =
-        ConvoyStartIntent::builder().project_ref("project".into()).name("limited".into()).branch("limited".into()).build();
-    let (launch, ..) =
-        fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await.expect("started");
-    (fixture, launch)
+    let intent = ConvoyStartIntent::builder().project_ref("project".into()).name(name.into()).branch(name.into()).build();
+    let (launch, ..) = fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await?;
+    Ok(launch)
 }
 
 fn now(fixture: &HandlerContractFixture) -> Timestamp {
@@ -62,8 +71,9 @@ async fn bindings(fixture: &HandlerContractFixture, launch: &str) -> Vec<Binding
     fixture.engine.engine.ports.accounts.convoy_bindings("flotilla", launch, true).await.expect("bindings")
 }
 
-async fn open_binding(fixture: &HandlerContractFixture, launch: &str) -> BindingRecord {
-    let open: Vec<BindingRecord> = bindings(fixture, launch).await.into_iter().filter(|binding| binding.spec.state.value.is_open()).collect();
+pub(crate) async fn open_binding(fixture: &HandlerContractFixture, launch: &str) -> BindingRecord {
+    let open: Vec<BindingRecord> =
+        bindings(fixture, launch).await.into_iter().filter(|binding| binding.spec.state.value.is_open()).collect();
     assert_eq!(open.len(), 1, "{open:#?}");
     open.into_iter().next().expect("open")
 }
@@ -73,7 +83,7 @@ async fn told(fixture: &HandlerContractFixture) -> Vec<OpenAttention> {
 }
 
 /// Records on an earlier convoy's binding of `credential` a usage limit that resets in a day.
-async fn limit_elsewhere(fixture: &HandlerContractFixture, credential: &str) {
+pub(crate) async fn limit_elsewhere(fixture: &HandlerContractFixture, credential: &str) {
     use crate::account_access::{binding_record, Candidate, Requester, RequesterAlternatives, Selected};
     use flotilla_resources::account_access::{CredentialName, Selection, UsageLimitEntry};
     let accounts = &fixture.engine.engine.ports.accounts;
@@ -82,9 +92,13 @@ async fn limit_elsewhere(fixture: &HandlerContractFixture, credential: &str) {
     let requester = Requester { vessel: "work".into(), role: "coder".into(), item: "claude-code".into(), access: access.clone() };
     let name = CredentialName(credential.to_owned().into());
     let candidate = Candidate { account: None, grants: BTreeMap::new(), epoch: 1, binaries: Default::default() };
-    let alternatives = RequesterAlternatives { requester, candidates: BTreeMap::from([(name.clone(), candidate)]), exclusions: BTreeMap::new() };
+    let alternatives =
+        RequesterAlternatives { requester, candidates: BTreeMap::from([(name.clone(), candidate)]), exclusions: BTreeMap::new() };
     let selected = Selected { credential: name, selection: Selection::Draw { index: 0 } };
-    accounts.open("flotilla", vec![binding_record(Some("project"), &convoy, &alternatives, selected, now(fixture)).expect("binding")]).await.expect("open");
+    accounts
+        .open("flotilla", vec![binding_record(Some("project"), &convoy, &alternatives, selected, now(fixture)).expect("binding")])
+        .await
+        .expect("open");
     let binding = accounts.requester_binding("flotilla", &convoy, "coder", &access).await.expect("read").expect("bound");
     let resets = Timestamp::from_datetime(&(flotilla_resources::clock::now() + chrono::Duration::days(1)));
     let limit = UsageLimitEntry { notice: "You've hit your weekly limit".into(), resets_at: resets, observed_at: now(fixture) };

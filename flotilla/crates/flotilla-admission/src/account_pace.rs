@@ -79,10 +79,13 @@ pub fn window_length(window: &str, minutes: Option<i64>) -> Option<Duration> {
     }
 }
 
+/// One window of an account: its metered limit, name, stated length and model.
+type WindowKey<'a> = (Option<&'a str>, &'a str, Option<i64>, Option<&'a str>);
+
 /// The newest reading of each of `credential`'s windows in `readings` whose window has not reset
 /// by `now`.
 fn current<'a>(credential: &str, readings: &'a Readings, now: DateTime<Utc>) -> Vec<&'a WindowReading> {
-    let mut newest: BTreeMap<(Option<&str>, &str, Option<i64>, Option<&str>), &WindowReading> = BTreeMap::new();
+    let mut newest: BTreeMap<WindowKey<'_>, &WindowReading> = BTreeMap::new();
     for reading in readings.windows.iter().filter(|reading| reading.credential == credential) {
         if reading.resets_at.is_some_and(|resets| resets <= now) {
             continue;
@@ -137,7 +140,14 @@ mod tests {
 
     use super::*;
 
-    fn reading(credential: &str, window: &str, used: f64, resets_in_hours: i64, observed: DateTime<Utc>, now: DateTime<Utc>) -> WindowReading {
+    fn reading(
+        credential: &str,
+        window: &str,
+        used: f64,
+        resets_in_hours: i64,
+        observed: DateTime<Utc>,
+        now: DateTime<Utc>,
+    ) -> WindowReading {
         WindowReading {
             credential: credential.into(),
             host: None,

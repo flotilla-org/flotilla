@@ -731,11 +731,16 @@ pub struct AdmissionConfig {
     /// state directory has less than this many GiB available.
     #[serde(default = "default_free_space_floor_gib")]
     pub free_space_floor_gib: u64,
+    /// A Prometheus-compatible instant query endpoint (`…/api/v1/query`) the account draw asks for
+    /// every host's usage readings and reported limits (#5046). Absent, the draw reads this host's
+    /// own crews' readings alone. It carries no credential.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_query_url: Option<String>,
 }
 
 impl Default for AdmissionConfig {
     fn default() -> Self {
-        Self { free_space_floor_gib: default_free_space_floor_gib() }
+        Self { free_space_floor_gib: default_free_space_floor_gib(), usage_query_url: None }
     }
 }
 

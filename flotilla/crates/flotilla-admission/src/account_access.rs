@@ -510,12 +510,8 @@ pub async fn usable_accounts(
     let mut usable: BTreeMap<String, BTreeMap<String, AccountsFor>> = BTreeMap::new();
     for alternative in alternatives {
         let requester = &alternative.requester;
-        let resets = alternative
-            .exclusions
-            .keys()
-            .filter_map(|credential| limit_resets(credential, &limits, &judged, now))
-            .min()
-            .map(rfc3339);
+        let resets =
+            alternative.exclusions.keys().filter_map(|credential| limit_resets(credential, &limits, &judged, now)).min().map(rfc3339);
         let mut accounts = AccountsFor {
             access: requester.access.to_string(),
             usable: alternative.usable().into_iter().map(|name| name.0.to_string()).collect(),
@@ -557,7 +553,12 @@ fn rfc3339(at: Timestamp) -> String {
 
 /// When `credential`'s usage limit resets, if it is at one at `now`: the latest its bindings
 /// record (#4906), or one a host published (#5046), whichever resets later.
-fn limit_resets(credential: &CredentialName, limits: &BTreeMap<CredentialName, UsageLimitEntry>, judged: &Judged, now: Timestamp) -> Option<Timestamp> {
+fn limit_resets(
+    credential: &CredentialName,
+    limits: &BTreeMap<CredentialName, UsageLimitEntry>,
+    judged: &Judged,
+    now: Timestamp,
+) -> Option<Timestamp> {
     let recorded = limits.get(credential).map(|limit| limit.resets_at).filter(|resets| *resets > now);
     let published = judged.readings.limits.get(&*credential.0).map(Timestamp::from_datetime).filter(|resets| *resets > now);
     recorded.max(published)
@@ -754,7 +755,10 @@ pub enum BindingChange {
     LimitObserved(String),
     /// At that limit, the crew was moved to credential `to` (#5046, `at_limit: move`), for
     /// `reason`, which the closed binding records.
-    Moved { to: String, reason: String },
+    Moved {
+        to: String,
+        reason: String,
+    },
     /// At that limit, a person was told, in these words (#5046).
     Asked(String),
     Revoked(String),

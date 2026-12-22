@@ -228,6 +228,8 @@ spec:
         claude-opus: { opus: 9, claude-opus-5-5: 1 }   # weighted versions
         claude-fable: fable                            # one name
   surface_default: cli
+  reserve_percent: 10   # optional: an account with less left in any window takes no new crews
+  at_limit: ask         # ask (the default) or move: see "At a usage limit" below
 ```
 
 Base rows and features name model families, never a harness's own names. Under
@@ -244,7 +246,9 @@ The draw checks accounts before the model:
 1. finds the accounts usable for this start: for each harness that declares
    account access (Claude Code's `claude:subscription`), the credentials a
    `CredentialGrant` grants the project and role, less any at a usage limit its
-   harness reported that has not reset. A role pinned with `--account` can use
+   harness reported that has not reset (on this host's records, or published by
+   any host's metrics), and less any under the reserve (see [Account pace and
+   reserve](#account-pace-and-reserve)). A role pinned with `--account` can use
    only that credential;
 2. drops each harness no usable account can run, naming each account and why
    (with its reset), and each harness that has no shape running in the surface
@@ -260,7 +264,7 @@ The draw checks accounts before the model:
    family with one name draws nothing here.
 
 Placement then places the work, and the account is drawn among the usable ones
-the chosen host holds. When nothing is left to draw, the start is refused with
+the chosen host holds, by pace. When nothing is left to draw, the start is refused with
 each reason a harness or family was dropped and the earliest account reset.
 
 A feature belongs to the dispatched task: each `--feature` a convoy is started
@@ -280,13 +284,80 @@ for its capability. A `--account` pin is recorded as `roles.<role>.account` at
 the dispatch layer. A standing convoy draws again at each re-admission. A role
 with nothing left to draw is refused at admission.
 
+### Account pace and reserve
+
+The account draw favours the accounts with more to spare (#5046). For each
+usage window an account's harness reports, its pace is the share of the window
+that has passed less the share of the allowance used, in points: three days into
+a week with 20% used is 23 points spare. An account is judged in its own windows,
+which need not line up with another's, and by its tightest. Claude Code names
+its windows (`five_hour`, `seven_day`); Codex states each window's length. A
+window with no reading, or whose reading's window has since reset, counts as on
+pace (0), so with no readings every account is on pace and the draw is uniform.
+Until the sources are reconciled the newest reading of a window is used, from
+whichever source sent it. Each usable account weighs 100 plus its pace (never
+below 1): an account 23 points spare weighs 123 against an on-pace account's
+100. Usage does not change the odds between models.
+
+`reserve_percent` keeps that share of every window back: an account with less
+left in any window takes no new crews, so running crews are not all cut off
+together, and counts as unusable for the model draw. Its reason (`under the 10%
+reserve: ...`) is recorded like any other exclusion, in the draw's working and
+on the binding. Absent, no reserve is kept.
+
+The readings are this host's own crews' (`/metrics`, #5045) and, when
+`daemon.toml` names a query URL, every host's as the metrics server holds them:
+
+```toml
+[admission]
+usage_query_url = "https://metrics.example/api/v1/query"   # absent by default
+```
+
+The URL is a Prometheus-compatible instant query endpoint. At decision time the
+draw asks it, for all candidates at once, for the last value over a week of
+`flotilla_account_usage_used_percent`, `_resets_at_seconds` and
+`_observed_at_seconds`, and of `flotilla_account_limit_resets_at_seconds`, the
+usage limits each host publishes beside its readings. It waits at most 2 seconds
+and keeps an answer (or a failure) for 30 seconds. A limit any host published
+keeps every host from drawing that account. When the query cannot be answered
+the start goes ahead: limits this host's records hold still exclude an account,
+the rest are drawn as if they had no reading, and the working says the readings
+were unavailable. The setting carries no credential.
+
+The working (`dispatch.draw`'s accounts, per harness) gives each account's pace
+and the readings it was judged from: window, used percent, source, the host that
+received it, its age and its reset.
+
+### At a usage limit
+
+`at_limit` says what happens to a crew whose account reaches its usage limit,
+once the binding pass records the limit its harness reported. Flotilla decides;
+the proxy never switches accounts. A repeated notice acts no more.
+
+- `ask` (the default): the crew stays stopped, and the convoy's dispatching
+  principal gets one message from the fleet's `capabilities` role about the
+  seat: the harness's notice, when the account resets, the accounts usable now,
+  and the one action that moves it, `flotilla convoy rebind <convoy> --role
+  <role>`. Rebinding withdraws the message; the crew continues its conversation
+  on the new account.
+- `move`: Flotilla draws another usable account, by pace, rebinds the crew and
+  records why on the binding it closes (`moved at its usage limit (at_limit:
+  move): <notice>`). With none usable, or for a role pinned with `--account`, it
+  asks as above, saying why it could not move.
+
+Before anyone sets `move`, check the vendors' terms. Anthropic's terms bar
+sharing an account and describe plan limits as assuming ordinary individual use;
+OpenAI's bar circumventing rate limits. Nothing was found on one owner holding
+several subscriptions. Shipping the setting is not a decision to turn it on: it
+ships as `ask`, and no fleet record sets `move`.
+
 Edit the fleet's record through the `dispatchweights` table's verbs (`fleet`
 subject): `fleet.weigh` sets a base weight, a feature multiplier, a feature's
 `applies_when` sentence or a harness's weight; `fleet.spell` names how a harness
 runs a family, and with a `weight` adds one of its names to the family's
 weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
-row; and `fleet.surface` sets the default surface. Create the first record with
-`flotilla resource apply`.
+row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
+`at_limit` with `flotilla resource apply`, which also creates the first record.
 
 ## Convoy placement admission
 

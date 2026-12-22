@@ -1702,13 +1702,7 @@ impl ConvoyAdmission {
             None => told.push_str(&format!("Account `{credential}` states no reset.\n")),
         }
         if usable.is_empty() {
-            let why = accounts
-                .alternative
-                .exclusions
-                .iter()
-                .map(|(name, why)| format!("`{name}`: {why}"))
-                .collect::<Vec<_>>()
-                .join("; ");
+            let why = accounts.alternative.exclusions.iter().map(|(name, why)| format!("`{name}`: {why}")).collect::<Vec<_>>().join("; ");
             told.push_str(&format!("No other account is usable now ({why}).\n"));
         } else {
             let names = usable.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
@@ -2626,7 +2620,10 @@ impl AdmissionReadContext<'_> {
             cascade.set(&format!("roles.{role}.{ACCOUNT_SETTING}"), credential, override_layer);
         }
         let harnesses: Vec<&str> = weights.harnesses.keys().map(String::as_str).collect();
-        let usage = crate::account_access::Usage { readings: &*self.runtime.usage_readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
+        let usage = crate::account_access::Usage {
+            readings: &*self.runtime.usage_readings,
+            reserve: weights.reserve_percent.map(|reserve| reserve.0),
+        };
         let accounts = crate::account_access::usable_accounts(
             &self.kinds.account_access(),
             self.runtime.accounts,
