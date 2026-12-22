@@ -59,6 +59,14 @@ pub struct StripEntry {
     pub presented: Presented,
 }
 
+/// Whether a workspace shows its tool strip: always when its subject's kind
+/// declares a `strip`, which lists what the workspace is among, and
+/// otherwise only while the strip holds something not already on screen: a
+/// View that isn't showing, or a second layout to choose.
+pub fn shown(declared: bool, views_not_showing: usize, layouts: usize) -> bool {
+    declared || views_not_showing > 0 || layouts >= 2
+}
+
 /// Read a `strip` node: its `related` and `linked` sections, each a list of
 /// `for` loops.
 pub(crate) fn parse_kdl_strip(node: &KdlNode, kind: &str) -> Result<StripDefinition, TemplateConfigError> {

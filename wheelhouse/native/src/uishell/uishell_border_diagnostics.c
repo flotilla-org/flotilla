@@ -150,14 +150,28 @@ uishell_border_diagnostics(RD_WindowState *ws)
     CFG_Node *show = cfg_node_child_from_string(user, str8_lit("show_tool_strip"));
     B32 had_show = show != &cfg_nil_node;
     String8 old_show = str8_copy(saved.arena, show->first->string);
+    CFG_Node *behind = &cfg_nil_node;
     for(U32 shown = 0; shown < 2; shown++)
     {
       Temp scratch = scratch_begin(&saved.arena, 1);
       show = cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("show_tool_strip"));
       cfg_node_new_replace(rd_state->cfg, show, shown ? str8_lit("1") : str8_lit("0"));
-      fnt_frame();
-      dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
-      rd_window_frame();
+      // A View behind another gives the strip something to hold, from the
+      // frame after the one that stores it.
+      if(shown)
+      {
+        UIShell_ControlledSplit before = uishell_root_controlled_split_from_window(scratch.arena, window);
+        UIShell_WorkspaceMount *m = uishell_controlled_split_selected_mount(&before);
+        RD_PanelNode *leaf = m ? m->panel_tree.root : &rd_nil_panel_node;
+        while(leaf->first != &rd_nil_panel_node) { leaf = leaf->first; }
+        if(leaf != &rd_nil_panel_node) { behind = rd_fixture_view(leaf->address, str8_lit("text"), str8_zero(), 0); }
+      }
+      for(U32 frame = 0; frame < 2; frame++)
+      {
+        fnt_frame();
+        dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons));
+        rd_window_frame();
+      }
       F32 font_size = 0;
       UIShell_RegsScope(.window = ws->cfg_id, .panel = rd_nil_panel_address, .view = rd_nil_view_address, .tab = rd_nil_view_address)
       { font_size = rd_font_size(); }
@@ -176,6 +190,7 @@ uishell_border_diagnostics(RD_WindowState *ws)
       }
       scratch_end(scratch);
     }
+    if(behind != &cfg_nil_node) { cfg_node_release(rd_state->cfg, behind); }
     if(had_show) { cfg_node_new_replace(rd_state->cfg, show, old_show); }
     else { cfg_node_release(rd_state->cfg, show); }
   }

@@ -375,6 +375,14 @@ struct UIShell_SidebarState
   // each of its sections has scrolled by.
   Rng2F32 strip_rect;
   U64 strip_scroll[5];
+  // The slot of a View not shown, dragged from the strip, and its workspace;
+  // where it was dropped, shown as the strip next builds.
+  U8 strip_drag_key[256];
+  U64 strip_drag_key_size;
+  CFG_ID strip_drag_owner;
+  B32 strip_drop;
+  RD_PanelAddress strip_drop_panel;
+  Dir2 strip_drop_direction;
   // The overview (uishell_overview.c): its clock, the frame it last moved
   // on, and the overview toggle as it last saw it. A drag (a row's slide,
   // or panning): whether the press has become one, what it moves, from

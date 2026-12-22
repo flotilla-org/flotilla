@@ -5493,12 +5493,13 @@ uishell_controlled_split_control_rect(UIShell_ControlledSplit *split, Rng2F32 re
   return result;
 }
 
-// The tool strip at the workspace's left edge (uishell_tool_strip.c). A user
-// setting: every window shows it, or none does.
+// The tool strip at the workspace's left edge (uishell_tool_strip.c): shown
+// when the core's rule says the window's visible workspace has a use for it,
+// unless the user's setting hides it in every window (rd_window_frame).
 internal F32
-uishell_tool_strip_width_px(F32 font_size)
+uishell_tool_strip_width_px(RD_WindowState *ws, F32 font_size)
 {
-  return rd_setting_b32_from_name(str8_lit("show_tool_strip")) ? ceil_f32(font_size*3.5f) : 0.f;
+  return ws->tool_strip_shown ? ceil_f32(font_size*3.5f) : 0.f;
 }
 
 // The strip, between the sidebar and the workspace; empty when it's hidden.
@@ -5507,7 +5508,8 @@ uishell_tool_strip_rect(UIShell_ControlledSplit *split, Rng2F32 rect)
 {
   F32 control_width = uishell_controlled_split_control_width_px(split, rect);
   F32 x0 = rect.x0 + (control_width != 0 ? control_width + 1.f : 0.f);
-  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(rd_font_size())), rect.y1);
+  RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
+  return r2f32p(x0, rect.y0, Min(rect.x1, x0 + uishell_tool_strip_width_px(ws, rd_font_size())), rect.y1);
 }
 
 internal Rng2F32
@@ -6273,7 +6275,7 @@ rd_dock_geometry_from_mount(UIShell_WorkspaceMount *mount)
     else if(kind == RD_DockHostKind_WorkspaceRegion)
     {
       if(control_width != 0) { result.area.x0 += control_width+1.f; }
-      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(font_size));
+      result.area.x0 = Min(result.area.x1, result.area.x0 + uishell_tool_strip_width_px(ws, font_size));
     }
     // Any other host has no rendered body to measure. Zero-minimum Views
     // remain accepted; constrained Views require a rendered allocation.
@@ -6369,6 +6371,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
     B32 tab_drop_active;
     RD_ViewAddress tab_drop_prev;
     RD_DockPresentation presentation;
+    // A View dragged over a panel with nothing to switch to: it shows its
+    // tabs, and a drop anywhere on it adds the View.
+    B32 tabs_for_drop;
   };
   
     ////////////////////////////
@@ -6650,16 +6655,23 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         plan->settled_panel_rect = pad_2f32(plan->settled_panel_rect, -panel_inset_px);
         plan->settled_panel_rect = r2f32p(round_f32(plan->settled_panel_rect.x0), round_f32(plan->settled_panel_rect.y0), round_f32(plan->settled_panel_rect.x1), round_f32(plan->settled_panel_rect.y1));
 
-        plan->presentation = rd_dock_presentation(rd_dock_host_kind_from_panel_owner(panel->address.owner), panel->tabs.count);
+        RD_DockHostKind host_kind = rd_dock_host_kind_from_panel_owner(panel->address.owner);
+        B32 view_dragged_over = rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View &&
+          contains_2f32(plan->panel_rect, ui_mouse()) &&
+          rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid));
+        plan->presentation = rd_dock_presentation(host_kind, panel->tabs.count, view_dragged_over);
+        plan->tabs_for_drop = plan->presentation == RD_DockPresentation_Tabs && rd_dock_presentation(host_kind, panel->tabs.count, 0) == RD_DockPresentation_Bare;
         plan->panel_inset_px = panel_inset_px;
         plan->tab_bar_vheight = rd_tab_style_height_px(tab_style);
         // The strip's edge, and its thickness across it. Only tabs go on a
         // side: a panel shown any other way keeps its strip top or bottom.
+        // A bare panel has none, unless it is the window's title bar.
         RD_TabEdge tab_edge = panel->tab_edge;
+        B32 title_row = tabs_in_title_bar && plan->settled_panel_rect.p0.y <= panel_area_rect.p0.y + edge_tol;
         if(plan->presentation != RD_DockPresentation_Tabs)
         {
-          plan->tab_bar_vheight = plan->presentation == RD_DockPresentation_SectionHeader ? 0 : floor_f32(ui_top_font_size()*2.2f);
-          if(rd_tab_edge_is_side(tab_edge)) { tab_edge = RD_TabEdge_Top; }
+          if(plan->presentation == RD_DockPresentation_SectionHeader || !title_row) { plan->tab_bar_vheight = 0; }
+          tab_edge = RD_TabEdge_Top;
         }
         plan->tab_edge = tab_edge;
         if(rd_state->tab_strip_drag.active && rd_panel_address_match(rd_state->tab_strip_drag.panel, panel->address) && !rd_tab_edge_is_side(tab_edge))
@@ -6714,6 +6726,13 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           plan->actions_rect.p0.v[tab_run] = Max(plan->tab_bar_rect.p0.v[tab_run], plan->tab_bar_rect.p1.v[tab_run] - actions_len);
           plan->tab_bar_rect.p1.v[tab_run] = plan->actions_rect.p0.v[tab_run];
         }
+        else if(plan->presentation == RD_DockPresentation_Bare)
+        {
+          // The ⋯ floats over the View's top right corner.
+          UIShell_Look look = uishell_look();
+          F32 h = look.control_h, w = floor_f32(h*1.5f), gap = look.space_s;
+          plan->actions_rect = r2f32p(plan->panel_rect.x1 - gap - w, plan->panel_rect.y0 + gap, plan->panel_rect.x1 - gap, plan->panel_rect.y0 + gap + h);
+        }
 
         //- The tab records: every field the renderer draws, supplied here.
         RD_TabListParams *tl = &plan->tab_list;
@@ -6727,7 +6746,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         tl->frame_color = panel_frame_color;
         tl->border_px = panel_border_px;
         tl->items = push_array(scratch.arena, RD_TabItem, panel->tabs.count+1);
-        if(plan->content_rect.x1 > plan->content_rect.x0 && plan->content_rect.y1 > plan->content_rect.y0) UI_TagF("tab")
+        if(plan->presentation != RD_DockPresentation_Bare && plan->content_rect.x1 > plan->content_rect.x0 && plan->content_rect.y1 > plan->content_rect.y0) UI_TagF("tab")
         {
           for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next)
           {
@@ -6782,7 +6801,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // a build begins, so the pointer is tested against the site's rect
           // (the header) and the panel's own drop rule here.
           UI_Key catchall_drop_site_key = rd_panel_catchall_drop_site_key(panel->address);
-          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View && contains_2f32(plan->header_rect, ui_mouse()) &&
+          if(rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View &&
+             contains_2f32(plan->tabs_for_drop ? plan->panel_rect : plan->header_rect, ui_mouse()) &&
              rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid)))
           {
             U64 at = rd_tab_list_drop_at(tl, &plan->tab_layout, ui_mouse().v[plan->tab_layout.run]);
@@ -7018,7 +7038,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //
           UI_Key catchall_drop_site_key = rd_panel_catchall_drop_site_key(panel->address);
           if(build_panel && dim_2f32(tab_drop_strip).x > 0 && dim_2f32(tab_drop_strip).y > 0 && rd_drag_is_active() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View &&
-             rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid))) UI_Rect(tab_drop_strip)
+             rd_panel_drag_target(rd_state->drag_drop_regs->view, panel->address, rd_dock_width_from_geometry(&dock_geometry, panel->address, Dir2_Invalid)))
+            UI_Rect(chrome_plan->tabs_for_drop ? panel_rect : tab_drop_strip)
           {
             UI_Box *catchall_drop_site = ui_build_box_from_key(UI_BoxFlag_DropSite, catchall_drop_site_key);
             ui_signal_from_box(catchall_drop_site);
@@ -7083,6 +7104,33 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           B32 view_reaches_tab = (panel_border_px >= 1.f && chrome_plan->selected_tab_visible && rd_tab_edge_side(chrome_plan->tab_edge) == Side_Min);
           Rng2F32 view_rect = content_rect;
           if(view_reaches_tab) { view_rect.p0.v[tab_across] -= 1.f; }
+          //- A bare panel's ⋯ is over its View, so it is built first: it
+          // shows while the pointer is over the panel or its menu is open.
+          B32 bare_actions = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0 &&
+                             chrome_plan->actions_rect.x1 > chrome_plan->actions_rect.x0;
+          UI_Box *bare_actions_box = &ui_nil_box;
+          if(build_panel && bare_actions)
+          {
+            UI_Key menu_key = rd_panel_menu_key(panel->address);
+            B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
+            B32 shown = always || ui_ctx_menu_is_open(menu_key) || contains_2f32(panel_rect, ui_mouse());
+            F32 shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
+            UIShell_Look look = uishell_look();
+            UI_Rect(chrome_plan->actions_rect) UI_Transparency(1.f - shown_t)
+              UI_TextAlignment(UI_TextAlign_Center) UI_CornerRadius(look.radius_small)
+              UI_BackgroundColor(look.surface) UI_TextColor(look.text)
+            {
+              bare_actions_box = ui_build_box_from_key((shown ? UI_BoxFlag_Clickable : 0)|
+                                                       UI_BoxFlag_DrawText|
+                                                       UI_BoxFlag_DrawBackground|
+                                                       UI_BoxFlag_DrawHotEffects|
+                                                       UI_BoxFlag_DrawActiveEffects|
+                                                       UI_BoxFlag_DisableTextTrunc|
+                                                       UI_BoxFlag_DisableFocusBorder,
+                                                       ui_key_from_stringf(menu_key, "button"));
+              ui_box_equip_display_string(bare_actions_box, str8_lit("⋯"));
+            }
+          }
           UI_Box *panel_box = &ui_nil_box;
           if(build_panel) UI_Rect(content_rect) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(0) UI_Focus(UI_FocusKind_On)
           {
@@ -7405,41 +7453,58 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           if(build_panel)
           {
             Rng2F32 actions_rect = chrome_plan->actions_rect;
+            // A floating ⋯ is at the panel's right edge: its menu ends there.
+            F32 menu_w = ui_top_font_size()*22.f;
+            Vec2F32 menu_at = v2f32(bare_actions ? dim_2f32(actions_rect).x - menu_w : 0, dim_2f32(actions_rect).y);
             B32 has_slot = chrome_plan->presentation != RD_DockPresentation_SectionHeader && actions_rect.x1 > actions_rect.x0;
             UI_Box *actions_box = &ui_nil_box;
             if(has_slot)
             {
-              B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
-              B32 shown = always || ui_ctx_menu_is_open(panel_menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
-              F32 shown_t = ui_anim(ui_key_from_stringf(panel_menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
-              F32 inner = floor_f32(dim_2f32(actions_rect).y*0.7f);
-              F32 margin_x = Max(0.f, floor_f32((dim_2f32(actions_rect).x - inner)*0.5f));
-              F32 margin_y = Max(0.f, floor_f32((dim_2f32(actions_rect).y - inner)*0.5f));
-              UI_Rect(actions_rect) UI_Transparency(1.f - shown_t)
-                UI_TextAlignment(UI_TextAlign_Center)
-                UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
-                UI_VisualMarginX(margin_x) UI_VisualMarginY(margin_y)
-                UI_CornerRadius(inner*0.5f)
+              if(bare_actions)
               {
-                actions_box = ui_build_box_from_key(UI_BoxFlag_Clickable|
-                                                    UI_BoxFlag_DrawText|
-                                                    UI_BoxFlag_DrawBorder|
-                                                    UI_BoxFlag_DrawBackground|
-                                                    UI_BoxFlag_DrawHotEffects|
-                                                    UI_BoxFlag_DrawActiveEffects|
-                                                    UI_BoxFlag_DisableTextTrunc,
-                                                    ui_key_from_stringf(panel_menu_key, "button"));
-                ui_box_equip_display_string(actions_box, str8_lit("⋯"));
+                actions_box = bare_actions_box;
+              }
+              else
+              {
+                B32 always = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive);
+                B32 shown = always || ui_ctx_menu_is_open(panel_menu_key) || panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse());
+                F32 shown_t = ui_anim(ui_key_from_stringf(panel_menu_key, "shown_t"), (F32)!!shown, .rate = rd_state->menu_animation_rate);
+                F32 inner = floor_f32(dim_2f32(actions_rect).y*0.7f);
+                F32 margin_x = Max(0.f, floor_f32((dim_2f32(actions_rect).x - inner)*0.5f));
+                F32 margin_y = Max(0.f, floor_f32((dim_2f32(actions_rect).y - inner)*0.5f));
+                UI_Rect(actions_rect) UI_Transparency(1.f - shown_t)
+                  UI_TextAlignment(UI_TextAlign_Center)
+                  UI_TagF(".") UI_TagF("tab") UI_TagF("weak") UI_TagF("implicit")
+                  UI_VisualMarginX(margin_x) UI_VisualMarginY(margin_y)
+                  UI_CornerRadius(inner*0.5f)
+                {
+                  actions_box = ui_build_box_from_key(UI_BoxFlag_Clickable|
+                                                      UI_BoxFlag_DrawText|
+                                                      UI_BoxFlag_DrawBorder|
+                                                      UI_BoxFlag_DrawBackground|
+                                                      UI_BoxFlag_DrawHotEffects|
+                                                      UI_BoxFlag_DrawActiveEffects|
+                                                      UI_BoxFlag_DisableTextTrunc,
+                                                      ui_key_from_stringf(panel_menu_key, "button"));
+                  ui_box_equip_display_string(actions_box, str8_lit("⋯"));
+                }
               }
               UI_Signal sig = ui_signal_from_box(actions_box);
-              if(ui_pressed(sig))
+              // With no tab to drag, a bare panel's ⋯ is its View's handle:
+              // dragged, it moves the View; clicked, it opens the menu.
+              B32 handle_dragged = bare_actions && ui_dragging(sig) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT;
+              if(handle_dragged)
+              {
+                UIShell_RegsScope(.panel = panel->address, .view = panel->selected_tab, .tab = panel->selected_tab) { rd_drag_begin(UIShell_ContextRegSlot_View); }
+              }
+              if(bare_actions ? ui_clicked(sig) : ui_pressed(sig))
               {
                 uishell_cmd("focus_panel", .panel = panel->address);
                 if(ui_ctx_menu_is_open(panel_menu_key)) { ui_ctx_menu_close(); }
                 else
                 {
                   ws->panel_menu_view = panel->selected_tab;
-                  ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y));
+                  ui_ctx_menu_open(panel_menu_key, actions_box->key, menu_at);
                 }
               }
               B32 render_is_title_bar_host = (ws->active_workspace_surface_entry == 0 ||
@@ -7454,14 +7519,14 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             {
               ws->panel_menu_requested = 0;
               ws->panel_menu_view = panel->selected_tab;
-              if(!ui_box_is_nil(actions_box)) { ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y)); }
+              if(!ui_box_is_nil(actions_box)) { ui_ctx_menu_open(panel_menu_key, actions_box->key, menu_at); }
               else { ui_ctx_menu_open(panel_menu_key, ui_key_zero(), panel_rect.p0); }
             }
             RD_ViewAddress menu_view = ws->panel_menu_view;
             B32 view_here = 0;
             for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next) { view_here |= rd_view_address_match(n->v, menu_view); }
             if(!view_here) { menu_view = panel->selected_tab; }
-            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_px(menu_w, 1)) UI_PrefHeight(ui_em(2.25f, 1))
               UIShell_RegsScope(.panel = panel->address, .view = menu_view, .tab = menu_view, .ui_key = ui_box_is_nil(actions_box) ? ui_key_zero() : actions_box->key)
             {
               if(!rd_view_address_is_nil(menu_view))
@@ -7524,7 +7589,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: accept tab drops
           //
-          if(tab_drop_is_active && rd_drag_drop() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View)
+          // Over a bare panel the split sites come first: they are inside it.
+          B32 tab_drop_here = !chrome_plan->tabs_for_drop || ui_key_match(ui_drop_hot_key(), catchall_drop_site_key);
+          if(tab_drop_is_active && tab_drop_here && rd_drag_drop() && rd_state->drag_drop_regs_slot == UIShell_ContextRegSlot_View)
           {
             rd_panel_drag_drop(panel->address, Dir2_Invalid, tab_drop_prev);
           }
@@ -8126,6 +8193,8 @@ rd_window_frame(void)
   UIShell_ControlledSplit root_controlled_split = uishell_root_controlled_split_from_window(scratch.arena, window);
   UIShell_WorkspaceMount *workspace_mount = uishell_controlled_split_selected_mount(&root_controlled_split);
   RD_PanelTree panel_tree = workspace_mount->panel_tree;
+  ws->tool_strip_shown = rd_setting_b32_from_name(str8_lit("show_tool_strip")) &&
+    uishell_store_strip_shown(root_controlled_split.inventory.selected ? cfg_node_from_id(root_controlled_split.inventory.selected->id) : &cfg_nil_node);
   B32 window_is_focused   = (wm_window_is_focused(ws->os) || ws->window_temporarily_focused_ipc);
   B32 popup_is_open       = (rd_state->popup_active);
   B32 query_is_open       = (ws->query_is_active);
@@ -8459,7 +8528,7 @@ rd_window_frame(void)
     // The tool strip is a source too: its cards stay while the sidebar is collapsed.
     uishell_sidebar_cards_ui(ws, (dim_2f32(control_surface_rect).x > control_surface_border &&
                                   dim_2f32(control_surface_rect).y > control_surface_border) ||
-                                 uishell_tool_strip_width_px(rd_font_size()) > 0);
+                                 dim_2f32(uishell_tool_strip_rect(&root_controlled_split, content_rect)).x > 0);
 
     
     ////////////////////////////

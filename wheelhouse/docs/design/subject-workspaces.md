@@ -185,10 +185,14 @@ layouts area fills in once a subject has more than one layout.
 Settled for #122 on 2026-10-23 (`native/src/uishell/uishell_tool_strip.c`):
 
 - **Where:** a column of icons, about 3.5 ems wide, between the sidebar and the
-  Workspace Region. It shows on every workspace, with or without a subject,
-  and stays while the sidebar is collapsed. *Toggle Tool Strip* (Window menu
-  and palette) hides it in every window: it is the user setting
-  `show_tool_strip`.
+  Workspace Region, and it stays while the sidebar is collapsed. It shows
+  when it holds something besides the View on screen: a View that isn't
+  showing, or a second layout. A workspace whose subject's kind declares a
+  `strip`, such as a convoy's, always keeps it. The core decides
+  (`tool_strip::shown`). *Toggle Tool Strip* (Window menu and palette) hides
+  it in every window: it is the user setting `show_tool_strip`.
+- **Dragging a View** from the strip onto a panel puts it there, as dragging
+  its tab does; a View not showing is shown where it lands.
 - **Section sizes** are heights in items, fractions allowed, and global, in the
   user settings `tool_strip_subject_size`, `_layouts_size`, `_views_size` and
   `_related_size` (defaults 1, 2, 6 and 4). The linked items take the rest.

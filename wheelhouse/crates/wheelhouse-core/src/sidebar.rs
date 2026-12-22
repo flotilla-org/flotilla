@@ -2168,6 +2168,12 @@ impl Sidebar {
         self.state.strip_in(self.evaluation(), subject)
     }
 
+    /// Whether `subject`'s workspace keeps its tool strip whatever it holds:
+    /// its kind declares a strip.
+    pub fn strip_declared(&self, subject: &EntityRef) -> bool {
+        self.state.strip_declared_in(self.evaluation(), subject)
+    }
+
     pub(crate) fn controller_state(&self) -> &ControllerState {
         &self.state
     }

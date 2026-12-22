@@ -123,7 +123,11 @@ Projects, Sessions, Attention and Git are `sidebar_section` Views in the
 window's sidebar arrangement, the live copy of the Dashboard's sidebar
 arrangement that the core keeps (`native/src/uishell/uishell_sidebar_store.c`). The shared panel renderer gives every sidebar
 panel a section header, whose titles are its Views' tabs. Ordinary workspace
-content uses normal tabs. Placement creation, moves, drops and restore use the existing
+content shows tabs once a panel has two Views, or while a View is dragged
+over it (`dock::presentation`). A panel of one View has no tab bar: its `⋯`
+floats at its top right while the pointer is over it or its menu is open
+(`panel_menu`, Ctrl+Alt+.), the `⋯` drags its View, and a drop anywhere on
+the panel adds the View. Placement creation, moves, drops and restore use the existing
 `rd_dock_check` rules. No placement hints were added to KDL.
 
 The human review clarified the level boundary: a View may dock only on its
