@@ -2,6 +2,12 @@
 load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental", "rustfmt_check")
 load(":targets.bzl", "targets")
 
+export_file(
+    name = "binnacle-chart-manifest",
+    src = "crates/binnacle-chart/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-chart",
     srcs = glob(["crates/binnacle-chart/**"], exclude = ["crates/binnacle-chart/target/**", "crates/binnacle-chart/**/node_modules/**", "crates/binnacle-chart/tests/**", "crates/binnacle-chart/benches/**"]),
@@ -11,7 +17,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_chart",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -50,7 +56,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_chart",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -99,7 +105,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "bar",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -150,7 +156,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "bar_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -201,7 +207,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "colour_rules",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -252,7 +258,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "histogram",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -303,7 +309,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "inference",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -354,7 +360,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "interact",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -405,7 +411,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "interact_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -456,7 +462,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "level_of_detail",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -507,7 +513,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "level_of_detail_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -558,7 +564,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "stat_gauge",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -609,7 +615,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "state_timeline",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -660,7 +666,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "state_timeline_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -711,7 +717,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "time_series",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -762,7 +768,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "time_series_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-chart",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-chart-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Chart: a toolkit-agnostic chart view controller over Table Sources",
         "CARGO_PKG_HOMEPAGE": "",
@@ -813,6 +819,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-cli-manifest",
+    src = "crates/binnacle-cli/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-cli",
     srcs = glob(["crates/binnacle-cli/**"], exclude = ["crates/binnacle-cli/target/**", "crates/binnacle-cli/**/node_modules/**", "crates/binnacle-cli/tests/**", "crates/binnacle-cli/benches/**"]),
@@ -825,7 +837,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_cli",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-cli",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The CLI flags and printer for a binnacle table, without a terminal library",
         "CARGO_PKG_HOMEPAGE": "",
@@ -874,7 +886,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_cli",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-cli",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The CLI flags and printer for a binnacle table, without a terminal library",
         "CARGO_PKG_HOMEPAGE": "",
@@ -931,7 +943,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flatten",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-cli",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The CLI flags and printer for a binnacle table, without a terminal library",
         "CARGO_PKG_HOMEPAGE": "",
@@ -990,7 +1002,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "no_terminal",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-cli",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The CLI flags and printer for a binnacle table, without a terminal library",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1046,6 +1058,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-core-manifest",
+    src = "crates/binnacle-core/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-core",
     srcs = glob(["crates/binnacle-core/**"], exclude = ["crates/binnacle-core/target/**", "crates/binnacle-core/**/node_modules/**", "crates/binnacle-core/tests/**", "crates/binnacle-core/benches/**"]),
@@ -1055,7 +1073,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_core",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1090,7 +1108,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_core",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1134,7 +1152,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "action_mark_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1180,7 +1198,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "axis_measure",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1226,7 +1244,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "axis_state",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1272,7 +1290,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "bands",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1318,7 +1336,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_collapse",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1364,7 +1382,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_expand_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1410,7 +1428,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_major",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1456,7 +1474,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "conditions",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1502,7 +1520,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "corner",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1548,7 +1566,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "corner_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1594,7 +1612,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "expand",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1640,7 +1658,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "expand_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1686,7 +1704,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "filtering",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1732,7 +1750,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "find",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1778,7 +1796,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "focus",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1824,7 +1842,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grouped_find",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1870,7 +1888,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grouped_moves",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1916,7 +1934,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grouping",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1962,7 +1980,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grouping_menu",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2008,7 +2026,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "header_form",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2054,7 +2072,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "header_form_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2100,7 +2118,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "headers",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2146,7 +2164,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "hiding",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2192,7 +2210,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "layout",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2238,7 +2256,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "machine",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2284,7 +2302,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "move_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2330,7 +2348,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "parity",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2376,7 +2394,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pick_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2422,7 +2440,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pin_drags",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2468,7 +2486,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pinning",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2514,7 +2532,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pivot",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2560,7 +2578,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pivot_sort",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2606,7 +2624,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pointer",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2652,7 +2670,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "positional",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2698,7 +2716,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "quick_filter",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2744,7 +2762,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "refilter_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2790,7 +2808,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "refuse_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2836,7 +2854,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "resize",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2882,7 +2900,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "reveal_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2928,7 +2946,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "row_action_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2974,7 +2992,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "slicers",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3020,7 +3038,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "slow_sources",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3066,7 +3084,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sort_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3112,7 +3130,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sorting",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3158,7 +3176,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "summary_items",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3204,7 +3222,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "summary_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-core",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The binnacle Grid: a toolkit-agnostic table view controller",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3250,6 +3268,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-described-manifest",
+    src = "crates/binnacle-described/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-described",
     srcs = glob(["crates/binnacle-described/**"], exclude = ["crates/binnacle-described/target/**", "crates/binnacle-described/**/node_modules/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/benches/**"]),
@@ -3259,7 +3283,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_described",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3305,7 +3329,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_described",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3359,7 +3383,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "activate",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3415,7 +3439,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "batch",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3471,7 +3495,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "chart_metadata",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3527,7 +3551,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "decoding",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3583,7 +3607,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "encoding_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3639,7 +3663,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "facets",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3695,7 +3719,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grid",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3751,7 +3775,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "items",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3807,7 +3831,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "layout",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3863,7 +3887,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "live",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3919,7 +3943,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "live_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3975,7 +3999,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "picker",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4031,7 +4055,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "replay",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4087,7 +4111,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sort_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4143,7 +4167,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "source",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4199,7 +4223,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "subject",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4255,7 +4279,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "where_clauses",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4311,7 +4335,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "where_differential",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4367,7 +4391,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "decode_speed",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A sans-IO Table Source for described tables: tables whose schema comes on the wire",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4416,6 +4440,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-described-http-manifest",
+    src = "crates/binnacle-described-http/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-described-http",
     srcs = glob(["crates/binnacle-described-http/**"], exclude = ["crates/binnacle-described-http/target/**", "crates/binnacle-described-http/**/node_modules/**", "crates/binnacle-described-http/tests/**", "crates/binnacle-described-http/benches/**"]),
@@ -4425,7 +4455,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_described_http",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described-http",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-http-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "An optional HTTP transport for binnacle-described: serves a Described Table source's watch requests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4467,7 +4497,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_described_http",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described-http",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-http-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "An optional HTTP transport for binnacle-described: serves a Described Table source's watch requests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4519,7 +4549,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "transport",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-described-http",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-described-http-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "An optional HTTP transport for binnacle-described: serves a Described Table source's watch requests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4573,6 +4603,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-ffi-manifest",
+    src = "crates/binnacle-ffi/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-ffi",
     srcs = glob(["crates/binnacle-ffi/**"], exclude = ["crates/binnacle-ffi/target/**", "crates/binnacle-ffi/**/node_modules/**", "crates/binnacle-ffi/tests/**", "crates/binnacle-ffi/benches/**"]),
@@ -4582,7 +4618,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_ffi",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4625,7 +4661,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_ffi",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4676,7 +4712,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "abi",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4729,7 +4765,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "c_smoke",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4782,7 +4818,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "described",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4835,7 +4871,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "embedding",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4888,7 +4924,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "mirror",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ffi",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ffi-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal C API over the binnacle Grid, for wheelhouse",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4941,6 +4977,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-format-manifest",
+    src = "crates/binnacle-format/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-format",
     srcs = glob(["crates/binnacle-format/**"], exclude = ["crates/binnacle-format/target/**", "crates/binnacle-format/**/node_modules/**", "crates/binnacle-format/tests/**", "crates/binnacle-format/benches/**"]),
@@ -4950,7 +4992,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_format",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4988,7 +5030,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_format",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5032,7 +5074,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "fixture",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5078,7 +5120,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "format",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5124,7 +5166,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "interval",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5170,7 +5212,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "palette",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5216,7 +5258,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "palette_vision",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5262,7 +5304,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5308,7 +5350,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "roles_units",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-format",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-format-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Typed values and the shared formatter every binnacle host draws them with",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5354,6 +5396,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-group-manifest",
+    src = "crates/binnacle-group/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-group",
     srcs = glob(["crates/binnacle-group/**"], exclude = ["crates/binnacle-group/target/**", "crates/binnacle-group/**/node_modules/**", "crates/binnacle-group/tests/**", "crates/binnacle-group/benches/**"]),
@@ -5363,7 +5411,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_group",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5402,7 +5450,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_group",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5449,7 +5497,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "bucket_model",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5498,7 +5546,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "items_model",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5547,7 +5595,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "layer_model",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5596,7 +5644,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "memory_model",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5645,7 +5693,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "path_keys",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5694,7 +5742,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pivot_model",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-group",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-group-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The grouping layer for binnacle: a sans-IO Table Source over aggregate queries",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5743,6 +5791,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-integration-tests-manifest",
+    src = "crates/binnacle-integration-tests/Cargo.toml",
+    mode = "reference",
+)
+
 rust_test(
     name = "binnacle-integration-tests-test-chart_live_fake",
     srcs = glob(["crates/binnacle-integration-tests/**", "crates/binnacle-described/tests/**", "crates/binnacle-described/tests/support/**", "crates/binnacle-described/tests/support/mod.rs"], exclude = ["crates/binnacle-integration-tests/target/**", "crates/binnacle-integration-tests/**/node_modules/**"]),
@@ -5752,7 +5806,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "chart_live_fake",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5810,7 +5864,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "chart_live_timeline",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5868,7 +5922,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5926,7 +5980,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "edit_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5984,7 +6038,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "editing",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6042,7 +6096,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "facet_actions",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6100,7 +6154,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "figures",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6158,7 +6212,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "hide_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6216,7 +6270,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "moving",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6274,7 +6328,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "notice_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6332,7 +6386,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "presentation",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6390,7 +6444,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6448,7 +6502,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "row_actions",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6506,7 +6560,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "scenario",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6564,7 +6618,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "scrolling",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6622,7 +6676,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tables_example",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6680,7 +6734,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "verbs",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6738,7 +6792,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "where_fake",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6796,7 +6850,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_tables",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-integration-tests",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-integration-tests-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-crate tests and the described tables example",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6846,6 +6900,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-layout-manifest",
+    src = "crates/binnacle-layout/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-layout",
     srcs = glob(["crates/binnacle-layout/**"], exclude = ["crates/binnacle-layout/target/**", "crates/binnacle-layout/**/node_modules/**", "crates/binnacle-layout/tests/**", "crates/binnacle-layout/benches/**"]),
@@ -6855,7 +6915,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_layout",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6898,7 +6958,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_layout",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6950,7 +7010,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "charts",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7004,7 +7064,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "document",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7058,7 +7118,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grand_total",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7112,7 +7172,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "grid",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7166,7 +7226,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "schema",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-layout",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-layout-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The portable Layout document for binnacle: a table's presentation, as JSON or CBOR",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7220,6 +7280,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-memory-manifest",
+    src = "crates/binnacle-memory/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-memory",
     srcs = glob(["crates/binnacle-memory/**"], exclude = ["crates/binnacle-memory/target/**", "crates/binnacle-memory/**/node_modules/**", "crates/binnacle-memory/tests/**", "crates/binnacle-memory/benches/**"]),
@@ -7229,7 +7295,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_memory",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7267,7 +7333,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_memory",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7311,7 +7377,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "base_change_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7357,7 +7423,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "base_changes",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7403,7 +7469,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_filter",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7449,7 +7515,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_filter_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7495,7 +7561,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "column_sort_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7541,7 +7607,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "comparison_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7587,7 +7653,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "copy",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7633,7 +7699,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "copy_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7679,7 +7745,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "find_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7725,7 +7791,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "hide_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7771,7 +7837,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "identity",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7817,7 +7883,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "interner",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7863,7 +7929,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "memory_source",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7909,7 +7975,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "moves",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7955,7 +8021,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pump",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8001,7 +8067,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "quick_filter_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8047,7 +8113,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sort",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8093,7 +8159,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sort_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8139,7 +8205,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "total_order_properties",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-memory",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-memory-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The In-Memory Table Source for binnacle",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8185,6 +8251,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-ratatui-manifest",
+    src = "crates/binnacle-ratatui/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-ratatui",
     srcs = glob(["crates/binnacle-ratatui/**"], exclude = ["crates/binnacle-ratatui/target/**", "crates/binnacle-ratatui/**/node_modules/**", "crates/binnacle-ratatui/tests/**", "crates/binnacle-ratatui/benches/**"]),
@@ -8197,7 +8269,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_ratatui",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8254,7 +8326,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_ratatui",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8326,7 +8398,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "binnacle-demo",
         "CARGO_CRATE_NAME": "binnacle_demo",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8387,7 +8459,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_BIN_NAME": "binnacle-demo",
         "CARGO_CRATE_NAME": "binnacle_demo",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8460,7 +8532,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "binnacle-shipments",
         "CARGO_CRATE_NAME": "binnacle_shipments",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8521,7 +8593,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_BIN_NAME": "binnacle-shipments",
         "CARGO_CRATE_NAME": "binnacle_shipments",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8594,7 +8666,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "binnacle-values",
         "CARGO_CRATE_NAME": "binnacle_values",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8655,7 +8727,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_BIN_NAME": "binnacle-values",
         "CARGO_CRATE_NAME": "binnacle_values",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8730,7 +8802,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "borders",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8806,7 +8878,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "chart",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8882,7 +8954,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "chart_colours",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8958,7 +9030,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "chart_time",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9034,7 +9106,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "chart_timeline",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9110,7 +9182,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "checklist",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9186,7 +9258,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "cli_flags",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9262,7 +9334,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "columns",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9338,7 +9410,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "compare",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9414,7 +9486,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "conditions",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9490,7 +9562,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "corner",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9566,7 +9638,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "drawer",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9642,7 +9714,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "expand",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9718,7 +9790,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "filter",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9794,7 +9866,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "find",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9870,7 +9942,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "grouping",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9946,7 +10018,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "grouping_menu",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10022,7 +10094,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "header_form",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10098,7 +10170,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "initial_sizes",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10174,7 +10246,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "keymap",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10250,7 +10322,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "layout",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10326,7 +10398,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "menu",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10402,7 +10474,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "mouse",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10478,7 +10550,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "null_groups",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10554,7 +10626,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "pin_drags",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10630,7 +10702,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "pivot",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10706,7 +10778,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "presets",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10782,7 +10854,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "pulse",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10858,7 +10930,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "render",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10934,7 +11006,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "renderers",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11010,7 +11082,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "row_band",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11086,7 +11158,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "row_menu",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11162,7 +11234,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "scrollbar",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11238,7 +11310,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "slicers",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11314,7 +11386,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "slow",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11390,7 +11462,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "subject_picker",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11466,7 +11538,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "summary_items",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11542,7 +11614,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "theme",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11618,7 +11690,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "unmatched",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11694,7 +11766,7 @@ rust_test(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "values",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11770,7 +11842,7 @@ rust_binary(
         "CARGO_BIN_EXE_binnacle-shipments": "$(location :binnacle-ratatui-bin-binnacle-shipments)",
         "CARGO_BIN_EXE_binnacle-values": "$(location :binnacle-ratatui-bin-binnacle-values)",
         "CARGO_CRATE_NAME": "bar_chart",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-ratatui",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-ratatui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ratatui adapter and demo for the binnacle Grid",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11830,6 +11902,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-testkit-manifest",
+    src = "crates/binnacle-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-testkit",
     srcs = glob(["crates/binnacle-testkit/**"], exclude = ["crates/binnacle-testkit/target/**", "crates/binnacle-testkit/**/node_modules/**", "crates/binnacle-testkit/tests/**", "crates/binnacle-testkit/benches/**"]),
@@ -11841,7 +11919,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_testkit",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Scenario harness and Snapshot text renderer for binnacle tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11887,7 +11965,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "binnacle_testkit",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Scenario harness and Snapshot text renderer for binnacle tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11942,7 +12020,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "fake-tables",
         "CARGO_CRATE_NAME": "fake_tables",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Scenario harness and Snapshot text renderer for binnacle tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11990,7 +12068,7 @@ rust_test(
         "CARGO_BIN_EXE_fake-tables": "$(location :binnacle-testkit-bin-fake-tables)",
         "CARGO_BIN_NAME": "fake-tables",
         "CARGO_CRATE_NAME": "fake_tables",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Scenario harness and Snapshot text renderer for binnacle tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12046,7 +12124,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_fake-tables": "$(location :binnacle-testkit-bin-fake-tables)",
         "CARGO_CRATE_NAME": "fake_tables",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Scenario harness and Snapshot text renderer for binnacle tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12100,6 +12178,12 @@ rustfmt_check(
     config = None,
 )
 
+export_file(
+    name = "binnacle-wasm-manifest",
+    src = "crates/binnacle-wasm/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "binnacle-wasm",
     srcs = glob(["crates/binnacle-wasm/**"], exclude = ["crates/binnacle-wasm/target/**", "crates/binnacle-wasm/**/node_modules/**", "crates/binnacle-wasm/tests/**", "crates/binnacle-wasm/benches/**"]),
@@ -12109,7 +12193,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_wasm",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-wasm",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-wasm-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal wasm-bindgen bridge over the binnacle Grid, for the web adapter",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12157,7 +12241,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binnacle_wasm",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-wasm",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-wasm-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal wasm-bindgen bridge over the binnacle Grid, for the web adapter",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12211,7 +12295,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "web",
-        "CARGO_MANIFEST_DIR": "crates/binnacle-wasm",
+        "CARGO_MANIFEST_DIR": "$(location :binnacle-wasm-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Internal wasm-bindgen bridge over the binnacle Grid, for the web adapter",
         "CARGO_PKG_HOMEPAGE": "",

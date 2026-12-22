@@ -2,6 +2,12 @@
 load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental", "rustfmt_check")
 load(":targets.bzl", "targets")
 
+export_file(
+    name = "cleat-manifest",
+    src = "crates/cleat/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "cleat-build-script-build",
     srcs = glob(["crates/cleat/**", "recognizers/**", "recognizers/claude-code.toml", "recognizers/codex.toml", "recognizers/fixtures/codex/codex-2927/scrolled-back.txt", "recognizers/fixtures/codex/codex-2927/working-after-release.txt", "recognizers/synthetic.toml"], exclude = ["crates/cleat/target/**", "crates/cleat/**/node_modules/**", "crates/cleat/tests/**", "crates/cleat/benches/**"]) + glob(["tools/conpty.toml", "tools/conpty-LICENSE.txt"]),
@@ -12,7 +18,7 @@ rust_binary(
         "ghostty-vt",
     ],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -86,7 +92,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -151,7 +157,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -226,7 +232,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "cleat",
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -299,7 +305,7 @@ rust_test(
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_BIN_NAME": "cleat",
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -375,7 +381,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "argv_launch",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -452,7 +458,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "asciicast",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -529,7 +535,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "attach_existing",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -606,7 +612,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "attachment_views",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -683,7 +689,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "build_metadata",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -760,7 +766,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "capture_render",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -837,7 +843,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "cast_reader",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -914,7 +920,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "child_observation",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -991,7 +997,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1068,7 +1074,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "clipboard",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1145,7 +1151,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "clipboard_abi",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1222,7 +1228,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "da",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1299,7 +1305,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "declared_environment",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1376,7 +1382,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "exited_session",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1453,7 +1459,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "fd_transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1530,7 +1536,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "generations",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1607,7 +1613,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "graph_segmentation_casts",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1684,7 +1690,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "image_backing",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1761,7 +1767,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "keys",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1838,7 +1844,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "lifecycle",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1915,7 +1921,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "output_cycles",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1992,7 +1998,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "program_status_attach",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2069,7 +2075,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "provider_end",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2146,7 +2152,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "provider_transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2223,7 +2229,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "proxy_command",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2300,7 +2306,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "proxy_command_ffi",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2377,7 +2383,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "recording",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2454,7 +2460,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "remote_transport",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2531,7 +2537,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "replay",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2608,7 +2614,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "runtime",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2685,7 +2691,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "screen_queries",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2762,7 +2768,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "socket_connect",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2839,7 +2845,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "terminal_screen_cast",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2916,7 +2922,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2993,7 +2999,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "transfer_state",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3070,7 +3076,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "vt",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3147,7 +3153,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "vt_contracts",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3224,7 +3230,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "windows_daemon_launch",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3301,7 +3307,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "attachment_latency",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3370,7 +3376,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "terminal_fixtures",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3439,7 +3445,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat-bin-cleat)",
         "CARGO_CRATE_NAME": "windows_conpty_spike",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3505,6 +3511,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "terminal-screen-manifest",
+    src = "crates/terminal-screen/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "terminal-screen",
     srcs = glob(["crates/terminal-screen/**"], exclude = ["crates/terminal-screen/target/**", "crates/terminal-screen/**/node_modules/**", "crates/terminal-screen/tests/**", "crates/terminal-screen/benches/**"]),
@@ -3514,7 +3526,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "terminal_screen",
-        "CARGO_MANIFEST_DIR": "crates/terminal-screen",
+        "CARGO_MANIFEST_DIR": "$(location :terminal-screen-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Pure structural analysis and CSS-like queries of terminal cell snapshots",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3550,7 +3562,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "terminal_screen",
-        "CARGO_MANIFEST_DIR": "crates/terminal-screen",
+        "CARGO_MANIFEST_DIR": "$(location :terminal-screen-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Pure structural analysis and CSS-like queries of terminal cell snapshots",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3592,7 +3604,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "graph_segmentation",
-        "CARGO_MANIFEST_DIR": "crates/terminal-screen",
+        "CARGO_MANIFEST_DIR": "$(location :terminal-screen-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Pure structural analysis and CSS-like queries of terminal cell snapshots",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3636,7 +3648,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "selector_semantics",
-        "CARGO_MANIFEST_DIR": "crates/terminal-screen",
+        "CARGO_MANIFEST_DIR": "$(location :terminal-screen-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Pure structural analysis and CSS-like queries of terminal cell snapshots",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3680,7 +3692,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "structure",
-        "CARGO_MANIFEST_DIR": "crates/terminal-screen",
+        "CARGO_MANIFEST_DIR": "$(location :terminal-screen-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Pure structural analysis and CSS-like queries of terminal cell snapshots",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3732,7 +3744,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3802,7 +3814,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3863,7 +3875,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3934,7 +3946,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "cleat",
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4003,7 +4015,7 @@ rust_test(
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_BIN_NAME": "cleat",
         "CARGO_CRATE_NAME": "cleat",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4075,7 +4087,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "argv_launch",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4148,7 +4160,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "asciicast",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4221,7 +4233,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "attach_existing",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4294,7 +4306,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "attachment_views",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4367,7 +4379,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "build_metadata",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4440,7 +4452,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "capture_render",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4513,7 +4525,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "cast_reader",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4586,7 +4598,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "child_observation",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4659,7 +4671,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4732,7 +4744,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "clipboard",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4805,7 +4817,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "clipboard_abi",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4878,7 +4890,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "da",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4951,7 +4963,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "declared_environment",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5024,7 +5036,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "exited_session",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5097,7 +5109,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "fd_transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5170,7 +5182,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "generations",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5243,7 +5255,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "graph_segmentation_casts",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5316,7 +5328,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "image_backing",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5389,7 +5401,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "keys",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5462,7 +5474,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "lifecycle",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5535,7 +5547,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "output_cycles",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5608,7 +5620,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "program_status_attach",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5681,7 +5693,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "provider_end",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5754,7 +5766,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "provider_transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5827,7 +5839,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "proxy_command",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5900,7 +5912,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "proxy_command_ffi",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5973,7 +5985,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "recording",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6046,7 +6058,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "remote_transport",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6119,7 +6131,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "replay",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6192,7 +6204,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "runtime",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6265,7 +6277,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "screen_queries",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6338,7 +6350,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "socket_connect",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6411,7 +6423,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "terminal_screen_cast",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6484,7 +6496,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "transfer",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6557,7 +6569,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "transfer_state",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6630,7 +6642,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "vt",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6703,7 +6715,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "vt_contracts",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6776,7 +6788,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "windows_daemon_launch",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6849,7 +6861,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "attachment_latency",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6914,7 +6926,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "terminal_fixtures",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6979,7 +6991,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_cleat": "$(location :cleat--no-vt-bin-cleat)",
         "CARGO_CRATE_NAME": "windows_conpty_spike",
-        "CARGO_MANIFEST_DIR": "crates/cleat",
+        "CARGO_MANIFEST_DIR": "$(location :cleat-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",

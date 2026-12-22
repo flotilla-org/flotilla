@@ -2,6 +2,12 @@
 load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental", "rustfmt_check")
 load(":targets.bzl", "targets")
 
+export_file(
+    name = "luchs-manifest",
+    src = "crates/luchs/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "luchs-build-script-build",
     srcs = glob(["crates/luchs/**", "native/cef/engine.mm"], exclude = ["crates/luchs/target/**", "crates/luchs/**/node_modules/**", "crates/luchs/tests/**", "crates/luchs/benches/**"]),
@@ -10,7 +16,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -78,7 +84,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "luchs",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -133,7 +139,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "luchs",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -196,7 +202,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "luchs",
         "CARGO_CRATE_NAME": "luchs",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -254,7 +260,7 @@ rust_test(
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_BIN_NAME": "luchs",
         "CARGO_CRATE_NAME": "luchs",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -318,7 +324,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "affordances",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -383,7 +389,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "capture_policy",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -448,7 +454,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -513,7 +519,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "helper_protocol",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -578,7 +584,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "input_executor",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -643,7 +649,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "live_macos",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -708,7 +714,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "live_macos_affordances",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -773,7 +779,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "live_macos_presentation",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -838,7 +844,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "presentation",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -903,7 +909,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_luchs": "$(location :luchs-bin-luchs)",
         "CARGO_CRATE_NAME": "source",
-        "CARGO_MANIFEST_DIR": "crates/luchs",
+        "CARGO_MANIFEST_DIR": "$(location :luchs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",

@@ -9,6 +9,12 @@ clippy_configuration(
     clippy_toml_src = "clippy.toml",
 )
 
+export_file(
+    name = "flotilla-manifest",
+    src = "Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-build-script-build",
     srcs = glob(["src/**", "assets/**", "build.rs", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "crates/build_identity.rs"], exclude = ["target/**", "**/node_modules/**", "crates/flotilla-address/**", "crates/flotilla-admission/**", "crates/flotilla-agent/**", "crates/flotilla-agent-connector/**", "crates/flotilla-ai-utility/**", "crates/flotilla-build-features/**", "crates/flotilla-build-features-async/**", "crates/flotilla-build-features-base/**", "crates/flotilla-build-features-hmac/**", "crates/flotilla-build-features-http/**", "crates/flotilla-build-features-http-server/**", "crates/flotilla-build-features-logging/**", "crates/flotilla-build-features-os/**", "crates/flotilla-build-features-signing/**", "crates/flotilla-build-features-sqlite/**", "crates/flotilla-build-features-time/**", "crates/flotilla-build-features-tracing/**", "crates/flotilla-build-features-types/**", "crates/flotilla-capability-contract/**", "crates/flotilla-change-request/**", "crates/flotilla-charter/**", "crates/flotilla-cli/**", "crates/flotilla-client/**", "crates/flotilla-cloud-agent/**", "crates/flotilla-commands/**", "crates/flotilla-config/**", "crates/flotilla-connector-claude-code/**", "crates/flotilla-connector-codex/**", "crates/flotilla-connector-dummy/**", "crates/flotilla-core/**", "crates/flotilla-credentials/**", "crates/flotilla-credentials-testkit/**", "crates/flotilla-crew/**", "crates/flotilla-daemon/**", "crates/flotilla-daemon-api/**", "crates/flotilla-daemon-testkit/**", "crates/flotilla-discovery/**", "crates/flotilla-discovery-api/**", "crates/flotilla-discovery-testkit/**", "crates/flotilla-drydock/**", "crates/flotilla-dummy-fleet/**", "crates/flotilla-engine-convoys/**", "crates/flotilla-engine-convoys-testkit/**", "crates/flotilla-engine-messages/**", "crates/flotilla-engine-messages-testkit/**", "crates/flotilla-engine-store/**", "crates/flotilla-environment/**", "crates/flotilla-executor/**", "crates/flotilla-fake-forge/**", "crates/flotilla-forge-forgejo/**", "crates/flotilla-forge-github/**", "crates/flotilla-forgejo-providers/**", "crates/flotilla-github-providers/**", "crates/flotilla-inbox/**", "crates/flotilla-inbox-testkit/**", "crates/flotilla-issue-tracker/**", "crates/flotilla-kind-records-testkit/**", "crates/flotilla-load-driver/**", "crates/flotilla-log-testkit/**", "crates/flotilla-manifest/**", "crates/flotilla-mcp/**", "crates/flotilla-messaging/**", "crates/flotilla-observation/**", "crates/flotilla-orchestration-testkit/**", "crates/flotilla-paths/**", "crates/flotilla-presentation/**", "crates/flotilla-presentation-bake/**", "crates/flotilla-projections/**", "crates/flotilla-protocol/**", "crates/flotilla-protocol-testkit/**", "crates/flotilla-provider-runtime/**", "crates/flotilla-provisioning/**", "crates/flotilla-provisioning-testkit/**", "crates/flotilla-quint-testkit/**", "crates/flotilla-read-surface/**", "crates/flotilla-replay-testkit/**", "crates/flotilla-resources/**", "crates/flotilla-review-bundle-object-store/**", "crates/flotilla-schema/**", "crates/flotilla-schema-derive/**", "crates/flotilla-schema-sqlite/**", "crates/flotilla-schema-sqlite-testkit/**", "crates/flotilla-session-log-shipper/**", "crates/flotilla-session-log-testkit/**", "crates/flotilla-state-machines/**", "crates/flotilla-store/**", "crates/flotilla-store-testkit/**", "crates/flotilla-table/**", "crates/flotilla-terminal/**", "crates/flotilla-test-support/**", "crates/flotilla-tracing/**", "crates/flotilla-transport/**", "crates/flotilla-tui/**", "crates/flotilla-vcs/**", "crates/flotilla-verbs/**", "crates/flotilla-vessel-delivery/**"]),
@@ -17,7 +23,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -89,7 +95,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla",
         "CARGO_CRATE_NAME": "flotilla",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -175,7 +181,7 @@ rust_test(
         "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_BIN_NAME": "flotilla",
         "CARGO_CRATE_NAME": "flotilla",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -280,7 +286,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotillad",
         "CARGO_CRATE_NAME": "flotillad",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -366,7 +372,7 @@ rust_test(
         "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_BIN_NAME": "flotillad",
         "CARGO_CRATE_NAME": "flotillad",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -472,7 +478,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_CRATE_NAME": "flotillad_binary",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -579,7 +585,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla": "$(location :flotilla-bin-flotilla)",
         "CARGO_BIN_EXE_flotillad": "$(location :flotilla-bin-flotillad)",
         "CARGO_CRATE_NAME": "ssh_daemon_endpoint",
-        "CARGO_MANIFEST_DIR": ".",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -684,6 +690,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-address-manifest",
+    src = "crates/flotilla-address/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-address",
     srcs = glob(["crates/flotilla-address/**"], exclude = ["crates/flotilla-address/target/**", "crates/flotilla-address/**/node_modules/**", "crates/flotilla-address/tests/**", "crates/flotilla-address/benches/**"]),
@@ -693,7 +705,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_address",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-address",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-address-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ADR 0066 addresses: typed segments, canonical encoding, normalisation, record names and the condition grammar",
         "CARGO_PKG_HOMEPAGE": "",
@@ -748,7 +760,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_address",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-address",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-address-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "ADR 0066 addresses: typed segments, canonical encoding, normalisation, record names and the condition grammar",
         "CARGO_PKG_HOMEPAGE": "",
@@ -807,6 +819,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-admission-manifest",
+    src = "crates/flotilla-admission/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-admission-build-script-build",
     srcs = glob(["crates/flotilla-admission/**"], exclude = ["crates/flotilla-admission/target/**", "crates/flotilla-admission/**/node_modules/**", "crates/flotilla-admission/tests/**", "crates/flotilla-admission/benches/**"]),
@@ -815,7 +833,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-admission",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-admission-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -887,7 +905,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_admission",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-admission",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-admission-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -971,7 +989,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_admission",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-admission",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-admission-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1079,7 +1097,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-admission",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-admission-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1189,6 +1207,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-agent-manifest",
+    src = "crates/flotilla-agent/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-agent",
     srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/src/prompts/address-book.md", "crates/flotilla-agent/src/prompts/brief/conversation.md", "crates/flotilla-agent/src/prompts/brief/crew.md", "crates/flotilla-agent/src/prompts/brief/diff-review.md", "crates/flotilla-agent/src/prompts/brief/fork-stance.md", "crates/flotilla-agent/src/prompts/brief/interactive-session.md", "crates/flotilla-agent/src/prompts/brief/shepherd.md", "crates/flotilla-agent/src/prompts/brief/task.md", "crates/flotilla-agent/src/prompts/charter.md", "crates/flotilla-agent/src/prompts/hold-notice.md", "crates/flotilla-agent/src/prompts/hold-signal.md", "crates/flotilla-agent/src/prompts/owed-deliverables.md", "crates/flotilla-agent/src/prompts/partials.md", "crates/flotilla-agent/src/prompts/stall-escalation.md", "crates/flotilla-agent/src/prompts/stall-supervision.md", "crates/flotilla-agent/src/prompts/turn-conflict.md", "crates/flotilla-agent/src/prompts/turn-firing-context.md", "crates/flotilla-agent/src/prompts/work-context.md", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-updated.json", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**", "crates/flotilla-agent/tests/**", "crates/flotilla-agent/benches/**"]),
@@ -1198,7 +1222,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_agent",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1258,7 +1282,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_agent",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1332,7 +1356,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "stage_codex_crew",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1400,6 +1424,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-agent-connector-manifest",
+    src = "crates/flotilla-agent-connector/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-agent-connector",
     srcs = glob(["crates/flotilla-agent-connector/**"], exclude = ["crates/flotilla-agent-connector/target/**", "crates/flotilla-agent-connector/**/node_modules/**", "crates/flotilla-agent-connector/tests/**", "crates/flotilla-agent-connector/benches/**"]),
@@ -1409,7 +1439,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_agent_connector",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1454,7 +1484,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_agent_connector",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1509,7 +1539,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "choice",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1623,7 +1653,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "router",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1680,7 +1710,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "session_log",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1737,6 +1767,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-ai-utility-manifest",
+    src = "crates/flotilla-ai-utility/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-ai-utility",
     srcs = glob(["crates/flotilla-ai-utility/**"], exclude = ["crates/flotilla-ai-utility/target/**", "crates/flotilla-ai-utility/**/node_modules/**", "crates/flotilla-ai-utility/tests/**", "crates/flotilla-ai-utility/benches/**"]),
@@ -1748,7 +1784,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_ai_utility",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-ai-utility",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-ai-utility-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1806,7 +1842,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_ai_utility",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-ai-utility",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-ai-utility-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1876,6 +1912,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-manifest",
+    src = "crates/flotilla-build-features/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-build-features-build-script-build",
     srcs = glob(["crates/flotilla-build-features/**"], exclude = ["crates/flotilla-build-features/target/**", "crates/flotilla-build-features/**/node_modules/**", "crates/flotilla-build-features/tests/**", "crates/flotilla-build-features/benches/**"]),
@@ -1884,7 +1926,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1971,7 +2013,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2011,7 +2053,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2058,6 +2100,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-async-manifest",
+    src = "crates/flotilla-build-features-async/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-async",
     srcs = glob(["crates/flotilla-build-features-async/**"], exclude = ["crates/flotilla-build-features-async/target/**", "crates/flotilla-build-features-async/**/node_modules/**", "crates/flotilla-build-features-async/tests/**", "crates/flotilla-build-features-async/benches/**"]),
@@ -2067,7 +2115,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_async",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-async",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-async-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2112,7 +2160,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_async",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-async",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-async-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2164,6 +2212,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-base-manifest",
+    src = "crates/flotilla-build-features-base/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-base",
     srcs = glob(["crates/flotilla-build-features-base/**"], exclude = ["crates/flotilla-build-features-base/target/**", "crates/flotilla-build-features-base/**/node_modules/**", "crates/flotilla-build-features-base/tests/**", "crates/flotilla-build-features-base/benches/**"]),
@@ -2173,7 +2227,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_base",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-base",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-base-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2234,7 +2288,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_base",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-base",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-base-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2302,6 +2356,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-hmac-manifest",
+    src = "crates/flotilla-build-features-hmac/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-hmac",
     srcs = glob(["crates/flotilla-build-features-hmac/**"], exclude = ["crates/flotilla-build-features-hmac/target/**", "crates/flotilla-build-features-hmac/**/node_modules/**", "crates/flotilla-build-features-hmac/tests/**", "crates/flotilla-build-features-hmac/benches/**"]),
@@ -2311,7 +2371,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_hmac",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-hmac",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-hmac-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2357,7 +2417,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_hmac",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-hmac",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-hmac-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2410,6 +2470,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-http-manifest",
+    src = "crates/flotilla-build-features-http/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-http",
     srcs = glob(["crates/flotilla-build-features-http/**"], exclude = ["crates/flotilla-build-features-http/target/**", "crates/flotilla-build-features-http/**/node_modules/**", "crates/flotilla-build-features-http/tests/**", "crates/flotilla-build-features-http/benches/**"]),
@@ -2419,7 +2485,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_http",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-http",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-http-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2500,7 +2566,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_http",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-http",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-http-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2588,6 +2654,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-http-server-manifest",
+    src = "crates/flotilla-build-features-http-server/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-http-server",
     srcs = glob(["crates/flotilla-build-features-http-server/**"], exclude = ["crates/flotilla-build-features-http-server/target/**", "crates/flotilla-build-features-http-server/**/node_modules/**", "crates/flotilla-build-features-http-server/tests/**", "crates/flotilla-build-features-http-server/benches/**"]),
@@ -2597,7 +2669,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_http_server",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-http-server",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-http-server-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2670,7 +2742,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_http_server",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-http-server",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-http-server-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2750,6 +2822,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-logging-manifest",
+    src = "crates/flotilla-build-features-logging/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-logging",
     srcs = glob(["crates/flotilla-build-features-logging/**"], exclude = ["crates/flotilla-build-features-logging/target/**", "crates/flotilla-build-features-logging/**/node_modules/**", "crates/flotilla-build-features-logging/tests/**", "crates/flotilla-build-features-logging/benches/**"]),
@@ -2759,7 +2837,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_logging",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-logging",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-logging-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2813,7 +2891,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_logging",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-logging",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-logging-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2874,6 +2952,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-os-manifest",
+    src = "crates/flotilla-build-features-os/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-os",
     srcs = glob(["crates/flotilla-build-features-os/**"], exclude = ["crates/flotilla-build-features-os/target/**", "crates/flotilla-build-features-os/**/node_modules/**", "crates/flotilla-build-features-os/tests/**", "crates/flotilla-build-features-os/benches/**"]),
@@ -2883,7 +2967,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_os",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-os",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-os-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2938,7 +3022,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_os",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-os",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-os-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3000,6 +3084,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-signing-manifest",
+    src = "crates/flotilla-build-features-signing/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-signing",
     srcs = glob(["crates/flotilla-build-features-signing/**"], exclude = ["crates/flotilla-build-features-signing/target/**", "crates/flotilla-build-features-signing/**/node_modules/**", "crates/flotilla-build-features-signing/tests/**", "crates/flotilla-build-features-signing/benches/**"]),
@@ -3009,7 +3099,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_signing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-signing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-signing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3067,7 +3157,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_signing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-signing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-signing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3132,6 +3222,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-sqlite-manifest",
+    src = "crates/flotilla-build-features-sqlite/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-sqlite",
     srcs = glob(["crates/flotilla-build-features-sqlite/**"], exclude = ["crates/flotilla-build-features-sqlite/target/**", "crates/flotilla-build-features-sqlite/**/node_modules/**", "crates/flotilla-build-features-sqlite/tests/**", "crates/flotilla-build-features-sqlite/benches/**"]),
@@ -3141,7 +3237,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_sqlite",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3184,7 +3280,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_sqlite",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3234,6 +3330,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-time-manifest",
+    src = "crates/flotilla-build-features-time/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-time",
     srcs = glob(["crates/flotilla-build-features-time/**"], exclude = ["crates/flotilla-build-features-time/target/**", "crates/flotilla-build-features-time/**/node_modules/**", "crates/flotilla-build-features-time/tests/**", "crates/flotilla-build-features-time/benches/**"]),
@@ -3243,7 +3345,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_time",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-time",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-time-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3289,7 +3391,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_time",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-time",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-time-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3342,6 +3444,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-tracing-manifest",
+    src = "crates/flotilla-build-features-tracing/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-tracing",
     srcs = glob(["crates/flotilla-build-features-tracing/**"], exclude = ["crates/flotilla-build-features-tracing/target/**", "crates/flotilla-build-features-tracing/**/node_modules/**", "crates/flotilla-build-features-tracing/tests/**", "crates/flotilla-build-features-tracing/benches/**"]),
@@ -3351,7 +3459,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_tracing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-tracing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-tracing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3395,7 +3503,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_tracing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-tracing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-tracing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3446,6 +3554,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-build-features-types-manifest",
+    src = "crates/flotilla-build-features-types/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-build-features-types",
     srcs = glob(["crates/flotilla-build-features-types/**"], exclude = ["crates/flotilla-build-features-types/target/**", "crates/flotilla-build-features-types/**/node_modules/**", "crates/flotilla-build-features-types/tests/**", "crates/flotilla-build-features-types/benches/**"]),
@@ -3455,7 +3569,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_types",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-types",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-types-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3505,7 +3619,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_build_features_types",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-build-features-types",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-build-features-types-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3562,6 +3676,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-capability-contract-manifest",
+    src = "crates/flotilla-capability-contract/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-capability-contract",
     srcs = glob(["crates/flotilla-capability-contract/**"], exclude = ["crates/flotilla-capability-contract/target/**", "crates/flotilla-capability-contract/**/node_modules/**", "crates/flotilla-capability-contract/tests/**", "crates/flotilla-capability-contract/benches/**"]),
@@ -3571,7 +3691,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_capability_contract",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-capability-contract",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-capability-contract-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3615,7 +3735,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_capability_contract",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-capability-contract",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-capability-contract-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3668,6 +3788,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-change-request-manifest",
+    src = "crates/flotilla-change-request/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-change-request",
     srcs = glob(["crates/flotilla-change-request/**"], exclude = ["crates/flotilla-change-request/target/**", "crates/flotilla-change-request/**/node_modules/**", "crates/flotilla-change-request/tests/**", "crates/flotilla-change-request/benches/**"]),
@@ -3677,7 +3803,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_change_request",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-change-request",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-change-request-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3731,7 +3857,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_change_request",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-change-request",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-change-request-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3794,6 +3920,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-charter-manifest",
+    src = "crates/flotilla-charter/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-charter",
     srcs = glob(["crates/flotilla-charter/**"], exclude = ["crates/flotilla-charter/target/**", "crates/flotilla-charter/**/node_modules/**", "crates/flotilla-charter/tests/**", "crates/flotilla-charter/benches/**"]),
@@ -3803,7 +3935,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_charter",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-charter",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-charter-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3858,7 +3990,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_charter",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-charter",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-charter-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3933,6 +4065,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-cli-manifest",
+    src = "crates/flotilla-cli/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-cli-build-script-build",
     srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
@@ -3941,7 +4079,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4012,7 +4150,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cli",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4112,7 +4250,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cli",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4229,7 +4367,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla-vessel",
         "CARGO_CRATE_NAME": "flotilla_vessel",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4332,7 +4470,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_BIN_NAME": "flotilla-vessel",
         "CARGO_CRATE_NAME": "flotilla_vessel",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4450,7 +4588,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_CRATE_NAME": "attach",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4688,7 +4826,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_CRATE_NAME": "vessel_cli",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4806,6 +4944,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-client-manifest",
+    src = "crates/flotilla-client/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-client",
     srcs = glob(["crates/flotilla-client/**", "crates/flotilla-client/src/lib/tests.rs", "crates/flotilla-client/src/sibling.rs"], exclude = ["crates/flotilla-client/target/**", "crates/flotilla-client/**/node_modules/**", "crates/flotilla-client/tests/**", "crates/flotilla-client/benches/**"]),
@@ -4815,7 +4959,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_client",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-client",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-client-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4875,7 +5019,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_client",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-client",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-client-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4944,6 +5088,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-cloud-agent-manifest",
+    src = "crates/flotilla-cloud-agent/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-cloud-agent",
     srcs = glob(["crates/flotilla-cloud-agent/**"], exclude = ["crates/flotilla-cloud-agent/target/**", "crates/flotilla-cloud-agent/**/node_modules/**", "crates/flotilla-cloud-agent/tests/**", "crates/flotilla-cloud-agent/benches/**"]),
@@ -4955,7 +5105,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cloud_agent",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cloud-agent",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cloud-agent-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5015,7 +5165,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cloud_agent",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cloud-agent",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cloud-agent-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5089,6 +5239,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-commands-manifest",
+    src = "crates/flotilla-commands/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-commands",
     srcs = glob(["crates/flotilla-commands/**"], exclude = ["crates/flotilla-commands/target/**", "crates/flotilla-commands/**/node_modules/**", "crates/flotilla-commands/tests/**", "crates/flotilla-commands/benches/**"]),
@@ -5098,7 +5254,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_commands",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-commands",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-commands-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5148,7 +5304,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_commands",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-commands",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-commands-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5208,6 +5364,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-config-manifest",
+    src = "crates/flotilla-config/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-config",
     srcs = glob(["crates/flotilla-config/**"], exclude = ["crates/flotilla-config/target/**", "crates/flotilla-config/**/node_modules/**", "crates/flotilla-config/tests/**", "crates/flotilla-config/benches/**"]),
@@ -5217,7 +5379,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_config",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-config",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-config-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5274,7 +5436,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_config",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-config",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-config-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5340,6 +5502,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-connector-claude-code-manifest",
+    src = "crates/flotilla-connector-claude-code/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-connector-claude-code",
     srcs = glob(["crates/flotilla-connector-claude-code/**"], exclude = ["crates/flotilla-connector-claude-code/target/**", "crates/flotilla-connector-claude-code/**/node_modules/**", "crates/flotilla-connector-claude-code/tests/**", "crates/flotilla-connector-claude-code/benches/**"]),
@@ -5349,7 +5517,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_claude_code",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-claude-code",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-claude-code-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5393,7 +5561,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_claude_code",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-claude-code",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-claude-code-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5446,7 +5614,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "session_log",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-claude-code",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-claude-code-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5501,6 +5669,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-connector-codex-manifest",
+    src = "crates/flotilla-connector-codex/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-connector-codex",
     srcs = glob(["crates/flotilla-connector-codex/**"], exclude = ["crates/flotilla-connector-codex/target/**", "crates/flotilla-connector-codex/**/node_modules/**", "crates/flotilla-connector-codex/tests/**", "crates/flotilla-connector-codex/benches/**"]),
@@ -5510,7 +5684,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_codex",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-codex",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-codex-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5554,7 +5728,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_codex",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-codex",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-codex-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5607,7 +5781,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "session_log",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-codex",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-codex-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5662,6 +5836,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-connector-dummy-manifest",
+    src = "crates/flotilla-connector-dummy/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-connector-dummy",
     srcs = glob(["crates/flotilla-connector-dummy/**"], exclude = ["crates/flotilla-connector-dummy/target/**", "crates/flotilla-connector-dummy/**/node_modules/**", "crates/flotilla-connector-dummy/tests/**", "crates/flotilla-connector-dummy/benches/**"]),
@@ -5671,7 +5851,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_dummy",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-dummy",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-dummy-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5715,7 +5895,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_connector_dummy",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-connector-dummy",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-connector-dummy-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5766,6 +5946,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-core-manifest",
+    src = "crates/flotilla-core/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-core",
     srcs = glob(["crates/flotilla-core/**", "crates/flotilla-orchestration-testkit/src/in_process.rs", "crates/flotilla-replay-testkit/src/**", "crates/flotilla-replay-testkit/src/lib.rs", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-core/target/**", "crates/flotilla-core/**/node_modules/**", "crates/flotilla-core/tests/**", "crates/flotilla-core/benches/**"]),
@@ -5777,7 +5963,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_core",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5895,7 +6081,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_core",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6038,7 +6224,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "image_check",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6183,7 +6369,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "primitives_agent_activity",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6328,7 +6514,7 @@ rust_binary(
     ],
     env = {
         "CARGO_CRATE_NAME": "environment_checkout",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6465,7 +6651,7 @@ rust_binary(
     ],
     env = {
         "CARGO_CRATE_NAME": "list_sessions",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-core",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-core-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6600,6 +6786,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-credentials-manifest",
+    src = "crates/flotilla-credentials/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-credentials",
     srcs = glob(["crates/flotilla-credentials/**", "crates/flotilla-credentials/src/credential/http_contract.rs", "crates/flotilla-credentials/src/fixtures/github_app_test.pub.pem"], exclude = ["crates/flotilla-credentials/target/**", "crates/flotilla-credentials/**/node_modules/**", "crates/flotilla-credentials/tests/**", "crates/flotilla-credentials/benches/**"]),
@@ -6611,7 +6803,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_credentials",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-credentials",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-credentials-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6691,7 +6883,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_credentials",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-credentials",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-credentials-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6788,6 +6980,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-credentials-testkit-manifest",
+    src = "crates/flotilla-credentials-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-credentials-testkit",
     srcs = glob(["crates/flotilla-credentials-testkit/**", "crates/flotilla-credentials-testkit/src/github_app_test.pem"], exclude = ["crates/flotilla-credentials-testkit/target/**", "crates/flotilla-credentials-testkit/**/node_modules/**", "crates/flotilla-credentials-testkit/tests/**", "crates/flotilla-credentials-testkit/benches/**"]),
@@ -6797,7 +6995,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_credentials_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-credentials-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-credentials-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6835,7 +7033,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_credentials_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-credentials-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-credentials-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6884,6 +7082,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-crew-manifest",
+    src = "crates/flotilla-crew/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-crew-build-script-build",
     srcs = glob(["crates/flotilla-crew/**"], exclude = ["crates/flotilla-crew/target/**", "crates/flotilla-crew/**/node_modules/**", "crates/flotilla-crew/tests/**", "crates/flotilla-crew/benches/**"]),
@@ -6892,7 +7096,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-crew",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-crew-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6964,7 +7168,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_crew",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-crew",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-crew-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7044,7 +7248,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_crew",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-crew",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-crew-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7152,7 +7356,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-crew",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-crew-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7262,6 +7466,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-daemon-manifest",
+    src = "crates/flotilla-daemon/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-daemon",
     srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**", "crates/flotilla-daemon/tests/**", "crates/flotilla-daemon/benches/**"]),
@@ -7273,7 +7483,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7423,7 +7633,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7629,7 +7839,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "daemon_allocations",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7837,7 +8047,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "dummy_fleet_load",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8046,7 +8256,7 @@ sharded_rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8254,7 +8464,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "otel_trace",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8462,7 +8672,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "request_session_pair",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8670,7 +8880,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "stdlib_image_build",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8876,6 +9086,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-daemon-api-manifest",
+    src = "crates/flotilla-daemon-api/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-daemon-api",
     srcs = glob(["crates/flotilla-daemon-api/**"], exclude = ["crates/flotilla-daemon-api/target/**", "crates/flotilla-daemon-api/**/node_modules/**", "crates/flotilla-daemon-api/tests/**", "crates/flotilla-daemon-api/benches/**"]),
@@ -8885,7 +9101,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon_api",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon-api",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-api-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8934,7 +9150,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon_api",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon-api",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-api-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -8990,6 +9206,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-daemon-testkit-manifest",
+    src = "crates/flotilla-daemon-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-daemon-testkit",
     srcs = glob(["crates/flotilla-daemon-testkit/**", "Cargo.toml"], exclude = ["crates/flotilla-daemon-testkit/target/**", "crates/flotilla-daemon-testkit/**/node_modules/**", "crates/flotilla-daemon-testkit/tests/**", "crates/flotilla-daemon-testkit/benches/**"]),
@@ -8999,7 +9221,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9078,7 +9300,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_daemon_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-daemon-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-daemon-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9164,6 +9386,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-discovery-manifest",
+    src = "crates/flotilla-discovery/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-discovery",
     srcs = glob(["crates/flotilla-discovery/**"], exclude = ["crates/flotilla-discovery/target/**", "crates/flotilla-discovery/**/node_modules/**", "crates/flotilla-discovery/tests/**", "crates/flotilla-discovery/benches/**"]),
@@ -9173,7 +9401,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9243,7 +9471,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9326,7 +9554,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9411,6 +9639,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-discovery-api-manifest",
+    src = "crates/flotilla-discovery-api/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-discovery-api",
     srcs = glob(["crates/flotilla-discovery-api/**"], exclude = ["crates/flotilla-discovery-api/target/**", "crates/flotilla-discovery-api/**/node_modules/**", "crates/flotilla-discovery-api/tests/**", "crates/flotilla-discovery-api/benches/**"]),
@@ -9420,7 +9654,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery_api",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery-api",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-api-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9473,7 +9707,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery_api",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery-api",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-api-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9537,6 +9771,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-discovery-testkit-manifest",
+    src = "crates/flotilla-discovery-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-discovery-testkit",
     srcs = glob(["crates/flotilla-discovery-testkit/**", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-discovery-testkit/target/**", "crates/flotilla-discovery-testkit/**/node_modules/**", "crates/flotilla-discovery-testkit/tests/**", "crates/flotilla-discovery-testkit/benches/**"]),
@@ -9546,7 +9786,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9610,7 +9850,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_discovery_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-discovery-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-discovery-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9682,6 +9922,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-drydock-manifest",
+    src = "crates/flotilla-drydock/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-drydock",
     srcs = glob(["crates/flotilla-drydock/**"], exclude = ["crates/flotilla-drydock/target/**", "crates/flotilla-drydock/**/node_modules/**", "crates/flotilla-drydock/tests/**", "crates/flotilla-drydock/benches/**"]),
@@ -9691,7 +9937,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_drydock",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-drydock",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-drydock-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9763,7 +10009,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_drydock",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-drydock",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-drydock-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9862,6 +10108,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-dummy-fleet-manifest",
+    src = "crates/flotilla-dummy-fleet/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-dummy-fleet",
     srcs = glob(["crates/flotilla-dummy-fleet/**"], exclude = ["crates/flotilla-dummy-fleet/target/**", "crates/flotilla-dummy-fleet/**/node_modules/**", "crates/flotilla-dummy-fleet/tests/**", "crates/flotilla-dummy-fleet/benches/**"]),
@@ -9871,7 +10123,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_dummy_fleet",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-dummy-fleet",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-dummy-fleet-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -9945,7 +10197,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_dummy_fleet",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-dummy-fleet",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-dummy-fleet-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10032,7 +10284,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "dummy-fleet-catalog",
         "CARGO_CRATE_NAME": "dummy_fleet_catalog",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-dummy-fleet",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-dummy-fleet-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10109,7 +10361,7 @@ rust_test(
         "CARGO_BIN_EXE_dummy-fleet-catalog": "$(location :flotilla-dummy-fleet-bin-dummy-fleet-catalog)",
         "CARGO_BIN_NAME": "dummy-fleet-catalog",
         "CARGO_CRATE_NAME": "dummy_fleet_catalog",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-dummy-fleet",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-dummy-fleet-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10196,6 +10448,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-engine-convoys-manifest",
+    src = "crates/flotilla-engine-convoys/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-engine-convoys",
     srcs = glob(["crates/flotilla-engine-convoys/**"], exclude = ["crates/flotilla-engine-convoys/target/**", "crates/flotilla-engine-convoys/**/node_modules/**", "crates/flotilla-engine-convoys/tests/**", "crates/flotilla-engine-convoys/benches/**"]),
@@ -10205,7 +10463,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_convoys",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10269,7 +10527,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_convoys",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10346,7 +10604,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "convoy_write_bench",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10425,7 +10683,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "primitives_convoy_holds",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10504,7 +10762,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "primitives_convoy_records",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10583,7 +10841,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "primitives_convoy_writes",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10662,7 +10920,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "primitives_convoys",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Convoy on the engine: its home, the old-shape convoy path, its readers' records and the old-store import (#3108)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10741,6 +10999,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-engine-convoys-testkit-manifest",
+    src = "crates/flotilla-engine-convoys-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-engine-convoys-testkit",
     srcs = glob(["crates/flotilla-engine-convoys-testkit/**"], exclude = ["crates/flotilla-engine-convoys-testkit/target/**", "crates/flotilla-engine-convoys-testkit/**/node_modules/**", "crates/flotilla-engine-convoys-testkit/tests/**", "crates/flotilla-engine-convoys-testkit/benches/**"]),
@@ -10750,7 +11014,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_convoys_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only: the engine Convoy path at a home over a decided store, served as the backend's Convoy, and launches admitted on it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10804,7 +11068,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_convoys_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only: the engine Convoy path at a home over a decided store, served as the backend's Convoy, and launches admitted on it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10865,7 +11129,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "home",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-convoys-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-convoys-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only: the engine Convoy path at a home over a decided store, served as the backend's Convoy, and launches admitted on it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10928,6 +11192,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-engine-messages-manifest",
+    src = "crates/flotilla-engine-messages/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-engine-messages",
     srcs = glob(["crates/flotilla-engine-messages/**"], exclude = ["crates/flotilla-engine-messages/target/**", "crates/flotilla-engine-messages/**/node_modules/**", "crates/flotilla-engine-messages/tests/**", "crates/flotilla-engine-messages/benches/**"]),
@@ -10937,7 +11207,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_messages",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-messages",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-messages-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Message on the engine: admission, the inbox, consumer records, attentions and the old-shape views (#3317)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -10995,7 +11265,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_messages",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-messages",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-messages-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Message on the engine: admission, the inbox, consumer records, attentions and the old-shape views (#3317)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11068,7 +11338,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-messages",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-messages-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Message on the engine: admission, the inbox, consumer records, attentions and the old-shape views (#3317)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11143,6 +11413,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-engine-messages-testkit-manifest",
+    src = "crates/flotilla-engine-messages-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-engine-messages-testkit",
     srcs = glob(["crates/flotilla-engine-messages-testkit/**"], exclude = ["crates/flotilla-engine-messages-testkit/target/**", "crates/flotilla-engine-messages-testkit/**/node_modules/**", "crates/flotilla-engine-messages-testkit/tests/**", "crates/flotilla-engine-messages-testkit/benches/**"]),
@@ -11152,7 +11428,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_messages_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-messages-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-messages-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only: the engine Message path at a home over a temporary decided store, and the fleet its delivery reads",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11207,7 +11483,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_messages_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-messages-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-messages-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only: the engine Message path at a home over a temporary decided store, and the fleet its delivery reads",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11270,6 +11546,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-engine-store-manifest",
+    src = "crates/flotilla-engine-store/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-engine-store",
     srcs = glob(["crates/flotilla-engine-store/**"], exclude = ["crates/flotilla-engine-store/target/**", "crates/flotilla-engine-store/**/node_modules/**", "crates/flotilla-engine-store/tests/**", "crates/flotilla-engine-store/benches/**"]),
@@ -11279,7 +11561,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11337,7 +11619,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_engine_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11406,7 +11688,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "archive",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11477,7 +11759,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "convoy_bench",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11548,7 +11830,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "crew_conformance",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11619,7 +11901,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "launch_reservation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11690,7 +11972,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "plain",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11761,7 +12043,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "port",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11832,7 +12114,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "schema",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11903,7 +12185,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "seat_growth",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -11974,7 +12256,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "views",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12045,7 +12327,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "widen",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-engine-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-engine-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The ADR 0064 engine's storage port: Log and ReceiptLog over flotilla-schema-sqlite, one transaction per write",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12116,6 +12398,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-environment-manifest",
+    src = "crates/flotilla-environment/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-environment",
     srcs = glob(["crates/flotilla-environment/**", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-environment/src/environment/fixtures/cgroup-oomkilled.json", "crates/flotilla-environment/src/environment/fixtures/nonzero-exit3.json", "crates/flotilla-environment/src/environment/fixtures/normal-stop.json", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-environment/src/environment/image_dockerfile_tests.rs", "stdlib/guest-layers/flotilla-tools.json", "stdlib/image-layers/**"], exclude = ["crates/flotilla-environment/target/**", "crates/flotilla-environment/**/node_modules/**", "crates/flotilla-environment/tests/**", "crates/flotilla-environment/benches/**"]),
@@ -12125,7 +12413,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_environment",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-environment",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-environment-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12208,7 +12496,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_environment",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-environment",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-environment-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12306,6 +12594,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-executor-manifest",
+    src = "crates/flotilla-executor/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-executor",
     srcs = glob(["crates/flotilla-executor/**"], exclude = ["crates/flotilla-executor/target/**", "crates/flotilla-executor/**/node_modules/**", "crates/flotilla-executor/tests/**", "crates/flotilla-executor/benches/**"]),
@@ -12317,7 +12611,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_executor",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-executor",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-executor-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12391,7 +12685,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_executor",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-executor",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-executor-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12477,6 +12771,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-fake-forge-manifest",
+    src = "crates/flotilla-fake-forge/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-fake-forge",
     srcs = glob(["crates/flotilla-fake-forge/**", "crates/flotilla-fake-forge/src/admin_tests.rs", "crates/flotilla-fake-forge/src/config_tests.rs", "crates/flotilla-fake-forge/src/git_tests.rs", "crates/flotilla-fake-forge/src/serve_tests.rs"], exclude = ["crates/flotilla-fake-forge/target/**", "crates/flotilla-fake-forge/**/node_modules/**", "crates/flotilla-fake-forge/tests/**", "crates/flotilla-fake-forge/benches/**"]),
@@ -12486,7 +12786,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_fake_forge",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12557,7 +12857,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_fake_forge",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12641,7 +12941,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla-fake-forge",
         "CARGO_CRATE_NAME": "flotilla_fake_forge",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12715,7 +13015,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_BIN_NAME": "flotilla-fake-forge",
         "CARGO_CRATE_NAME": "flotilla_fake_forge",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12800,7 +13100,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_CRATE_NAME": "fixture_conformance",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12886,7 +13186,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_CRATE_NAME": "install_script",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -12972,7 +13272,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-fake-forge": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)",
         "CARGO_CRATE_NAME": "seed_generation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-fake-forge",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-fake-forge-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13057,6 +13357,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-forge-forgejo-manifest",
+    src = "crates/flotilla-forge-forgejo/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-forge-forgejo",
     srcs = glob(["crates/flotilla-forge-forgejo/**", "crates/flotilla-fake-forge/tests/fixtures/ca.pem"], exclude = ["crates/flotilla-forge-forgejo/target/**", "crates/flotilla-forge-forgejo/**/node_modules/**", "crates/flotilla-forge-forgejo/tests/**", "crates/flotilla-forge-forgejo/benches/**"]),
@@ -13066,7 +13372,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forge_forgejo",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-forgejo",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-forgejo-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13123,7 +13429,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forge_forgejo",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-forgejo",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-forgejo-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13195,6 +13501,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-forge-github-manifest",
+    src = "crates/flotilla-forge-github/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-forge-github",
     srcs = glob(["crates/flotilla-forge-github/**", "crates/flotilla-forge-github/src/forge_budget.rs"], exclude = ["crates/flotilla-forge-github/target/**", "crates/flotilla-forge-github/**/node_modules/**", "crates/flotilla-forge-github/tests/**", "crates/flotilla-forge-github/benches/**"]),
@@ -13204,7 +13516,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forge_github",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-github",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-github-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13263,7 +13575,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forge_github",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-github",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-github-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13335,7 +13647,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "forge_call_tracing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-github",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-github-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13409,7 +13721,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "invocation_macros",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forge-github",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forge-github-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13483,6 +13795,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-forgejo-providers-manifest",
+    src = "crates/flotilla-forgejo-providers/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-forgejo-providers",
     srcs = glob(["crates/flotilla-forgejo-providers/**", "crates/flotilla-forgejo-providers/src/change_request_testing.rs", "crates/flotilla-forgejo-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-forgejo-providers/target/**", "crates/flotilla-forgejo-providers/**/node_modules/**", "crates/flotilla-forgejo-providers/tests/**", "crates/flotilla-forgejo-providers/benches/**"]),
@@ -13492,7 +13810,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forgejo_providers",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forgejo-providers",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forgejo-providers-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13552,7 +13870,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_forgejo_providers",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-forgejo-providers",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-forgejo-providers-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13629,6 +13947,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-github-providers-manifest",
+    src = "crates/flotilla-github-providers/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-github-providers",
     srcs = glob(["crates/flotilla-github-providers/**", "crates/flotilla-github-providers/src/change_request_poll_tests.rs", "crates/flotilla-github-providers/src/change_request_testing.rs", "crates/flotilla-github-providers/src/github_board_tests.rs", "crates/flotilla-github-providers/src/issue_tracker_testing.rs", "crates/flotilla-issue-tracker/src/provider_contract.rs"], exclude = ["crates/flotilla-github-providers/target/**", "crates/flotilla-github-providers/**/node_modules/**", "crates/flotilla-github-providers/tests/**", "crates/flotilla-github-providers/benches/**"]),
@@ -13638,7 +13962,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_github_providers",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-github-providers",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-github-providers-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13700,7 +14024,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_github_providers",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-github-providers",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-github-providers-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13852,6 +14176,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-inbox-manifest",
+    src = "crates/flotilla-inbox/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-inbox",
     srcs = glob(["crates/flotilla-inbox/**"], exclude = ["crates/flotilla-inbox/target/**", "crates/flotilla-inbox/**/node_modules/**", "crates/flotilla-inbox/tests/**", "crates/flotilla-inbox/benches/**"]),
@@ -13861,7 +14191,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_inbox",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13913,7 +14243,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_inbox",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -13975,7 +14305,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14039,7 +14369,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "residency",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14103,7 +14433,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "resident_allocations",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14167,7 +14497,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "transaction_admission",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14231,6 +14561,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-inbox-testkit-manifest",
+    src = "crates/flotilla-inbox-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-inbox-testkit",
     srcs = glob(["crates/flotilla-inbox-testkit/**"], exclude = ["crates/flotilla-inbox-testkit/target/**", "crates/flotilla-inbox-testkit/**/node_modules/**", "crates/flotilla-inbox-testkit/tests/**", "crates/flotilla-inbox-testkit/benches/**"]),
@@ -14240,7 +14576,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_inbox_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14289,7 +14625,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_inbox_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-inbox-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-inbox-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14345,6 +14681,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-issue-tracker-manifest",
+    src = "crates/flotilla-issue-tracker/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-issue-tracker",
     srcs = glob(["crates/flotilla-issue-tracker/**"], exclude = ["crates/flotilla-issue-tracker/target/**", "crates/flotilla-issue-tracker/**/node_modules/**", "crates/flotilla-issue-tracker/tests/**", "crates/flotilla-issue-tracker/benches/**"]),
@@ -14354,7 +14696,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_issue_tracker",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-issue-tracker",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-issue-tracker-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14407,7 +14749,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_issue_tracker",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-issue-tracker",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-issue-tracker-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14471,6 +14813,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-kind-records-testkit-manifest",
+    src = "crates/flotilla-kind-records-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-kind-records-testkit",
     srcs = glob(["crates/flotilla-kind-records-testkit/**"], exclude = ["crates/flotilla-kind-records-testkit/target/**", "crates/flotilla-kind-records-testkit/**/node_modules/**", "crates/flotilla-kind-records-testkit/tests/**", "crates/flotilla-kind-records-testkit/benches/**"]),
@@ -14480,7 +14828,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_kind_records_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-kind-records-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-kind-records-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14527,7 +14875,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_kind_records_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-kind-records-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-kind-records-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14581,7 +14929,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-kind-records-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-kind-records-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14637,6 +14985,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-load-driver-manifest",
+    src = "crates/flotilla-load-driver/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-load-driver",
     srcs = glob(["crates/flotilla-load-driver/**"], exclude = ["crates/flotilla-load-driver/target/**", "crates/flotilla-load-driver/**/node_modules/**", "crates/flotilla-load-driver/tests/**", "crates/flotilla-load-driver/benches/**"]),
@@ -14646,7 +15000,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_load_driver",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-load-driver",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-load-driver-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14699,7 +15053,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_load_driver",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-load-driver",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-load-driver-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14760,6 +15114,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-log-testkit-manifest",
+    src = "crates/flotilla-log-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-log-testkit",
     srcs = glob(["crates/flotilla-log-testkit/**"], exclude = ["crates/flotilla-log-testkit/target/**", "crates/flotilla-log-testkit/**/node_modules/**", "crates/flotilla-log-testkit/tests/**", "crates/flotilla-log-testkit/benches/**"]),
@@ -14769,7 +15129,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_log_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-log-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-log-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only scoped log capture for tests that share a binary",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14811,7 +15171,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_log_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-log-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-log-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only scoped log capture for tests that share a binary",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14860,6 +15220,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-manifest-manifest",
+    src = "crates/flotilla-manifest/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-manifest",
     srcs = glob(["crates/flotilla-manifest/**"], exclude = ["crates/flotilla-manifest/target/**", "crates/flotilla-manifest/**/node_modules/**", "crates/flotilla-manifest/tests/**", "crates/flotilla-manifest/benches/**"]),
@@ -14869,7 +15235,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_manifest",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-manifest",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14926,7 +15292,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_manifest",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-manifest",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-manifest-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14993,6 +15359,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-mcp-manifest",
+    src = "crates/flotilla-mcp/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-mcp-build-script-build",
     srcs = glob(["crates/flotilla-mcp/**", "crates/build_identity.rs"], exclude = ["crates/flotilla-mcp/target/**", "crates/flotilla-mcp/**/node_modules/**", "crates/flotilla-mcp/tests/**", "crates/flotilla-mcp/benches/**"]),
@@ -15001,7 +15373,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-mcp",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-mcp-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15072,7 +15444,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_mcp",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-mcp",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-mcp-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15133,7 +15505,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_mcp",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-mcp",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-mcp-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15204,7 +15576,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla-mcp",
         "CARGO_CRATE_NAME": "flotilla_mcp",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-mcp",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-mcp-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15268,7 +15640,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla-mcp": "$(location :flotilla-mcp-bin-flotilla-mcp)",
         "CARGO_BIN_NAME": "flotilla-mcp",
         "CARGO_CRATE_NAME": "flotilla_mcp",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-mcp",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-mcp-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's MCP server over stdio: the daemon's verbs as tools, called as the agent (#4201)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15339,6 +15711,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-messaging-manifest",
+    src = "crates/flotilla-messaging/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-messaging",
     srcs = glob(["crates/flotilla-messaging/**"], exclude = ["crates/flotilla-messaging/target/**", "crates/flotilla-messaging/**/node_modules/**", "crates/flotilla-messaging/tests/**", "crates/flotilla-messaging/benches/**"]),
@@ -15350,7 +15728,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_messaging",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-messaging",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-messaging-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15411,7 +15789,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_messaging",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-messaging",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-messaging-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15481,7 +15859,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "message",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-messaging",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-messaging-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15551,6 +15929,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-observation-manifest",
+    src = "crates/flotilla-observation/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-observation",
     srcs = glob(["crates/flotilla-observation/**", "crates/flotilla-observation/src/sources_tests.rs"], exclude = ["crates/flotilla-observation/target/**", "crates/flotilla-observation/**/node_modules/**", "crates/flotilla-observation/tests/**", "crates/flotilla-observation/benches/**"]),
@@ -15560,7 +15944,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_observation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-observation",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-observation-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15627,7 +16011,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_observation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-observation",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-observation-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15714,6 +16098,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-orchestration-testkit-manifest",
+    src = "crates/flotilla-orchestration-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-orchestration-testkit",
     srcs = glob(["crates/flotilla-orchestration-testkit/**", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/addressing.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/admission.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/retry.rs", "crates/flotilla-orchestration-testkit/src/ensure_scenarios/teardown.rs"], exclude = ["crates/flotilla-orchestration-testkit/target/**", "crates/flotilla-orchestration-testkit/**/node_modules/**", "crates/flotilla-orchestration-testkit/tests/**", "crates/flotilla-orchestration-testkit/benches/**"]),
@@ -15723,7 +16113,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_orchestration_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-orchestration-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-orchestration-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15794,7 +16184,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_orchestration_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-orchestration-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-orchestration-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15872,6 +16262,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-paths-manifest",
+    src = "crates/flotilla-paths/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-paths",
     srcs = glob(["crates/flotilla-paths/**"], exclude = ["crates/flotilla-paths/target/**", "crates/flotilla-paths/**/node_modules/**", "crates/flotilla-paths/tests/**", "crates/flotilla-paths/benches/**"]),
@@ -15881,7 +16277,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_paths",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-paths",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-paths-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15928,7 +16324,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_paths",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-paths",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-paths-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -15983,6 +16379,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-presentation-manifest",
+    src = "crates/flotilla-presentation/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-presentation",
     srcs = glob(["crates/flotilla-presentation/**", "verbs/verbs.schema.json"], exclude = ["crates/flotilla-presentation/target/**", "crates/flotilla-presentation/**/node_modules/**", "crates/flotilla-presentation/tests/**", "crates/flotilla-presentation/benches/**"]),
@@ -15992,7 +16394,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_presentation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-presentation",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-presentation-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Verb presentation and view files: their types, their schema, and reading them back once baked",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16037,7 +16439,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_presentation",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-presentation",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-presentation-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Verb presentation and view files: their types, their schema, and reading them back once baked",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16089,6 +16491,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-presentation-bake-manifest",
+    src = "crates/flotilla-presentation-bake/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-presentation-bake",
     srcs = glob(["crates/flotilla-presentation-bake/**"], exclude = ["crates/flotilla-presentation-bake/target/**", "crates/flotilla-presentation-bake/**/node_modules/**", "crates/flotilla-presentation-bake/tests/**", "crates/flotilla-presentation-bake/benches/**"]),
@@ -16098,7 +16506,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_presentation_bake",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-presentation-bake",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-presentation-bake-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The build step baking a crate's verbs/*.yaml and views/*.json into deterministic CBOR (flotilla-presentation)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16148,7 +16556,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_presentation_bake",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-presentation-bake",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-presentation-bake-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The build step baking a crate's verbs/*.yaml and views/*.json into deterministic CBOR (flotilla-presentation)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16205,6 +16613,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-projections-manifest",
+    src = "crates/flotilla-projections/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-projections-build-script-build",
     srcs = glob(["crates/flotilla-projections/**"], exclude = ["crates/flotilla-projections/target/**", "crates/flotilla-projections/**/node_modules/**", "crates/flotilla-projections/tests/**", "crates/flotilla-projections/benches/**"]),
@@ -16215,7 +16629,7 @@ rust_binary(
         "default",
     ],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-projections",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-projections-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16291,7 +16705,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_projections",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-projections",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-projections-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16371,7 +16785,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_projections",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-projections",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-projections-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16463,6 +16877,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-protocol-manifest",
+    src = "crates/flotilla-protocol/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-protocol",
     srcs = glob(["crates/flotilla-protocol/**", "crates/flotilla-protocol/src/lib/tests.rs"], exclude = ["crates/flotilla-protocol/target/**", "crates/flotilla-protocol/**/node_modules/**", "crates/flotilla-protocol/tests/**", "crates/flotilla-protocol/benches/**"]),
@@ -16474,7 +16894,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_protocol",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-protocol",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-protocol-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16539,7 +16959,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_protocol",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-protocol",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-protocol-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16614,7 +17034,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "build_identity",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-protocol",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-protocol-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16689,6 +17109,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-protocol-testkit-manifest",
+    src = "crates/flotilla-protocol-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-protocol-testkit",
     srcs = glob(["crates/flotilla-protocol-testkit/**"], exclude = ["crates/flotilla-protocol-testkit/target/**", "crates/flotilla-protocol-testkit/**/node_modules/**", "crates/flotilla-protocol-testkit/tests/**", "crates/flotilla-protocol-testkit/benches/**"]),
@@ -16698,7 +17124,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_protocol_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-protocol-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-protocol-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16740,7 +17166,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_protocol_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-protocol-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-protocol-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16790,6 +17216,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-provider-runtime-manifest",
+    src = "crates/flotilla-provider-runtime/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-provider-runtime",
     srcs = glob(["crates/flotilla-provider-runtime/**", "crates/flotilla-provider-runtime/src/scripts/flotilla_helper.sh", "crates/flotilla-provider-runtime/src/scripts/install_managed_script.sh"], exclude = ["crates/flotilla-provider-runtime/target/**", "crates/flotilla-provider-runtime/**/node_modules/**", "crates/flotilla-provider-runtime/tests/**", "crates/flotilla-provider-runtime/benches/**"]),
@@ -16799,7 +17231,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provider_runtime",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provider-runtime",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provider-runtime-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16869,7 +17301,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provider_runtime",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provider-runtime",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provider-runtime-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -16951,7 +17383,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "invocation_macros",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provider-runtime",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provider-runtime-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17035,6 +17467,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-provisioning-manifest",
+    src = "crates/flotilla-provisioning/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-provisioning",
     srcs = glob(["crates/flotilla-provisioning/**", "crates/flotilla-provisioning/src/reconcilers/clone/tests.rs"], exclude = ["crates/flotilla-provisioning/target/**", "crates/flotilla-provisioning/**/node_modules/**", "crates/flotilla-provisioning/tests/**", "crates/flotilla-provisioning/benches/**"]),
@@ -17044,7 +17482,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provisioning",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17116,7 +17554,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provisioning",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17212,7 +17650,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17310,7 +17748,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "provisioning_bench",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17408,6 +17846,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-provisioning-testkit-manifest",
+    src = "crates/flotilla-provisioning-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-provisioning-testkit",
     srcs = glob(["crates/flotilla-provisioning-testkit/**"], exclude = ["crates/flotilla-provisioning-testkit/target/**", "crates/flotilla-provisioning-testkit/**/node_modules/**", "crates/flotilla-provisioning-testkit/tests/**", "crates/flotilla-provisioning-testkit/benches/**"]),
@@ -17417,7 +17861,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provisioning_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17477,7 +17921,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_provisioning_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17544,6 +17988,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-quint-testkit-manifest",
+    src = "crates/flotilla-quint-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-quint-testkit",
     srcs = glob(["crates/flotilla-quint-testkit/**"], exclude = ["crates/flotilla-quint-testkit/target/**", "crates/flotilla-quint-testkit/**/node_modules/**", "crates/flotilla-quint-testkit/tests/**", "crates/flotilla-quint-testkit/benches/**"]),
@@ -17553,7 +18003,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_quint_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-quint-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-quint-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only shared Quint ITF, graph conformance and scenario replay machinery",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17596,7 +18046,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_quint_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-quint-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-quint-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only shared Quint ITF, graph conformance and scenario replay machinery",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17646,6 +18096,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-read-surface-manifest",
+    src = "crates/flotilla-read-surface/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-read-surface",
     srcs = glob(["crates/flotilla-read-surface/**"], exclude = ["crates/flotilla-read-surface/target/**", "crates/flotilla-read-surface/**/node_modules/**", "crates/flotilla-read-surface/tests/**", "crates/flotilla-read-surface/benches/**"]),
@@ -17655,7 +18111,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_read_surface",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-read-surface",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-read-surface-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The daemon's generic resource read surface: list, get and watch of every kind over the engine's ports, and each kind's write path, for the resource API, the CLI and the Aggregator; no controller reads through it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17712,7 +18168,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_read_surface",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-read-surface",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-read-surface-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The daemon's generic resource read surface: list, get and watch of every kind over the engine's ports, and each kind's write path, for the resource API, the CLI and the Aggregator; no controller reads through it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17776,6 +18232,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-replay-testkit-manifest",
+    src = "crates/flotilla-replay-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-replay-testkit",
     srcs = glob(["crates/flotilla-replay-testkit/**", "crates/flotilla-replay-testkit/src/replay/tests.rs"], exclude = ["crates/flotilla-replay-testkit/target/**", "crates/flotilla-replay-testkit/**/node_modules/**", "crates/flotilla-replay-testkit/tests/**", "crates/flotilla-replay-testkit/benches/**"]),
@@ -17785,7 +18247,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_replay_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-replay-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-replay-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17843,7 +18305,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_replay_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-replay-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-replay-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -17921,6 +18383,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-resources-manifest",
+    src = "crates/flotilla-resources/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-resources-build-script-build",
     srcs = glob(["crates/flotilla-resources/**", "crates/flotilla-resources/build/head_watch.rs", "crates/flotilla-resources/build/tree_commit.rs", "crates/flotilla-resources/src/convoy/fixtures/admission-document-v1.cbor", "stdlib/image-layers/**"], exclude = ["crates/flotilla-resources/target/**", "crates/flotilla-resources/**/node_modules/**", "crates/flotilla-resources/tests/**", "crates/flotilla-resources/benches/**"]) + glob(["stdlib/image-layers/**"]),
@@ -17931,7 +18399,7 @@ rust_binary(
         "default",
     ],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18007,7 +18475,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_resources",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18072,7 +18540,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_resources",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18149,7 +18617,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "head_watch",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18228,7 +18696,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "tree_commit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18307,7 +18775,7 @@ rust_binary(
     ],
     env = {
         "CARGO_CRATE_NAME": "check_crew_skills",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18378,7 +18846,7 @@ rust_binary(
     ],
     env = {
         "CARGO_CRATE_NAME": "validate_workflow",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-resources",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-resources-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18447,6 +18915,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-review-bundle-object-store-manifest",
+    src = "crates/flotilla-review-bundle-object-store/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-review-bundle-object-store",
     srcs = glob(["crates/flotilla-review-bundle-object-store/**"], exclude = ["crates/flotilla-review-bundle-object-store/target/**", "crates/flotilla-review-bundle-object-store/**/node_modules/**", "crates/flotilla-review-bundle-object-store/tests/**", "crates/flotilla-review-bundle-object-store/benches/**"]),
@@ -18456,7 +18930,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_review_bundle_object_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-review-bundle-object-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-review-bundle-object-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18502,7 +18976,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_review_bundle_object_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-review-bundle-object-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-review-bundle-object-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18558,7 +19032,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "upload",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-review-bundle-object-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-review-bundle-object-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18616,6 +19090,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-schema-manifest",
+    src = "crates/flotilla-schema/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-schema",
     srcs = glob(["crates/flotilla-schema/**", "crates/flotilla-schema-derive/src/attrs.rs", "crates/flotilla-schema/src/traits.rs"], exclude = ["crates/flotilla-schema/target/**", "crates/flotilla-schema/**/node_modules/**", "crates/flotilla-schema/tests/**", "crates/flotilla-schema/benches/**"]),
@@ -18625,7 +19105,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-neutral storage schema: descriptors, logical rows and the kind registry",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18676,7 +19156,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-neutral storage schema: descriptors, logical rows and the kind registry",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18739,7 +19219,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-neutral storage schema: descriptors, logical rows and the kind registry",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18965,6 +19445,12 @@ compile_fail_diagnostics(
     },
 )
 
+export_file(
+    name = "flotilla-schema-derive-manifest",
+    src = "crates/flotilla-schema-derive/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-schema-derive",
     srcs = glob(["crates/flotilla-schema-derive/**"], exclude = ["crates/flotilla-schema-derive/target/**", "crates/flotilla-schema-derive/**/node_modules/**", "crates/flotilla-schema-derive/tests/**", "crates/flotilla-schema-derive/benches/**"]),
@@ -18974,7 +19460,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_derive",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-derive",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-derive-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The storage derive: relational tables from Rust types through a closed attribute list",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19018,7 +19504,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_derive",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-derive",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-derive-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The storage derive: relational tables from Rust types through a closed attribute list",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19069,6 +19555,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-schema-sqlite-manifest",
+    src = "crates/flotilla-schema-sqlite/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-schema-sqlite",
     srcs = glob(["crates/flotilla-schema-sqlite/**", "crates/flotilla-schema-sqlite/src/query.rs", "crates/flotilla-schema-sqlite/src/store.rs"], exclude = ["crates/flotilla-schema-sqlite/target/**", "crates/flotilla-schema-sqlite/**/node_modules/**", "crates/flotilla-schema-sqlite/tests/**", "crates/flotilla-schema-sqlite/benches/**"]),
@@ -19078,7 +19570,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_sqlite",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19131,7 +19623,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_sqlite",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19201,7 +19693,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19273,7 +19765,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "quint_replay",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19345,7 +19837,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "string_lookup_allocations",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19417,7 +19909,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "audit_domains",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The rusqlite runtime for flotilla-schema: shared tables, generated statements, interning and identities",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19481,6 +19973,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-schema-sqlite-testkit-manifest",
+    src = "crates/flotilla-schema-sqlite-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-schema-sqlite-testkit",
     srcs = glob(["crates/flotilla-schema-sqlite-testkit/**"], exclude = ["crates/flotilla-schema-sqlite-testkit/target/**", "crates/flotilla-schema-sqlite-testkit/**/node_modules/**", "crates/flotilla-schema-sqlite-testkit/tests/**", "crates/flotilla-schema-sqlite-testkit/benches/**"]),
@@ -19490,7 +19988,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_sqlite_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only stored-kind fixtures: the engine kinds and synthetic kinds, generated to cover every variant, for the store's and the table reads' tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19545,7 +20043,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_schema_sqlite_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-schema-sqlite-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-schema-sqlite-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only stored-kind fixtures: the engine kinds and synthetic kinds, generated to cover every variant, for the store's and the table reads' tests",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19607,6 +20105,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-session-log-shipper-manifest",
+    src = "crates/flotilla-session-log-shipper/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-session-log-shipper",
     srcs = glob(["crates/flotilla-session-log-shipper/**"], exclude = ["crates/flotilla-session-log-shipper/target/**", "crates/flotilla-session-log-shipper/**/node_modules/**", "crates/flotilla-session-log-shipper/tests/**", "crates/flotilla-session-log-shipper/benches/**"]),
@@ -19616,7 +20120,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_session_log_shipper",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19673,7 +20177,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_session_log_shipper",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19744,7 +20248,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "follow",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19890,7 +20394,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "shipping",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -19963,7 +20467,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "read_stream",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20028,6 +20532,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-session-log-testkit-manifest",
+    src = "crates/flotilla-session-log-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-session-log-testkit",
     srcs = glob(["crates/flotilla-session-log-testkit/**"], exclude = ["crates/flotilla-session-log-testkit/target/**", "crates/flotilla-session-log-testkit/**/node_modules/**", "crates/flotilla-session-log-testkit/tests/**", "crates/flotilla-session-log-testkit/benches/**"]),
@@ -20037,7 +20547,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_session_log_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only session-log fixtures recorded against real harnesses, and the checks each connector's declaration must pass against them",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20084,7 +20594,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_session_log_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only session-log fixtures recorded against real harnesses, and the checks each connector's declaration must pass against them",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20139,6 +20649,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-state-machines-manifest",
+    src = "crates/flotilla-state-machines/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-state-machines",
     srcs = glob(["crates/flotilla-state-machines/**"], exclude = ["crates/flotilla-state-machines/target/**", "crates/flotilla-state-machines/**/node_modules/**", "crates/flotilla-state-machines/tests/**", "crates/flotilla-state-machines/benches/**"]),
@@ -20148,7 +20664,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_state_machines",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20191,7 +20707,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_state_machines",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20247,7 +20763,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "conformance",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20305,7 +20821,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "engine",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20363,7 +20879,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "machines",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20421,7 +20937,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "quint_replay",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-state-machines",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-state-machines-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Backend-free gated state machines (ADR 0064): declarations, stored kinds, the single writer, records and judgements",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20479,6 +20995,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-store-manifest",
+    src = "crates/flotilla-store/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-store",
     srcs = glob(["crates/flotilla-store/**"], exclude = ["crates/flotilla-store/target/**", "crates/flotilla-store/**/node_modules/**", "crates/flotilla-store/tests/**", "crates/flotilla-store/benches/**"]),
@@ -20490,7 +21012,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20553,7 +21075,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20623,6 +21145,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-store-testkit-manifest",
+    src = "crates/flotilla-store-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-store-testkit",
     srcs = glob(["crates/flotilla-store-testkit/**", "crates/flotilla-resources/examples/review-and-fix.yaml"], exclude = ["crates/flotilla-store-testkit/target/**", "crates/flotilla-store-testkit/**/node_modules/**", "crates/flotilla-store-testkit/tests/**", "crates/flotilla-store-testkit/benches/**"]),
@@ -20634,7 +21162,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_store_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20685,7 +21213,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "flotilla_store_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20752,7 +21280,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "forge_admission",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20821,7 +21349,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-store-testkit-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20888,6 +21416,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-table-manifest",
+    src = "crates/flotilla-table/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-table-build-script-build",
     srcs = glob(["crates/flotilla-table/**", "crates/build_identity.rs"], exclude = ["crates/flotilla-table/target/**", "crates/flotilla-table/**/node_modules/**", "crates/flotilla-table/tests/**", "crates/flotilla-table/benches/**"]),
@@ -20896,7 +21430,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-table",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-table-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20969,7 +21503,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_table",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-table",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-table-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21036,7 +21570,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_table",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-table",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-table-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21113,7 +21647,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla-table",
         "CARGO_CRATE_NAME": "flotilla_table",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-table",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-table-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21183,7 +21717,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla-table": "$(location :flotilla-table-bin-flotilla-table)",
         "CARGO_BIN_NAME": "flotilla-table",
         "CARGO_CRATE_NAME": "flotilla_table",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-table",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-table-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "flotilla's table viewer: described tables through binnacle, inline, full-screen or printed (#4249)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21260,6 +21794,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-terminal-manifest",
+    src = "crates/flotilla-terminal/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-terminal",
     srcs = glob(["crates/flotilla-terminal/**", "ci/cleat-environment/revisions.sh", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-terminal/src/cleat/environment_contract.rs", "crates/flotilla-terminal/src/cleat/environment_tests.rs", "crates/flotilla-terminal/src/cleat/session_names_tests.rs", "crates/flotilla-terminal/src/cleat/turnover/fixtures/generations.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/nonzero.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/success.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/unchanged.json", "crates/flotilla-terminal/src/cleat/turnover/fixtures/warning.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/busy.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-pending.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-settling.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/fence-unverifiable.json", "crates/flotilla-terminal/src/fixtures/controller-refusals/quiet-time.json"], exclude = ["crates/flotilla-terminal/target/**", "crates/flotilla-terminal/**/node_modules/**", "crates/flotilla-terminal/tests/**", "crates/flotilla-terminal/benches/**"]),
@@ -21269,7 +21809,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_terminal",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-terminal",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-terminal-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21325,7 +21865,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_terminal",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-terminal",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-terminal-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21402,6 +21942,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-test-support-manifest",
+    src = "crates/flotilla-test-support/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-test-support",
     srcs = glob(["crates/flotilla-test-support/**"], exclude = ["crates/flotilla-test-support/target/**", "crates/flotilla-test-support/**/node_modules/**", "crates/flotilla-test-support/tests/**", "crates/flotilla-test-support/benches/**"]),
@@ -21411,7 +21957,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_test_support",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-test-support",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-test-support-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21453,7 +21999,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_test_support",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-test-support",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-test-support-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21504,6 +22050,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-tracing-manifest",
+    src = "crates/flotilla-tracing/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-tracing",
     srcs = glob(["crates/flotilla-tracing/**", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-tracing/target/**", "crates/flotilla-tracing/**/node_modules/**", "crates/flotilla-tracing/tests/**", "crates/flotilla-tracing/benches/**"]),
@@ -21513,7 +22065,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_tracing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tracing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tracing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21566,7 +22118,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_tracing",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tracing",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tracing-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21628,6 +22180,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-transport-manifest",
+    src = "crates/flotilla-transport/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-transport",
     srcs = glob(["crates/flotilla-transport/**"], exclude = ["crates/flotilla-transport/target/**", "crates/flotilla-transport/**/node_modules/**", "crates/flotilla-transport/tests/**", "crates/flotilla-transport/benches/**"]),
@@ -21637,7 +22195,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_transport",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-transport",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-transport-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21685,7 +22243,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_transport",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-transport",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-transport-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21741,7 +22299,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "memory_session",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-transport",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-transport-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21799,7 +22357,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "message_session",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-transport",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-transport-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21857,6 +22415,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-tui-manifest",
+    src = "crates/flotilla-tui/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "flotilla-tui-build-script-build",
     srcs = glob(["crates/flotilla-tui/**", "crates/build_identity.rs"], exclude = ["crates/flotilla-tui/target/**", "crates/flotilla-tui/**/node_modules/**", "crates/flotilla-tui/tests/**", "crates/flotilla-tui/benches/**"]),
@@ -21865,7 +22429,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -21936,7 +22500,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_tui",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22032,7 +22596,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_tui",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22152,7 +22716,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "flotilla-tui",
         "CARGO_CRATE_NAME": "flotilla_tui",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22251,7 +22815,7 @@ rust_test(
         "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_BIN_NAME": "flotilla-tui",
         "CARGO_CRATE_NAME": "flotilla_tui",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22372,7 +22936,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-tui": "$(location :flotilla-tui-bin-flotilla-tui)",
         "CARGO_CRATE_NAME": "integration",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-tui",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-tui-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22493,6 +23057,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-vcs-manifest",
+    src = "crates/flotilla-vcs/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-vcs",
     srcs = glob(["crates/flotilla-vcs/**"], exclude = ["crates/flotilla-vcs/target/**", "crates/flotilla-vcs/**/node_modules/**", "crates/flotilla-vcs/tests/**", "crates/flotilla-vcs/benches/**"]),
@@ -22502,7 +23072,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_vcs",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-vcs",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-vcs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22560,7 +23130,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_vcs",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-vcs",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-vcs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22629,6 +23199,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-verbs-manifest",
+    src = "crates/flotilla-verbs/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-verbs",
     srcs = glob(["crates/flotilla-verbs/**"], exclude = ["crates/flotilla-verbs/target/**", "crates/flotilla-verbs/**/node_modules/**", "crates/flotilla-verbs/tests/**", "crates/flotilla-verbs/benches/**"]),
@@ -22638,7 +23214,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_verbs",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-verbs",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-verbs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native verbs: declarations, the handler trait, presentation and the registry declaring crates fill (#4267)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22691,7 +23267,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_verbs",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-verbs",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-verbs-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native verbs: declarations, the handler trait, presentation and the registry declaring crates fill (#4267)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22752,6 +23328,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-vessel-delivery-manifest",
+    src = "crates/flotilla-vessel-delivery/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-vessel-delivery",
     srcs = glob(["crates/flotilla-vessel-delivery/**"], exclude = ["crates/flotilla-vessel-delivery/target/**", "crates/flotilla-vessel-delivery/**/node_modules/**", "crates/flotilla-vessel-delivery/tests/**", "crates/flotilla-vessel-delivery/benches/**"]),
@@ -22761,7 +23343,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_vessel_delivery",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-vessel-delivery",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-vessel-delivery-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Vessel delivery (#3956): the lowering vocabulary, the pure planner and the one executor over the vessel agent",
         "CARGO_PKG_HOMEPAGE": "",
@@ -22803,7 +23385,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_vessel_delivery",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-vessel-delivery",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-vessel-delivery-manifest)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Vessel delivery (#3956): the lowering vocabulary, the pure planner and the one executor over the vessel agent",
         "CARGO_PKG_HOMEPAGE": "",
