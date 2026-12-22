@@ -235,16 +235,7 @@ pub enum HeldBinding {
 impl LaunchBindings {
     /// The bindings admission chose, each named by its opening.
     pub fn of(pending: &[PendingBinding]) -> Self {
-        Self(
-            pending
-                .iter()
-                .map(|pending| {
-                    let spec = binding_spec(&pending.spec);
-                    let name = engine_binding_name(&pending.name, spec.opened_at);
-                    Resource::stored(name, spec, State::new(BindingState::Open, pending.spec.opened_at), Version(0))
-                })
-                .collect(),
-        )
+        Self(pending.iter().map(opening_of).collect())
     }
 
     pub fn is_empty(&self) -> bool {
@@ -270,6 +261,13 @@ impl LaunchBindings {
         }
         Ok(())
     }
+}
+
+/// The open binding `pending` creates, named by its opening.
+fn opening_of(pending: &PendingBinding) -> Resource<AccountBinding> {
+    let spec = binding_spec(&pending.spec);
+    let name = engine_binding_name(&pending.name, spec.opened_at);
+    Resource::stored(name, spec, State::new(BindingState::Open, pending.spec.opened_at), Version(0))
 }
 
 /// An open binding homed here of `opening`'s requester and requirement, as `write` reads it.
@@ -528,17 +526,16 @@ impl AccountRecords for EngineAccounts {
         delivered_until: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<(), String> {
-        let spec = binding_spec(&opened.spec);
-        let name = engine_binding_name(&opened.name, spec.opened_at);
+        let next = opening_of(&opened);
+        let name = next.name().to_owned();
         let _opening = self.opening();
-        let Some(current) = self.open_binding(&spec.requester, &spec.requirement)? else {
+        let Some(current) = self.open_binding(&next.spec().requester, &next.spec().requirement)? else {
             return self
                 .bindings
-                .create(name.clone(), spec, &(), opened.spec.opened_at)
+                .create(name.clone(), next.spec().clone(), &(), opened.spec.opened_at)
                 .map(drop)
                 .map_err(|error| format!("open account binding `{name}`: {error:?}"));
         };
-        let next = Resource::stored(name.clone(), spec, State::new(BindingState::Open, opened.spec.opened_at), Version(0));
         let log = BindingLog { inner: self.log.clone(), opening: next, opened: Mutex::default() };
         let rebind = Home::with_log(self.home.clone(), log).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
         rebind
