@@ -181,6 +181,8 @@ struct AdmissionRuntime<'a> {
     builds: PlacementBuildJoiner<'a>,
     /// The draws admission makes: accounts, and each role's model and harness (#4783).
     random: Arc<dyn crate::random::RandomSource>,
+    /// The account records: the usage limits the accounts-first step reads (#5044).
+    accounts: &'a dyn flotilla_resources::account_access::AccountRecords,
     /// The convoys as the store holds them now, which a request snapshot does not copy: a
     /// generated branch is not one an open convoy works on (#4840).
     live_convoys: &'a dyn KindListed<ResourceConvoy>,
@@ -235,6 +237,7 @@ impl ConvoyAdmission {
                 fulfilment_decider: self.fulfilment_decider.as_ref(),
                 builds: PlacementBuildJoiner { kinds: &self.kinds },
                 random: self.account_random(),
+                accounts: &*self.accounts,
                 live_convoys: &*self.kinds.convoys,
             },
         }
@@ -1521,12 +1524,7 @@ impl ConvoyAdmission {
         placements: AdmittedPlacements<'_>,
         pins: &[(String, String)],
     ) -> Result<Vec<flotilla_resources::account_access::PendingBinding>, String> {
-        let mut by_role = BTreeMap::new();
-        for (role, credential) in pins {
-            if by_role.insert(role.clone(), credential.clone()).is_some() {
-                return Err(format!("duplicate --account pin for role `{role}`"));
-            }
-        }
+        let by_role = account_pins(pins)?;
         crate::account_access::choose_bindings(
             &self.kinds.account_access(),
             &*self.accounts,
@@ -2457,8 +2455,27 @@ impl AdmissionReadContext<'_> {
         // `--surface` first, then the workflow's own (a conversation's agent view, #4958); without
         // either the draw takes the weights' default.
         let surface = intent.surface.as_deref().map(flotilla_resources::DispatchSurface::parse).transpose()?.or(workflow.spec.surface);
+        // Accounts first (#5044): what no usable account can run is dropped before the draw, and
+        // the account itself is drawn once the work is placed.
+        let pins = account_pins(&intent.account_pins)?;
+        for (role, credential) in &pins {
+            cascade.set(&format!("roles.{role}.{ACCOUNT_SETTING}"), credential, override_layer);
+        }
+        let harnesses: Vec<&str> = weights.harnesses.keys().map(String::as_str).collect();
+        let accounts = crate::account_access::usable_accounts(
+            &self.kinds.account_access(),
+            self.runtime.accounts,
+            namespace,
+            Some(project_ref),
+            repositories,
+            &workflow.spec,
+            &harnesses,
+            &pins,
+            flotilla_schema::Timestamp::from_datetime(&self.runtime.clock.now()),
+        )
+        .await?;
         let random = Arc::clone(&self.runtime.random);
-        let draw = AgentDraw { weights: &weights, version, features: &features, surface, random: &*random };
+        let draw = AgentDraw { weights: &weights, version, features: &features, surface, accounts: &accounts, random: &*random };
         choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
@@ -4618,7 +4635,8 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
 }
 
 /// What admission draws each role's agent with (#4783): the fleet's dispatch weights, the
-/// convoy's features, the surface pin and the random source.
+/// convoy's features, the surface pin, the accounts usable for this start (#5044) and the random
+/// source.
 pub struct AgentDraw<'a> {
     pub weights: &'a flotilla_resources::DispatchWeightsSpec,
     /// The weights' version: `<record>@<revision>`, or `builtin` when the fleet holds none.
@@ -4626,6 +4644,10 @@ pub struct AgentDraw<'a> {
     pub features: &'a [flotilla_resources::ConvoyFeature],
     /// `--surface`; none takes the weights' default.
     pub surface: Option<flotilla_resources::DispatchSurface>,
+    /// Per role, the accounts each harness that declares account access could use for this start
+    /// ([`crate::account_access::usable_accounts`]). A harness a role's map leaves out is never
+    /// dropped for want of an account.
+    pub accounts: &'a BTreeMap<String, BTreeMap<String, crate::agent_draw::AccountsFor>>,
     pub random: &'a dyn crate::random::RandomSource,
 }
 
@@ -4685,10 +4707,10 @@ pub fn choose_agents(
             // A model the weights don't name rides on whichever harness is drawn, as a model
             // without a harness always reskinned the capability's harness.
             let known = |model: &String| {
-                draw.weights
-                    .harnesses
-                    .values()
-                    .any(|harness| harness.models.contains_key(model) || harness.models.values().any(|s| s == model))
+                draw.weights.harnesses.values().any(|harness| {
+                    harness.models.contains_key(model)
+                        || harness.models.values().any(|names| names.weighted().iter().any(|(name, _)| name == model))
+                })
             };
             let pins = crate::agent_draw::Pins {
                 harness: selector.adapter.clone(),
@@ -4705,6 +4727,7 @@ pub fn choose_agents(
             let choice = match drawn.get(&crew.role) {
                 Some(choice) => choice.clone(),
                 None => {
+                    let none = BTreeMap::new();
                     let (working, result) = crate::agent_draw::draw(
                         draw.weights,
                         &selector.capability,
@@ -4712,6 +4735,7 @@ pub fn choose_agents(
                         surface,
                         &pins,
                         &declared_shapes,
+                        draw.accounts.get(&crew.role).unwrap_or(&none),
                         draw.random,
                     );
                     log_draw(&crew.role, &draw.version, draw.random.seed(), &working, result.as_ref().err());
@@ -4730,8 +4754,9 @@ pub fn choose_agents(
                 // Nothing drawn for a pinned harness: a pinned model it runs still reaches it in
                 // its spelling.
                 if let (Some(harness), Some(model)) = (&pins.harness, &pins.model) {
-                    if let Some(spelling) = draw.weights.harnesses.get(harness).and_then(|harness| harness.models.get(model)) {
-                        selector.model = (!spelling.is_empty()).then(|| spelling.clone());
+                    let names = draw.weights.harnesses.get(harness).and_then(|harness| harness.runs(model));
+                    if let Some(spelling) = names.and_then(|names| names.likeliest()) {
+                        selector.model = (!spelling.is_empty()).then(|| spelling.to_owned());
                     }
                 }
                 continue;
@@ -4746,13 +4771,22 @@ pub fn choose_agents(
                 selector.adapter = Some(choice.harness.clone());
                 cascade.settings.insert(format!("roles.{}.agent", crew.role), sampled(&choice.harness, choice.harness_p));
             }
+            // The name drawn within the family is recorded beside it when the family was drawn or
+            // pinned by its own id (#5044); a pinned name is the pin's, not drawn.
+            let version_drawn = match &selector.model {
+                None => true,
+                Some(_) => pins.model.as_deref() == Some(choice.model.as_str()),
+            };
             if selector.model.is_none() {
                 selector.model = choice.spelling.clone();
                 cascade.settings.insert(format!("roles.{}.model", crew.role), sampled(&choice.model, choice.model_p));
             } else if pins.model.is_some() {
-                // A model the weights name, pinned by its neutral id or a spelling, reaches the
-                // drawn harness as that harness spells it.
+                // A model the weights name, pinned by its family or one of a harness's names for
+                // it, reaches the drawn harness as the name drawn.
                 selector.model = choice.spelling.clone();
+            }
+            if let (true, Some(name)) = (version_drawn, &choice.spelling) {
+                cascade.settings.insert(format!("roles.{}.{VERSION_SETTING}", crew.role), sampled(name, choice.version_p));
             }
             if selector.shape.is_none() {
                 if let Some(shape) = &choice.shape {
@@ -4795,6 +4829,24 @@ fn issue_labels(issues: &[ConvoyIssue]) -> Vec<String> {
 
 /// The cascade layer of a value the weighted draw chose (#4783).
 pub const SAMPLED_LAYER: &str = "sampled";
+
+/// The role setting recording the harness's name drawn within the model family (#5044), beside
+/// `model`, the family.
+pub const VERSION_SETTING: &str = "version";
+
+/// `convoy start --account` pins by role, refusing a role pinned twice.
+fn account_pins(pins: &[(String, String)]) -> Result<BTreeMap<String, String>, String> {
+    let mut by_role = BTreeMap::new();
+    for (role, credential) in pins {
+        if by_role.insert(role.clone(), credential.clone()).is_some() {
+            return Err(format!("duplicate --account pin for role `{role}`"));
+        }
+    }
+    Ok(by_role)
+}
+
+/// The role setting recording a `convoy start --account` pin (#5044).
+pub const ACCOUNT_SETTING: &str = "account";
 
 /// The draw's working, on the `dispatch.draw` span the OpenTelemetry path exports: the base row,
 /// the multipliers, what was dropped and why, the distributions, and the seed.

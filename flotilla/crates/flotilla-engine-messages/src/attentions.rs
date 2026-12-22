@@ -11,7 +11,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
     attentions::{self, Attentions, Fact, OpenAttention, Reclaiming, Sender, Subject},
-    convoy::engine::{split_launch, standing_name},
+    convoy::engine::{convoy_reference_address, split_launch, standing_name},
     ConvoyEnsure, Project, ResourceError, ResourceObject,
 };
 use flotilla_schema::Timestamp;
@@ -143,6 +143,42 @@ impl MessagePrimitives {
 }
 
 impl MessagePrimitives {
+    /// The message the question of seat `role` of convoy `convoy` waits in (#5060), by its address,
+    /// which `message.answer` takes: the escalation the stall recorded as `escalation`, its record
+    /// name, in the supervising seat's inbox (`supervisor`, a convoy record and role) or a person
+    /// role's; else the stall-judge's open message about the seat, which no escalation names.
+    /// None while this replica holds neither.
+    pub async fn question_message(
+        &self,
+        namespace: &str,
+        convoy: &str,
+        role: &str,
+        escalation: Option<&str>,
+        supervisor: Option<(&str, &str)>,
+    ) -> Result<Option<Address>, String> {
+        let Some(record) = escalation else {
+            let seat = Subject::ConvoyRole { convoy: convoy.to_owned(), role: role.to_owned() };
+            let told = self.open_about(namespace, Some(&seat)).await?;
+            let told = told.into_iter().find(|held| held.sender == Sender::StallJudge && held.subject == seat);
+            return told.map(|held| held.message.name().parse::<Address>().map_err(|error| error.to_string())).transpose();
+        };
+        let mut inboxes = Vec::new();
+        if let Some((convoy, role)) = supervisor {
+            match self.keyed_reads().kinds().convoys.get_read(namespace, convoy).await {
+                Ok(read) => inboxes.push(child(&convoy_reference_address(convoy, &read.object.spec.project_ref)?, Kind::Role, role)?),
+                Err(ResourceError::NotFound { .. }) => {}
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        inboxes.extend(self.person_inboxes(namespace).await?);
+        for inbox in inboxes {
+            if let Some((id, _)) = self.locate_in(&inbox, record)? {
+                return id.parse::<Address>().map(Some).map_err(|error| error.to_string());
+            }
+        }
+        Ok(None)
+    }
+
     /// The attentions among `messages`: from an attention's sender, about one subject, in text.
     /// A launch is addressed by its one address (#3108 R4), whose segment is not a standing
     /// launch's record name, so each convoy subject is named by [`convoy_record`]: one listing of

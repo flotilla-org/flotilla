@@ -6,6 +6,7 @@ mod branch_lookup;
 mod conversations;
 mod convoy_create_cli;
 mod convoy_titles;
+mod crew_away_from_home;
 mod crew_skills;
 mod drydockd;
 mod dummy_fleet;

@@ -17,7 +17,8 @@ use super::invoke::{Homes, NotRun};
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 /// Convoy commands run here, where the verb route runs the verb: a command whose record is
-/// homed elsewhere is refused naming that home, not passed on.
+/// homed elsewhere is refused naming that home, not passed on. A convoy start, whose project is
+/// held everywhere, runs at the project's home.
 pub(crate) struct RoutedCommands {
     pub router: RemoteCommandRouter,
     pub daemon: Arc<InProcessDaemon>,
@@ -27,6 +28,14 @@ pub(crate) struct RoutedCommands {
 impl ConvoyCommands for RoutedCommands {
     async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String> {
         let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
+        if matches!(command.action, CommandAction::ConvoyStart { .. }) {
+            // A start's subject is its project, a definition every host holds, so the route runs
+            // it where it was called; its convoy is admitted at the project's home, which need
+            // not be this host (#5078). It is called there as the command route calls it, with
+            // the caller's starter stamped here, where the caller's session is read.
+            let command = self.daemon.with_starter(command, Some(caller)).await;
+            return self.router.run_at_home(command, caller.clone()).await;
+        }
         self.router.run_here(command, caller.clone()).await
     }
 
@@ -59,6 +68,7 @@ impl ConvoyCommands for RoutedCommands {
             convoys: reads.queried(),
             artifacts: reads.queried(),
             bodies: self.daemon.artifact_bodies().await,
+            questions: self.daemon.question_messages(),
         })
     }
 

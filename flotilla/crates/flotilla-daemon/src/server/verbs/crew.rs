@@ -11,8 +11,10 @@
 //!   role it holds, as role routing reads them (#5002).
 //!
 //! A refusal names why, and the route answers `403 unauthorized` naming the subject. A call
-//! forwarded by another host is checked at the host the crew called, which reads the same
-//! replicated records, and is not checked again at the subject's home.
+//! forwarded by another host is checked at the host the crew called, and is not checked again at
+//! the subject's home. That host need not be its convoy's home (#5078): a crew runs where its
+//! vessel is placed, so every record a grant reads is read with the copies of the other homes
+//! this host follows, and a convoy it holds no copy of is refused as one not held here.
 use std::{collections::BTreeSet, sync::Arc};
 
 use async_trait::async_trait;
@@ -58,7 +60,7 @@ impl Subjects<'_> {
     async fn allows(&self, grants: &[CrewGrant], subject: &Address) -> Result<(), String> {
         match subject.kind() {
             Kind::Convoy => {
-                let convoy = self.convoy(subject).await?.ok_or_else(|| "no such convoy".to_string())?;
+                let convoy = self.convoy(subject).await?.ok_or_else(|| NOT_HELD.to_string())?;
                 self.convoy_allows(grants, &convoy).await
             }
             Kind::Project => self.project_allows(grants, subject.name()).await,
@@ -76,8 +78,11 @@ impl Subjects<'_> {
                 CrewGrant::Own => "not this crew's convoy",
                 CrewGrant::Started if self.started(convoy).await? => return Ok(()),
                 CrewGrant::Started => "not started by this crew",
-                CrewGrant::Project if Some(&convoy.object.spec.project_ref) == self.own_project().await?.as_ref() => return Ok(()),
-                CrewGrant::Project => "foreign project",
+                CrewGrant::Project => match self.own_project().await? {
+                    Some(project) if project == convoy.object.spec.project_ref => return Ok(()),
+                    Some(_) => "foreign project",
+                    None => OWN_NOT_HELD,
+                },
                 CrewGrant::Supervised => match supervised_project(self.daemon, self.crew, Some(&convoy.object.metadata.name)).await {
                     Some(project) if project == convoy.object.spec.project_ref => return Ok(()),
                     Some(_) => "foreign project",
@@ -94,8 +99,11 @@ impl Subjects<'_> {
         let mut reasons = Vec::new();
         for grant in grants {
             let reason = match grant {
-                CrewGrant::Project if self.own_project().await?.as_deref() == Some(project) => return Ok(()),
-                CrewGrant::Project => "not this crew's project",
+                CrewGrant::Project => match self.own_project().await? {
+                    Some(own) if own == project => return Ok(()),
+                    Some(_) => "not this crew's project",
+                    None => OWN_NOT_HELD,
+                },
                 CrewGrant::Supervised => match supervised_project(self.daemon, self.crew, None).await {
                     Some(supervised) if supervised == project => return Ok(()),
                     Some(_) => "not this crew's project",
@@ -145,8 +153,8 @@ impl Subjects<'_> {
                 return Ok(false);
             }
             let reads = self.daemon.resource_reads();
-            match reads.keyed::<Convoy>().get(&self.crew.namespace, parent).await {
-                Ok(parent) => current = parent,
+            match reads.keyed::<Convoy>().get_read(&self.crew.namespace, parent).await {
+                Ok(parent) => current = parent.object,
                 Err(flotilla_resources::ResourceError::NotFound { .. }) => return Ok(false),
                 Err(error) => return Err(error.to_string()),
             }
@@ -158,15 +166,23 @@ impl Subjects<'_> {
         ConvoyName::of(address).lookup(convoys.as_ref(), &self.crew.namespace).await
     }
 
+    /// The project this crew's convoy works in, as this host holds the convoy: its own record or
+    /// its home's copy. None where it holds neither.
     async fn own_project(&self) -> Result<Option<String>, String> {
         let reads = self.daemon.resource_reads();
-        match reads.keyed::<Convoy>().get(&self.crew.namespace, &self.crew.convoy).await {
-            Ok(convoy) => Ok(Some(convoy.spec.project_ref)),
+        match reads.keyed::<Convoy>().get_read(&self.crew.namespace, &self.crew.convoy).await {
+            Ok(convoy) => Ok(Some(convoy.object.spec.project_ref)),
             Err(flotilla_resources::ResourceError::NotFound { .. }) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     }
 }
+
+/// A subject convoy this host holds no record or copy of.
+const NOT_HELD: &str = "no such convoy held here";
+/// The crew's own convoy, which this host holds no record or copy of: what it may reach through it
+/// is not known here.
+const OWN_NOT_HELD: &str = "this crew's convoy is not held here";
 
 /// The reason a crew is refused, from the grants the verb declares: a verb a crew reaches only
 /// through what it started says so, whatever else it might have been.
@@ -193,10 +209,12 @@ pub(crate) async fn supervised_project(daemon: &InProcessDaemon, crew: &CallerCr
 
 async fn binding(daemon: &InProcessDaemon, crew: &CallerCrew, target: Option<&str>) -> Result<Option<String>, String> {
     let reads = daemon.resource_reads();
-    let convoy = reads.keyed::<Convoy>().get(&crew.namespace, &crew.convoy).await.map_err(|e| e.to_string())?;
+    // The crew's convoy and session as this host holds them, their homes' copies included: the
+    // crew runs where its vessel is placed, which need not be either's home (#5078).
+    let convoy = reads.keyed::<Convoy>().get_read(&crew.namespace, &crew.convoy).await.map_err(|e| e.to_string())?.object;
     let project = convoy.spec.project_ref;
     let Some(terminal) = crew.terminal_session.as_ref() else { return Ok(None) };
-    let session = reads.keyed::<TerminalSession>().get(&crew.namespace, terminal).await.map_err(|e| e.to_string())?;
+    let session = reads.keyed::<TerminalSession>().get_read(&crew.namespace, terminal).await.map_err(|e| e.to_string())?.object;
     let label = |key: &str| session.metadata.labels.get(key).cloned();
     let (Some(convoy_label), Some(vessel_label)) = (label(CONVOY_LABEL), label(VESSEL_LABEL)) else { return Ok(None) };
     let seat = StallSupervisor { convoy: convoy_label, vessel: vessel_label, role: session.spec.role.clone() };

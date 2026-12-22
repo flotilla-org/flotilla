@@ -1,17 +1,17 @@
 # yaml-language-server: $schema=../../../verbs/verbs.schema.json
 - verb: fleet.weigh
   label: Set a weight
-  help: Set a model's base weight, a feature's multiplier, or a harness's weight
+  help: Set a family's base weight, a feature's multiplier or sentence, or a harness's weight
   key: w
   picks: one
 - verb: fleet.spell
   label: Run a model on a harness
-  help: Name how a harness spells a model it runs; empty runs its default
+  help: Name how a harness runs a model family, or weigh one of its versions; empty runs its default
   key: s
   picks: one
 - verb: fleet.drop
   label: Remove a weight
-  help: Remove a cell, or a whole row when no model is given
+  help: Remove a cell, a version, or a whole row when no model is given
   key: D
   picks: one
   confirm: "Remove it from {metadata.name}'s dispatch weights?"

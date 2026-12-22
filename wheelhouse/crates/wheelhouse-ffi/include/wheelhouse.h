@@ -501,6 +501,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 // need not be PROVIDER_CHANGED.
 #define WHEELHOUSE_ARRANGEMENT_FOLLOW 1
 
+// A tab's View shows no slot's spec now, or pinning it failed: its mark
+// stays as it is.
+#define WHEELHOUSE_FOLLOWS_UNCHANGED 0
+
+// A tab's View shows its own spec.
+#define WHEELHOUSE_FOLLOWS_NO 1
+
+// A tab's View shows its provider's, or what its plan resolves.
+#define WHEELHOUSE_FOLLOWS_YES 2
+
 // The layout a workspace shows when the user chose none.
 #define WHEELHOUSE_LAYOUT_DEFAULT 1
 
@@ -1850,6 +1860,92 @@ typedef struct {
   size_t note_count;
 } WheelhouseWorkspaceArrangement;
 
+// What wheelhouse_workspace_sync did. Free it with
+// wheelhouse_workspace_synced_free.
+typedef struct {
+  // The document was sent to commit: no slot edit failed first.
+  uint32_t tried;
+  // It was committed, at generation.
+  uint32_t committed;
+  uint64_t generation;
+  // The core placed slots, or shows a panel with other space than the
+  // host gave it: the host follows the arrangement.
+  uint32_t follow;
+  // WHEELHOUSE_FOLLOWS_*, by tab.
+  const uint32_t *follows;
+  size_t follow_count;
+  // Errors to show, in order.
+  const WheelhouseText *errors;
+  size_t error_count;
+} WheelhouseWorkspaceSynced;
+
+// A View Spec, or a resolution's recipe (whose presentation and role are
+// unset).
+// Fields its content kind doesn't use are ignored on input and empty on
+// output. presentation is an open vocabulary ("terminal", "web", ...).
+typedef struct {
+  uint32_t content;
+  WheelhouseEntity entity;
+  WheelhouseText facet;
+  // A shell command line. On output with argv, argv as the line for the
+  // shell Cleat runs a terminal's command in; on input with argv, ignored.
+  WheelhouseText command;
+  const WheelhouseText *argv;
+  size_t argc;
+  uint32_t has_cwd;
+  WheelhouseText cwd;
+  WheelhouseText path;
+  WheelhouseText url;
+  WheelhouseText launcher;
+  WheelhouseText endpoint;
+  uint32_t has_presentation;
+  WheelhouseText presentation;
+  // What the View is for ("agent", "files", ...; open vocabulary), which
+  // Workspace Layouts arrange by.
+  uint32_t has_role;
+  WheelhouseText role;
+  // WHEELHOUSE_SLOT_CLEAT_BINDING: the publication's scope and name, the
+  // session, and (output only) the Binding's socket on this machine, empty
+  // when this machine has no Tender runtime directory to compute it from.
+  WheelhouseText cleat_scope;
+  WheelhouseText cleat_name;
+  WheelhouseText cleat_socket;
+  WheelhouseText cleat_session;
+  // Input only, for views saved before Tender publications (#789): the
+  // transport ("local" or "ssh"), host, runtime root and daemon a
+  // WHEELHOUSE_SLOT_CLEAT_BINDING with no cleat_scope names. It opens as the
+  // command that reached the session. Remove with
+  // `suggested_layout::legacy_cleat_command`.
+  WheelhouseText cleat_transport;
+  WheelhouseText cleat_host;
+  WheelhouseText cleat_runtime_root;
+  WheelhouseText cleat_daemon;
+  WheelhouseText agent_thread;
+  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
+  // ssh destination, empty when local.
+  WheelhouseText agent_transport;
+  WheelhouseText agent_host;
+  // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
+  WheelhouseText relative_to;
+  // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
+  // document's key, such as "checklist".
+  WheelhouseText document_key;
+} WheelhouseViewSpec;
+
+// One of a workspace's tabs, for wheelhouse_workspace_sync.
+typedef struct {
+  WheelhouseText key;
+  // The View shows a spec a slot can hold: spec. A placeholder shows
+  // none, and its slot keeps the spec it was made from.
+  uint32_t has_spec;
+  WheelhouseViewSpec spec;
+  // Its panel is a View Dock's.
+  uint32_t docked;
+  // The user changed what the View shows since it applied the
+  // provider's: an override, which detaches its slot.
+  uint32_t overridden;
+} WheelhouseSyncTab;
+
 // One of a workspace's Workspace Layouts.
 typedef struct {
   WheelhouseText name;
@@ -2319,57 +2415,6 @@ typedef struct {
   uint32_t start;
   uint32_t end;
 } WheelhouseRichMatch;
-
-// A View Spec, or a resolution's recipe (whose presentation and role are
-// unset).
-// Fields its content kind doesn't use are ignored on input and empty on
-// output. presentation is an open vocabulary ("terminal", "web", ...).
-typedef struct {
-  uint32_t content;
-  WheelhouseEntity entity;
-  WheelhouseText facet;
-  WheelhouseText command;
-  const WheelhouseText *argv;
-  size_t argc;
-  uint32_t has_cwd;
-  WheelhouseText cwd;
-  WheelhouseText path;
-  WheelhouseText url;
-  WheelhouseText launcher;
-  WheelhouseText endpoint;
-  uint32_t has_presentation;
-  WheelhouseText presentation;
-  // What the View is for ("agent", "files", ...; open vocabulary), which
-  // Workspace Layouts arrange by.
-  uint32_t has_role;
-  WheelhouseText role;
-  // WHEELHOUSE_SLOT_CLEAT_BINDING: the publication's scope and name, the
-  // session, and (output only) the Binding's socket on this machine, empty
-  // when this machine has no Tender runtime directory to compute it from.
-  WheelhouseText cleat_scope;
-  WheelhouseText cleat_name;
-  WheelhouseText cleat_socket;
-  WheelhouseText cleat_session;
-  // Input only, for views saved before Tender publications (#789): the
-  // transport ("local" or "ssh"), host, runtime root and daemon a
-  // WHEELHOUSE_SLOT_CLEAT_BINDING with no cleat_scope names. It opens as the
-  // command that reached the session. Remove with
-  // `suggested_layout::legacy_cleat_command`.
-  WheelhouseText cleat_transport;
-  WheelhouseText cleat_host;
-  WheelhouseText cleat_runtime_root;
-  WheelhouseText cleat_daemon;
-  WheelhouseText agent_thread;
-  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
-  // ssh destination, empty when local.
-  WheelhouseText agent_transport;
-  WheelhouseText agent_host;
-  // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
-  WheelhouseText relative_to;
-  // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
-  // document's key, such as "checklist".
-  WheelhouseText document_key;
-} WheelhouseViewSpec;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -3623,6 +3668,27 @@ uint32_t wheelhouse_arrangement_resolve(WheelhouseCore *h,
 
 void wheelhouse_arrangement_free(WheelhouseWorkspaceArrangement *arrangement);
 
+// Commit a changed workspace in one call: each tab's View spec to its
+// slot (a host's document out of its dock pinned; a provider's slot, or
+// one its plan resolves, left to follow unless overridden), the slots of
+// tabs in the stored document that are in seen but no longer in doc
+// removed (not in a Workspace Layout), then doc over a stale generation,
+// at expected_generation when has_expected, else the stored one. A slot
+// edit that fails stops before the commit. NULL, with an error, only for
+// a workspace the core doesn't know or input it can't read.
+WheelhouseWorkspaceSynced *wheelhouse_workspace_sync(WheelhouseCore *h,
+                                                     WheelhouseWorkspaceId workspace,
+                                                     const WheelhouseSyncTab *tabs,
+                                                     size_t tab_count,
+                                                     const WheelhouseText *seen,
+                                                     size_t seen_count,
+                                                     const WheelhouseArrangementDoc *doc,
+                                                     uint32_t has_expected,
+                                                     uint64_t expected_generation,
+                                                     char **error_out);
+
+void wheelhouse_workspace_synced_free(WheelhouseWorkspaceSynced *synced);
+
 // A workspace's layouts. Free the list with wheelhouse_layouts_free.
 WheelhouseLayoutList *wheelhouse_layouts_get(WheelhouseCore *h,
                                              WheelhouseWorkspaceId workspace,
@@ -4358,6 +4424,11 @@ WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
                                       char **error_out);
 
 void wheelhouse_slots_free(WheelhouseSlots *slots);
+
+// Whether a slot's View follows its provider (`follows_provider`): the
+// provider's own slot, or one whose View shows what its plan resolves, so
+// its spec is not the View's to set. As wheelhouse_workspace_sync marks it.
+uint32_t wheelhouse_slot_follows_provider(const WheelhouseSlot *slot);
 
 // Add the user's own slot ("u:<id>", <id> 1 to 64 of [a-z0-9_-]; provider
 // keys never contain ':'), or edit a baseline slot: a View Spec other than
