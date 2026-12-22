@@ -10,6 +10,7 @@ pub mod archive;
 pub mod deciding;
 pub mod follow;
 pub mod plain;
+pub mod tail;
 pub mod views;
 pub mod watch;
 
