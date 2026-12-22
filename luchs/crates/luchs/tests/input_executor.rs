@@ -42,6 +42,9 @@ fn executor(helper: &Helper) -> Executor {
 
 #[test]
 fn acknowledged_input_maps_executed_unsupported_failed_and_timeout() {
+    // Only the last command has a short deadline, and the helper acks it only
+    // after the test has seen it time out, so a slow ack can't be mistaken for
+    // a timeout or a late one for an answer.
     let mut helper = fake(
         r#"
 for outcome in ['executed', 'unsupported', 'failed']:
@@ -49,22 +52,29 @@ for outcome in ['executed', 'unsupported', 'failed']:
     assert cmd['type']=='text' and cmd['text']=='é🙂\u0000'
     ack(cmd,outcome)
 cmd=command()
-time.sleep(0.5)
-ack(cmd)
+release=command(); assert release['type']=='release'
+ack(cmd); ack(release)
 "#,
     );
-    let mut executor = executor(&helper).with_timeout(Duration::from_millis(300));
-    for outcome in [
-        Outcome::Executed,
-        Outcome::Unsupported,
-        Outcome::Uncertain,
-        Outcome::Uncertain,
-    ] {
+    let mut executor = executor(&helper);
+    for outcome in [Outcome::Executed, Outcome::Unsupported, Outcome::Uncertain] {
         assert_eq!(
             executor.execute(work(Operation::Event(Event::Text("é🙂\0".into())))),
             outcome
         );
     }
+    let mut executor = executor.with_timeout(Duration::from_millis(300));
+    assert_eq!(
+        executor.execute(work(Operation::Event(Event::Text("é🙂\0".into())))),
+        Outcome::Uncertain
+    );
+    let release = helper
+        .send_json_command(
+            serde_json::json!({"type": "release"}),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+    assert_eq!(release.wait(), CommandOutcome::Executed);
     helper.finish().unwrap();
     assert_eq!(helper.ignored_acks(), 1);
 }
