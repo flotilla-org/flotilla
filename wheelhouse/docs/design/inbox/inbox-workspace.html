@@ -1,0 +1,55 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Inbox sketch 1</title><style>
+:root{--bg:#1b1b1b;--side:#161616;--card:#262626;--hover:#2f2f2f;--sel:#37322f;--ink:#ececec;--mute:#a6a6a6;--faint:#8a8a8a;--accent:#d97757;--line:#2b2b2b}
+*{box-sizing:border-box}body{margin:0;background:#0f0f0f;color:var(--ink);font:14px/1.45 -apple-system,system-ui,sans-serif;height:100vh;display:flex;flex-direction:column}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0;text-align:left}button{cursor:pointer}:focus-visible{outline:2px solid var(--accent);outline-offset:-2px}
+.sw{display:flex;gap:4px 18px;padding:10px 14px;flex-wrap:wrap;font-size:13px;color:var(--faint)}.sw div{display:flex;gap:2px;align-items:center}.sw button{padding:4px 10px;border-radius:99px;color:var(--mute)}.sw [aria-pressed=true]{background:var(--hover);color:var(--ink)}
+.win{flex:1;min-height:0;margin:0 14px 14px;border-radius:12px;overflow:hidden;display:grid;grid-template-columns:230px 320px 1fr;background:var(--bg)}
+.side{background:var(--side);padding:12px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px}.side h2{font-size:12px;font-weight:500;color:var(--faint);margin:14px 10px 4px}
+.s{display:flex;gap:8px;width:100%;padding:6px 10px;border-radius:8px;align-items:baseline}.s:hover{background:var(--hover)}.s.on{background:var(--sel)}.s b{margin-left:auto;font-weight:550;color:var(--accent);font-variant-numeric:tabular-nums}.s.dim{color:var(--mute)}
+.mini{display:block;width:100%;padding:5px 10px 5px 20px;border-radius:8px;font-size:13px;color:var(--mute);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.s,.mini{flex:none}.mini:hover{background:var(--hover);color:var(--ink)}
+.list{border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}.tabs{display:flex;gap:2px;padding:10px 10px 6px;font-size:13px}.tabs button{padding:4px 10px;border-radius:8px;color:var(--mute)}.tabs [aria-pressed=true]{background:var(--hover);color:var(--ink)}
+.rows{overflow:auto;padding:0 8px 8px;flex:1}.r{display:block;width:100%;padding:9px 10px;border-radius:10px;margin-bottom:2px}.r:hover{background:var(--hover)}.r.on{background:var(--sel)}.r .a{display:flex;gap:8px;font-size:13px;color:var(--mute)}.r .a time{margin-left:auto;color:var(--faint)}.r strong{font-weight:550;display:block}.r.done strong{font-weight:400;color:var(--mute)}
+.none{padding:40px 16px;color:var(--mute);text-align:center}
+.det{display:flex;flex-direction:column;min-height:0;min-width:0}.dh{padding:14px 20px 10px;display:flex;gap:12px;align-items:start}.dh h1{font-size:17px;font-weight:600;margin:0}.dh p{margin:2px 0 0;color:var(--mute);font-size:13px}.dh .x{margin-left:auto;display:flex;gap:2px;flex:none;font-size:13px}.q{padding:4px 10px;border-radius:8px;color:var(--mute)}.q:hover{background:var(--hover);color:var(--ink)}
+.body{flex:1;overflow:auto;padding:6px 20px 16px;max-width:760px}.body p{margin:0 0 12px}.me{background:var(--card);border-radius:14px;padding:8px 14px;margin:0 0 12px auto;width:fit-content;max-width:80%}.tool{color:var(--faint);font-size:13px;margin:0 0 12px}
+.pics{display:grid;grid-template-columns:repeat(auto-fit,minmax(180px,1fr));gap:10px;margin-bottom:14px}.pics div{background:var(--card);border-radius:10px;height:110px;display:flex;align-items:end;padding:8px 10px;font-size:13px;color:var(--mute)}
+.act{padding:10px 20px 16px;max-width:760px}.box{background:var(--card);border-radius:16px;padding:12px}.box textarea{width:100%;resize:none;outline:0;height:42px}.box ::placeholder{color:var(--faint)}.b{display:flex;gap:6px;justify-content:end;flex-wrap:wrap}.p{background:var(--ink);color:#111;border-radius:99px;padding:5px 14px;font-weight:550}.n{border-radius:99px;padding:5px 12px;color:var(--mute)}.n:hover{background:var(--hover);color:var(--ink)}
+table{border-collapse:collapse;width:100%;font-size:13px;margin-bottom:12px}td{padding:6px 10px 6px 0;border-bottom:1px solid var(--line);color:var(--mute);vertical-align:top}td:first-child{color:var(--ink)}
+.toast{color:var(--mute);font-size:13px;padding:0 20px 10px}.toast button{color:var(--ink);text-decoration:underline}.back{display:none}
+@media(max-width:820px){.win{grid-template-columns:190px 1fr}.det{grid-column:2;grid-row:1}.list{grid-column:2;grid-row:1}.win:not(.open) .det,.win.open .list{display:none}.back{display:block}}
+@media(max-width:560px){.win{grid-template-columns:1fr;grid-template-rows:auto 1fr}.side{max-height:220px}.win.open .side{display:none}.win.open{grid-template-rows:1fr}.win.open .det{grid-row:1}.dh{flex-wrap:wrap}.dh .back{width:100%}.det,.list{grid-column:1;grid-row:2}}
+</style><div class="sw" id="sw"></div><div class="win" id="win"><nav class="side" id="side"></nav><section class="list" id="list"></section><section class="det" id="det"></section></div><script>
+const all=[
+{id:1,k:'Pictures to approve',t:'Shared page parts and tabs',w:'wh-page-parts',a:'12m',v:'pics'},
+{id:2,k:'Question',t:'Keep grants as columns, or one document?',w:'credential-grants',a:'40m',v:'ask'},
+{id:3,k:'Stopped',t:'Finished its turn without saying it was done',w:'host-setup',a:'1h',v:'crew'},
+{id:4,k:'Fault',t:'GitHub credential could not be written on feta',w:'4 crews affected',a:'2h',v:'fault'},
+{id:5,k:'Stopped',t:'Waiting for a runner that never came back',w:'buck-cache',a:'2h',v:'crew'},
+{id:6,k:'Question',t:'Drop the old session names now, or after the roll?',w:'jackstay-sessions',a:'3h',v:'ask'},
+{id:7,k:'Stopped',t:'Not logged in',w:'wait-other-home',a:'3h',v:'crew'},
+{id:8,k:'Stopped',t:'Finished its turn with a check still failing',w:'app-minter',a:'4h',v:'crew'},
+{id:9,k:'Pictures to approve',t:'Images in the agent view',w:'wh-images',a:'5h',v:'pics'}];
+const old=[['start-preview carried on by itself','start-preview','1h','Crew resumed'],['Stopped 29 times, then merged','buck2-pr','1d','Merged'],['Message undeliverable','turn-rules','1d','Convoy gone'],['Ready to land: weights for dispatch','weighted-draw','2d','You approved']].map((x,i)=>({id:100+i,k:x[3],t:x[0],w:x[1],a:x[2],v:'gone',done:1}));
+let busy=true,size=1,tab=0,sel=1,gone=[],last=null;const $=i=>document.getElementById(i),A=()=>(busy?all:all.slice(0,2)).filter(x=>!gone.some(g=>g.id===x.id));
+const btn=(on,t,f)=>`<button aria-pressed="${on}" onclick="${f}">${t}</button>`;
+const views={
+pics:x=>[`<div class="pics"><div>Dark, wide</div><div>Light, wide</div><div>Dark, narrow</div><div>Light, narrow</div></div><p>The menus now sit above the card, and the main button has its own colour in both themes. One choice is still yours: the ⋯ shows only on hover or by keyboard.</p>`,'Say what to change',['Ask for changes','Approve']],
+ask:x=>[`<p>${x.t}</p><table><tr><td>One document</td><td>Any later change needs no database change. The crew recommends this.</td></tr><tr><td>Columns</td><td>Can be searched directly, but an older build can’t read a new field.</td></tr></table><p class="tool">Asked after round 7 of review. Nothing else is blocked by it.</p>`,'Answer in your own words',['Columns','One document']],
+crew:x=>[`<p class="me">Carry on, and tell me when it’s up for review.</p><p class="tool">Ran 14 commands · 6 files changed</p><p>The change is pushed and the review has no open findings. One check is still running, so I’ll stop here.</p>`,'Message the crew',['Close it','Carry on']],
+fault:x=>[`<table><tr><td>What failed</td><td>Writing the GitHub token for a crew</td></tr><tr><td>Runs out in</td><td>29 minutes</td></tr><tr><td>Affects</td><td>4 crews on feta. Shown once here, not four times.</td></tr></table>`,'',['Show the crews','Try again']],
+gone:x=>[`<p>${x.k}. It left your waiting list by itself, and stays here as history.</p>`,'',[]]};
+function pick(i){sel=i;$('win').classList.add('open');draw()}
+function act(i){const l=A(),n=l.findIndex(x=>x.id===i);last={...l[n],k:'Dealt with',v:'gone',done:1};gone.unshift(last);sel=(A()[n]||A()[n-1]||{}).id;draw()}
+function undo(){const i=last.id;gone=gone.filter(g=>g.id!==i);last=null;sel=i;draw()}
+function set(b){busy=b;gone=[];last=null;tab=0;sel=1;draw()}
+function draw(){const a=A(),l=tab?[...a,...gone,...old]:a,x=l.find(y=>y.id===sel);
+$('sw').innerHTML=`<div>Day ${btn(busy,'Busy','set(true)')}${btn(!busy,'Quiet','set(false)')}</div><div>Sidebar ${['One line','A few','More'].map((t,i)=>btn(size===i,t,`size=${i};draw()`)).join('')}</div>`;
+const n=[0,3,6][size],m=a.slice(0,n);
+$('side').innerHTML=`<button class="s on" onclick="$('win').classList.remove('open')">Inbox<b>${a.length||''}</b></button>`+m.map(y=>`<button class="mini" title="${y.t}" onclick="pick(${y.id})">${y.v==='crew'?y.w+' stopped':y.t}</button>`).join('')+(n&&a.length>n?`<button class="mini" onclick="$('win').classList.remove('open')">${a.length-n} more</button>`:'')+`<h2>flotilla</h2>`+['host-setup','jackstay-sessions','start-preview','wh-page-parts'].map(t=>`<button class="s dim">${t}</button>`).join('')+`<h2>Workspaces</h2><button class="s dim">Terminal</button>`;
+$('list').innerHTML=`<div class="tabs">${btn(!tab,'Waiting on you','tab=0;draw()')}${btn(tab,'Everything','tab=1;draw()')}</div><div class="rows">${l.map(y=>`<button class="r ${y.id===sel?'on':''} ${y.done?'done':''}" onclick="pick(${y.id})"><span class="a">${y.k} · ${y.w}<time>${y.a}</time></span><strong>${y.t}</strong></button>`).join('')||'<div class="none">Nothing is waiting on you.</div>'}</div>`;
+const t=last?`<div class="toast">Dealt with “${last.t}” <button onclick="undo()">Undo</button></div>`:'';
+if(!x){$('det').innerHTML=`<div class="none">${l.length?'Choose something from the list.':''}</div>${t}`;return}
+const[v,ph,bs]=views[x.v](x);
+$('det').innerHTML=`<div class="dh"><button class="q back" onclick="$('win').classList.remove('open')">‹ List</button><div><h1>${x.t}</h1><p>${x.k} · ${x.w}</p></div><div class="x">${x.done?'':`<button class="q" onclick="act(${x.id})">Later</button>`}<button class="q" title="Open its own workspace">Open ↗</button></div></div><div class="body">${v}</div>${bs.length?`<div class="act"><div class="box">${ph?`<textarea aria-label="${ph}" placeholder="${ph}"></textarea>`:''}<div class="b">${bs.map((b,i)=>`<button class="${i===bs.length-1?'p':'n'}" onclick="act(${x.id})">${b}</button>`).join('')}</div></div></div>`:''}${t}`}
+document.onkeydown=e=>{if(e.target.tagName==='TEXTAREA')return;const d={ArrowDown:1,ArrowUp:-1}[e.key];if(!d)return;const l=tab?[...A(),...gone,...old]:A(),i=l.findIndex(x=>x.id===sel);const y=l[i+d];if(y){e.preventDefault();sel=y.id;draw()}};
+draw()</script></html>
