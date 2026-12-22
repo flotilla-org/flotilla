@@ -398,28 +398,6 @@ async fn with_index(runner: &dyn CommandRunner, worktree: &Path, index: &str, ar
     runner.run("env", &command, Path::new("/"), &command_channel_label("env", &command)).await
 }
 
-/// Copies `reference` from the clone at `from` into the clone at `into`, which outlives it, with
-/// a reflog entry dating the save there.
-pub(super) async fn copy_saved(runner: &dyn CommandRunner, from: &Path, into: &Path, reference: &str, commit: &str) -> Result<(), String> {
-    let into = into.to_str().ok_or_else(|| "clone path is not valid UTF-8".to_string())?;
-    let from = from.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
-    let held = |args: &[&str]| {
-        let mut command = vec!["--git-dir".to_owned(), into.to_owned()];
-        command.extend(args.iter().map(|arg| (*arg).to_owned()));
-        command
-    };
-    let run = |command: Vec<String>| async move {
-        let command = command.iter().map(String::as_str).collect::<Vec<_>>();
-        runner.run("git", &command, Path::new("/"), &command_channel_label("git", &command)).await
-    };
-    let existing = run(held(&["rev-parse", "--verify", "--quiet", reference])).await.unwrap_or_default();
-    if existing.trim() == commit {
-        return Ok(());
-    }
-    run(held(&["fetch", "--no-tags", "--", from, reference])).await?;
-    run(held(&["update-ref", "--create-reflog", "-m", SAVED_MESSAGE, reference, commit])).await.map(|_| ())
-}
-
 /// Carries `reference`, at `commit`, from the clone at `from` (reached through `runner`) into
 /// `keeper`'s clone, which outlives it, with a reflog entry dating the save there: as a bundle of
 /// the commits the keeper lacks, written in `from`, copied out through `runner` and fetched by the
@@ -453,7 +431,10 @@ pub(super) async fn carry_saved(
         };
         let tips_file = git_path("flotilla-removal-tips").await?;
         let bundle = git_path("flotilla-removal.bundle").await?;
-        let received = format!("{}/flotilla-removal-{}.bundle", into.trim_end_matches('/'), std::process::id());
+        // Every environment of a repository shares its keeper, and removals run concurrently: the
+        // bundle the keeper receives is named for this save alone.
+        let saving = reference.trim_start_matches(ABANDONED_REFS).replace('/', "--");
+        let received = format!("{}/flotilla-removal-{saving}-{commit}.bundle", into.trim_end_matches('/'));
         let carried = async {
             // The keeper's tips, so the bundle carries only what it lacks; those this clone does
             // not have cannot bound the bundle and are dropped.
@@ -467,7 +448,7 @@ pub(super) async fn carry_saved(
             let args = ["-c", script, "flotilla-carry-saved", checkout, tips_file.as_str(), bundle.as_str(), reference];
             runner.run("sh", &args, Path::new("/"), &command_channel_label("sh", &args)).await?;
             runner.read_file_to(Path::new(&bundle), Path::new(&received)).await?;
-            let fetched = keeping(kept(&["fetch", "--no-tags", "--", &received, reference])).await?;
+            let fetched = keeping(kept(&["fetch", "--no-tags", "--no-write-fetch-head", "--", &received, reference])).await?;
             if !fetched.success() {
                 return Err(super::non_empty_output_or("fetching saved work into the keeping clone failed", &fetched.stderr));
             }

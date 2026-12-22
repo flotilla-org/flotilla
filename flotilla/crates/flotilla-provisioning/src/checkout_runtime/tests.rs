@@ -1557,18 +1557,13 @@ async fn clone_teardown_saves_subagent_work_and_removes_the_clone() {
     fs::write(agent.join("dirty"), "subagent work").unwrap();
     // A local clone's own removal runs no host Git (#4567); a fresh clone's judges its work.
     let removal = CheckoutRemoval::FreshClone { target_path: target.to_str().unwrap().into() };
-    // The managed clone it was made from outlives it, as a reference clone's does.
-    let runner: Arc<dyn CommandRunner> = Arc::new(ProcessCommandRunner);
-    let strategy = core_vcs::GitCheckoutStrategy::ReferenceClone(flotilla_vcs::providers::clone::ReferenceCloneStrategy::new(
-        Arc::clone(&runner),
-        ExecutionEnvironmentPath::new(source.path().join(".git")),
-    ));
-    let saving = CheckoutControllerRuntime {
-        vcs: Some(Arc::new(core_vcs::FlotillaVcs::new(ExecutionEnvironmentPath::new(&target), Arc::clone(&runner), strategy))),
-        runner,
-        change_requests: None,
-    };
-    let CheckoutRemovalOutcome::Saved { reference } = saving.remove_checkout(&removal, &owner()).await.expect("teardown") else {
+    // The managed clone it was made from outlives it, and keeps its work.
+    let host = ProcessCommandRunner;
+    let reference_dir = source.path().join(".git");
+    let keeper = core_vcs::SavedWorkKeeper { runner: &host, clone: &reference_dir };
+    let CheckoutRemovalOutcome::Saved { reference } =
+        runtime.remove_checkout_keeping(&removal, &owner(), Some(keeper)).await.expect("teardown")
+    else {
         panic!("subagent work is saved")
     };
     assert!(git_succeeds(source.path(), &["rev-parse", "--verify", &reference]));

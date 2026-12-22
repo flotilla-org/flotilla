@@ -37,11 +37,6 @@ impl ReferenceCloneStrategy {
         Self { runner, reference_dir }
     }
 
-    /// The clone this one borrows objects from, which outlives it.
-    pub(crate) fn reference_dir(&self) -> &std::path::Path {
-        self.reference_dir.as_path()
-    }
-
     fn ref_dir_str(&self) -> Result<&str, String> {
         self.reference_dir.as_path().to_str().ok_or_else(|| "reference dir path is not valid UTF-8".to_string())
     }
