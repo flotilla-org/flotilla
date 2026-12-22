@@ -171,6 +171,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
 
     let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("andamento".to_string()).build();
     let (_, mut resolved_workflow) = daemon
+        .admission
         .resolve_workflow(
             "flotilla",
             "andamento",

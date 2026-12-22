@@ -16,7 +16,7 @@ use flotilla_observation::sources::{
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
 #[cfg(test)]
-use flotilla_resources::{CapabilityNeed, ProjectSpec};
+use flotilla_resources::ProjectSpec;
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
 pub use repository_discovery::ProviderBagReads;
 use repository_discovery::{discover_repository_change_request_with, DaemonForgeCredentials};
@@ -68,23 +68,18 @@ use std::{
 };
 
 use async_trait::async_trait;
-#[cfg(test)]
-use flotilla_admission::convoy_admission::PlacementResolution;
 use flotilla_admission::convoy_admission::PreparedConvoyAdmission;
 use flotilla_admission::convoy_admission::{ConvoyAdmission, ConvoyStartTask, StaticFulfilmentDecider};
-use flotilla_resources::convoy_address::RoleAddress;
 mod merge_check;
 mod repository_discovery;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_protocol::{
-    commands::RepositoryIdentityChange,
-    qualified_path::QualifiedPath,
-    result_set::{ConvoyChangeRequest, Rows},
-    CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext,
-    CrewListResponse, DaemonEvent, EnvironmentId, FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus,
-    HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor,
-    RepoIdentity, RepoInfo, RepoProvidersResponse, RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration,
-    AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
+    CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, CrewListResponse, DaemonEvent, EnvironmentId,
+    FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse,
+    HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
+    RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
+    TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -133,7 +128,6 @@ use flotilla_discovery::environment_manager::ResolvedEnvironment;
 use flotilla_discovery::environments::{EnvironmentLifecycle, Environments};
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::run_host_detectors;
-use flotilla_discovery::status::provider_names_from_registry;
 use flotilla_discovery::DiscoveryResult;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_engine_convoys::{convoy_engine::ConvoyEngine, convoy_records::EngineConvoyRecords, convoys::Convoys};
@@ -2509,10 +2503,6 @@ impl InProcessDaemon {
         self.vcs_for_checkout(&self.local_environment_id, checkout).await
     }
 
-    pub fn environment_bag_for_environment(&self, env_id: &EnvironmentId) -> Option<EnvironmentBag> {
-        self.environment_manager.environment_bag(env_id)
-    }
-
     pub fn environment_registry_for_environment(&self, env_id: &EnvironmentId) -> Option<Arc<ProviderRegistry>> {
         self.environment_manager.environment_registry(env_id)
     }
@@ -2532,14 +2522,6 @@ impl InProcessDaemon {
                 _ => None,
             })
             .collect()
-    }
-
-    pub fn set_direct_environment_registry(&self, env_id: &EnvironmentId, registry: Arc<ProviderRegistry>) -> Result<(), String> {
-        self.environment_manager.set_direct_environment_registry(env_id, registry)
-    }
-
-    pub fn environment_container_name(&self, env_id: &EnvironmentId) -> Option<String> {
-        self.environment_manager.environment_container_name(env_id)
     }
 
     pub fn register_provisioned_environment(
@@ -2562,10 +2544,6 @@ impl InProcessDaemon {
 
     pub fn local_host_id(&self) -> Option<flotilla_protocol::qualified_path::HostId> {
         self.environment_manager.host_id_for_environment(&self.local_environment_id)
-    }
-
-    pub fn host_id_for_environment(&self, env_id: &EnvironmentId) -> Option<flotilla_protocol::qualified_path::HostId> {
-        self.environment_manager.host_id_for_environment(env_id)
     }
 
     pub fn agent_state_store(&self) -> &flotilla_agent::SharedAgentStateStore {
@@ -3585,7 +3563,7 @@ impl InProcessDaemon {
             if checkouts.values().any(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
                 continue;
             }
-            match self.resolve_convoy_change_request(std::slice::from_ref(&repository.repo_ref), branch, None).await {
+            match self.admission.resolve_convoy_change_request(std::slice::from_ref(&repository.repo_ref), branch, None).await {
                 Ok(Some(request))
                     if matches!(
                         request.status,
@@ -3707,16 +3685,6 @@ impl InProcessDaemon {
             }
         }
     }
-    /// Resolve the first change request whose head matches a convoy branch
-    /// across the convoy's snapshotted repositories.
-    pub async fn resolve_convoy_change_request(
-        &self,
-        repository_keys: &[RepositoryKey],
-        branch: &str,
-        change_request_id: Option<&str>,
-    ) -> Result<Option<ConvoyChangeRequest>, String> {
-        self.admission.resolve_convoy_change_request(repository_keys, branch, change_request_id).await
-    }
 
     /// Send an arbitrary event to all subscribers.
     ///
@@ -3783,40 +3751,6 @@ fn local_repository_matches_checkout(
 }
 
 impl InProcessDaemon {
-    #[cfg(test)]
-    async fn resolve_workflow(
-        &self,
-        namespace: &str,
-        project_ref: &str,
-        project: &ProjectSpec,
-        repositories: &[ConvoyRepositorySpec],
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<(String, WorkflowTemplateSpec), String> {
-        self.admission.resolve_workflow(namespace, project_ref, project, repositories, intent).await
-    }
-
-    #[cfg(test)]
-    async fn resolve_capability_placement(
-        &self,
-        namespace: &str,
-        project_ref: &str,
-        repositories: &[ConvoyRepositorySpec],
-        workflow: &WorkflowTemplateSpec,
-        needs: &BTreeSet<CapabilityNeed>,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-    ) -> Result<(PlacementResolution, Vec<String>), String> {
-        self.admission.resolve_capability_placement(namespace, project_ref, repositories, workflow, needs, intent).await
-    }
-
-    async fn admit_convoy_start(
-        &self,
-        namespace: &str,
-        intent: &flotilla_protocol::ConvoyStartIntent,
-        dispatching_principal_ref: &PrincipalRef,
-    ) -> Result<(String, String, Option<flotilla_protocol::ConvoyNaming>, Vec<String>), String> {
-        self.admission.admit_convoy_start(namespace, intent, dispatching_principal_ref).await
-    }
-
     /// The standing-convoy controller; its passes take this daemon as their admission.
     pub fn convoy_ensures(&self) -> &flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler {
         &self.convoy_ensures
@@ -3887,7 +3821,7 @@ impl InProcessDaemon {
                 message: format!("namespace `{requested_namespace}` is not served by this daemon (configured namespace: `{namespace}`)"),
             };
         }
-        match self.admit_convoy_start(&namespace, &intent, &dispatching_principal_ref).await {
+        match self.admission.admit_convoy_start(&namespace, &intent, &dispatching_principal_ref).await {
             Ok((_record_name, address, naming, warnings)) => {
                 flotilla_protocol::CommandValue::ConvoyStarted { name: address, naming, warnings }
             }
@@ -4557,9 +4491,6 @@ impl InProcessDaemon {
         self.dispatch_board_repositories_internal(None).await.map(|_| ())
     }
 
-    pub async fn dispatch_board_internal(&self, project_filter: Option<&str>) -> Result<flotilla_protocol::DispatchBoardResponse, String> {
-        self.dispatch_board_projection().await.dispatch_board_internal(project_filter).await
-    }
     pub async fn dispatch_board_repositories_internal(
         &self,
         project_filter: Option<&str>,
@@ -4575,13 +4506,6 @@ impl InProcessDaemon {
         running: std::collections::BTreeSet<flotilla_protocol::IssueRef>,
     ) -> Result<DispatchBoardInputs, String> {
         self.dispatch_board_projection().await.collect_dispatch_board_inputs(projects, running).await
-    }
-    /// The issues `projects`' live convoys with active crews run, read from the store.
-    pub async fn running_dispatch_issues(
-        &self,
-        projects: &[ResourceObject<Project>],
-    ) -> Result<std::collections::BTreeSet<flotilla_protocol::IssueRef>, String> {
-        self.dispatch_board_projection().await.running_issues(projects).await
     }
     async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
         flotilla_projections::dispatch_board::DispatchBoard {
@@ -4929,16 +4853,6 @@ impl InProcessDaemon {
         principal: PrincipalRef,
     ) -> Result<flotilla_protocol::CommandValue, String> {
         self.crew.complete(requested, message, disposition, Some(principal)).await
-    }
-
-    pub async fn crew_fail_internal(
-        &self,
-        requested: &CrewCommandContext,
-        message: String,
-        force: bool,
-        principal: Option<&PrincipalRef>,
-    ) -> Result<(), String> {
-        self.crew.fail(requested, message, force, principal).await
     }
 
     /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
@@ -5935,7 +5849,9 @@ impl InProcessDaemon {
                 answer(self.list_cli_items_internal(*kind).await, |v| CommandValue::CliList(Box::new(v)))
             }
             CommandAction::QueryDispatchBoard { project } => {
-                answer(self.dispatch_board_internal(project.as_deref()).await, |board| CommandValue::DispatchBoard(Box::new(board)))
+                answer(self.dispatch_board_projection().await.dispatch_board_internal(project.as_deref()).await, |board| {
+                    CommandValue::DispatchBoard(Box::new(board))
+                })
             }
             CommandAction::QueryHostStatus { target_environment_id } => {
                 answer(self.get_host_status_internal(target_environment_id).await, |v| CommandValue::HostStatus(Box::new(v)))

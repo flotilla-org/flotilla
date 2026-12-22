@@ -93,9 +93,10 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         )
         .await;
     }
-    let cold = tokio::time::timeout(Duration::from_secs(1), daemon.dispatch_board_internal(Some("large")))
-        .await
-        .expect("interactive read must not wait for forge");
+    let cold =
+        tokio::time::timeout(Duration::from_secs(1), daemon.dispatch_board_projection().await.dispatch_board_internal(Some("large")))
+            .await
+            .expect("interactive read must not wait for forge");
     assert!(cold.expect_err("cold facts fail closed").contains("initial observation"));
     // Background warming and another Project must share the same source flight.
     assert!(daemon.refresh_dispatch_boards_internal().await.is_err());
@@ -110,7 +111,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     provider.release.add_permits(1);
     let board = tokio::time::timeout(Duration::from_secs(1), async {
         loop {
-            if let Ok(board) = daemon.dispatch_board_internal(Some("large")).await {
+            if let Ok(board) = daemon.dispatch_board_projection().await.dispatch_board_internal(Some("large")).await {
                 break board;
             }
             tokio::task::yield_now().await;
@@ -122,7 +123,10 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     assert_eq!(board.repositories.len(), 1);
     assert_eq!(board.repositories[0].issues.len(), 400);
     assert_eq!(board.repositories[0].pull_requests.len(), 400);
-    assert_eq!(daemon.dispatch_board_internal(None).await.expect("shared board").readiness.entries.len(), 800);
+    assert_eq!(
+        daemon.dispatch_board_projection().await.dispatch_board_internal(None).await.expect("shared board").readiness.entries.len(),
+        800
+    );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     // A complete board never silently omits a selected cold source, while a
     // healthy Project remains available independently of that other source.
@@ -137,8 +141,19 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         )
         .await
         .expect("cold project");
-    assert!(daemon.dispatch_board_internal(None).await.expect_err("complete source board").contains("initial observation"));
-    assert_eq!(daemon.dispatch_board_internal(Some("large")).await.expect("healthy project").repositories[0].issues.len(), 400);
+    assert!(daemon
+        .dispatch_board_projection()
+        .await
+        .dispatch_board_internal(None)
+        .await
+        .expect_err("complete source board")
+        .contains("initial observation"));
+    assert_eq!(
+        daemon.dispatch_board_projection().await.dispatch_board_internal(Some("large")).await.expect("healthy project").repositories[0]
+            .issues
+            .len(),
+        400
+    );
     // #2860: overlapping Projects read each cached source once per pass,
     // share the immutable observation, and isolate cold/broken bindings.
     let shared_spec = projects.get("flotilla", "large").await.expect("large project").spec;
@@ -157,7 +172,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     }];
     projects.create("flotilla", &test_meta("broken"), broken).await.expect("broken binding");
     let inventory = projects.local("flotilla").await.expect("projects");
-    let running = daemon.running_dispatch_issues(&inventory).await.expect("running issues");
+    let running = daemon.dispatch_board_projection().await.running_issues(&inventory).await.expect("running issues");
     let inputs = daemon.collect_dispatch_board_inputs(&inventory, running).await.expect("pass inputs");
     assert!(inputs["cold"].is_err());
     assert!(inputs["broken"].is_err());

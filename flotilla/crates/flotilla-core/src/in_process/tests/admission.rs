@@ -105,8 +105,11 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
         }
     };
     probe("https://forgejo.lab.flotilla.work/robert/ghostty-ops").await;
-    let resolved =
-        daemon.resolve_convoy_change_request(std::slice::from_ref(&repository_key), "governor", None).await.expect("resolve Forgejo PR");
+    let resolved = daemon
+        .admission
+        .resolve_convoy_change_request(std::slice::from_ref(&repository_key), "governor", None)
+        .await
+        .expect("resolve Forgejo PR");
     assert_eq!(
         resolved,
         Some(ConvoyChangeRequest {
@@ -115,8 +118,11 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
             repository_key: repository_key.clone(),
         })
     );
-    let resolved =
-        daemon.resolve_convoy_change_request(std::slice::from_ref(&remote_key), "governor", None).await.expect("resolve remote by host");
+    let resolved = daemon
+        .admission
+        .resolve_convoy_change_request(std::slice::from_ref(&remote_key), "governor", None)
+        .await
+        .expect("resolve remote by host");
     assert_eq!(
         resolved,
         Some(ConvoyChangeRequest {
@@ -463,6 +469,7 @@ async fn bound_change_request_resolution_uses_durable_observation_for_a_mirror_c
         .expect("change request status");
 
     let resolved = daemon
+        .admission
         .resolve_convoy_change_request(std::slice::from_ref(&repository_key), "fix/convoy-pr-linkage", Some("1696"))
         .await
         .expect("bound change request lookup")

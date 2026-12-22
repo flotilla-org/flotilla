@@ -89,6 +89,7 @@ async fn capability_admission_resolves_display_name_kind_and_policy_host_refs() 
         .expect("legacy kind");
 
     let (placement, _) = daemon
+        .admission
         .resolve_capability_placement(
             "flotilla",
             "project",
@@ -300,22 +301,25 @@ async fn capability_admission_places_on_ssh_hosts_only_when_pinned() {
         .placement_policy("host-direct-ssh-host".to_string())
         .build();
 
-    let refused = match daemon.resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned).await {
-        Ok((placement, _)) => {
-            assert!(placement.selected.is_none(), "an unpinned convoy must not land on an SSH host");
-            placement.refused_candidates.into_iter().map(|candidate| candidate.reason).collect::<Vec<_>>().join("\n")
-        }
-        Err(error) => error,
-    };
+    let refused =
+        match daemon.admission.resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned).await {
+            Ok((placement, _)) => {
+                assert!(placement.selected.is_none(), "an unpinned convoy must not land on an SSH host");
+                placement.refused_candidates.into_iter().map(|candidate| candidate.reason).collect::<Vec<_>>().join("\n")
+            }
+            Err(error) => error,
+        };
     assert!(refused.contains("SSH host takes only convoys that pin its placement"), "{refused}");
 
     let (placement, _) = daemon
+        .admission
         .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &pinned)
         .await
         .expect("a pinned convoy is admitted");
     assert_eq!(placement.selected.expect("pinned placement").metadata.name, "host-direct-ssh-host");
 
     let refused = daemon
+        .admission
         .resolve_capability_placement(
             "flotilla",
             "project",
@@ -532,6 +536,7 @@ async fn capped_ssh_hosts_spread_unpinned_convoys_and_admit_beyond_their_cap() {
             }
         }
         let (placement, _) = daemon
+            .admission
             .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
             .await
             .expect("a capped SSH host takes an unpinned convoy");
@@ -571,6 +576,7 @@ async fn uncapped_ssh_host_still_refuses_unpinned_convoys() {
     let workflow = WorkflowTemplateSpec::builder().vessels(Vec::new()).build();
     let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
     let (placement, _) = daemon
+        .admission
         .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
         .await
         .expect("the capped host takes the convoy");
@@ -593,6 +599,7 @@ async fn placement_prefers_the_capped_host_with_most_free_slots() {
     let mut hosts = Vec::new();
     for index in 0..2 {
         let (placement, _) = daemon
+            .admission
             .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
             .await
             .expect("placement");
@@ -629,6 +636,7 @@ async fn capped_ssh_host_refuses_a_convoy_with_more_vessels_than_its_cap() {
     let workflow = WorkflowTemplateSpec::builder().vessels(vec![vessel("first"), vessel("second")]).build();
     let unpinned = flotilla_protocol::ConvoyStartIntent::builder().project_ref("project".to_string()).build();
     let refused = daemon
+        .admission
         .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &unpinned)
         .await
         .expect_err("two vessels cannot fit a cap of one");
@@ -681,6 +689,7 @@ async fn admit(daemon: &InProcessDaemon, resources: &ResourceReads, name: &str, 
         .maybe_placement_policy(pin.map(str::to_string))
         .build();
     let (placement, alternatives) = daemon
+        .admission
         .resolve_capability_placement("flotilla", "project", &[], &workflow, &BTreeSet::new(), &intent)
         .await
         .expect("the convoy is admitted without escalation");
