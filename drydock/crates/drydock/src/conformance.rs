@@ -430,15 +430,15 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
         if options.selected(Scenario::Lifecycle) {
             target.lifecycle(environment, &mut report, &mut owned_ids).await;
         }
-        if options.selected(Scenario::ImageUser) {
-            image_user::image_user(&target, environment, &mut report).await;
-        }
         let mut resumed =
             if options.selected(Scenario::Observation) { target.observation(environment, &mut report, &mut records).await } else { None };
         if options.selected(Scenario::Reach) && caps.bootstrap == BootstrapRoute::Upload && !caps.semantics.settles {
             report.not_applicable("reach_byte_stream", "provision answers before the environment runs, so drydockd uploads no agent");
         } else if options.selected(Scenario::Reach) {
             report.record("reach_byte_stream", reach(client, provider, &environment.id, &options, caps.agent).await);
+        }
+        if options.selected(Scenario::ImageUser) {
+            image_user::image_user(&target, environment, &mut report).await;
         }
         if options.selected(Scenario::Refusal) {
             target.refusal(&mut report, &mut owned_ids).await;

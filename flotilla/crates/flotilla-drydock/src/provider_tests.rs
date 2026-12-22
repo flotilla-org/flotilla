@@ -83,6 +83,13 @@ impl Drop for HostFixture {
         }
     }
 }
+/// This test's user, whom the fixture's image declares: its vessel is this host, which can run a
+/// process as no other.
+fn this_user() -> flotilla_resources::EnvironmentUser {
+    // SAFETY: getuid and getgid cannot fail and touch no memory.
+    unsafe { flotilla_resources::EnvironmentUser { uid: libc::getuid(), gid: libc::getgid() } }
+}
+
 impl HostFixture {
     async fn start() -> Self {
         Self::start_through(|gateway| gateway).await
@@ -147,9 +154,11 @@ impl HostFixture {
         };
         let text = format!(
             "[providers.reference]\nmodule='reference'\ncredential={{file='{}'}}\n\
-             settings={{fixture=true, agent=true, poll_interval_ms=10, workspace_root='{}', {reach}}}\n",
+             settings={{fixture=true, agent=true, poll_interval_ms=10, workspace_root='{}', image_user='{}:{}', {reach}}}\n",
             self.root.join("credential").display(),
-            self.root.join("workspace").display()
+            self.root.join("workspace").display(),
+            this_user().uid,
+            this_user().gid
         );
         let run = self.root.join("run");
         let seams = Seams {
@@ -655,11 +664,8 @@ async fn the_crew_socket_admits_the_vessels_user() {
     let host = HostFixture::start().await;
     host.ready().await;
     let provider = host.provider();
-    // SAFETY: getuid and getgid cannot fail and touch no memory.
-    let user = unsafe { flotilla_resources::EnvironmentUser { uid: libc::getuid(), gid: libc::getgid() } };
-    let mut input = spec();
-    input.cloud_sandbox.as_mut().expect("cloud sandbox").user = Some(user);
-    let prepared = fixture_prepared_spec(&provider, input).await;
+    let user = this_user();
+    let prepared = fixture_prepared(&host, &provider).await;
     let handle = provider.provision(EnvironmentId::new("crew-user"), &prepared, host.opts()).await.unwrap();
     let (controller, directory) = (host.root.join("daemon.sock"), host.root.join("vessel/crew"));
     let guest = directory.join("flotilla.sock");
