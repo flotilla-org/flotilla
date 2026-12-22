@@ -613,6 +613,7 @@ mod tests {
                 manifest_roots: self.home.engine.ports.manifest_roots.as_ref(),
                 attentions: self.home.messages.attentions(),
                 decisions: Arc::new(flotilla_resources::decision_documents::NoDecisionDocuments),
+                change_request_branches: None,
             }
         }
 

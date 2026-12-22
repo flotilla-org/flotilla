@@ -147,9 +147,22 @@ async fn inspected_change_request_is_discovered_and_unlink_wins() {
         )
         .await
         .expect("open observation");
+    // #7 is open on the requested branch, which the checkout has switched from: its inspection,
+    // not the requested branch's record, names what the convoy produces.
+    let requested = flotilla_resources::engine_records::BranchChangeRequest {
+        name: cr_name("github.com", "team/repo0", 7),
+        home: fixture.daemon.node_id().as_str().to_owned(),
+        service: "github.com".into(),
+        scope: "team/repo0".into(),
+        number: 7,
+        branch: "requested".into(),
+        state: Some(flotilla_resources::ObservedChangeRequestState::Open),
+    };
+    fixture.daemon.change_request_branches().expect("installed").found_on_branch(&requested).await.expect("branch record");
     fixture.daemon.discover_convoy_branch_subjects("flotilla", &switch_work, "requested").await.expect("discovery");
     let convoy = convoys.get("flotilla", &switch_work).await.expect("convoy");
-    assert_eq!(convoy.status.expect("subjects").subjects[0].subject.id, "8");
+    let produced = convoy.status.expect("subjects").subjects.into_iter().map(|entry| entry.subject.id).collect::<Vec<_>>();
+    assert_eq!(produced, ["8"]);
     // Repair an already persisted stale produces link, as in the operator's report.
     fixture.daemon.convoy_subjects().link("flotilla", &switch_work, "repo0!7").await.expect("stale link");
     fixture.daemon.convoy_subjects().unlink("flotilla", &switch_work, "repo0!7").await.expect("unlink stale merged subject");

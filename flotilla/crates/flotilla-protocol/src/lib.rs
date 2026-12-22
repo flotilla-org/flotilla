@@ -227,9 +227,10 @@ pub use commands::{
     ExplainedAccountProvision, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCondition,
     ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDecisions, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature,
     ExplainedHold, ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition,
-    ExplainedUnclaimedWork, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor,
-    ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing,
-    SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
+    ExplainedUnclaimedWork, ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner,
+    RepoSelector, ResourceCursor, ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance,
+    ResourceRecordType, SessionLogListing, SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus,
+    TurnDeliveryRung,
 };
 pub use convoy_preview::{
     ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
