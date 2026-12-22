@@ -2,6 +2,7 @@
 //! execute returned effects. Transport and rendering do not run inside it.
 #[cfg(test)]
 use crate::census::Census;
+use crate::workspace_sync::keeping_argv;
 use std::rc::Rc;
 use std::{
     cell::{OnceCell, RefCell},
@@ -1600,7 +1601,13 @@ impl Sidebar {
     /// edit (see [`WorkspaceSlots::set`](crate::slots::WorkspaceSlots::set)).
     /// The host gives a new slot a tab in its next commit, which otherwise
     /// places it. A facet's entity names its provider.
+    /// A command whose line is still that of the slot's argv keeps the argv
+    /// (a View holds only the line it runs).
     pub fn set_slot(&mut self, workspace: WorkspaceId, key: &str, spec: ViewSpec, rebind: RebindPolicy) -> Result<bool, String> {
+        let spec = match self.slots(workspace)?.into_iter().find(|slot| slot.key == key) {
+            Some(slot) => keeping_argv(spec, &slot.spec),
+            None => spec,
+        };
         self.with_workspace(workspace, |record, clock, _, planner| record.set_slot(clock, key, spec, rebind, planner))
     }
 

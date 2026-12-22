@@ -1606,7 +1606,8 @@ entry_point(CmdLine *cmdline)
   }
 
   //- A divider drag reaches the core once, when it ends: no call while it
-  // is in flight, one commit after.
+  // is in flight, one commit after, which is the one call committing the
+  // workspace makes.
   {
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
@@ -1616,6 +1617,7 @@ entry_point(CmdLine *cmdline)
     RD_PanelAddress first_panel = first->address;
     F32 weight_before = state_weight(first_panel);
     U64 calls = state->store_calls, commits = state->store_commits;
+    U64 owner_calls = state->store_owner_calls;
     rd_boundary_resize_begin(ui_key_from_string(ui_key_zero(), str8_lit("state_behaviour_drag")), &mount, first, first->next);
     for(U32 step = 1; step <= 4; step++)
     {
@@ -1627,6 +1629,7 @@ entry_point(CmdLine *cmdline)
     rd_state->frame_index += 1;
     rd_boundary_resize_commit();
     state_frame(ws);
+    StateCheck(state->store_commits == commits+1 && state->store_owner_calls == owner_calls+1);
     state_frame(ws);
     StateCheck(state->store_commits == commits+1);
     StateCheck(state_weight(first_panel) != weight_before);
@@ -2173,7 +2176,9 @@ entry_point(CmdLine *cmdline)
     if(provider) { cleat_provider_close(provider); }
     WheelhouseSlots *slots = wheelhouse_slots_get(state->core, id, 0);
     WheelhouseSlot slot = {0};
-    StateCheck(uishell_store_slot_find(slots, str8_lit("u:3"), &slot) && slot.spec.argc == ArrayCount(args) && !slot.spec.command.len);
+    // Its argv kept, and the line the core gives with it is the one the View ran.
+    StateCheck(uishell_store_slot_find(slots, str8_lit("u:3"), &slot) && slot.spec.argc == ArrayCount(args) &&
+               str8_match(uishell_sidebar_string(slot.spec.command), command, 0));
     wheelhouse_slots_free(slots);
     // Kept by the user, it is still argv.
     uishell_store_keep(view);

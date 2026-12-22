@@ -183,6 +183,41 @@ single pass, appending each panel to its parent.
 
 Committing an arrangement never changes the snapshot's revision.
 
+`wheelhouse_arrangement_commit_over_stale` and
+`wheelhouse_sidebar_arrangement_commit_over_stale` commit once more at the
+generation that made a commit stale, keeping the core's change and the
+host's. The sidebar's returns the keys that retry closed as
+CLOSED_WHILE_STALE notes.
+
+## Store sync
+
+A host commits a workspace it changed with one call (flotilla#5058),
+`wheelhouse_workspace_sync(h, ws, tabs, seen, doc, expected)`, which
+returns a `WheelhouseWorkspaceSynced` (`wheelhouse_workspace_synced_free`).
+Each `WheelhouseSyncTab` is a tab's slot key, the spec its View shows (none
+for a placeholder), whether it is docked, and whether the user overrode
+what the provider gave it. `seen` is the slot keys the host last committed
+or followed. In order, the core:
+
+1. pins a host's document that left its dock;
+2. leaves to follow a provider's slot, or one its plan resolves, unless
+   overridden;
+3. sets each other slot whose spec differs from its View's (a command
+   compared as the line it runs, an agent binding as a session at its
+   socket here; a slot keeps its argv while its line is the View's);
+4. removes the slots of tabs in the stored document that are in `seen` but
+   not in `doc`, except in a Workspace Layout;
+5. commits `doc` over a stale generation.
+
+A slot edit that fails stops it before the commit. The result gives each
+tab's `WHEELHOUSE_FOLLOWS_*` mark, the errors to show, whether the commit
+was tried and made, the generation after, and `follow`: the core placed
+slots, or shows a panel with other space than the host gave it, so the host
+follows the arrangement. Specs output with argv also give the line in
+`command`, and `wheelhouse_slot_set` keeps a slot's argv while a command's
+line is still its line. `wheelhouse_slot_follows_provider` gives a slot's
+mark where a View is made from it, as a sync would mark it.
+
 ## Editing an arrangement
 
 The rules that edit an arrangement, and docking's, are the core's
