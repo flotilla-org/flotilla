@@ -591,3 +591,100 @@ async fn board_legacy_rest_inventory_refills_once_without_native_refetch() {
     assert_eq!(runner.graphql_calls.load(Ordering::SeqCst), 0);
     assert!(runner.requests.lock().expect("requests").is_empty());
 }
+
+// Stand-in for the gh/HTTP boundary: a repository of open pull requests and no issues, whose
+// checks GitHub serves 100 at a time. A later page is served only from the commit the first named.
+struct CheckForge {
+    /// Each pull request's checks' conclusions; pull request N is at index N-1.
+    checks: Vec<Vec<&'static str>>,
+    graphql_calls: AtomicUsize,
+}
+impl CheckForge {
+    fn page(&self, index: usize, start: usize) -> Value {
+        let checks = &self.checks[index];
+        let end = (start + 100).min(checks.len());
+        let nodes = checks[start..end].iter().map(|conclusion| json!({"status":"COMPLETED","conclusion":conclusion})).collect::<Vec<_>>();
+        json!({"contexts":{"nodes":nodes,"pageInfo":{"hasNextPage":end < checks.len(),"endCursor":format!("after-{end}")}}})
+    }
+}
+#[async_trait]
+impl CommandRunner for CheckForge {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await.map(|output| output.stdout)
+    }
+    async fn run_output(&self, _cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
+        let body = if args[1] == "graphql" {
+            self.graphql_calls.fetch_add(1, Ordering::SeqCst);
+            let mut repository = serde_json::Map::new();
+            for index in 0..self.checks.len() {
+                let id = index + 1;
+                let alias = format!("pr{id}");
+                let query = args[4];
+                if query.contains(&format!("{alias}: pullRequest(number:{id})")) {
+                    assert!(query.contains("commit { oid statusCheckRollup { contexts(first:100) {"));
+                    let rollup = if self.checks[index].is_empty() { Value::Null } else { self.page(index, 0) };
+                    repository.insert(
+                        alias,
+                        json!({"number":id,"state":"OPEN","url":format!("https://github.com/team/repo/pull/{id}"),"mergedAt":null,
+                            "mergeStateStatus":"CLEAN","commits":{"nodes":[{"commit":{"oid":format!("head-{id}"),"statusCheckRollup":rollup}}]}}),
+                    );
+                } else if let Some((_, rest)) = query.split_once(&format!("{alias}: object(oid:\"head-{id}\")")) {
+                    let start = rest.split_once("contexts(first:100,after:\"after-").expect("a cursor").1;
+                    let start = start.split('"').next().expect("a position").parse().expect("a position");
+                    repository.insert(alias, json!({"statusCheckRollup":self.page(index, start)}));
+                }
+            }
+            json!({"data":{"rateLimit":{"cost":1,"remaining":4000},"repository":repository}})
+        } else if args[2].contains("/pulls?") {
+            json!((1..=self.checks.len())
+                .map(|id| json!({"number":id,"state":"open","updated_at":"2026-10-08T00:00:00Z"}))
+                .collect::<Vec<_>>())
+        } else {
+            json!([])
+        };
+        Ok(CommandOutput { stdout: format!("HTTP/2 200 OK\r\n\r\n{body}"), stderr: String::new(), exit_code: Some(0) })
+    }
+    async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {
+        false
+    }
+}
+
+// #5137: a pull request's check facts count every one of its checks, however many pages GitHub
+// serves them in, and a batch reads its pull requests' further pages together. Generates one to
+// four pull requests with none to four pages of checks, both sides of each page boundary, all
+// passing or with one failure anywhere.
+#[hegel::test]
+fn board_check_facts_cover_every_page_of_checks(tc: hegel::TestCase) {
+    use hegel::generators as gs;
+    let checks = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(4)))
+        .map(|_| {
+            let pages = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
+            let count = (pages * 100 + tc.draw(gs::integers::<usize>().min_value(0).max_value(2))).saturating_sub(1);
+            let mut checks = vec!["SUCCESS"; count];
+            if count > 0 && tc.draw(gs::booleans()) {
+                checks[tc.draw(gs::integers::<usize>().min_value(0).max_value(count - 1))] = "FAILURE";
+            }
+            checks
+        })
+        .collect::<Vec<_>>();
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
+    runtime.block_on(async {
+        let longest = checks.iter().map(Vec::len).max().expect("a pull request");
+        let forge = Arc::new(CheckForge { checks: checks.clone(), graphql_calls: AtomicUsize::new(0) });
+        let directory = tempfile::tempdir().expect("cache");
+        let board = provider(forge.clone(), directory.path()).dispatch_board(&source()).await.expect("board");
+        assert_eq!(board.pull_requests.len(), checks.len());
+        for pr in &board.pull_requests {
+            let checks = &checks[pr.id.parse::<usize>().expect("number") - 1];
+            let expected = if checks.is_empty() {
+                "none"
+            } else if checks.contains(&"FAILURE") {
+                "failure"
+            } else {
+                "success"
+            };
+            assert_eq!(pr.ci, expected, "pull request {} with {} checks", pr.id, checks.len());
+        }
+        assert_eq!(forge.graphql_calls.load(Ordering::SeqCst), longest.div_ceil(100).max(1));
+    });
+}

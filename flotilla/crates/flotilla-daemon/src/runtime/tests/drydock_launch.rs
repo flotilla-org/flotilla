@@ -377,44 +377,64 @@ async fn a_drydock_vessel_mounts_its_host_worktree_and_runs_as_its_owner() {
     stand_in.clean_up();
 }
 
-// On an engine that remaps users, whose own user owns the mounts, a drydock vessel's processes
-// run as that user: the guest's root. The stand-in vessel is this host, where an unprivileged
-// test's agent is refused acting as root.
+// On an engine that remaps users, a drydock vessel runs as the unprivileged user the engine
+// reports owning its mounts, whoever owns them on their host.
 #[tokio::test(start_paused = true)]
-async fn on_an_engine_that_remaps_users_a_drydock_vessel_runs_as_the_engines_user() {
-    let mut stand_in = stand_in_with(None, true, false, Some(", remaps_users=true, storage_owner={uid=0, gid=0}")).await;
-    let (paths, owner) = host_worktree(&stand_in);
-    match try_provision_mounting(&mut stand_in, &paths, owner).await {
-        Ok((cloud, mounted)) => {
-            assert_eq!(mounted.len(), 2, "{mounted:?}");
-            assert!(matches!(
-                flotilla_resources::VesselStorage::of(&cloud.provider_descriptor),
-                flotilla_resources::VesselStorage::HostWorktree { .. }
-            ));
-            assert_eq!(vessel_user(&stand_in, &paths[0]).await.expect("a process in the worktree"), "0:0");
-            held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
-        }
-        Err(refused) => assert!(owner.uid != 0 && refused.to_string().contains("Operation not permitted"), "{refused:?}"),
-    }
+async fn on_an_engine_that_remaps_users_a_drydock_vessel_runs_as_the_owner_it_reports() {
+    let this = this_user();
+    let (uid, gid) = this.split_once(':').expect("uid:gid");
+    let engine = format!(", remaps_users=true, storage_owner={{uid={uid}, gid={gid}}}");
+    let mut stand_in = stand_in_with(None, true, false, Some(&engine)).await;
+    let (paths, _) = host_worktree(&stand_in);
+    let on_the_host = flotilla_resources::EnvironmentUser { uid: 100_000, gid: 100_000 };
+    let (_, mounted) = provision_mounting(&mut stand_in, &paths, on_the_host).await;
+    assert_eq!(mounted.len(), 2, "{mounted:?}");
+    assert_eq!(vessel_user(&stand_in, &paths[0]).await.expect("a process in the worktree"), this);
+    held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
     stand_in.clean_up();
 }
 
-// Where its engine remaps users and its own user is not known to own the mounts, or the engine
-// does not say whether it remaps them, a drydock vessel is made again without its mounts, to
-// clone in, and runs as its agent does.
+// Where only root could work in its mounts, or nobody is known to own them, a drydock vessel is
+// made again without them, to clone in, and runs as the user its image declares.
 #[tokio::test(start_paused = true)]
-async fn a_drydock_vessel_whose_mounts_cannot_be_used_as_their_owner_is_made_without_them() {
-    for engine in [", remaps_users=true, storage_owner={uid=1, gid=1}", ""] {
+async fn a_drydock_vessel_whose_mounts_no_crew_could_use_is_made_without_them() {
+    let root = flotilla_resources::EnvironmentUser { uid: 0, gid: 0 };
+    let engines = [
+        (", remaps_users=true, storage_owner={uid=0, gid=0}", None),
+        (", remaps_users=true", None),
+        ("", None),
+        (", remaps_users=false", Some(root)),
+    ];
+    for (engine, owner) in engines {
         let mut stand_in = stand_in_with(None, true, false, Some(engine)).await;
-        let (paths, owner) = host_worktree(&stand_in);
-        let (cloud, mounted) = provision_mounting(&mut stand_in, &paths, owner).await;
+        let (paths, here) = host_worktree(&stand_in);
+        let (cloud, mounted) = provision_mounting(&mut stand_in, &paths, owner.unwrap_or(here)).await;
         assert_eq!(mounted, Vec::new(), "{engine}");
         assert_eq!(flotilla_resources::VesselStorage::of(&cloud.provider_descriptor), flotilla_resources::VesselStorage::Cloned);
         let vessels = held(::drydock::api::ProviderApi::list(&*stand_in.drydock, "stand-in")).await.expect("drydock's vessels");
         assert_eq!(vessels.len(), 1, "the vessel made with its mounts is gone");
-        let ran = vessel_user(&stand_in, stand_in.root()).await;
-        assert_eq!(ran.expect("a process"), format!("{}:{}", owner.uid, owner.gid), "as its agent runs, here this host's user");
+        assert_eq!(vessel_user(&stand_in, stand_in.root()).await.expect("a process"), this_user());
         held(stand_in.handle().await.expect("provisioned handle").destroy()).await.expect("destroy");
+        stand_in.clean_up();
+    }
+}
+
+// An environment whose image declares no user a crew may run as fails with the cause its convoy
+// is explained by: it tells apart an image that declares none, one that declares root and a
+// drydock module that does not report it, and names the image. Nothing is left running.
+#[tokio::test(start_paused = true)]
+async fn an_environment_whose_image_declares_no_crew_user_fails_naming_the_image() {
+    for (declared, reason) in [(Some(""), "declares none"), (Some("root"), "which is root"), (None, "does not report")] {
+        let stand_in = stand_in_declaring(declared).await;
+        let daemon = &stand_in.state.daemon;
+        let (controller, _backings) = controlling_environments(&stand_in);
+        let environments = engine_environments(daemon);
+        let reading = || environments.environments.get(stand_in.env_id.as_str(), None).expect("read").map(|record| record.reading);
+        settled("the launches are spent", || async { matches!(reading(), Some(LifecycleReading::Exhausted { .. })) }).await;
+        let Some(LifecycleReading::Exhausted { cause }) = reading() else { unreachable!() };
+        assert!(cause.contains(reason) && cause.contains(&stand_in_image()), "{declared:?}: {cause}");
+        assert!(held(stand_in.provider.list_backings()).await.expect("inventory").is_empty(), "{declared:?}: nothing is left running");
+        controller.abort();
         stand_in.clean_up();
     }
 }
@@ -450,26 +470,19 @@ async fn a_vessel_on_the_host_filesystem_takes_its_layer_below_its_own_prefix() 
     stand_in.clean_up();
 }
 
-// #4750: a drydock container vessel whose processes run as a non-root user (#4705) starts its
+// #4750: a drydock container vessel whose processes run as the user its image declares starts its
 // crew's terminal session, and cleat, running as that user, creates its runtime root where the
 // vessel's environment names it. That is below the vessel's own writable prefix, which its agent
 // made for that user, not the contained tools' fixed `/var/lib/flotilla/cleat`, which only the
 // built-in Docker route mounts and nothing in a drydock vessel makes the user's.
 #[tokio::test(start_paused = true)]
-async fn a_drydock_container_vessel_running_as_a_non_root_user_starts_its_crews_terminal_session() {
+async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_terminal_session() {
     use std::os::unix::fs::MetadataExt;
-    let mut stand_in = stand_in(None, true).await;
+    let stand_in = stand_in(None, true).await;
     let root = stand_in.root().to_path_buf();
-    // The stand-in vessel is this host, so its processes run as this test's user: the vessel
-    // names that user, as a drydock vessel on its storage host names the checkouts' owner.
+    // The stand-in vessel is this host, whose user here is the one its image declares.
     let metadata = fs::metadata(&root).expect("root metadata");
     let user = flotilla_resources::EnvironmentUser { uid: metadata.uid(), gid: metadata.gid() };
-    if user.uid == 0 {
-        eprintln!("skipped: run as root, every directory is the vessel user's");
-        stand_in.clean_up();
-        return;
-    }
-    stand_in.spec.cloud_sandbox.as_mut().expect("drydock spec").user = Some(user);
     let env_id = stand_in.env_id.clone();
     let provisioning =
         held(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }.provision_environment(env_id.as_str(), &stand_in.spec))
@@ -571,36 +584,12 @@ async fn a_drydock_container_vessel_running_as_a_non_root_user_starts_its_crews_
 #[tokio::test(start_paused = true)]
 async fn an_environment_refused_a_handle_is_destroyed_by_its_release_when_its_convoy_is_abandoned() {
     use flotilla_admission::reconcilers::vessel_requests::{EngineConvoyWorks, VesselRequests};
-    use flotilla_provisioning::engine::{
-        controller::{Controller, DoorChanges},
-        environment_actuator::{EnvironmentActuator, NoLaunchEnvironment},
-        launch_log::StagedFacts,
-        reads::StoreReads,
-    };
 
     let stand_in = stand_in_refusing_handles().await;
     let daemon = &stand_in.state.daemon;
     let name = stand_in.env_id.as_str();
     let environments = engine_environments(daemon);
-    let service = daemon.decided_store();
-    let actuator = EnvironmentActuator::new(
-        Arc::new(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }),
-        StoreReads::new(service.store()),
-        service.home().to_owned(),
-        StagedFacts::default(),
-        Arc::new(NoLaunchEnvironment),
-    );
-    let controller = Controller::start(
-        Arc::clone(&environments.lifecycles),
-        Arc::new(actuator),
-        daemon.clock_for_scenarios(),
-        Arc::clone(&service),
-        &DoorChanges::default(),
-    )
-    .expect("the Environment controller")
-    .telling(daemon.attentions(), NAMESPACE);
-    let (_backings, observed) = tokio::sync::mpsc::channel(1);
-    let running = tokio::spawn(controller.run(observed));
+    let (running, _backings) = controlling_environments(&stand_in);
     let reading = || environments.environments.get(name, None).expect("read").map(|record| record.reading);
     let backings = || async { held(stand_in.provider.list_backings()).await.expect("drydock's inventory") };
 
@@ -1154,6 +1143,40 @@ async fn settled<F: Future<Output = bool>>(what: &str, mut probe: impl FnMut() -
     .expect(what);
 }
 
+/// Runs the Environment controller over the stand-in's environments, while what it returns is held.
+fn controlling_environments(
+    stand_in: &StandIn,
+) -> (tokio::task::JoinHandle<()>, tokio::sync::mpsc::Sender<flotilla_provisioning::engine::controller::BackingEvent>) {
+    use flotilla_provisioning::engine::{
+        controller::{Controller, DoorChanges},
+        environment_actuator::{EnvironmentActuator, NoLaunchEnvironment},
+        launch_log::StagedFacts,
+        reads::StoreReads,
+    };
+
+    let daemon = &stand_in.state.daemon;
+    let service = daemon.decided_store();
+    let actuator = EnvironmentActuator::new(
+        Arc::new(DockerControllerRuntime { state: Arc::clone(&stand_in.state) }),
+        StoreReads::new(service.store()),
+        service.home().to_owned(),
+        StagedFacts::default(),
+        Arc::new(NoLaunchEnvironment),
+    );
+    let controller = Controller::start(
+        Arc::clone(&engine_environments(daemon).lifecycles),
+        Arc::new(actuator),
+        daemon.clock_for_scenarios(),
+        Arc::clone(&service),
+        &DoorChanges::default(),
+    )
+    .expect("the Environment controller")
+    .telling(daemon.attentions(), NAMESPACE);
+    let (backings, observed) = tokio::sync::mpsc::channel(1);
+    let running = tokio::spawn(async move { controller.run(observed).await.expect("the Environment controller runs") });
+    (running, backings)
+}
+
 /// The drydock stand-in, the provider instance flotilla composes for it, and
 /// a daemon holding a cloud-sandbox Environment for it with one crew frozen.
 struct StandIn {
@@ -1287,14 +1310,27 @@ async fn stand_in(declared_path: Option<&str>, harness_in_image: bool) -> StandI
 /// that it mounts host paths of `storage_host`.
 /// `storage`, when given, declares host paths stored on `feta`, with these further reference settings.
 async fn stand_in_with(declared_path: Option<&str>, harness_in_image: bool, host_filesystem: bool, storage: Option<&str>) -> StandIn {
-    stand_in_built(declared_path, harness_in_image, host_filesystem, storage, false).await
+    stand_in_built(declared_path, harness_in_image, host_filesystem, storage, Some(&this_user()), false).await
 }
 
 /// A stand-in whose drydock records no platform for the environments it makes, as drydock did
 /// before drydock#379, so the adapter refuses each a handle once it is made. Its environment is
 /// held for the convoy's vessel, as the vessel reconciler requests it.
 async fn stand_in_refusing_handles() -> StandIn {
-    stand_in_built(None, true, false, None, true).await
+    stand_in_built(None, true, false, None, Some(&this_user()), true).await
+}
+
+/// A stand-in whose vessels' image declares `image_user`, or whose module does not report it. Its
+/// environment is held for the convoy's vessel, as the vessel reconciler requests it.
+async fn stand_in_declaring(image_user: Option<&str>) -> StandIn {
+    stand_in_built(None, true, false, None, image_user, false).await
+}
+
+/// This test's user, `uid:gid`: the only one the stand-in vessel, which is this host, can run a
+/// process as. It stands for the user a crew image declares, so these tests do not run as root.
+fn this_user() -> String {
+    // SAFETY: neither call can fail or touches memory.
+    unsafe { format!("{}:{}", libc::getuid(), libc::getgid()) }
 }
 
 async fn stand_in_built(
@@ -1302,6 +1338,7 @@ async fn stand_in_built(
     harness_in_image: bool,
     host_filesystem: bool,
     storage: Option<&str>,
+    image_user: Option<&str>,
     refusing_handles: bool,
 ) -> StandIn {
     let temp = tempfile::Builder::new().prefix("dl-").tempdir_in("/tmp").expect("tempdir");
@@ -1331,9 +1368,10 @@ async fn stand_in_built(
         ),
         None => (String::new(), String::new()),
     };
+    let image_user = image_user.map(|user| format!(", image_user='{user}'")).unwrap_or_default();
     let text = format!(
         "[providers.stand-in]\nmodule='reference'\ncredential={{file='{}'}}\n{storage_host}\
-         settings={{agent=true, poll_interval_ms=10, workspace_root='{}', host_filesystem={host_filesystem}{storage}, \
+         settings={{agent=true, poll_interval_ms=10, workspace_root='{}', host_filesystem={host_filesystem}{storage}{image_user}, \
          reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n",
         root.join("credential").display(),
         root.join("workspace").display()
@@ -1442,7 +1480,7 @@ async fn stand_in_built(
     };
     let source = LocalSkillSource::new(root, "research");
     let (convoy, vessel) = freeze_crew(&daemon, &convoy, "coder", "claude-code", vec![source.selected.clone()]).await;
-    engine_environments(&daemon).request(env_id.as_str(), &spec, refusing_handles.then_some(vessel.as_str()));
+    engine_environments(&daemon).request(env_id.as_str(), &spec, Some(vessel.as_str()));
     bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
 
     let adapters: Arc<dyn CommandRunner> =

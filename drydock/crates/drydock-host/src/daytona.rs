@@ -296,6 +296,7 @@ impl Daytona {
             timestamp: v.updated_at.or(v.created_at).map(Into::into),
             vendor: Some(VendorState { state: v.state.into(), reason: v.error_reason, tags: v.labels }),
             mounts: None,
+            image_user: None,
         })
     }
     /// A route on the region's toolbox.

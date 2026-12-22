@@ -18,6 +18,7 @@ mod feeder_activity;
 pub mod front_door_call;
 mod front_door_publication;
 mod health;
+mod last_output;
 mod ports;
 mod primitives;
 mod provider_path;
@@ -245,6 +246,12 @@ impl DaemonRuntime {
             Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
         )?;
         daemon.admission().set_usage_readings(Arc::new(usage));
+        // Each launch's decision document is kept beside the session logs (#5047). Installed before
+        // this returns, since the daemon serves queries from then on, while it restores (#5184).
+        let session_log_stores = options.session_log_stores.clone().unwrap_or_else(|| session_logs::connect(&daemon_config.blob_stores));
+        if !session_log_stores.is_empty() {
+            daemon.admission().set_decision_documents(Arc::new(decisions::FleetDecisions::new(session_log_stores.clone())));
+        }
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
@@ -288,6 +295,7 @@ impl DaemonRuntime {
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
+        // Shim `checkout-archive-folder-sweep` (#5094): where older builds archived checkout work.
         let mut archive_roots = vec![CheckoutArchiveRoot {
             env_ref: host_direct_environment_name.clone(),
             path: PathBuf::from(&profile.repo_default_dir).join(".flotilla-archives"),
@@ -684,6 +692,7 @@ impl DaemonRuntime {
                 .maybe_state(controller_state)
                 .provisioning(provisioning)
                 .options(options)
+                .session_log_stores(session_log_stores)
                 .runtime_health(runtime_health)
                 .maybe_front_door(front_door.clone())
                 .maybe_replication(replication)
@@ -708,6 +717,8 @@ struct StartupRestoration {
     /// their controllers.
     provisioning: ProvisioningLifecycles,
     options: RuntimeOptions,
+    /// The stores session logs ship to: the options' own, else the `[[blob_stores]]`.
+    session_log_stores: session_logs::Stores,
     runtime_health: RuntimeHealth,
     /// The main socket's publication through Tender, when the daemon serves one and has Tender.
     front_door: Option<Arc<front_door_publication::FrontDoorPublisher>>,
@@ -844,7 +855,7 @@ impl StartupRestoration {
                 &options.namespace,
                 options.controller_supervision.clone(),
                 runtime_health.clone(),
-                options.session_log_stores.clone(),
+                self.session_log_stores.clone(),
             )
             .into_iter()
             .map(AbortOnDropHandle::new),
@@ -940,7 +951,7 @@ fn spawn_controller_loops(
     namespace: &str,
     supervision: ControllerSupervision,
     runtime_health: RuntimeHealth,
-    session_log_stores: Option<Vec<(String, Arc<dyn object_store::ObjectStore>)>>,
+    session_log_stores: session_logs::Stores,
 ) -> Vec<JoinHandle<()>> {
     let forge_default_branch_resolver = Some(forge_default_branches(&state));
     let namespace_string = namespace.to_string();

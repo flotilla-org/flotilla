@@ -110,6 +110,10 @@ struct ReferenceSettings {
     /// Whether the modelled engine remaps users; unsaid by default.
     #[serde(default)]
     remaps_users: Option<bool>,
+    /// The user every image is modelled as declaring; empty for none, and
+    /// unreported by default.
+    #[serde(default)]
+    image_user: Option<String>,
     /// Declare that vessels can capture their egress to a proxy (the
     /// transparent proxy route), for tests whose stand-in agent captures.
     #[serde(default)]
@@ -360,6 +364,7 @@ impl Provider for Reference {
             timestamp: None,
             vendor: None,
             mounts: None,
+            image_user: self.settings.image_user.clone(),
         };
         state.running_since.insert(s.id.clone(), chrono::Utc::now());
         state.environments.insert(s.id.clone(), s.clone());

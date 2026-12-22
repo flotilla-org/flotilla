@@ -84,7 +84,7 @@ impl InProcessDaemon {
             A::ImageCheck { .. } => TargetReason::LocalMutation,
             // A build's launches are written only at its builder's home.
             A::ImageBuildRetry { .. } => TargetReason::RecordHome,
-            A::ConvoyStart { .. } | A::ConvoyCreate { .. } => TargetReason::Admission,
+            A::ConvoyStart { .. } | A::ConvoyPreview { .. } | A::ConvoyCreate { .. } => TargetReason::Admission,
             A::ConvoyLink { .. }
             | A::ConvoyUnlink { .. }
             | A::ConvoyRename { .. }
@@ -166,7 +166,7 @@ impl InProcessDaemon {
         };
 
         let host = match action {
-            A::ConvoyStart { intent } => {
+            A::ConvoyStart { intent } | A::ConvoyPreview { intent } => {
                 let namespace = intent.namespace.clone().unwrap_or(self.provisioning_namespace().await);
                 off_frame(|| self.project_home_target(&namespace, &intent.project_ref)).await.map_err(TargetError::Admission)?
             }

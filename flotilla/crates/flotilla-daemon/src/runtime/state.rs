@@ -19,7 +19,6 @@ use flotilla_environment::environment::{host_direct::HostVesselAgent, vessel_ops
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::{CanonicalHostId, EnvironmentId};
 use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
-use flotilla_provisioning::checkout_runtime::CheckoutRemoval;
 use flotilla_provisioning::engine::controller::BackingEvent;
 use flotilla_provisioning::reconcilers::clone::runtime::CloneFlights;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
@@ -31,7 +30,6 @@ use tokio::sync::{Mutex, Semaphore};
 use super::discovery::SshHostProfile;
 use super::environments::{stage_remote_rustc_wrapper, ActiveProvisionedEnvironment};
 use super::remotes::RemoteProbe;
-use super::tasks::{load_checkout_archive_roots, CheckoutArchiveRoot};
 use super::terminal::PendingTerminalDelivery;
 #[cfg(test)]
 use crate::server::environment_sockets::EnvironmentSocketRegistry;
@@ -86,7 +84,6 @@ pub(super) struct ControllerRuntimeState {
     /// it at this place (#3910 review), keyed by binding.
     pub(super) account_deliveries: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
     pub(super) exit_receipts: ExitReceiptObserver,
-    pub(super) archive_catalog_lock: Mutex<()>,
     pub(super) checkout_removal_concurrency: NonZeroUsize,
     pub(super) checkout_removals: Semaphore,
     /// Forge default-branch observations consulted before the GitHub CLI.
@@ -402,7 +399,6 @@ impl ControllerRuntimeState {
             composer_drafts: Arc::default(),
             account_deliveries: StdMutex::new(HashMap::new()),
             exit_receipts: ExitReceiptObserver::default(),
-            archive_catalog_lock: Mutex::new(()),
             checkout_removal_concurrency: DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY,
             checkout_removals: Semaphore::new(DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY.get()),
             forge_default_branches: None,
@@ -449,39 +445,6 @@ impl ControllerRuntimeState {
         self.checkout_removal_concurrency = concurrency;
         self.checkout_removals = Semaphore::new(concurrency.get());
         self
-    }
-
-    pub(super) async fn register_checkout_archive_roots(&self, env_ref: &str, removal: &CheckoutRemoval) -> Result<(), String> {
-        // A removal archives work it cannot drop beside the clone, or beside a clone of its own.
-        let sources = match removal {
-            CheckoutRemoval::Worktree { clone_path, target_path, .. } => vec![clone_path, target_path],
-            CheckoutRemoval::OrphanedWorktree { target_path, .. }
-            | CheckoutRemoval::FreshClone { target_path }
-            | CheckoutRemoval::LocalClone { target_path } => vec![target_path],
-        };
-        let _guard = self.archive_catalog_lock.lock().await;
-        let catalog = self.config.state_dir().as_path().join("checkout-archive-roots.json");
-        let mut roots = load_checkout_archive_roots(&catalog).await?;
-        for source in sources {
-            if let Some(parent) = Path::new(source).parent() {
-                roots.insert(CheckoutArchiveRoot { env_ref: env_ref.to_string(), path: parent.join(".flotilla-archives") });
-            }
-        }
-        tokio::fs::create_dir_all(catalog.parent().expect("catalog has parent"))
-            .await
-            .map_err(|error| format!("create checkout archive catalog parent: {error}"))?;
-        let temporary = catalog.with_extension(format!("{}.tmp", uuid::Uuid::new_v4()));
-        let bytes = serde_json::to_vec(&roots).map_err(|error| format!("encode checkout archive catalog: {error}"))?;
-        let write_result = async {
-            tokio::fs::write(&temporary, bytes).await.map_err(|error| format!("write checkout archive catalog: {error}"))?;
-            tokio::fs::rename(&temporary, &catalog).await.map_err(|error| format!("replace checkout archive catalog: {error}"))
-        }
-        .await;
-        if write_result.is_err() {
-            let _ = tokio::fs::remove_file(&temporary).await;
-        }
-        write_result?;
-        Ok(())
     }
 
     pub(super) fn with_ssh_host(mut self, profiles: Vec<SshHostProfile>) -> Self {

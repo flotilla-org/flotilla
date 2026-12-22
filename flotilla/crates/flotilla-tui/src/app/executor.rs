@@ -234,6 +234,8 @@ pub fn handle_result(result: CommandValue, app: &mut App) {
             info!(%name, "convoy started");
             app.set_status_message(Some(format!("Convoy started: {name}")));
         }
+        // The TUI asks for no preview.
+        CommandValue::ConvoyPreviewed { .. } => {}
         CommandValue::WorkflowTemplateApplied { name } => {
             info!(%name, "workflow template applied");
             app.set_status_message(Some(format!("Workflow template applied: {name}")));

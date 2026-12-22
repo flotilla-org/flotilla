@@ -83,7 +83,7 @@ impl VesselRecord {
     }
 
     /// The crew agents of `requirement` wanted running (`active`, by crew index) whose session
-    /// stopped, by role, each with what stopped. A terminal seat's newest launch among `terminals`
+    /// stopped, by role, each with what became of it ([`interrupted_message`]). A terminal seat's newest launch among `terminals`
     /// (every launch of each session held for this launch) exited, failed, was lost by its pool or
     /// was released, or is relaunching. A feeder seat's newest launch among `feeders` was lost
     /// with its server, or is a relaunch not yet running: a feeder that exited or was released is
@@ -110,7 +110,7 @@ impl VesselRecord {
                         earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
                     });
                 if feeder.lost_with_its_server() || relaunching {
-                    interrupted.insert(member.role.clone(), format!("feeder {}", launched(&feeder.name)));
+                    interrupted.insert(member.role.clone(), relaunching_message("feeder", launched(&feeder.name)));
                 }
                 continue;
             }
@@ -122,7 +122,12 @@ impl VesselRecord {
                     earlier.home == terminal.home && earlier.session_name() == terminal.session_name() && earlier.name != terminal.name
                 });
             if stopped || relaunching {
-                interrupted.insert(member.role.clone(), format!("terminal session {}", terminal.session_name()));
+                let session = terminal.session_name();
+                let message = match &terminal.reading {
+                    LifecycleReading::Failed { reason } => format!("terminal session {session} failed: {reason}"),
+                    _ => relaunching_message("terminal session", session),
+                };
+                interrupted.insert(member.role.clone(), message);
             }
         }
         interrupted
@@ -137,9 +142,13 @@ impl VesselRecord {
     }
 }
 
-/// Why a launch is Interrupted, naming the first of `interrupted`'s stopped sessions.
+fn relaunching_message(kind: &str, session: &str) -> String {
+    format!("crew {kind} {session} disappeared; relaunching from its durable brief")
+}
+
+/// Why a launch is Interrupted: what became of the first of `interrupted`'s stopped sessions.
 pub fn interrupted_message(interrupted: &BTreeMap<String, String>) -> Option<String> {
-    interrupted.values().next().map(|session| format!("crew {session} disappeared; relaunching from its durable brief"))
+    interrupted.values().next().cloned()
 }
 
 /// The newest launch of each feeder process among `feeders`, by its home and process.
