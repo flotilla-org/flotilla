@@ -1,0 +1,253 @@
+//! Same-tick camera sharing on the live race pipeline. No app or asset loader.
+use crate::block_on as wait;
+use crate::{
+    Aperture, Composition, Grade, Ground, Input, Livery, Renderer, Sun, World, COUPES, RACE,
+    TRACKSIDE,
+};
+use std::time::Instant;
+use wgpu::*;
+#[test]
+#[ignore = "requires Metal"]
+fn same_tick_race() -> Result<(), Box<dyn std::error::Error>> {
+    compare(false)
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn interleaved_race() -> Result<(), Box<dyn std::error::Error>> {
+    compare(true)
+}
+
+fn compare(two_cameras: bool) -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = wait(Instance::default().request_adapter(&Default::default()))?;
+    let (d, q) = wait(adapter.request_device(&Default::default()))?;
+    let format = TextureFormat::Rgba8UnormSrgb;
+    let mut renderer = Renderer::new(&d, format);
+    let mut reference = Vec::new();
+    for fresh in [true, false, false, true] {
+        renderer.release_audience();
+        assert!(renderer.views.spare.is_none());
+        renderer.force_fresh = fresh;
+        renderer.finishes = Default::default();
+        let frames = run(&mut renderer, &d, &q, format, two_cameras)?;
+        if reference.is_empty() {
+            reference = frames;
+        } else {
+            for (index, (actual, expected)) in frames.iter().zip(&reference).enumerate() {
+                assert!(actual == expected, "race image {index} changed");
+            }
+            assert_eq!(frames.len(), reference.len());
+        }
+    }
+    Ok(())
+}
+
+fn run(
+    renderer: &mut Renderer,
+    d: &Device,
+    q: &Queue,
+    format: TextureFormat,
+    two_cameras: bool,
+) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+    let initial_prepares = renderer.prepare_count();
+    let initial_hits = renderer.resolved_reuses();
+    let mut captured = Vec::new();
+    let mut world = World::default();
+    world.select(&RACE, &[&crate::TOUCH])?;
+    let subject = world.mount_behaviour(&RACE, "cars", &COUPES)?;
+    world.mount_behaviour(&RACE, "road", &TRACKSIDE)?;
+    let dims = [1280, 720];
+    let size = Extent3d {
+        width: dims[0],
+        height: dims[1],
+        depth_or_array_layers: 1,
+    };
+    let texture = |name| {
+        d.create_texture(&TextureDescriptor {
+            label: Some(name),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: TextureDimension::D2,
+            format,
+            usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::COPY_SRC,
+            view_formats: &[],
+        })
+    };
+    let master = texture("operator");
+    let monitor = two_cameras.then(|| texture("second operator").create_view(&Default::default()));
+    let program = texture("audience");
+    let view = master.create_view(&Default::default());
+    let audience = program.create_view(&Default::default());
+    let read = d.create_buffer(&BufferDescriptor {
+        label: None,
+        size: u64::from(size.width * size.height * 4),
+        usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut costs = vec![];
+    let mut shots = vec![];
+    let export = std::env::var_os("PRISM_TRANSITION_CAPTURE").map(std::path::PathBuf::from);
+    for tick in 0..72 {
+        let time = tick as f32 / 60.;
+        let state = [time, 0., 0., 0.28 * (time * 2.).cos(), 0., 0., 6., 0.];
+        let wave = std::array::from_fn(|i| 0.35 + 0.25 * (i as f32 * 0.13 - time).sin());
+        world.extract(
+            &RACE,
+            &Input {
+                ground: Ground::road(&wave),
+                state,
+                fingers: [None; 2],
+            },
+        );
+        let cam = crate::low_chase(
+            dims,
+            Default::default(),
+            world.observations(subject).unwrap().cars(),
+        );
+        let incoming = (tick % 24) as f32 / 24.;
+        let before = renderer.resolved_reuses();
+        let start = Instant::now();
+        let mut e = d.create_command_encoder(&Default::default());
+        renderer.prepare(d, q, &mut e, &world.output.mesh, Sun::performance(state));
+        assert!(renderer.compose(
+            d,
+            q,
+            &mut e,
+            &view,
+            dims,
+            None,
+            Composition::Single {
+                camera: cam,
+                original: false
+            }
+        ));
+        // Two independent operator views, then a program cut between them.
+        let mut second = cam;
+        if let Some(monitor) = &monitor {
+            second.eye += glam::vec3(2.0, 1.5, 0.0);
+            assert!(renderer.compose(
+                d,
+                q,
+                &mut e,
+                monitor,
+                dims,
+                None,
+                Composition::Single {
+                    camera: second,
+                    original: false
+                }
+            ));
+            if tick == 0 {
+                assert!(
+                    renderer.views.spare.is_none(),
+                    "A,B alone retained extra pixels"
+                );
+            }
+        }
+        renderer.finishes[1].grading = Some(Grade::Silver.uniform());
+        // The last eight frames deliberately change a physical material.
+        if tick >= 64 {
+            renderer.finishes[1].panels = "f29313/alloy,05fbff/gloss".parse::<Livery>()?.panels();
+        }
+        let shape = if tick < 24 {
+            Aperture::Iris
+        } else {
+            Aperture::Star
+        };
+        assert!(renderer.compose(
+            d,
+            q,
+            &mut e,
+            &audience,
+            dims,
+            None,
+            Composition::Reveal {
+                cameras: [cam, second],
+                shape,
+                incoming,
+                anchor: None
+            }
+        ));
+        q.submit([e.finish()]);
+        d.poll(PollType::wait_indefinitely())?;
+        let micros = start.elapsed().as_micros();
+        if (8..64).contains(&tick) {
+            costs.push(micros);
+        }
+        assert_eq!(renderer.prepare_count() - initial_prepares, tick + 1);
+        let expected = if renderer.force_fresh || (two_cameras && tick == 0) {
+            0
+        } else if tick % 24 == 0 || tick >= 64 {
+            1
+        } else {
+            2
+        };
+        assert_eq!(renderer.resolved_reuses() - before, expected, "tick {tick}");
+        if [12, 41, 69].contains(&tick) {
+            for (name, tex) in [("program", &program), ("master", &master)] {
+                let mut e = d.create_command_encoder(&Default::default());
+                e.copy_texture_to_buffer(
+                    tex.as_image_copy(),
+                    TexelCopyBufferInfo {
+                        buffer: &read,
+                        layout: TexelCopyBufferLayout {
+                            offset: 0,
+                            bytes_per_row: Some(size.width * 4),
+                            rows_per_image: None,
+                        },
+                    },
+                    size,
+                );
+                q.submit([e.finish()]);
+                read.slice(..).map_async(MapMode::Read, |r| r.unwrap());
+                d.poll(PollType::wait_indefinitely())?;
+                let pixels = read.slice(..).get_mapped_range()?.to_vec();
+                read.unmap();
+                if let Some(dir) = export.as_ref().filter(|_| !renderer.force_fresh) {
+                    std::fs::write(dir.join(format!("{name}-{tick}.rgba")), &pixels)?;
+                }
+                shots.push(pixels);
+            }
+            let [program, master] = shots.as_slice() else {
+                unreachable!()
+            };
+            // Compare away from the derivative feather on the reveal boundary.
+            let (mut inside, mut outside) = (0, 0);
+            for y in (0..720).step_by(7) {
+                for x in (0..1280).step_by(7) {
+                    let i = (y * 1280 + x) * 4;
+                    let uv = [(x as f32 + 0.5) / 1280., (y as f32 + 0.5) / 720.];
+                    let aspect = 1280. / 720.;
+                    if shape.contains(uv, aspect, incoming - 0.025) {
+                        assert_eq!(program[i], program[i + 1], "grade at {x},{y} tick {tick}");
+                        assert_eq!(program[i], program[i + 2]);
+                        inside += 1;
+                    } else if !shape.contains(uv, aspect, incoming + 0.025) {
+                        assert_eq!(
+                            &program[i..i + 4],
+                            &master[i..i + 4],
+                            "outside at {x},{y} tick {tick}"
+                        );
+                        outside += 1;
+                    }
+                }
+            }
+            assert!(inside > 0 && outside > 0);
+            captured.append(&mut shots);
+        }
+    }
+    assert_eq!(
+        renderer.views.spare.is_some(),
+        !renderer.force_fresh && two_cameras
+    );
+    costs.sort_unstable();
+    eprintln!(
+        "1280x720 prepares={} saved={} encode+submit+wait us median={} p95={}",
+        renderer.prepare_count() - initial_prepares,
+        renderer.resolved_reuses() - initial_hits,
+        costs[28],
+        costs[53]
+    );
+    Ok(captured)
+}

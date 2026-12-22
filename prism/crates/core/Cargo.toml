@@ -1,0 +1,17 @@
+[package]
+name = "prism-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+
+[dependencies]
+glam = "0.33"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+wgpu = {version="=30.0.2",optional=true,default-features=false,features=["std","parking_lot"]}
+bytemuck = {version="1",optional=true,features=["derive"]}
+
+[features]
+resident = ["dep:wgpu","dep:bytemuck"]
