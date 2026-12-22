@@ -296,8 +296,11 @@ impl SqliteLog {
         Arc::clone(&self.checkpoints)
     }
 
-    /// Jobs sent to the writer and not yet answered.
+    /// Jobs sent to the writer and not yet finished.
     pub fn queued(&self) -> u64 {
+        // `send` counts a job just before it sends it, under this lock: with it held, every job
+        // counted is one the writer can take.
+        let _sending = self.jobs.lock().unwrap_or_else(PoisonError::into_inner);
         self.shared.queued.load(Ordering::SeqCst)
     }
 
@@ -699,10 +702,10 @@ impl Writer {
         let began = self.conn.execute_batch("BEGIN IMMEDIATE");
         if let Err(error) = began {
             let message = error.to_string();
+            self.finish(count, count);
             for job in group {
                 answer_of(job, Err(LogError::Storage(message.clone()))).send(None);
             }
-            self.finish(count, count);
             return;
         }
         for job in group {
@@ -741,11 +744,11 @@ impl Writer {
                     *shared = metas;
                     moved
                 };
+                self.finish(count, failed);
                 for answer in answers {
                     answer.send(None);
                 }
                 self.tell(&moved);
-                self.finish(count, failed);
             }
             Err(error) => {
                 let message = error.to_string();
@@ -753,14 +756,16 @@ impl Writer {
                 if !self.conn.is_autocommit() {
                     let _ = self.conn.execute_batch("ROLLBACK");
                 }
+                self.finish(count, count);
                 for answer in answers {
                     answer.send(Some(&message));
                 }
-                self.finish(count, count);
             }
         }
     }
 
+    /// Counts a group's jobs, before any is answered: a caller with its answer reads its own job
+    /// in the stats.
     fn finish(&self, count: u64, failed: u64) {
         self.stats.jobs.fetch_add(count, Ordering::Relaxed);
         self.stats.failed.fetch_add(failed, Ordering::Relaxed);
