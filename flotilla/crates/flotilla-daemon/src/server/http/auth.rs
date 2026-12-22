@@ -27,7 +27,7 @@ use crate::server::{
 pub(super) struct PeerEvidence {
     pub caller: CommandCaller,
     pub claims: HashMap<String, String>,
-    pub mounts: Option<caller::PeerMounts>,
+    pub mounts: Option<String>,
 }
 
 #[cfg(test)]
@@ -226,21 +226,17 @@ async fn main_socket_caller(
     let evidence = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         if let Some(evidence) = injected_evidence {
-            return Ok((
-                evidence.caller.clone(),
-                evidence.claims.clone(),
-                evidence.mounts.as_ref().map(|m| caller::PeerMounts { mountinfo: m.mountinfo.clone() }),
-            ));
+            return Ok((evidence.caller.clone(), evidence.claims.clone(), evidence.mounts.clone()));
         }
         let claims = caller::claims_from_peer(Some(peer));
         let caller = caller::caller_from_peer(Some(peer), &namespace)?;
-        let mounts = caller.process.as_ref().filter(|p| p.container.is_some()).map(|p| caller::peer_mounts(p.pid)).transpose()?;
+        let mounts = caller.process.as_ref().filter(|p| p.container.is_some()).map(|p| caller::mountinfo(p.pid)).transpose()?;
         Ok::<_, String>((caller, claims, mounts))
     })
     .await;
     match evidence {
         Ok(Ok((caller, claims, mounts))) => {
-            caller::resolve_main_caller(daemon, caller, &claims, mounts.as_ref()).await.map_err(|error| (StatusCode::FORBIDDEN, error))
+            caller::resolve_main_caller(daemon, caller, &claims, mounts.as_deref()).await.map_err(|error| (StatusCode::FORBIDDEN, error))
         }
         Ok(Err(error)) => Err((StatusCode::FORBIDDEN, error)),
         Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),

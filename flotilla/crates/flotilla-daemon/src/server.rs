@@ -1070,14 +1070,14 @@ async fn handle_client_session_with_identity(
                                 .process
                                 .as_ref()
                                 .filter(|process| process.container.is_some())
-                                .map(|process| caller::peer_mounts(process.pid))
+                                .map(|process| caller::mountinfo(process.pid))
                                 .transpose()?;
                             Ok::<_, String>((caller, claims, mounts))
                         })
                         .await;
                         let resolved = match evidence {
                             Ok(Ok((evidence, claims, mounts))) => {
-                                caller::resolve_main_caller(&daemon, evidence, &claims, mounts.as_ref()).await
+                                caller::resolve_main_caller(&daemon, evidence, &claims, mounts.as_deref()).await
                             }
                             Ok(Err(error)) => Err(error),
                             Err(error) => Err(format!("CallerIdentityUnavailable: {error}")),

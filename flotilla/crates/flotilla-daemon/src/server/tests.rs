@@ -2156,13 +2156,13 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         ("FLOTILLA_CREW_ID".into(), launch_of(&daemon, "placed-session")),
         ("FLOTILLA_TERMINAL_SESSION".into(), "placed-session".into()),
     ]);
-    let resolved = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&mounts)).await.unwrap();
+    let resolved = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(mounts.as_str())).await.unwrap();
     assert!(resolved.transport_bound);
     assert_eq!(resolved.caller.crew.as_ref().unwrap(), &crews[0]);
     for key in claims.keys() {
         let mut forged = claims.clone();
         forged.insert(key.clone(), "other".into());
-        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&mounts))
+        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(mounts.as_str()))
             .await
             .unwrap_err()
             .starts_with("CallerIdentityMismatch:"));
@@ -2175,7 +2175,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     for identity in ["unknown", "actuation-container-name"] {
         let mut unknown = evidence.clone();
         unknown.process.as_mut().unwrap().container = Some(identity.into());
-        assert!(super::caller::resolve_main_caller(&daemon, unknown, &claims, Some(&mounts))
+        assert!(super::caller::resolve_main_caller(&daemon, unknown, &claims, Some(mounts.as_str()))
             .await
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));
@@ -2542,7 +2542,7 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     assert_eq!(refused, "this crew's convoy is not held here");
 }
 
-pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> super::caller::PeerMounts {
+pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> String {
     // Kernel mount-table boundary: bind roots distinguish the old run directory
     // from the dedicated per-environment socket directory without Docker.
     let source = if bound {
@@ -2550,9 +2550,7 @@ pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> supe
     } else {
         "/daemon/run".into()
     };
-    super::caller::PeerMounts {
-        mountinfo: format!("1 0 0:1 / / rw - overlay overlay rw\n2 1 8:1 {source} /run/flotilla-daemon rw - ext4 /dev/example rw\n"),
-    }
+    format!("1 0 0:1 / / rw - overlay overlay rw\n2 1 8:1 {source} /run/flotilla-daemon rw - ext4 /dev/example rw\n")
 }
 
 fn placed_caller_claims(daemon: &InProcessDaemon) -> HashMap<String, String> {
@@ -2623,7 +2621,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
     let mounts = caller_mountinfo(&EnvironmentId::new("host-direct-fixture"), true);
     for claims in [Default::default(), placed_caller_claims(&daemon)] {
         assert_eq!(
-            super::caller::resolve_main_caller(&daemon, contained.clone(), &claims, Some(&mounts)).await.unwrap_err(),
+            super::caller::resolve_main_caller(&daemon, contained.clone(), &claims, Some(mounts.as_str())).await.unwrap_err(),
             "CallerIdentityUnavailable: container has no placed environment"
         );
     }
@@ -2713,39 +2711,38 @@ async fn contained_caller_needs_its_environment_socket_mount() {
     let environment = EnvironmentId::new("placed-environment");
     let new_mounts = caller_mountinfo(&environment, true);
     // Until the environment is realised under the container's ID, no authority is established.
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&new_mounts))
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(new_mounts.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityUnavailable:"));
     environments.ready("placed-environment", "kernel-container", Default::default());
-    let bound = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&new_mounts)).await.unwrap();
+    let bound = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(new_mounts.as_str())).await.unwrap();
     assert!(bound.transport_bound);
     caller_can_stall_and_promise(&daemon, bound.caller).await;
     let mut forged = claims.clone();
     forged.insert("FLOTILLA_CREW_ID".into(), "other".into());
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&new_mounts))
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(new_mounts.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
     // A mixed mount table is new-style: a main run directory mounted beside the
     // environment socket never downgrades its authority.
     let mut mixed = caller_mountinfo(&environment, true);
-    mixed.mountinfo.push('\n');
-    mixed.mountinfo.push_str(&caller_mountinfo(&environment, false).mountinfo);
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&mixed)).await.unwrap().transport_bound);
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&mixed))
+    mixed.push('\n');
+    mixed.push_str(&caller_mountinfo(&environment, false));
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(mixed.as_str())).await.unwrap().transport_bound);
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(mixed.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
     // A vessel that mounts the main run directory and no environment socket is refused.
     let unbound = caller_mountinfo(&environment, false);
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&unbound))
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(unbound.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
     for mounts in [None, Some(""), Some("malformed")] {
-        let mounts = mounts.map(|mountinfo| super::caller::PeerMounts { mountinfo: mountinfo.into() });
-        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, mounts.as_ref())
+        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, mounts)
             .await
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));

@@ -172,15 +172,6 @@ pub(super) fn mountinfo(_pid: u32) -> Result<String, String> {
     Err("CallerIdentityUnavailable: container mount evidence unavailable".into())
 }
 
-#[derive(Debug)]
-pub(super) struct PeerMounts {
-    pub mountinfo: String,
-}
-
-pub(super) fn peer_mounts(pid: u32) -> Result<PeerMounts, String> {
-    Ok(PeerMounts { mountinfo: mountinfo(pid)? })
-}
-
 fn environment_socket_is_mounted(environment: &EnvironmentId, mounts: &str) -> Result<bool, String> {
     if mounts.trim().is_empty() {
         return Err("CallerIdentityUnavailable: empty peer mount table".into());
@@ -206,7 +197,7 @@ pub(super) async fn resolve_main_caller(
     daemon: &InProcessDaemon,
     mut caller: CommandCaller,
     claims: &HashMap<String, String>,
-    mounts: Option<&PeerMounts>,
+    mounts: Option<&str>,
 ) -> Result<CallerResolution, String> {
     let Some(container) = caller.process.as_ref().and_then(|process| process.container.as_ref()) else {
         // Host-direct has no isolation boundary and is explicitly out of scope.
@@ -229,7 +220,7 @@ pub(super) async fn resolve_main_caller(
         return Err("CallerIdentityAmbiguous: container maps to multiple environments".into());
     }
     let environment = EnvironmentId::new(environment.name);
-    if !environment_socket_is_mounted(&environment, &mounts.mountinfo)? {
+    if !environment_socket_is_mounted(&environment, mounts)? {
         return Err("CallerIdentityMismatch: container has no matching environment socket mount".into());
     }
     let crews = super::environment_connection::environment_crews(daemon, &environment).await?;
