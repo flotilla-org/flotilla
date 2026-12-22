@@ -7,14 +7,13 @@
 # a new daemon looks each one up first and writes what it built.
 #
 # Usage:
-#   buck2/cache.sh salt [--salt TEXT]... [--salt-file FILE]...
-#       print the cache key's salt: a digest of this host (OS, C compiler, C
+#   buck2/cache.sh start --dir DIR [--max-size GIB] [--salt TEXT]... [--salt-file FILE]...
+#       start the server over DIR (default 10 GiB, least recently used evicted,
+#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache.
+#       Every action's key gets a salt: a digest of this host (OS, C compiler, C
 #       library) and the TEXT and FILE contents (the Rust toolchain pin, the
 #       image, the installed packages), which name what an action's key does
 #       not: a different salt misses instead of reusing another toolchain's output
-#   buck2/cache.sh start --dir DIR [--max-size GIB] [--salt TEXT]... [--salt-file FILE]...
-#       start the server over DIR (default 10 GiB, least recently used evicted,
-#       port 9092 on 127.0.0.1) and write ~/.buckconfig.d/flotilla-action-cache
 #   buck2/cache.sh stop --dir DIR
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
@@ -81,9 +80,6 @@ bazel_remote() {
 status() { curl --fail --silent --max-time 2 "http://127.0.0.1:$((port + 1))/status"; }
 
 case "$command" in
-  salt)
-    salt
-    ;;
   start)
     [[ -n $dir ]] || die "start needs --dir"
     [[ $max_size =~ ^[1-9][0-9]*$ ]] || die "--max-size takes whole GiB"
