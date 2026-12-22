@@ -9,7 +9,6 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::{
     address::{remote_change_request_address, stored_change_request_address},
     ChangeRequest, ChangeRequestStatus, CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutSpec, Forge, LandedEvidence,
-    ObservedChangeRequestState,
 };
 use flotilla_store::{kind_ports::KindQueried, StoreQuery};
 use flotilla_vcs::checkout_integration::{inspect_recorded_checkout_integration, ChangeRequestIntegrationInput, RecordedAssociation};
@@ -30,25 +29,12 @@ pub enum CheckoutRemoval {
     LocalClone { target_path: String },
 }
 
-/// What a removal did with the checkout's work: nothing needed keeping, or work that existed
-/// nowhere else was saved first, where `reference` names it.
+/// What a removal did with the checkout's work: nothing needed keeping, or it was archived at
+/// `archive_path` first.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutRemovalOutcome {
     Removed,
-    Saved { reference: String },
-}
-
-/// Whose checkout a removal removes, which names any work it saves, and the change request its
-/// holder associates with its branch, whose merge may already hold that work.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct RemovalOwner {
-    /// Its convoy; none for a standalone checkout.
-    pub owner: Option<String>,
-    /// The checkout's name.
-    pub checkout: String,
-    pub repository_url: Option<String>,
-    /// The change request, by its forge number.
-    pub change_request: Option<String>,
+    Archived { archive_path: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -174,36 +160,8 @@ impl CheckoutControllerRuntime {
         Ok((PreparedCheckout { commit: result.commit, branch_provenance: result.provenance }, message))
     }
 
-    pub async fn remove_checkout(&self, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
-        self.remove_checkout_keeping(removal, owner, None).await
-    }
-
-    /// [`Self::remove_checkout`], with `keeper` holding the work of a removed clone when this
-    /// runtime cannot write to a clone that outlives it (an environment's read-only reference).
-    pub async fn remove_checkout_keeping(
-        &self,
-        removal: &CheckoutRemoval,
-        owner: &RemovalOwner,
-        keeper: Option<core_vcs::SavedWorkKeeper<'_>>,
-    ) -> Result<CheckoutRemovalOutcome, String> {
-        // The head the forge merged, as flotilla observed it: commits after it are still unsaved.
-        let observed = match (&owner.repository_url, &owner.change_request) {
-            (Some(url), Some(id)) => self.observed_change_request_of(url, id).await.unwrap_or_else(|error| {
-                warn!(checkout = %owner.checkout, %error, "a removed checkout's change request could not be read; its commits are judged against its remote alone");
-                None
-            }),
-            _ => None,
-        };
-        let merged_head = observed
-            .filter(|status| status.state.value == Some(ObservedChangeRequestState::Merged))
-            .and_then(|status| status.head_sha.value);
-        let context = core_vcs::RemovalContext {
-            owner: owner.owner.as_deref().unwrap_or("standalone"),
-            checkout: &owner.checkout,
-            merged_head: merged_head.as_deref(),
-            keeper,
-        };
-        self.remove_checkout_impl(removal, &context).await
+    pub async fn remove_checkout(&self, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
+        self.remove_checkout_impl(removal).await
     }
 
     /// Inspects the checkout of `spec` at `path` for settlement, as the engine's Checkout
@@ -235,24 +193,20 @@ impl CheckoutControllerRuntime {
         .await)
     }
 
-    async fn remove_checkout_impl(
-        &self,
-        removal: &CheckoutRemoval,
-        context: &core_vcs::RemovalContext<'_>,
-    ) -> Result<CheckoutRemovalOutcome, String> {
+    async fn remove_checkout_impl(&self, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
         let runner = self.local_runner()?;
         let removed = match removal {
             // The host runs no Git in a vessel-writable clone: its work cannot be judged here, so
             // it is never set aside, and one that is not there is removed.
             CheckoutRemoval::LocalClone { target_path } => {
                 if runner.path_exists(Path::new(target_path)).await? {
-                    VesselOwnedCheckout.remove_clone(target_path, context).await?
+                    VesselOwnedCheckout.remove_clone(target_path).await?
                 } else {
                     core_vcs::CheckoutRemoval::Removed
                 }
             }
             CheckoutRemoval::FreshClone { target_path } => {
-                let removed = controller_vcs(&self.vcs, &self.runner, target_path)?.remove_clone(target_path, context).await?;
+                let removed = controller_vcs(&self.vcs, &self.runner, target_path)?.remove_clone(target_path).await?;
                 flotilla_vcs::vcs::remove_checkout_tree(&*runner, &clone_staging_path(utf8_path(target_path)?)).await?;
                 removed
             }
@@ -261,7 +215,7 @@ impl CheckoutControllerRuntime {
             CheckoutRemoval::OrphanedWorktree { branch, target_path } => {
                 let target = Path::new(target_path);
                 if runner.path_exists(&target.join(".git")).await? || !runner.path_exists(target).await? {
-                    controller_vcs(&self.vcs, &self.runner, target_path)?.remove_materialised_checkout(branch, target_path, context).await?
+                    controller_vcs(&self.vcs, &self.runner, target_path)?.remove_materialised_checkout(branch, target_path).await?
                 } else {
                     flotilla_vcs::vcs::remove_checkout_tree(&*runner, utf8_path(target_path)?).await?;
                     core_vcs::CheckoutRemoval::Removed
@@ -269,7 +223,7 @@ impl CheckoutControllerRuntime {
             }
             CheckoutRemoval::Worktree { branch, target_path, .. } => {
                 controller_vcs(&self.vcs, &self.runner, removal_source_path(removal))?
-                    .remove_materialised_checkout(branch, target_path, context)
+                    .remove_materialised_checkout(branch, target_path)
                     .await?
             }
         };
@@ -282,7 +236,7 @@ impl CheckoutControllerRuntime {
         cleanup_convoy_checkout_parents(&*runner, Path::new(target_path)).await;
         Ok(match removed {
             core_vcs::CheckoutRemoval::Removed => CheckoutRemovalOutcome::Removed,
-            core_vcs::CheckoutRemoval::SavedAndRemoved { reference } => CheckoutRemovalOutcome::Saved { reference },
+            core_vcs::CheckoutRemoval::ArchivedAndRemoved { archive_path } => CheckoutRemovalOutcome::Archived { archive_path },
         })
     }
 }

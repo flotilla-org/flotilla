@@ -10,7 +10,7 @@ use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
 
-use crate::providers::clone::{ReferenceCloneStrategy, REFERENCE_CLONE_DIR};
+use crate::providers::clone::ReferenceCloneStrategy;
 use crate::providers::detection::reference_clone_available;
 use crate::providers::git_worktree::GitWorktreeStrategy;
 use crate::vcs::FlotillaVcs;
@@ -45,7 +45,7 @@ impl Factory for GitVcsFactory {
         let strategy = if reference_available {
             GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(
                 Arc::clone(&runner),
-                ExecutionEnvironmentPath::new(REFERENCE_CLONE_DIR),
+                ExecutionEnvironmentPath::new("/ref/repo"),
             ))
         } else {
             let checkout_config = config.resolve_checkout_config(repo_root);

@@ -14,7 +14,7 @@ use flotilla_inbox::Pending;
 use flotilla_projections::ports::LifecycleReads;
 use flotilla_protocol::RepositoryKey;
 use flotilla_provisioning::{
-    checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
+    checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
     engine::checkout_actuator::{
         Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutInputs, CheckoutProvider, FreshClone, HolderInputs,
     },
@@ -116,8 +116,8 @@ impl CheckoutProvider for EngineCheckoutProvider {
         Ok(Inspection::of_status(&status))
     }
 
-    async fn remove(&self, environment: &str, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
-        self.routing.remove_checkout_in(environment, removal, owner).await
+    async fn remove(&self, environment: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
+        self.routing.remove_checkout_in(environment, removal).await
     }
 
     async fn protect(&self, environment: &str, clone_path: &str, target: &str, reason: &str) -> Result<(), String> {

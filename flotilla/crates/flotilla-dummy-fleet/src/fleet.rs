@@ -377,7 +377,7 @@ impl DummyFleet {
             command_errors: read(Counter::CommandErrors),
             submissions_refused: read(Counter::SubmissionsRefused),
             hook_failures: read(Counter::HookFailures),
-            checkouts_saved: read(Counter::CheckoutsSaved),
+            checkouts_archived: read(Counter::CheckoutsArchived),
             live_sessions: self.sessions.len() as u64,
         }
     }
@@ -395,7 +395,7 @@ pub(crate) enum Counter {
     CommandErrors,
     SubmissionsRefused,
     HookFailures,
-    CheckoutsSaved,
+    CheckoutsArchived,
 }
 
 impl Counter {
@@ -409,7 +409,7 @@ impl Counter {
         Self::CommandErrors,
         Self::SubmissionsRefused,
         Self::HookFailures,
-        Self::CheckoutsSaved,
+        Self::CheckoutsArchived,
     ];
 }
 
@@ -436,8 +436,8 @@ pub struct DummyFleetSnapshot {
     pub submissions_refused: u64,
     /// Claude Code hook events that did not reach the daemon.
     pub hook_failures: u64,
-    /// Checkouts whose work was saved before their removal.
-    pub checkouts_saved: u64,
+    /// Checkouts whose work was archived before their removal.
+    pub checkouts_archived: u64,
     pub live_sessions: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,

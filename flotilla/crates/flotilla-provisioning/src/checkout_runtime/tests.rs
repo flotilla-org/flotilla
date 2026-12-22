@@ -216,7 +216,7 @@ async fn convoy_parent_cleanup_contract() {
             )
             .await
             .expect("test fixture operation succeeds");
-        fs::write(target.join("uncommitted.txt"), "save this").expect("test fixture operation succeeds");
+        fs::write(target.join("uncommitted.txt"), "archive this").expect("test fixture operation succeeds");
         if let Some(extra) = extra {
             let extra_path = parent.join(extra);
             if extra == "another-checkout" {
@@ -238,18 +238,15 @@ async fn convoy_parent_cleanup_contract() {
             tracing_subscriber::fmt().with_ansi(false).with_writer(log.reopen().expect("test fixture operation succeeds")).finish();
         let _logging = tracing::dispatcher::set_default(&flotilla_log_testkit::dispatch(subscriber));
         let outcome = runtime
-            .remove_checkout(
-                &CheckoutRemoval::Worktree {
-                    clone_path: clone.path().to_str().expect("test fixture operation succeeds").into(),
-                    branch: "feature/cleanup".into(),
-                    target_path: target.to_str().expect("test fixture operation succeeds").into(),
-                },
-                &owner(),
-            )
+            .remove_checkout(&CheckoutRemoval::Worktree {
+                clone_path: clone.path().to_str().expect("test fixture operation succeeds").into(),
+                branch: "feature/cleanup".into(),
+                target_path: target.to_str().expect("test fixture operation succeeds").into(),
+            })
             .await
             .expect("test fixture operation succeeds");
-        let CheckoutRemovalOutcome::Saved { reference } = outcome else { panic!("uncommitted work is saved first") };
-        assert!(git_succeeds(clone.path(), &["cat-file", "-e", &format!("{reference}:uncommitted.txt")]));
+        let CheckoutRemovalOutcome::Archived { archive_path } = outcome else { panic!("uncommitted work is archived first") };
+        assert!(Path::new(&archive_path).join("worktree.tar.gz").exists());
         assert!(!target.exists());
         assert_eq!(parent.exists(), extra.is_some());
         if let Some(extra) = extra {
@@ -265,14 +262,11 @@ async fn convoy_parent_cleanup_contract() {
         if extra == Some("another-checkout") {
             // The last sibling's removal removes the parent the first one kept.
             runtime
-                .remove_checkout(
-                    &CheckoutRemoval::Worktree {
-                        clone_path: clone.path().to_str().expect("clone path").into(),
-                        branch: "feature/sibling".into(),
-                        target_path: parent.join("another-checkout").to_str().expect("sibling path").into(),
-                    },
-                    &owner(),
-                )
+                .remove_checkout(&CheckoutRemoval::Worktree {
+                    clone_path: clone.path().to_str().expect("clone path").into(),
+                    branch: "feature/sibling".into(),
+                    target_path: parent.join("another-checkout").to_str().expect("sibling path").into(),
+                })
                 .await
                 .expect("remove the sibling checkout");
             assert!(!parent.exists(), "the last checkout's removal removes the convoy parent");
@@ -527,7 +521,7 @@ async fn checkout_runtime_removes_zero_commit_worktree_without_git_or_directory_
         branch: "feature/cleanup".to_string(),
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
-    assert_eq!(runtime.remove_checkout(&removal, &owner()).await.expect("worktree should be removed"), CheckoutRemovalOutcome::Removed);
+    assert_eq!(runtime.remove_checkout(&removal).await.expect("worktree should be removed"), CheckoutRemovalOutcome::Removed);
 
     let worktrees = ProcessCommand::new("git")
         .args(["-C", clone.path().to_str().expect("utf-8 clone path"), "worktree", "list", "--porcelain"])
@@ -556,10 +550,8 @@ async fn checkout_runtime_treats_a_never_created_worktree_as_removed() {
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
 
-    let outcome = runtime
-        .remove_checkout(&removal, &owner())
-        .await
-        .expect("a worktree that provisioning never created should not wedge finalization");
+    let outcome =
+        runtime.remove_checkout(&removal).await.expect("a worktree that provisioning never created should not wedge finalization");
 
     assert_eq!(outcome, CheckoutRemovalOutcome::Removed);
 }
@@ -582,14 +574,11 @@ async fn checkout_runtime_cleans_git_state_when_only_the_worktree_directory_is_m
     fs::remove_dir_all(&target).expect("remove worktree directory out of band");
 
     let outcome = runtime
-        .remove_checkout(
-            &CheckoutRemoval::Worktree {
-                clone_path: clone.path().to_str().expect("utf-8 clone path").to_string(),
-                branch: "feature/removed-out-of-band".to_string(),
-                target_path: target.to_str().expect("utf-8 target path").to_string(),
-            },
-            &owner(),
-        )
+        .remove_checkout(&CheckoutRemoval::Worktree {
+            clone_path: clone.path().to_str().expect("utf-8 clone path").to_string(),
+            branch: "feature/removed-out-of-band".to_string(),
+            target_path: target.to_str().expect("utf-8 target path").to_string(),
+        })
         .await
         .expect("missing worktree directory should still clean git state");
 
@@ -687,7 +676,7 @@ async fn checkout_runtime_prunes_base_clone_after_removing_worktree() {
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
 
-    runtime.remove_checkout(&removal, &owner()).await.expect("worktree cleanup should prune its base clone");
+    runtime.remove_checkout(&removal).await.expect("worktree cleanup should prune its base clone");
 
     let worktrees = ProcessCommand::new("git")
         .args(["-C", clone.path().to_str().expect("utf-8 clone path"), "worktree", "list", "--porcelain"])
@@ -788,10 +777,7 @@ async fn checkout_runtime_removes_unregistered_worktree_path_with_embedded_repos
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
 
-    assert_eq!(
-        runtime.remove_checkout(&removal, &owner()).await.expect("stale worktree path should be removed"),
-        CheckoutRemovalOutcome::Removed
-    );
+    assert_eq!(runtime.remove_checkout(&removal).await.expect("stale worktree path should be removed"), CheckoutRemovalOutcome::Removed);
 
     assert!(!target.exists(), "successful cleanup must not strand an embedded repository");
 }
@@ -832,10 +818,10 @@ async fn checkout_runtime_keeps_a_branch_with_commits() {
         branch: "feature/work".to_string(),
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
-    // No remote holds its commit: it is saved, and its branch stays in the clone.
+    // No remote holds its commit: it is archived, and its branch stays in the clone.
     assert!(matches!(
-        runtime.remove_checkout(&removal, &owner()).await.expect("worktree should be removed"),
-        CheckoutRemovalOutcome::Saved { .. }
+        runtime.remove_checkout(&removal).await.expect("worktree should be removed"),
+        CheckoutRemovalOutcome::Archived { .. }
     ));
     assert!(!convoy_dir.exists(), "empty convoy directory should be removed");
 
@@ -858,10 +844,10 @@ async fn checkout_runtime_keeps_a_branch_with_commits() {
     assert!(!marker.success(), "ownership marker should be removed after preserving committed work");
 }
 
-// A checkout whose crew moved it to another branch, one the remote holds, is removed with nothing
-// saved and no reach to the remote; work it holds that no remote ref does is saved first.
+// A checkout whose crew moved it to another branch, one the remote holds, is removed with no
+// archive and no reach to the remote; work it holds that no remote ref does is archived first.
 #[tokio::test]
-async fn a_checkout_on_another_published_branch_is_removed_with_nothing_saved() {
+async fn a_checkout_on_another_published_branch_is_removed_without_an_archive() {
     for dirty in [false, true] {
         let temp = TempDir::new().expect("tempdir");
         let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
@@ -906,10 +892,11 @@ async fn a_checkout_on_another_published_branch_is_removed_with_nothing_saved() 
             branch: "feature/original".to_string(),
             target_path: target.to_str().expect("target path").to_string(),
         };
-        let outcome = runtime.remove_checkout(&removal, &owner()).await.expect("removal");
-        assert_eq!(matches!(outcome, CheckoutRemovalOutcome::Saved { .. }), dirty, "{outcome:?}");
+        let outcome = runtime.remove_checkout(&removal).await.expect("removal");
+        assert_eq!(matches!(outcome, CheckoutRemovalOutcome::Archived { .. }), dirty, "{outcome:?}");
         assert!(!target.exists());
         assert!(!target.parent().expect("checkout parent").exists(), "the empty convoy parent goes with it");
+        assert_eq!(temp.path().join(".flotilla-archives").exists(), dirty);
     }
 }
 
@@ -952,7 +939,7 @@ async fn checkout_runtime_removes_a_shared_bootstrap_branch_in_either_teardown_o
         });
         let order = if reverse_teardown { [1, 0] } else { [0, 1] };
         for index in order {
-            runtime.remove_checkout(&removals[index], &owner()).await.expect("worktree should be removed");
+            runtime.remove_checkout(&removals[index]).await.expect("worktree should be removed");
         }
         assert!(!workspace.exists(), "empty workspace directory should be removed");
 
@@ -1012,7 +999,7 @@ async fn checkout_runtime_refuses_unverified_base_and_recovers_existing_target()
         branch: "main".to_string(),
         target_path: target.to_str().expect("utf-8 target path").to_string(),
     };
-    runtime.remove_checkout(&removal, &owner()).await.expect("worktree should be removed");
+    runtime.remove_checkout(&removal).await.expect("worktree should be removed");
     let branch = ProcessCommand::new("git")
         .args(["-C", clone.path().to_str().expect("utf-8 clone path"), "show-ref", "--verify", "--quiet", "refs/heads/main"])
         .status()
@@ -1235,16 +1222,6 @@ async fn checkout_runtime_retries_after_an_interrupted_fresh_clone() {
     assert_eq!(String::from_utf8(branch.stdout).expect("utf-8 branch").trim(), "feature/redrive");
 }
 
-/// Whose checkouts these tests remove: a convoy's, with no change request known.
-fn owner() -> RemovalOwner {
-    RemovalOwner { owner: Some("convoy-test".into()), checkout: "work".into(), ..RemovalOwner::default() }
-}
-
-/// Whether Git succeeds in the repository at `repo`.
-fn git_succeeds(repo: &Path, args: &[&str]) -> bool {
-    ProcessCommand::new("git").arg("-C").arg(repo).args(args).status().expect("git should run").success()
-}
-
 #[tokio::test]
 async fn checkout_runtime_removes_an_interrupted_fresh_clone() {
     let temp = TempDir::new().expect("tempdir");
@@ -1256,7 +1233,7 @@ async fn checkout_runtime_removes_an_interrupted_fresh_clone() {
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
 
     let outcome = runtime
-        .remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }, &owner())
+        .remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() })
         .await
         .expect("fresh clone removal should clean staging");
 
@@ -1264,89 +1241,10 @@ async fn checkout_runtime_removes_an_interrupted_fresh_clone() {
     assert!(!Path::new(&staging_path).exists());
 }
 
-// #5077: a squash-merged branch whose remote branch is gone is in its target: the removal reads
-// the head flotilla observed its change request merge at, and saves none of the commits it holds.
-// One made after that head is still saved.
+// #3971: a fresh clone is the only copy of its unpublished commits, so teardown archives them
+// before removing it.
 #[tokio::test]
-async fn a_removal_judges_commits_against_the_head_its_change_request_merged_at() {
-    use flotilla_resources::{
-        ChangeRequestReviewObservation, ChangeRequestSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
-        ObservedMergeability,
-    };
-    for after_merge in [false, true] {
-        let temp = TempDir::new().expect("tempdir");
-        let clone = TestGitRepo::init(temp.path().join("clone")).with_initial_commit();
-        let target = temp.path().join("convoy-a/work");
-        let home = EngineReads::open_in("home", NAMESPACE);
-        let runtime = CheckoutControllerRuntime::new(
-            Arc::new(ProcessCommandRunner),
-            None,
-            Some(ChangeRequestObservations::new(home.queried(), home.queried(), NAMESPACE)),
-        );
-        let clone_path = clone.path().to_str().expect("clone path");
-        runtime.create_worktree(clone_path, "feature/work", Some("main"), target.to_str().expect("target")).await.expect("worktree");
-        let commit = |message: &str| {
-            assert!(git_succeeds(
-                &target,
-                &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", message]
-            ));
-        };
-        commit("the change");
-        let merged =
-            String::from_utf8(ProcessCommand::new("git").arg("-C").arg(&target).args(["rev-parse", "HEAD"]).output().unwrap().stdout)
-                .unwrap()
-                .trim()
-                .to_string();
-        if after_merge {
-            commit("after the merge");
-        }
-        let name = flotilla_resources::address::record_name(
-            &flotilla_resources::address::stored_change_request_address("github.com", "flotilla-org/flotilla", 3556, &[]).unwrap(),
-        )
-        .unwrap();
-        let spec = ChangeRequestSpec::builder()
-            .service("github.com".into())
-            .scope("flotilla-org/flotilla".into())
-            .number(3556)
-            .observing_authority("home".into())
-            .build();
-        let records = home.keyed::<ChangeRequest>();
-        let record = records.create(NAMESPACE, &InputMeta::builder().name(name.clone()).build(), spec).await.unwrap();
-        let observed_at = flotilla_resources::clock::now();
-        let status = ChangeRequestStatus {
-            failing_checks: Vec::new(),
-            title: Default::default(),
-            author: Default::default(),
-            review_decision: Default::default(),
-            review_requested_from_owner: Default::default(),
-            state: Observation::known(ObservedChangeRequestState::Merged, observed_at),
-            head_sha: Observation::known(merged, observed_at),
-            checks: Observation::known(ObservedChecks::Pass, observed_at),
-            review: ChangeRequestReviewObservation { actionable_at_head: Observation::known(false, observed_at) },
-            mergeable: Observation::known(ObservedMergeability::Mergeable, observed_at),
-        };
-        records.set_status(NAMESPACE, &name, &record.metadata.resource_version, &status).await.unwrap();
-        let owner = RemovalOwner {
-            repository_url: Some("https://github.com/flotilla-org/flotilla".into()),
-            change_request: Some("3556".into()),
-            ..owner()
-        };
-        let removal = CheckoutRemoval::Worktree {
-            clone_path: clone_path.into(),
-            branch: "feature/work".into(),
-            target_path: target.to_str().expect("target").into(),
-        };
-
-        let outcome = runtime.remove_checkout(&removal, &owner).await.expect("removal");
-        assert_eq!(matches!(outcome, CheckoutRemovalOutcome::Saved { .. }), after_merge, "{outcome:?}");
-        assert!(!target.exists());
-    }
-}
-
-// #3971, #5077: a fresh clone is the only copy of its unpublished commits, and it goes whole: with
-// no clone to outlive it and hold them, it stays.
-#[tokio::test]
-async fn a_fresh_clone_holding_unpublished_commits_stays_without_a_clone_to_hold_them() {
+async fn checkout_runtime_archives_a_fresh_clones_unpushed_commit() {
     let temp = TempDir::new().expect("tempdir");
     let origin = TestGitRepo::init(temp.path().join("origin")).with_initial_commit();
     let target = temp.path().join("fresh-clone");
@@ -1358,10 +1256,15 @@ async fn a_fresh_clone_holding_unpublished_commits_stays_without_a_clone_to_hold
     git(&["-C", target, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unpushed"]);
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
 
-    runtime.remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }, &owner()).await.expect_err("it stays");
-    assert!(Path::new(target).join(".git").exists());
+    let outcome = runtime.remove_checkout(&CheckoutRemoval::FreshClone { target_path: target.to_string() }).await.expect("removal");
+
+    let CheckoutRemovalOutcome::Archived { archive_path } = outcome else { panic!("unpushed commits are archived: {outcome:?}") };
+    assert!(Path::new(&archive_path).join("history.bundle").exists());
+    assert!(!Path::new(target).exists());
 }
 
+// #2932: a worktree whose admin directory was pruned cannot be judged: its removal fails, saying
+// why, and keeps every file, with its Clone resource or without.
 #[tokio::test]
 async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
     let temp = TempDir::new().expect("tempdir");
@@ -1392,7 +1295,7 @@ async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
     }
     let failing = CheckoutControllerRuntime { vcs: None, runner: Arc::new(FailOrphanProbeRunner), change_requests: None };
     let orphaned = CheckoutRemoval::OrphanedWorktree { branch: "convoy/work".into(), target_path: path.into() };
-    let error = failing.remove_checkout(&orphaned, &owner()).await.expect_err("both probes fail");
+    let error = failing.remove_checkout(&orphaned).await.expect_err("both probes fail");
     // Git words a dangling gitdir pointer differently across versions; its failure leads.
     assert!(
         error.split_once("; orphaned worktree probe failed: ").is_some_and(|(git, _)| git.contains("fatal:")),
@@ -1410,7 +1313,7 @@ async fn pruned_worktree_registration_keeps_the_checkout_and_says_why() {
     ];
     for removal in removals {
         for _ in 0..2 {
-            let error = runtime.remove_checkout(&removal, &owner()).await.expect_err("an orphan stays");
+            let error = runtime.remove_checkout(&removal).await.expect_err("an orphan stays");
             assert!(error.contains("Git admin directory is missing"), "{error}");
             assert_eq!(fs::read_to_string(target.join("untracked")).expect("preserved work"), "recover me");
         }
@@ -1432,14 +1335,14 @@ async fn orphaned_worktree_teardown_releases_registration_before_deleting_path()
     let admin = source.path().join(".git/worktrees/orphan");
     assert!(admin.join("locked").exists());
     let outcome = runtime
-        .remove_checkout(
-            &CheckoutRemoval::OrphanedWorktree { branch: "convoy/work".into(), target_path: target.to_str().expect("target").into() },
-            &owner(),
-        )
+        .remove_checkout(&CheckoutRemoval::OrphanedWorktree {
+            branch: "convoy/work".into(),
+            target_path: target.to_str().expect("target").into(),
+        })
         .await
         .expect("remove orphan");
-    // No remote holds its commit: it is saved.
-    assert!(matches!(outcome, CheckoutRemovalOutcome::Saved { .. }), "{outcome:?}");
+    // No remote holds its commit: it is archived.
+    assert!(matches!(outcome, CheckoutRemovalOutcome::Archived { .. }), "{outcome:?}");
     assert!(!target.exists());
     assert!(!admin.join("locked").exists(), "orphan teardown releases protection before deleting its path");
 }
@@ -1451,13 +1354,10 @@ async fn checkout_runtime_treats_an_already_missing_orphaned_worktree_as_removed
     let runtime = CheckoutControllerRuntime { vcs: None, runner: Arc::new(ProcessCommandRunner), change_requests: None };
 
     let outcome = runtime
-        .remove_checkout(
-            &CheckoutRemoval::OrphanedWorktree {
-                branch: "convoy/work".into(),
-                target_path: target.to_str().expect("utf-8 target path").to_string(),
-            },
-            &owner(),
-        )
+        .remove_checkout(&CheckoutRemoval::OrphanedWorktree {
+            branch: "convoy/work".into(),
+            target_path: target.to_str().expect("utf-8 target path").to_string(),
+        })
         .await
         .expect("an absent checkout directory should not wedge finalization");
 
@@ -1517,10 +1417,10 @@ async fn fresh_clone_checkout_refuses_an_existing_convoy_branch() {
     assert!(!target.exists(), "refusal must leave no clone");
 }
 
-// #3090, #5077: a clone's removal saves nested subagent work first, in the clone that outlives
-// it, and removes the whole clone through the runtime/VCS seam.
+// #3090: a clone's removal archives nested subagent work first, and removes the whole clone
+// through the runtime/VCS seam.
 #[tokio::test(start_paused = true)]
-async fn clone_teardown_saves_subagent_work_and_removes_the_clone() {
+async fn clone_teardown_archives_subagent_work_and_removes_the_clone() {
     let temp = TempDir::new().expect("directory");
     let source = TestGitRepo::init(temp.path().join("source")).with_initial_commit();
     let remote = temp.path().join("remote.git");
@@ -1557,19 +1457,13 @@ async fn clone_teardown_saves_subagent_work_and_removes_the_clone() {
     fs::write(agent.join("dirty"), "subagent work").unwrap();
     // A local clone's own removal runs no host Git (#4567); a fresh clone's judges its work.
     let removal = CheckoutRemoval::FreshClone { target_path: target.to_str().unwrap().into() };
-    // The managed clone it was made from outlives it, and keeps its work.
-    let host = ProcessCommandRunner;
-    let reference_dir = source.path().join(".git");
-    let keeper = core_vcs::SavedWorkKeeper { runner: &host, clone: &reference_dir };
-    let CheckoutRemovalOutcome::Saved { reference } =
-        runtime.remove_checkout_keeping(&removal, &owner(), Some(keeper)).await.expect("teardown")
-    else {
-        panic!("subagent work is saved")
+    let CheckoutRemovalOutcome::Archived { archive_path } = runtime.remove_checkout(&removal).await.expect("teardown") else {
+        panic!("subagent work is archived")
     };
-    assert!(git_succeeds(source.path(), &["rev-parse", "--verify", &reference]));
+    assert!(Path::new(&archive_path).join("worktrees/agents/one/worktree.tar.gz").exists());
     assert!(!target.exists());
     assert!(source.path().join(".git").is_dir(), "managed clone remains");
-    assert_eq!(runtime.remove_checkout(&removal, &owner()).await.expect("idempotent teardown"), CheckoutRemovalOutcome::Removed);
+    assert_eq!(runtime.remove_checkout(&removal).await.expect("idempotent teardown"), CheckoutRemovalOutcome::Removed);
 }
 
 // #4567: the host runs no Git in a clone a vessel can write. A local clone whose
@@ -1635,7 +1529,7 @@ async fn vessel_writable_local_clone_is_never_inspected_with_host_git() {
     assert_eq!(status.pushed.value, flotilla_resources::ConditionValue::Unknown);
     assert_eq!(status.head_revision, None);
     let removal = CheckoutRemoval::LocalClone { target_path: path.into() };
-    runtime.remove_checkout(&removal, &owner()).await.expect_err("teardown preserves a clone the host cannot inspect");
+    runtime.remove_checkout(&removal).await.expect_err("teardown preserves a clone the host cannot inspect");
     assert!(target.join(".git").is_dir());
 
     assert!(!marker.exists(), "the host ran the vessel's configured program");

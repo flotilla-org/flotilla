@@ -12,7 +12,7 @@ use async_trait::async_trait;
 use flotilla_protocol::LifecycleReading;
 use flotilla_provisioning::engine::{checkout_actuator::convoy_holding, checkouts::request_of};
 use flotilla_provisioning::{
-    checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
+    checkout_runtime::{CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
     engine::{
         checkout_actuator::{
             Against, BranchLookupError, BranchValidation, CheckoutActuator, CheckoutProvider, FreshClone, HolderInputs, NamedHolderInputs,
@@ -132,7 +132,7 @@ impl CheckoutProvider for RecordingProvider {
         asked.inspection.clone().ok_or_else(|| "fatal: not a git repository".to_owned())
     }
 
-    async fn remove(&self, _: &str, removal: &CheckoutRemoval, _: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
+    async fn remove(&self, _: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
         {
             let mut asked = self.asked();
             asked.removal_tries += 1;

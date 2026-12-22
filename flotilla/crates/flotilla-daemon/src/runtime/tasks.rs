@@ -339,8 +339,6 @@ async fn retain(
     }
 }
 
-/// Every hour: empty convoy directories, checkout work saved as refs in this host's clones past its
-/// retention, and (shim `checkout-archive-folder-sweep`, #5094) archive folders older builds wrote.
 pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep) {
     let mut interval = tokio::time::interval(Duration::from_secs(60 * 60));
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -359,8 +357,6 @@ pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep)
             } else {
                 debug!("empty convoy directory sweep skipped: local host identity unavailable");
             }
-            // Shim `checkout-archive-folder-sweep` (#5094): the catalog of archive roots older
-            // builds recorded.
             let mut roots = archive_sweep.roots.iter().cloned().collect::<BTreeSet<_>>();
             match load_checkout_archive_roots(&archive_sweep.catalog_path).await {
                 Ok(recorded) => roots.extend(recorded),
@@ -374,28 +370,6 @@ pub(super) async fn run_checkout_archive_gc(archive_sweep: CheckoutArchiveSweep)
             {
                 Ok(clones) => {
                     for clone in clones {
-                        // Work saved when a checkout was removed is a ref in the clone that
-                        // outlived it, aged by when it was saved.
-                        if let Some(environment) = archive_sweep.daemon.resolve_environment_ref(&clone.spec.env_ref) {
-                            let now = std::time::SystemTime::from(flotilla_resources::clock::now());
-                            let clone_path = Path::new(&clone.spec.path);
-                            match flotilla_vcs::vcs::prune_abandoned_work(
-                                &*environment.runner,
-                                clone_path,
-                                archive_sweep.retention_days,
-                                now,
-                            )
-                            .await
-                            {
-                                Ok(deleted) if !deleted.is_empty() => {
-                                    info!(clone = %clone.spec.path, refs = ?deleted, "saved checkout work past its retention deleted")
-                                }
-                                Ok(_) => {}
-                                Err(error) => warn!(clone = %clone.spec.path, %error, "saved checkout work retention sweep failed"),
-                            }
-                        }
-                        // Shim `checkout-archive-folder-sweep` (#5094): archive folders beside clones, from before work was saved
-                        // as refs.
                         if let Some(parent) = Path::new(&clone.spec.path).parent() {
                             roots.insert(CheckoutArchiveRoot { env_ref: clone.spec.env_ref, path: parent.join(".flotilla-archives") });
                         }

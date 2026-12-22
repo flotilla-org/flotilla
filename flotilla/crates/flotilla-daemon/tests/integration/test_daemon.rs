@@ -561,7 +561,7 @@ async fn a_table_over_an_engine_kind_opens_and_streams_a_later_change() {
 }
 
 // A landed convoy whose worktree its crew moved onto another, already merged branch is torn down
-// with no person: its checkout is removed with nothing saved, then its vessel and environment are
+// with no person: its checkout is removed with no archive, then its vessel and environment are
 // released, and the convoy retires.
 #[tokio::test(start_paused = true)]
 async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retires() {
@@ -573,7 +573,7 @@ async fn a_landed_convoy_on_another_merged_branch_releases_everything_and_retire
     fleet.wait_row("its environment released", "environment", "", of_convoy(&name, "Gone")).await;
     fleet.wait_logged("convoy", &name, "Retired").await;
     let counts = fleet.counts();
-    assert_eq!(counts.checkouts_saved, 0, "its commits are on the forge: {counts:?}");
+    assert_eq!(counts.checkouts_archived, 0, "its commits are on the forge: {counts:?}");
     assert_eq!(counts.environments_destroyed, 1, "{counts:?}");
 }
 
@@ -710,29 +710,29 @@ async fn a_checkout_removed_at_once_takes_its_convoys_directory() {
     assert!(!path.exists() && !path.parent().expect("its convoy's directory").exists());
 }
 
-// An abandoned convoy whose checkout holds commits no remote holds has them saved before its
+// An abandoned convoy whose checkout holds commits no remote holds has them archived before its
 // checkout is removed: abandoning loses no work, and pushes nothing.
 #[tokio::test(start_paused = true)]
-async fn an_abandoned_convoys_unpushed_work_is_saved() {
+async fn an_abandoned_convoys_unpushed_work_is_archived() {
     let fleet = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 60000").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
     let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
     assert_eq!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
     fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
-    assert_eq!(fleet.counts().checkouts_saved, 1, "its unpushed commits were saved first");
+    assert_eq!(fleet.counts().checkouts_archived, 1, "its unpushed commits were archived first");
     fleet.wait_logged("convoy", &name, "Retired").await;
 }
 
-// A landed convoy's dirty worktree is saved, then removed: nothing waits for a person.
+// A landed convoy's dirty worktree is archived, then removed: nothing waits for a person.
 #[tokio::test(start_paused = true)]
-async fn a_dirty_worktree_is_saved_then_removed() {
+async fn a_dirty_worktree_is_archived_then_removed() {
     let fleet = TestDaemon::builder().vcs("dirty_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("Landed", in_phase(&name, ConvoyPhase::Landed)).await;
     // Its one checkout, the fleet's only one.
     let checkout = fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
-    assert_eq!(fleet.counts().checkouts_saved, 1, "its work was saved first: {checkout:?}");
+    assert_eq!(fleet.counts().checkouts_archived, 1, "its work was archived first: {checkout:?}");
 }
 
 // Fleet health counts a capped host's free vessel slots from the vessels the engine holds there:

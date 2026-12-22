@@ -16,7 +16,6 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::checkout_runtime::{
     removal_source_path, ChangeRequestObservations, CheckoutControllerRuntime, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout,
-    RemovalOwner,
 };
 use flotilla_provisioning::reconcilers::clone::runtime::CloneControllerRuntime;
 use flotilla_provisioning::reconcilers::{CloneRuntime, ForgeDefaultBranchResolver};
@@ -426,34 +425,19 @@ impl RoutingCheckoutRuntime {
         Ok(PreparedCheckout { commit: materialisation.commit, branch_provenance: materialisation.provenance })
     }
 
-    pub(super) async fn remove_checkout_in(
-        &self,
-        env_ref: &str,
-        removal: &CheckoutRemoval,
-        owner: &RemovalOwner,
-    ) -> Result<CheckoutRemovalOutcome, String> {
+    pub(super) async fn remove_checkout_in(&self, env_ref: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
         // Shared by every namespace and execution environment on this daemon.
-        // Hold capacity through saving work and every deletion in the
+        // Hold capacity through archive creation and every deletion in the
         // removal, releasing it on success, failure, or cancellation.
         let _permit = self.state.checkout_removals.acquire().await.map_err(|error| error.to_string())?;
+        if let Err(error) = self.state.register_checkout_archive_roots(env_ref, removal).await {
+            warn!(%error, "could not record checkout archive root for retention sweep");
+        }
         let runtime = match removal {
             CheckoutRemoval::LocalClone { .. } => self.vessel_owned_runtime(env_ref)?,
             _ => self.runtime_for(env_ref, removal_source_path(removal)).await?,
         };
-        // An environment's reference clone is mounted read-only; its host clone keeps the work.
-        let keeping = self.reference_keeper(env_ref);
-        let keeper =
-            keeping.as_ref().map(|(runner, clone)| flotilla_vcs::vcs::SavedWorkKeeper { runner: runner.as_ref(), clone: clone.as_path() });
-        runtime.remove_checkout_keeping(removal, owner, keeper).await
-    }
-
-    /// This host's clone behind environment `env_ref`'s reference mount, with the runner that
-    /// reaches it; none for an environment without one.
-    fn reference_keeper(&self, env_ref: &str) -> Option<(Arc<dyn CommandRunner>, std::path::PathBuf)> {
-        let environment = self.state.daemon.resolve_environment_ref(env_ref)?;
-        let reference = flotilla_paths::path_context::ExecutionEnvironmentPath::new(flotilla_vcs::providers::clone::REFERENCE_CLONE_DIR);
-        let host = self.state.daemon.environment_manager().resolve_environment_path_to_host_path(&environment.id, &reference)?;
-        Some((self.state.daemon.local_command_runner()?, host.path))
+        runtime.remove_checkout(removal).await
     }
 }
 

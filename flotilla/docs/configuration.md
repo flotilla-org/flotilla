@@ -706,39 +706,26 @@ measurement from silently disabling the floor.
 Set the floor to `0` only when an external system provides an equivalent
 capacity guard.
 
-## Saved checkout work
+## Checkout archives
 
-A checkout's release removes it. It keeps only source edits that exist nowhere
-else; a crew's outputs, such as build directories, are not kept.
-
-- **Commits** count when they are on no remote and not in the head of a change
-  request flotilla observed as merged, so a squash-merged branch whose remote
-  branch was deleted is not saved. Commits made after that head are.
-- **Files** count when they are a change to a tracked file, or a new file Git
-  does not ignore of at most 1 MB. Generated briefs, anything under a directory
-  holding a valid `CACHEDIR.TAG` (checked by its signature), and new files over
-  1 MB are never read into Git.
-
-When nothing would be lost, the checkout is removed with nothing saved. When
-something would, its files become one commit on top of its HEAD, made through a
-scratch index, and `refs/flotilla/abandoned/<convoy>/<checkout>` points at it in
-the clone that outlives the checkout (with commits but no files, at HEAD). The
-commit message names the new files over 1 MB it left out, with their sizes. A
-checkout whose work cannot be saved stays. Recover the work with
-`git checkout refs/flotilla/abandoned/<convoy>/<checkout>` in that clone. The
-daemon log records the ref in a `CheckoutWorkSaved` warning under the
+A checkout's release removes it. When its working tree is clean and every commit
+it holds is reachable from a remote-tracking ref, nothing is kept; which branch
+it is on does not matter. Otherwise its work is archived first: a Git bundle and
+patch under `.flotilla-archives/` beside the base clone, or beside a clone of its
+own. A `worktree.tar.gz` is written only when the checkout has
+modified or untracked files that Git does not ignore. The
+`excluded-ignored.txt` manifest lists excluded ignored paths, one per line.
+The daemon log records the archive path in a `CheckoutArchived` warning under the
 `flotilla::checkout` target.
 
-The hourly retention sweep deletes saved-work refs older than 14 days by
-default, by when the work was saved; Git's own cleanup then drops their objects.
-It also deletes `.flotilla-archives/` folders that removals wrote before work
-was saved as refs. Set the age in each host's `~/.config/flotilla/daemon.toml`:
+The hourly retention sweep removes archives older than 14 days by default.
+Set the age in each host's `~/.config/flotilla/daemon.toml`:
 
 ```toml
 checkout_archive_retention_days = 30
 ```
 
-Each remote archive folder root has a five-minute sweep deadline. The remote
+Each remote archive root has a five-minute sweep deadline. The remote
 environment must provide GNU `timeout`; it supervises `find` and `rm` together
 and kills remaining children after a five-second grace period. The client
 deadline is ten seconds longer. A failed or timed-out root logs a warning and
@@ -750,8 +737,9 @@ asks the operator to install coreutils; no unbounded fallback sweep starts.
 
 Checkout teardown shares a daemon-wide queue across namespaces and execution
 environments. At most two removals run concurrently by default; a slot covers
-saving its work and all deletions belonging to that checkout. Other removals
-wait for capacity, and errors release their slot.
+archive creation and all deletions belonging to that checkout. Other removals
+wait for capacity, and errors release their slot. Background archive task
+admission uses the same configured limit.
 
 Set a positive limit in each host's `~/.config/flotilla/daemon.toml`, then restart
 the daemon:

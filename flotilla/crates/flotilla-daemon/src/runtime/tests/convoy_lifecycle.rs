@@ -232,16 +232,13 @@ async fn checkout_removals_queue_across_environments_and_release_capacity() {
         });
         let removal = CheckoutRemoval::OrphanedWorktree { branch: "queued".into(), target_path: "/checkouts/queued".into() };
         let runtime = RoutingCheckoutRuntime { state: Arc::clone(&state), change_requests: None };
-        assert!(
-            runtime.remove_checkout_in("missing-environment", &removal, &RemovalOwner::default()).await.is_err(),
-            "failed removals release capacity"
-        );
+        assert!(runtime.remove_checkout_in("missing-environment", &removal).await.is_err(), "failed removals release capacity");
         let mut tasks = Vec::new();
         for index in 0..=concurrency {
             let env = if index % 2 == 0 { "teardown-a" } else { "teardown-b" };
             let runtime = RoutingCheckoutRuntime { state: Arc::clone(&state), change_requests: None };
             let removal = removal.clone();
-            tasks.push(tokio::spawn(async move { runtime.remove_checkout_in(env, &removal, &RemovalOwner::default()).await }));
+            tasks.push(tokio::spawn(async move { runtime.remove_checkout_in(env, &removal).await }));
         }
         for _ in 0..concurrency {
             tokio::time::timeout(Duration::from_secs(5), observed.recv()).await.expect("admitted removals start").expect("observer open");
@@ -257,6 +254,50 @@ async fn checkout_removals_queue_across_environments_and_release_capacity() {
             assert_eq!(task.await.expect("removal task").expect("removal succeeds"), CheckoutRemovalOutcome::Removed);
         }
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn checkout_archive_catalog_keeps_custom_roots_after_checkout_resources_are_gone() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"archive-catalog-test\"\n").expect("daemon config");
+    let config = Arc::new(ConfigStore::with_base(temp.path()));
+    let daemon = in_memory_daemon(Vec::new(), Arc::clone(&config)).await;
+    let state = ControllerRuntimeState::new(
+        daemon,
+        Arc::clone(&config),
+        pooled_registry(),
+        None,
+        "test-host".to_string(),
+        "host-direct-test-host".to_string(),
+    );
+    let custom_root = temp.path().join("custom/.flotilla-archives");
+    let expired = custom_root.join("expired");
+    let recent = custom_root.join("recent");
+    std::fs::create_dir_all(&expired).expect("expired archive");
+    std::fs::create_dir(&recent).expect("recent archive");
+    let past = (flotilla_resources::clock::now() - chrono::Duration::days(20)).format("%Y%m%d%H%M.%S").to_string();
+    assert!(std::process::Command::new("touch").args(["-t", &past]).arg(&expired).status().expect("age archive").success());
+    state
+        .register_checkout_archive_roots(
+            "host-direct-test-host",
+            &CheckoutRemoval::Worktree {
+                clone_path: temp.path().join("custom/base").display().to_string(),
+                branch: "feature/work".to_string(),
+                target_path: temp.path().join("checkouts/work").display().to_string(),
+            },
+        )
+        .await
+        .expect("record archive root before removal");
+    drop(state);
+    let roots = load_checkout_archive_roots(&config.state_dir().as_path().join("checkout-archive-roots.json"))
+        .await
+        .expect("restore archive roots after controller restart");
+    assert!(roots.contains(&CheckoutArchiveRoot { env_ref: "host-direct-test-host".to_string(), path: custom_root.clone() }));
+    for root in roots {
+        flotilla_vcs::vcs::prune_checkout_archives(&ProcessCommandRunner, &root.path, 14).await.expect("retention sweep");
+    }
+    assert!(!expired.exists());
+    assert!(recent.exists());
 }
 
 #[tokio::test(start_paused = true)]

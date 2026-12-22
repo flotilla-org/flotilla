@@ -20,8 +20,7 @@ use flotilla_provider_runtime::{
 };
 use flotilla_vcs::vcs::{
     CheckoutMaterialisation, CheckoutMaterialisationError, CheckoutRegistration, CheckoutRemoval, CommitFetchError, EnumeratedCheckout,
-    GitCredentialFile, LocalCloneRequest, MergeTreeCheck, MergeTreeOutcome, RemovalContext, RepositoryRead, TreeEntry, Vcs, VcsCheck,
-    WorktreeMetadata,
+    GitCredentialFile, LocalCloneRequest, MergeTreeCheck, MergeTreeOutcome, RepositoryRead, TreeEntry, Vcs, VcsCheck, WorktreeMetadata,
 };
 
 pub(crate) const REFUSAL: &str = "the dummy fleet refuses writes to real forges";
@@ -264,13 +263,8 @@ impl Vcs for NoPushVcs {
         self.0.orphaned_worktree(target).await
     }
 
-    async fn remove_materialised_checkout(
-        &self,
-        branch: &str,
-        target: &str,
-        context: &RemovalContext<'_>,
-    ) -> Result<CheckoutRemoval, String> {
-        self.0.remove_materialised_checkout(branch, target, context).await
+    async fn remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
+        self.0.remove_materialised_checkout(branch, target).await
     }
 
     async fn is_clean(&self) -> VcsCheck {
@@ -310,8 +304,8 @@ impl Vcs for NoPushVcs {
         self.0.local_clone_is_clean(target).await
     }
 
-    async fn remove_clone(&self, target: &str, context: &RemovalContext<'_>) -> Result<CheckoutRemoval, String> {
-        self.0.remove_clone(target, context).await
+    async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
+        self.0.remove_clone(target).await
     }
 
     async fn materialise_local_clone(&self, request: LocalCloneRequest<'_>) -> Result<(CheckoutMaterialisation, Option<String>), String> {

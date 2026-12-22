@@ -328,7 +328,6 @@ impl flotilla_provisioning::engine::checkout_actuator::CheckoutProvider for Made
         &self,
         _: &str,
         _: &flotilla_provisioning::checkout_runtime::CheckoutRemoval,
-        _: &flotilla_provisioning::checkout_runtime::RemovalOwner,
     ) -> Result<flotilla_provisioning::checkout_runtime::CheckoutRemovalOutcome, String> {
         Ok(flotilla_provisioning::checkout_runtime::CheckoutRemovalOutcome::Removed)
     }

@@ -27,9 +27,6 @@ pub struct ReferenceCloneStrategy {
     reference_dir: ExecutionEnvironmentPath,
 }
 
-/// Where an environment mounts the reference clone its checkouts borrow objects from.
-pub const REFERENCE_CLONE_DIR: &str = "/ref/repo";
-
 const WORKSPACE_ROOT: &str = "/workspace";
 
 impl ReferenceCloneStrategy {
