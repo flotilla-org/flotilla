@@ -167,7 +167,7 @@ fn merged(id: &str) -> PromiseOperation {
 async fn admit(fixture: &Fixture, convoy: &ResourceObject<Convoy>) -> Result<ResourceObject<Convoy>, String> {
     let mut launch = convoy.clone();
     launch.metadata.name = fixture.engine.reserve(&convoy_map::engine_name(convoy)?).await?;
-    fixture.engine.admit_reserved(&launch).await?;
+    fixture.engine.admit_reserved(&launch, &[]).await?;
     Ok(launch)
 }
 
@@ -194,7 +194,7 @@ async fn a_fresh_convoy_is_admitted_with_its_seeded_promises() {
     assert_eq!(convoy.status.as_ref().expect("status").promises, seeded, "the engine's view reproduces the seeded promises");
     let launch = engine.name().to_owned();
     let again = ResourceObject { metadata: flotilla_resources::ObjectMeta { name: launch, ..convoy.metadata.clone() }, ..convoy };
-    assert!(fixture.engine.admit_reserved(&again).await.is_err(), "its reservation was taken by the first");
+    assert!(fixture.engine.admit_reserved(&again, &[]).await.is_err(), "its reservation was taken by the first");
 }
 
 // Behaviour: delivery is written only on the evidence settlement read. A turn admitted to a crew's

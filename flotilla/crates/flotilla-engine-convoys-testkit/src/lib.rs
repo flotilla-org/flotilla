@@ -128,7 +128,7 @@ pub async fn launch(path: &EngineConvoyPath, mut convoy: ResourceObject<Convoy>)
     let of = engine_name(&convoy).expect("a convoy names what it is a launch of");
     let launch = engine.reserve(&of).await.expect("reserve a launch");
     convoy.metadata.name = launch.clone();
-    engine.admit_reserved(&convoy).await.expect("admit the launch");
+    engine.admit_reserved(&convoy, &[]).await.expect("admit the launch");
     if let Some(status) = &convoy.status {
         set_notes(path, &launch, status);
         match status.phase {
