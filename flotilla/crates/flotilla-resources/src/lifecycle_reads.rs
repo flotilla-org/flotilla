@@ -1,6 +1,18 @@
 //! The shared read boundary for lifecycle consumers. It belongs with resource-facing
 //! interfaces so controllers, admission and views can share it without depending on a surface.
 
+/// What changed among one port's records, at any home: what a port's
+/// [`changes`](crate::vessel_records::VesselRecords::changes) and [`ChangeCursor`] tell readers.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RecordChange {
+    /// The record `name` held at `home` changed. A port says what `name` names: a launch, or what
+    /// a launch is of.
+    Changed { name: String, home: String },
+    /// Any of them may have changed: a home's records were read afresh, or a follower fell
+    /// behind.
+    Rescanned,
+}
+
 /// The changes of some records, written here or replicated in, since the cursor's last pass,
 /// read from the decided log on the caller's thread: a pass sees every commit made before it, so
 /// a reader that passes before it reads reads its own and its peers' writes.

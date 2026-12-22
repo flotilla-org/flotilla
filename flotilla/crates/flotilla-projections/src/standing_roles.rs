@@ -5,80 +5,47 @@
 //! Project views filter by the declaration's own `project_ref`; they need no
 //! repository catalog.
 
-use std::collections::{HashMap, HashSet};
+use std::cmp::Ordering;
 
-use flotilla_protocol::{QueryChanges, QueryScope, ResourceRef, ResultDelta, ResultSet, ResultSetState, Rows, StandingRoleRow};
+use flotilla_protocol::{QueryChanges, QueryScope, ResourceRef, Rows, StandingRoleRow};
 
-#[derive(Debug, Default)]
-pub struct StandingRoleProjection {
-    rows: HashMap<ResourceRef, StandingRoleRow>,
-    /// Materialized views and the sequence each last published.
-    sets: HashMap<Option<QueryScope>, (u64, HashMap<ResourceRef, StandingRoleRow>)>,
-}
+use crate::scoped_rows::{ScopedProjection, ScopedRow};
 
-impl StandingRoleProjection {
-    pub fn replace_rows(&mut self, rows: Vec<StandingRoleRow>) -> Vec<ResultDelta> {
-        self.rows = rows.into_iter().map(|row| (row.resource.clone(), row)).collect();
-        let mut scopes = self.sets.keys().cloned().collect::<HashSet<_>>();
-        scopes.insert(None);
-        let mut scopes = scopes.into_iter().collect::<Vec<_>>();
-        scopes.sort_by_key(|scope| scope.as_ref().map(|scope| (scope.namespace.clone(), scope.name.clone())));
-        scopes.into_iter().filter_map(|scope| self.recompute(scope)).collect()
+/// The standing roles, by their declarations.
+pub type StandingRoleProjection = ScopedProjection<StandingRoleRow>;
+
+impl ScopedRow for StandingRoleRow {
+    fn resource(&self) -> &ResourceRef {
+        &self.resource
     }
 
-    pub fn result_set(&mut self, scope: &Option<QueryScope>) -> ResultSet {
-        if !self.sets.contains_key(scope) {
-            let rows = self.materialize(scope);
-            self.sets.insert(scope.clone(), (0, rows));
-        }
-        let (seq, rows) = self.sets.get(scope).expect("standing role set inserted");
-        let mut rows = rows.values().cloned().collect::<Vec<_>>();
-        rows.sort_by(|left, right| {
-            (&left.resource.namespace, &left.project_ref, &left.role, &left.resource.host).cmp(&(
-                &right.resource.namespace,
-                &right.project_ref,
-                &right.role,
-                &right.resource.host,
-            ))
-        });
-        ResultSet { seq: *seq, rows: Rows::StandingRoles { scope: scope.clone(), rows }, state: ResultSetState::default() }
+    /// A project's view holds the roles its declarations name it for, by name or namespaced.
+    fn in_scope(&self, scope: &QueryScope) -> bool {
+        self.resource.namespace == scope.namespace
+            && (self.project_ref == scope.name || self.project_ref == format!("{}/{}", scope.namespace, scope.name))
     }
 
-    fn recompute(&mut self, scope: Option<QueryScope>) -> Option<ResultDelta> {
-        let replacement = self.materialize(&scope);
-        let (seq, previous) = self.sets.remove(&scope).unwrap_or_default();
-        let changed = replacement
-            .iter()
-            .filter(|(reference, row)| previous.get(*reference) != Some(*row))
-            .map(|(_, row)| row.clone())
-            .collect::<Vec<_>>();
-        let removed = previous.keys().filter(|reference| !replacement.contains_key(*reference)).cloned().collect::<Vec<_>>();
-        if changed.is_empty() && removed.is_empty() {
-            self.sets.insert(scope, (seq, previous));
-            return None;
-        }
-        let seq = seq.saturating_add(1);
-        self.sets.insert(scope.clone(), (seq, replacement));
-        Some(ResultDelta { seq, changes: QueryChanges::StandingRoles { scope, changed, removed }, state: None })
+    fn order(left: &Self, right: &Self) -> Ordering {
+        (&left.resource.namespace, &left.project_ref, &left.role, &left.resource.host).cmp(&(
+            &right.resource.namespace,
+            &right.project_ref,
+            &right.role,
+            &right.resource.host,
+        ))
     }
 
-    fn materialize(&self, scope: &Option<QueryScope>) -> HashMap<ResourceRef, StandingRoleRow> {
-        self.rows
-            .iter()
-            .filter(|(_, row)| scope.as_ref().is_none_or(|scope| role_matches_scope(row, scope)))
-            .map(|(reference, row)| (reference.clone(), row.clone()))
-            .collect()
+    fn rows(scope: Option<QueryScope>, rows: Vec<Self>) -> Rows {
+        Rows::StandingRoles { scope, rows }
     }
-}
 
-fn role_matches_scope(row: &StandingRoleRow, scope: &QueryScope) -> bool {
-    row.resource.namespace == scope.namespace
-        && (row.project_ref == scope.name || row.project_ref == format!("{}/{}", scope.namespace, scope.name))
+    fn changes(scope: Option<QueryScope>, changed: Vec<Self>, removed: Vec<ResourceRef>) -> QueryChanges {
+        QueryChanges::StandingRoles { scope, changed, removed }
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use flotilla_protocol::QueryId;
+    use flotilla_protocol::{QueryId, QueryScope, ResourceRef, StandingRoleRow};
 
     use super::*;
 

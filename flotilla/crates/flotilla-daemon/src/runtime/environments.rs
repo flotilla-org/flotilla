@@ -586,12 +586,12 @@ async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) ->
     let name = env_id.as_str().to_owned();
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let Some(environment) = reads.environments()?.get(&name, None)? else { return Ok(false) };
-        if environment.ended() {
+        if environment.reading.ended() {
             return Ok(false);
         }
         match environment.vessel.as_deref() {
             None => Ok(true),
-            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.ended())),
+            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended())),
         }
     }))
     .await

@@ -259,7 +259,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .and_then(|vessels| vessels.of_convoy(&convoy_name))
         .expect("feta launches")
         .into_iter()
-        .find(|launch| !launch.ended())
+        .find(|launch| !launch.reading.ended())
         .expect("feta's launch of the work");
     let actuator = feta.resource_reads().keyed::<Vessel>().get(NAMESPACE, &feta_launch.name).await.expect("feta actuator Vessel");
     assert_eq!(actuator.status.as_ref().map(|status| status.phase), Some(flotilla_resources::VesselPhase::Ready));
@@ -282,7 +282,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
     );
     // The work's checkout is feta's, ready there, and only there.
     let ready_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("feta's checkouts");
-    assert_eq!(ready_checkouts.iter().filter(|checkout| checkout.is_ready()).count(), 1, "{ready_checkouts:?}");
+    assert_eq!(ready_checkouts.iter().filter(|checkout| checkout.reading.is_ready()).count(), 1, "{ready_checkouts:?}");
     let kiwi_checkouts = kiwi.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("kiwi's checkouts");
     assert!(kiwi_checkouts.is_empty(), "the placement host's checkout is not kiwi's: {kiwi_checkouts:?}");
 

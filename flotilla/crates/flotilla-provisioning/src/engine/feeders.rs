@@ -7,13 +7,17 @@
 
 use std::sync::Arc;
 
-use flotilla_resources::feeder_records::{launched, FeederChange, FeederLaunchRequest, FeederRecord, FeederRecords};
-use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
+use flotilla_resources::{
+    feeder_records::{launched, FeederLaunchRequest, FeederRecord, FeederRecords},
+    lifecycle_reads::RecordChange,
+};
+use flotilla_schema::{Frozen, Kind, Ref, Text};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     terminals::{agent_view, holder_vessel},
     EngineError, Lifecycles,
 };
@@ -69,11 +73,8 @@ pub struct EngineFeeders {
     lifecycles: Arc<dyn Lifecycles<ProcessKind>>,
     reads: StoreReads,
     sessions: SessionMaker,
-    changes: tokio::sync::broadcast::Sender<FeederChange>,
+    feed: RecordFeed,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 /// How often a request that loses a race to another requester of the same process reads again.
 const REQUEST_ATTEMPTS: usize = 3;
@@ -82,25 +83,12 @@ impl EngineFeeders {
     /// The port over `service`'s store, making each new launch's AgentSession with `sessions`.
     pub fn over(lifecycles: Arc<dyn Lifecycles<ProcessKind>>, service: Arc<Service>, sessions: SessionMaker) -> Self {
         let reads = StoreReads::new(service.store());
-        Self { lifecycles, reads, sessions, changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        Self { lifecycles, reads, sessions, feed: RecordFeed::new([<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]) }
     }
 
     /// Follows the launches in `service`'s log, telling [`FeederRecords::changes`] of each.
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE])
-            .map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(feeder_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
-    }
-
-    fn now() -> Timestamp {
-        Timestamp::from_datetime(&flotilla_resources::clock::now())
+        self.feed.follow(service)
     }
 
     fn records(
@@ -116,19 +104,16 @@ impl EngineFeeders {
     /// One try at the launch that serves `request` for its process.
     fn serve(&self, request: &ProcessRequest) -> Result<String, EngineError> {
         let process = &request.launch_of;
-        match self.lifecycles.newest_launch(process)? {
-            Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
-                Err(EngineError::Failed(format!(
-                    "feeder {process} is held in environment {} for {:?}",
-                    held.spec().environment.name,
-                    held.spec().holder
-                )))
-            }
-            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
-            Some(held) if held.state().releasing() => Err(super::releasing("feeder", process, held.name())),
-            Some(held) => self.lifecycles.replace_launch(process, held.name(), request.clone(), Self::now()),
-            None => self.lifecycles.request(process, request.clone(), Self::now()).map(|created| created.name().to_owned()),
-        }
+        super::serve_launch(
+            &*self.lifecycles,
+            process,
+            request,
+            |held| {
+                (held.environment != request.environment || held.holder != request.holder)
+                    .then(|| format!("feeder {process} is held in environment {} for {:?}", held.environment.name, held.holder))
+            },
+            "feeder",
+        )
     }
 }
 
@@ -138,17 +123,11 @@ impl FeederRecords for EngineFeeders {
     }
 
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Process> as Kind>::CODE, ProcessLaunchFacts::CODE]
+        self.feed.codes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<FeederChange>>> {
-        match super::kind_cursor::KindCursor::start(&self.reads, self.codes(), feeder_change) {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn get(&self, name: &str) -> Result<Option<FeederRecord>, String> {
@@ -205,14 +184,7 @@ impl FeederRecords for EngineFeeders {
         Err(format!("request feeder {process}: {}", last.map(|error| error.to_string()).unwrap_or_default()))
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<FeederChange> {
-        self.changes.subscribe()
-    }
-}
-
-fn feeder_change(followed: flotilla_engine_store::follow::Followed) -> FeederChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => FeederChange::Changed { name: identity.name, home: identity.home },
-        flotilla_engine_store::follow::Followed::Rescan(_) => FeederChange::Rescanned,
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 }

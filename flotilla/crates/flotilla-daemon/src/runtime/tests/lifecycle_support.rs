@@ -148,7 +148,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .environments()
         .and_then(|environments| environments.find(&host_environment))
         .expect("host environment")
-        .is_some_and(|environment| environment.is_ready())
+        .is_some_and(|environment| environment.reading.is_ready())
     {
         assert!(tokio::time::Instant::now() < ready_deadline, "the host environment {host_environment} was never realised");
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -234,7 +234,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
         .and_then(|vessels| vessels.of_convoy(&convoy_name))
         .expect("convoy launches")
         .into_iter()
-        .find(|launch| launch.work() == "implement" && !launch.ended())
+        .find(|launch| launch.work() == "implement" && !launch.reading.ended())
         .expect("the work's launch")
         .name;
     let idle_deadline = tokio::time::Instant::now() + Duration::from_secs(5);
@@ -261,7 +261,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
                 .and_then(|checkouts| checkouts.held(&holder))
                 .expect("held checkouts")
                 .iter()
-                .any(|checkout| !checkout.ended()),
+                .any(|checkout| !checkout.reading.ended()),
             "the running convoy holds a live checkout"
         );
         let abandon_id = daemon
@@ -287,11 +287,11 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
             let vessel_released = reads
                 .vessels()
                 .and_then(|vessels| vessels.get(&launch, None))
-                .is_ok_and(|record| record.is_some_and(|record| record.ended()));
+                .is_ok_and(|record| record.is_some_and(|record| record.reading.ended()));
             let checkouts_released = reads
                 .checkouts()
                 .and_then(|checkouts| checkouts.held(&holder))
-                .is_ok_and(|held| !held.is_empty() && held.iter().all(|checkout| checkout.ended()));
+                .is_ok_and(|held| !held.is_empty() && held.iter().all(|checkout| checkout.reading.ended()));
             async move {
                 let abandoned = convoys
                     .get(NAMESPACE, &convoy_name)
@@ -325,7 +325,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
             .and_then(|checkouts| checkouts.held(&holder))
             .expect("held checkouts")
             .into_iter()
-            .find(|checkout| !checkout.ended())
+            .find(|checkout| !checkout.reading.ended())
             .expect("convoy checkout should exist");
         let checkout_path = checkout.ready_path().expect("checkout should be ready under its path").to_owned();
         // Merged into main, and pushed: origin holds the branch at its head.
@@ -385,7 +385,7 @@ pub(super) async fn run_stage4a_flow_reaches_running_and_completes_convoy(
             let released = reads
                 .vessels()
                 .and_then(|vessels| vessels.get(&launch, None))
-                .is_ok_and(|record| record.is_some_and(|record| record.ended()));
+                .is_ok_and(|record| record.is_some_and(|record| record.reading.ended()));
             async move {
                 convoys
                     .get(NAMESPACE, &convoy_name)

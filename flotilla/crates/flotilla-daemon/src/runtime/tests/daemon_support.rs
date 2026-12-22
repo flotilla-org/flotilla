@@ -326,7 +326,7 @@ pub(super) async fn register_startup(
     register_startup_resources(daemon, namespace, profile).await?;
     // No Environment controller runs here: the host-direct root is realised as it would realise it.
     let name = profile.host_direct_environment_name();
-    if environments.environments.find(&name)?.is_some_and(|environment| !environment.is_ready() && !environment.ended()) {
+    if environments.environments.find(&name)?.is_some_and(|environment| !environment.reading.is_ready() && !environment.reading.ended()) {
         environments.ready(&name, &profile.repo_default_dir, Default::default());
     }
     Ok(())

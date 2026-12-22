@@ -4,6 +4,7 @@
 //! what its caller typed through [`convoy_reference`] before sending it. Nothing is completed
 //! here: the daemon places a plain name, and refuses one several projects hold, naming each.
 use flotilla_address::{Address, Kind};
+use flotilla_resources::launch_name::LaunchName;
 
 /// The convoy reference `typed` as the daemon's lookup reads it: `<name>@<project>`, or
 /// `<name>` for a convoy of no project.
@@ -31,11 +32,7 @@ pub fn convoy_reference(typed: &str) -> Result<String, String> {
 
 /// Whether `typed` is a launch's record name: a convoy address, then `#` and the launch's number.
 fn launch_record(typed: &str) -> bool {
-    typed.rsplit_once('#').is_some_and(|(of, n)| {
-        !n.is_empty()
-            && n.bytes().all(|byte| byte.is_ascii_digit())
-            && of.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Convoy)
-    })
+    LaunchName::parse(typed).is_some_and(|launch| launch.of.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Convoy))
 }
 
 #[cfg(test)]

@@ -26,12 +26,10 @@ use futures::{stream::BoxStream, StreamExt};
 
 use flotilla_resources::{
     convoy_compose::{compose_listing, compose_named, Composed},
-    convoy_records::{ConvoyChange, ConvoyListing, ConvoyRecords},
+    convoy_records::{ConvoyListing, ConvoyRecords},
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
-    feeder_records::FeederChange,
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads},
-    terminal_records::TerminalChange,
-    vessel_records::VesselChange,
     Convoy, ConvoySpec, ConvoyStatus,
 };
 
@@ -60,11 +58,11 @@ pub struct ConvoyViews {
 /// Cursors over the log of the records a launch's view is composed from. They are never passed:
 /// each read asks one what was written since a position, from the log.
 struct LogCursors {
-    convoys: Box<dyn ChangeCursor<ConvoyChange>>,
-    vessels: Box<dyn ChangeCursor<VesselChange>>,
-    terminals: Box<dyn ChangeCursor<TerminalChange>>,
+    convoys: Box<dyn ChangeCursor<RecordChange>>,
+    vessels: Box<dyn ChangeCursor<RecordChange>>,
+    terminals: Box<dyn ChangeCursor<RecordChange>>,
     /// The feeders, where they are served.
-    feeders: Option<Box<dyn ChangeCursor<FeederChange>>>,
+    feeders: Option<Box<dyn ChangeCursor<RecordChange>>>,
     /// The latest each home's sequence a read was named through: where the next position is
     /// read from.
     heads: BTreeMap<String, u64>,

@@ -39,9 +39,8 @@ use flotilla_credentials::{CredentialStore, GithubAppRefreshWake, GithubAppScope
 use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_resources::{
     account_access::AccountChange,
-    environment_records::EnvironmentChange,
-    image_build_records::ImageBuildChange,
     is_prepared_snapshot,
+    lifecycle_reads::RecordChange,
     vessel_records::{environment_vessels, EnvironmentVessel, EnvironmentVessels, VesselWithoutConvoy},
     CredentialGrant, CredentialGrantSpec, CredentialSpec, FulfilmentGrant, FulfilmentKind, Project, ReadWatchEvent, Repository,
     RepositoryKey, RepositoryTrust, ResourceError, ResourceProvenance, TerminalSession, TerminalSessionPhase, PLACEMENT_SNAPSHOT_KIND,
@@ -861,10 +860,10 @@ async fn watch_environments(state: Arc<ControllerRuntimeState>, events: Arc<Cred
     };
     loop {
         match changes.recv().await {
-            Ok(EnvironmentChange::Changed(name)) => events.record(|pending| {
+            Ok(RecordChange::Changed { name, .. }) => events.record(|pending| {
                 pending.environments.insert(name);
             }),
-            Ok(EnvironmentChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+            Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 events.record(|pending| pending.all = true)
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
@@ -1012,10 +1011,10 @@ async fn watch_image_builds(state: Arc<ControllerRuntimeState>, events: Arc<Cred
     };
     loop {
         match changes.recv().await {
-            Ok(ImageBuildChange::Changed(name)) => events.record(|pending| {
+            Ok(RecordChange::Changed { name, .. }) => events.record(|pending| {
                 pending.cards.image_builds.insert(name);
             }),
-            Ok(ImageBuildChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+            Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
                 events.record(|pending| pending.cards.image_builds_rescanned = true)
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
