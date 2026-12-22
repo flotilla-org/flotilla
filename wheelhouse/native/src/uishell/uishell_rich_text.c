@@ -716,6 +716,9 @@ struct UIShell_RtTheme
   // ANSI's sixteen, which a log's palette colours map through (0xRRGGBB).
   U32 palette[16];
   U64 colors_hash;
+  // The page parts' measurements and colours at this size: a prompt's
+  // bubble is a card.
+  UIShell_Look look;
 };
 
 internal UIShell_RtTheme
@@ -750,6 +753,7 @@ uishell_rt_theme_sized(F32 font_size)
   };
   MemoryCopyArray(t.palette, palette);
   t.colors_hash = XXH3_64bits(&t.text, OffsetOf(UIShell_RtTheme, colors_hash) - OffsetOf(UIShell_RtTheme, text));
+  t.look = uishell_look_from_font(ui_top_font(), font_size);
   return t;
 }
 
@@ -834,7 +838,6 @@ struct UIShell_RtContainerStyle
   F32 max_width;
   UIShell_RtAlign align;
   UIShell_RtChrome chrome;
-  F32 radius;
   // The WHEELHOUSE_RICH_ACTION_* its hover offers: in its header row if it
   // has one, else in a row under it.
   U32 actions;
@@ -860,12 +863,12 @@ global UIShell_RtContainerStyle uishell_rt_chat_rules[] =
   // which in a header over its bubble, where a queued one offers Remove.
   {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, WHEELHOUSE_RICH_STATUS_STEERING, .inset_x = 0.8f, .inset_top = 0.3f,
    .inset_bottom = 0.5f, .max_width = 0.75f, .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background|UIShell_RtChrome_Header,
-   .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
+   .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, WHEELHOUSE_RICH_STATUS_QUEUED, .inset_x = 0.8f, .inset_top = 0.3f,
    .inset_bottom = 0.5f, .max_width = 0.75f, .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background|UIShell_RtChrome_Header,
-   .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE|WHEELHOUSE_RICH_ACTION_REMOVE, .gap = 0.3f},
+   .actions = WHEELHOUSE_RICH_ACTION_MESSAGE|WHEELHOUSE_RICH_ACTION_REMOVE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TURN, WHEELHOUSE_RICH_ROLE_USER, 0, .inset_x = 0.8f, .inset_top = 0.5f, .inset_bottom = 0.5f, .max_width = 0.75f,
-   .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background, .radius = 0.9f, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
+   .align = UIShell_RtAlign_End, .chrome = UIShell_RtChrome_Background, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TURN, 0, 0, .actions = WHEELHOUSE_RICH_ACTION_MESSAGE, .gap = 0.3f},
   {WHEELHOUSE_RICH_KIND_TOOL_RUN, 0, 0, .inset_x = 1.2f, .inset_bottom = 0.3f,
    .chrome = UIShell_RtChrome_Header|UIShell_RtChrome_Collapsed, .gap = 0.2f},
@@ -1866,8 +1869,8 @@ struct UIShell_RichTextState
   U64 agent_version;
   U8 input[512];
   U64 input_size;
-  // The composer's draft (uishell_composer.c).
-  UIShell_Composer compose;
+  // The composer's draft.
+  UIShell_TextBox compose;
   // Prompts sent and not yet in the conversation, oldest first.
   UIShell_RtPending pending[UISHELL_RT_PENDING_MAX];
   U64 pending_count;
@@ -2931,13 +2934,6 @@ uishell_rt_styled_parent(UIShell_RichTextState *s, UIShell_RtNode *n, UIShell_Rt
 
 internal Rng1F32 uishell_rt_chrome_column(UIShell_RichTextState *s, UIShell_RtNode *c, UIShell_RtContainerStyle *st);
 
-// A sent prompt's bubble, which the composer's card matches.
-internal Vec4F32
-uishell_rt_bubble_color(UIShell_RtTheme *t)
-{
-  return mix_4f32(t->background, t->text, 0.07f);
-}
-
 // Whether a Turn is a prompt sent from this View that the producer hasn't
 // echoed yet, however it was sent.
 internal B32
@@ -2951,7 +2947,7 @@ uishell_rt_pending_turn(UIShell_RtNode *c)
 internal Vec4F32
 uishell_rt_pending_wash(UIShell_RtTheme *t, F32 alpha)
 {
-  Vec4F32 color = mix_4f32(t->background, t->text, 0.035f);
+  Vec4F32 color = t->look.surface_faint;
   color.w = alpha;
   return color;
 }
@@ -3418,13 +3414,13 @@ struct UIShell_RtChromeDraw
 {
   U64 key;
   Vec4F32 color;
-  F32 radius;
+  UIShell_Look *look;
 };
 
 internal UI_BOX_CUSTOM_DRAW(uishell_rt_chrome_draw)
 {
   UIShell_RtChromeDraw *d = (UIShell_RtChromeDraw *)user_data;
-  dr_rect(box->rect, d->color, d->radius, 0, 1.f);
+  uishell_card_draw(d->look, box->rect, d->color);
 }
 
 // A Section's header row: what it shows, for the diagnostics, and its
@@ -5468,7 +5464,7 @@ uishell_rt_reopen(UIShell_RichTextState *s, String8 path, String8 thread)
   // Its file again (rewritten) keeps the composer's draft and its Up.
   Temp scratch = scratch_begin(0, 0);
   B32 same = str8_match(str8(s->path, s->path_size), path, 0);
-  String8 draft = same ? push_str8_copy(scratch.arena, uishell_composer_text(&s->compose)) : str8_zero();
+  String8 draft = same ? push_str8_copy(scratch.arena, uishell_text_box_text(&s->compose)) : str8_zero();
   String8 last = same ? push_str8_copy(scratch.arena, str8(s->last_prompt, s->last_prompt_size)) : str8_zero();
   // Prompts on their way go on waiting in the new file; the reset lets go
   // of those another file has.
@@ -5927,7 +5923,7 @@ uishell_rt_compose_complete(UIShell_RichTextState *s, B32 moved)
 {
   if(s->completion == 0) { return; }
   char *error = 0;
-  U32 changed = wheelhouse_composer_update(s->completion, s->doc, uishell_rt_wt(uishell_composer_text(&s->compose)),
+  U32 changed = wheelhouse_composer_update(s->completion, s->doc, uishell_rt_wt(uishell_text_box_text(&s->compose)),
                                            (U64)(s->compose.cursor.column - 1), &error);
   uishell_rt_error(&error);
   if(changed || moved || s->popup == 0)
@@ -5950,7 +5946,7 @@ uishell_rt_compose_complete_key(UIShell_RichTextState *s, U32 key)
   uishell_rt_error(&error);
   if(took == 2)
   {
-    uishell_composer_replace(&s->compose, edit.start, edit.end, uishell_rt_s8(edit.text));
+    uishell_text_box_replace(&s->compose, edit.start, edit.end, uishell_rt_s8(edit.text));
   }
   if(took) { uishell_rt_compose_complete(s, 1); }
   return took != 0;
@@ -5959,7 +5955,7 @@ uishell_rt_compose_complete_key(UIShell_RichTextState *s, U32 key)
 // The completion's keys come first, while it shows something to take
 // them: Up and Down, Tab or Enter, Esc.
 internal B32
-uishell_rt_compose_take_key(void *user, UIShell_Composer *c, UI_Event *evt, B32 *edited)
+uishell_rt_compose_take_key(void *user, UIShell_TextBox *c, UI_Event *evt, B32 *edited)
 {
   UIShell_RichTextState *s = (UIShell_RichTextState *)user;
   U32 complete_key = 0;
@@ -5987,7 +5983,7 @@ uishell_rt_compose_take_key(void *user, UIShell_Composer *c, UI_Event *evt, B32 
 }
 
 internal void
-uishell_rt_compose_edited(void *user, UIShell_Composer *c)
+uishell_rt_compose_edited(void *user, UIShell_TextBox *c)
 {
   uishell_rt_compose_complete((UIShell_RichTextState *)user, 0);
 }
@@ -5999,7 +5995,7 @@ uishell_rt_compose_edited(void *user, UIShell_Composer *c)
 // it, while the agent works or a prompt is on its way, a row says so.
 // Returns the height it takes from the View's bottom.
 internal F32
-uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 column_x, F32 column_w, F32 px, Arena *scratch)
+uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 column_x, F32 column_w, Arena *scratch)
 {
   char *error = 0;
   WheelhouseBytes tool = {0};
@@ -6044,7 +6040,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   if(running || s->pending_count) { rd_request_frame_at(now + 250000); }
 
   //- A clicked row is the keys that would choose it.
-  UI_Key key = uishell_composer_field_key(str8_lit("rich_text"));
+  UI_Key key = uishell_text_box_key(str8_lit("rich_text"));
   if(s->completion_click && s->popup && s->popup->selected < s->popup->row_count)
   {
     U64 clicked = s->completion_click - 1, selected = s->popup->selected;
@@ -6059,44 +6055,40 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
   s->completion_click = 0;
 
   //- The card: Stop while a run is open and there's nothing to send.
-  B32 stop_button = running && str8_skip_chop_whitespace(uishell_composer_text(&s->compose)).size == 0;
+  UIShell_Look look = uishell_look();
+  B32 stop_button = running && str8_skip_chop_whitespace(uishell_text_box_text(&s->compose)).size == 0;
+  String8 button = stop_button ? str8_lit("Stop") : str8_lit("Send");
+  F32 pad = look.space_s, gap = look.space_s;
+  F32 button_w = uishell_button_width(&look, button);
   WheelhouseComposerPopup *popup = s->popup;
-  UIShell_ComposerParams params = {
-    .root = root, .bottom = bottom, .column_x = column_x, .column_w = column_w, .px = px,
+  UIShell_TextBoxParams params = {
     .id = str8_lit("rich_text"),
+    .focus = uishell_card_key(root, str8_lit("rich_text")),
+    .width = Max(column_w - 2*pad - button_w - pad, look.px*4),
+    .max_lines = 8,
     .placeholder = str8_lit("Message the agent"),
-    .button = stop_button ? str8_lit("Stop") : str8_lit("Send"),
     .inactive = s->edit_surface != 0,
     .escape_keeps = running,
     .recall = str8(s->last_prompt, s->last_prompt_size),
     .has_hint = popup && popup->has_hint,
     .hint_at = popup ? popup->hint_at : 0,
     .hint = popup ? uishell_rt_s8(popup->hint) : str8_zero(),
-    .card_color = uishell_rt_bubble_color(&s->theme),
-    .text_color = s->theme.text,
     .take_key = uishell_rt_compose_take_key,
     .edited = uishell_rt_compose_edited,
     .user = s,
   };
-  UIShell_ComposerOut out = uishell_composer(&s->compose, &params, scratch);
-  if(out.pressed) { uishell_rt_surface_end_edit(s); }
-  // File results arrive on their own, and the cursor moves without an edit.
-  uishell_rt_compose_complete(s, 0);
-  B32 send = out.send || (out.button && !stop_button), stop = (out.escape && running) || (out.button && stop_button), queue = out.alt;
-  FNT_Tag font = ui_top_font();
-  F32 size = ui_top_font_size();
-  Rng2F32 card_rect = out.card;
+  UIShell_TextBoxFrame field = uishell_text_box_keys(&look, &s->compose, &params, scratch);
+  F32 card_h = Max(field.height, look.control_h) + 2*pad;
+  Rng2F32 card_rect = r2f32p(column_x, bottom - gap - card_h, column_x + column_w, bottom - gap);
   B32 status = running || s->pending_count || asked;
-  F32 row_h = floor_f32(size*2.f);
-  F32 pad = floor_f32(px*0.5f);
-  (void)font;
+  F32 row_h = floor_f32(look.px*1.5f);
 
   //- The completion's popup, over the status row, as wide as the card
   // (#701 D5): built first so it draws over the content and takes its
   // presses.
+  popup = s->popup;
   if(popup && popup->kind != WHEELHOUSE_COMPOSER_POPUP_NONE && popup->row_count)
   {
-    F32 item_h = floor_f32(size*1.9f), inset = floor_f32(size*0.3f), divider = ClampBot(1.f, floor_f32(size/14.f));
     // A mention's files follow its `@` commands, past a thin rule.
     U64 files_at = popup->row_count;
     for(U64 i = 0; i < popup->row_count; i += 1)
@@ -6104,55 +6096,23 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       if(popup->rows[i].kind != WHEELHOUSE_COMPOSER_ROW_COMMAND) { files_at = i; break; }
     }
     B32 rule = files_at > 0 && files_at < popup->row_count;
-    F32 popup_h = popup->row_count*item_h + 2*inset + (rule ? 2*inset : 0);
-    F32 popup_y1 = card_rect.y0 - inset;
-    UI_Box *list = &ui_nil_box;
-    UI_Parent(root) UI_Rect(r2f32p(column_x, popup_y1 - popup_h, column_x + column_w, popup_y1)) UI_CornerRadius(floor_f32(size*0.6f))
-      UI_TagF("floating")
-    {
-      list = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
-                                       UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Clip, "###rich_text_completion");
-    }
+    F32 popup_h = uishell_menu_height(&look, popup->row_count, rule);
+    F32 popup_y1 = card_rect.y0 - look.space_xs;
+    UI_Box *list = uishell_menu(&look, root, r2f32p(column_x, popup_y1 - popup_h, column_x + column_w, popup_y1), str8_lit("rich_text_completion"));
     U64 clicked = popup->row_count;
-    UI_Parent(list) UI_TextPadding(floor_f32(size*0.4f))
+    F32 y = look.space_xs;
+    for(U64 i = 0; i < popup->row_count; i += 1)
     {
-      F32 y = inset;
-      for(U64 i = 0; i < popup->row_count; i += 1)
-      {
-        const WheelhouseComposerRow *row = &popup->rows[i];
-        if(rule && i == files_at)
-        {
-          UI_Rect(r2f32p(inset, y + inset - divider/2, column_w - inset, y + inset - divider/2 + divider)) UI_BackgroundColor(s->theme.rule)
-          {
-            ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###rt_completion_rule");
-          }
-          y += 2*inset;
-        }
-        B32 selected = i == popup->selected;
-        UI_Box *item = &ui_nil_box;
-        UI_Rect(r2f32p(inset, y, column_w - inset, y + item_h)) UI_CornerRadius(floor_f32(size*0.4f)) UI_ChildLayoutAxis(Axis2_X)
-          UI_BackgroundColor(selected ? s->theme.selection : v4f32(0, 0, 0, 0))
-        {
-          item = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects,
-                                           "###rt_completion_%llu", (unsigned long long)(popup->first + i));
-        }
-        if(ui_clicked(ui_signal_from_box(item))) { clicked = i; }
-        UI_Parent(item) UI_PrefHeight(ui_px(item_h, 1))
-        {
-          if(row->kind != WHEELHOUSE_COMPOSER_ROW_COMMAND)
-          {
-            RD_IconKind icon = row->kind == WHEELHOUSE_COMPOSER_ROW_DIR ? RD_IconKind_FolderClosedOutline : RD_IconKind_FileOutline;
-            UI_PrefWidth(ui_em(1.8f, 1)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
-            {
-              ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###rt_completion_icon", rd_icon_kind_text_table[icon]);
-            }
-          }
-          UI_PrefWidth(ui_text_dim(1, 1)) ui_label(uishell_rt_s8(row->name));
-          UI_PrefWidth(ui_pct(1, 0)) UI_TagF("weak") ui_label(uishell_rt_s8(row->description));
-          if(row->group.len) { UI_PrefWidth(ui_text_dim(1, 1)) UI_TagF("weak") ui_label(uishell_rt_s8(row->group)); }
-        }
-        y += item_h;
-      }
+      const WheelhouseComposerRow *r = &popup->rows[i];
+      if(rule && i == files_at) { uishell_menu_rule(&look, list, &y, str8_lit("rt_completion")); }
+      UIShell_MenuRow row = {
+        .label = uishell_rt_s8(r->name),
+        .detail = uishell_rt_s8(r->description),
+        .aside = uishell_rt_s8(r->group),
+        .icon = r->kind == WHEELHOUSE_COMPOSER_ROW_COMMAND ? 0 : r->kind == WHEELHOUSE_COMPOSER_ROW_DIR ? RD_IconKind_FolderClosedOutline : RD_IconKind_FileOutline,
+        .selected = i == popup->selected,
+      };
+      if(uishell_menu_row(&look, list, &y, &row, push_str8f(scratch, "rt_completion_%llu", (unsigned long long)(popup->first + i)))) { clicked = i; }
     }
     if(clicked < popup->row_count)
     {
@@ -6160,6 +6120,22 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       rd_request_frame();
     }
   }
+
+  //- The card: the text box and its button. The field takes focus through
+  // the card, as the web View's address bar does through that View's root.
+  UI_Box *card = uishell_card(&look, root, card_rect, look.surface, str8_lit("rich_text"), 1);
+  B32 clicked_button = 0;
+  UI_Parent(card)
+  {
+    F32 field_y = pad + (card_h - 2*pad - field.height)/2;
+    uishell_text_box_build(&look, &s->compose, &field, r2f32p(pad, field_y, pad + params.width, field_y + field.height));
+    clicked_button = uishell_button_primary(&look, r2f32p(column_w - pad - button_w, card_h - pad - look.control_h, column_w - pad, card_h - pad),
+                                            button, str8_lit("rich_text_send"), 0);
+  }
+  if(field.pressed) { uishell_rt_surface_end_edit(s); }
+  // File results arrive on their own, and the cursor moves without an edit.
+  uishell_rt_compose_complete(s, 0);
+  B32 send = field.enter || (clicked_button && !stop_button), stop = (field.escape && running) || (clicked_button && stop_button), queue = field.alt;
 
   //- The status row.
   if(status)
@@ -6218,17 +6194,17 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
 
   //- What the keys and the button asked for.
   if(stop) { wheelhouse_agent_input_forget(uishell_rt_input_post(s, str8_lit("/stop"), str8_lit("{}"))); }
-  String8 prompt = str8_skip_chop_whitespace(uishell_composer_text(&s->compose));
+  String8 prompt = str8_skip_chop_whitespace(uishell_text_box_text(&s->compose));
   if(send && prompt.size)
   {
     UIShell_RtSend how = uishell_rt_send_how(offers, running, asked, queue);
     uishell_rt_send_prompt(s, prompt, how.mode, how.pending, scratch);
-    uishell_composer_clear(&s->compose);
+    uishell_text_box_clear(&s->compose);
     // The conversation goes to its end, where the prompt now is.
     wheelhouse_rich_text_scroll_to_end(s->doc, s->sub, &error);
     uishell_rt_error(&error);
   }
-  return out.height + (status ? row_h : 0);
+  return gap + card_h + gap + (status ? row_h : 0);
 }
 
 
@@ -6402,11 +6378,11 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
 
   //- Geometry: a reading column, centred, and the composer at its foot
   // when the producer takes input (#683).
-  F32 margin = floor_f32(px*1.25f);
   F32 column_dim = dim_2f32(ui_scroll_region_layout(ui_scroll_region_params(r2f32p(0, bar_h, dim.x, dim.y), UI_ScrollAxisPolicy_Off, UI_ScrollAxisPolicy_Always)).viewport).x;
-  F32 content_width = floor_f32(Clamp(px*8, column_dim - 2*margin, px*48));
-  F32 content_x = floor_f32(Max(margin, (column_dim - content_width)/2));
-  F32 compose_h = s->input_size ? uishell_rt_composer(s, root, dim.y, content_x, content_width, px, scratch.arena) : 0;
+  UIShell_Page page = uishell_page(&t->look, r2f32p(0, bar_h, column_dim, dim.y), 0);
+  F32 content_width = dim_2f32(page.column).x;
+  F32 content_x = page.column.x0;
+  F32 compose_h = s->input_size ? uishell_rt_composer(s, root, dim.y, content_x, content_width, scratch.arena) : 0;
   UI_ScrollRegion region = ui_scroll_region_layout(ui_scroll_region_params(r2f32p(0, bar_h, dim.x, dim.y - compose_h), UI_ScrollAxisPolicy_Off, UI_ScrollAxisPolicy_Always));
   Vec2F32 vdim = dim_2f32(region.viewport);
   s->content_x = content_x;
@@ -6879,8 +6855,8 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
           if(at == count)
           {
             B32 pending = uishell_rt_pending_turn(c);
-            Vec4F32 color = pending ? uishell_rt_pending_wash(t, 1) : uishell_rt_bubble_color(t);
-            chromes[count] = (UIShell_RtChromeDraw){c->key, color, uishell_rt_em(t, st->radius)};
+            Vec4F32 color = pending ? uishell_rt_pending_wash(t, 1) : t->look.surface;
+            chromes[count] = (UIShell_RtChromeDraw){c->key, color, &s->theme.look};
             rects[count++] = r2f32p(x.min, y0, x.max, y1);
           }
           else

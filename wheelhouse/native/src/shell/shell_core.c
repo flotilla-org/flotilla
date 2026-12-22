@@ -10964,10 +10964,10 @@ rd_window_frame(void)
       // rjf: get corner radii
       F32 box_corner_radii[Corner_COUNT] =
       {
-        box->corner_radii[Corner_00]*rounded_corner_amount,
-        box->corner_radii[Corner_01]*rounded_corner_amount,
-        box->corner_radii[Corner_10]*rounded_corner_amount,
-        box->corner_radii[Corner_11]*rounded_corner_amount,
+        ui_corner_radius_fit(box->rect, box->corner_radii[Corner_00]*rounded_corner_amount),
+        ui_corner_radius_fit(box->rect, box->corner_radii[Corner_01]*rounded_corner_amount),
+        ui_corner_radius_fit(box->rect, box->corner_radii[Corner_10]*rounded_corner_amount),
+        ui_corner_radius_fit(box->rect, box->corner_radii[Corner_11]*rounded_corner_amount),
       };
       
       // rjf: get recursion

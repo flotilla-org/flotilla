@@ -65,7 +65,7 @@
 #include "uishell/uishell_terminal_provider.h"
 #include "uishell/uishell_terminal_environment.h"
 #include "uishell/uishell_terminal_glyph.h"
-#include "uishell/uishell_composer.h"
+#include "uishell/uishell_parts.h"
 #include "uishell/uishell_views.h"
 #include "uishell/uishell_overview_benchmark.h"
 #include "uishell/uishell_logical_state.h"
@@ -113,7 +113,7 @@
 #include "uishell/uishell_placement.c"
 #include "uishell/uishell_views.c"
 #include "uishell/uishell_table.c"
-#include "uishell/uishell_composer.c"
+#include "uishell/uishell_parts.c"
 #include "uishell/uishell_rich_text.c"
 #include "uishell/uishell_agent_documents.c"
 #include "uishell/uishell_jackstay.c"
@@ -157,6 +157,7 @@
 #include "uishell/uishell_overview_benchmark.c"
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
+#include "uishell/uishell_parts_diagnostics.c"
 #include "uishell/uishell_text_view_diagnostics.c"
 
 ////////////////////////////////
@@ -433,6 +434,13 @@ entry_point(CmdLine *cmd_line)
         rd_state->frame_diagnostic = uishell_rich_text_queue_diagnostics;
         uishell_rt_diag_screenshot_path = cmd_line_string(cmd_line, str8_lit("rich_text_screenshot"));
       }
+      if(cmd_line_has_flag(cmd_line, str8_lit("page_parts_diagnostics")))
+      {
+        rd_state->frame_diagnostic = uishell_page_parts_diagnostics;
+        uishell_parts_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("page_parts_screenshots"));
+      }
+      uishell_rt_diag_screenshots_dir = cmd_line_string(cmd_line, str8_lit("agent_view_screenshots"));
+      if(uishell_rt_diag_screenshots_dir.size) { rd_state->frame_diagnostic = uishell_agent_view_screenshots; }
       if(cmd_line_has_flag(cmd_line, str8_lit("text_view_diagnostics")))
       { rd_state->frame_diagnostic = uishell_text_view_diagnostics; }
       uishell_table_screenshot_path = cmd_line_string(cmd_line, str8_lit("table_screenshot"));
@@ -594,6 +602,8 @@ entry_point(CmdLine *cmd_line)
                                     "--table_diagnostics\nCheck the table View over the canned tables, print TABLE_BENCH frame costs, and exit.\n\n"
                                     "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
+                                    "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, the composer with one line and with many, and the completion popup.\n\n"
+                                    "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
                                     "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"
                                     "--overview_benchmark:DIR --overview_benchmark_count:1|16|48\nRun isolated macOS overview replay (use tools/benchmark-overview.py).\n\n"
