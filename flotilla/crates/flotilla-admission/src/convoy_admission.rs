@@ -1654,19 +1654,7 @@ impl ConvoyAdmission {
         let Some((_, role)) = flotilla_resources::account_access::requester_parts(&record.spec.requester) else { return Ok(Vec::new()) };
         let credential = record.spec.credential.0.to_string();
         let limit = self.accounts.credential_limits(namespace).await?.remove(&record.spec.credential);
-        let resets = limit.as_ref().map(|limit| rfc3339_seconds(limit.resets_at));
-        let (_, accounts) = crate::account_access::role_accounts(
-            &self.kinds.account_access(),
-            &*self.kinds.convoys,
-            &*self.accounts,
-            namespace,
-            &convoy.metadata.name,
-            &role,
-            usage,
-            now,
-        )
-        .await?;
-        let usable: Vec<String> = accounts.alternative.usable().into_iter().map(|name| name.0.to_string()).collect();
+        let resets = limit.as_ref().map(|limit| crate::account_access::rfc3339(limit.resets_at));
         let mut fell_back = None;
         let pinned = matches!(record.spec.selection, flotilla_resources::account_access::Selection::Pin { .. });
         if at_limit == flotilla_resources::AtLimit::Move && pinned {
@@ -1696,6 +1684,19 @@ impl ConvoyAdmission {
                 Err(error) => fell_back = Some(error),
             }
         }
+        // Asking: the accounts usable now, judged only here, as a move judged its own.
+        let (_, accounts) = crate::account_access::role_accounts(
+            &self.kinds.account_access(),
+            &*self.kinds.convoys,
+            &*self.accounts,
+            namespace,
+            &convoy.metadata.name,
+            &role,
+            usage,
+            now,
+        )
+        .await?;
+        let usable: Vec<String> = accounts.alternative.usable().into_iter().map(|name| name.0.to_string()).collect();
         let mut told = format!("`{role}` stopped at its account's usage limit: {notice}\n");
         match &resets {
             Some(resets) => told.push_str(&format!("Account `{credential}` resets at {resets}.\n")),
@@ -1757,11 +1758,6 @@ impl ConvoyAdmission {
         }
         Ok(opened)
     }
-}
-
-/// `at` as RFC 3339 in UTC, to the second.
-fn rfc3339_seconds(at: flotilla_schema::Timestamp) -> String {
-    at.to_datetime().map_or_else(|| at.to_string(), |at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
 /// The placements a convoy was admitted at: per vessel, or one for the whole convoy.

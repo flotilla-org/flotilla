@@ -205,3 +205,29 @@ async fn under_move_with_no_account_usable_it_asks() {
     assert!(told[0].reason.contains("No other account is usable now"), "{}", told[0].reason);
     assert!(told[0].reason.contains("at_limit is `move`, but it could not move"), "{}", told[0].reason);
 }
+
+// Behaviour (#5046, with #5044's pin): under `move`, a role a person pinned to an account with
+// `convoy start --account` is not moved off it, though other accounts are usable: the pin is the
+// person's choice, so the person is asked, told the account is pinned.
+#[tokio::test(start_paused = true)]
+async fn under_move_a_pinned_crew_at_its_limit_asks() {
+    let fixture = project(DispatchWeightsSpec { at_limit: AtLimit::Move, ..DispatchWeightsSpec::builtin() }).await;
+    let intent = ConvoyStartIntent::builder()
+        .project_ref("project".into())
+        .name("pinned".into())
+        .branch("pinned".into())
+        .account_pins(vec![("coder".into(), "claude-b".to_owned())])
+        .build();
+    let (launch, ..) =
+        fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await.expect("started");
+    let bound = open_binding(&fixture, &launch).await;
+    assert_eq!(bound.spec.credential.0.as_ref(), "claude-b");
+    stop_at_limit(&fixture, &launch, NOTICE).await;
+    let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
+    assert!(changes.iter().any(|(_, change)| matches!(change, BindingChange::Asked(_))), "{changes:?}");
+    assert_eq!(open_binding(&fixture, &launch).await.name, bound.name, "the pinned crew stays");
+    let told = told(&fixture).await;
+    assert_eq!(told.len(), 1, "{told:#?}");
+    assert!(told[0].reason.contains("Usable accounts now: `claude-a`, `claude-c`, `claude-d`."), "{}", told[0].reason);
+    assert!(told[0].reason.contains("could not move: the role's account is pinned to `claude-b`"), "{}", told[0].reason);
+}

@@ -75,21 +75,6 @@ impl AtLimit {
     pub fn is_ask(&self) -> bool {
         *self == Self::Ask
     }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Ask => "ask",
-            Self::Move => "move",
-        }
-    }
-
-    pub fn parse(text: &str) -> Result<Self, String> {
-        match text {
-            "ask" => Ok(Self::Ask),
-            "move" => Ok(Self::Move),
-            other => Err(format!("at_limit `{other}` is not one of ask, move")),
-        }
-    }
 }
 
 /// How one harness names one model family it runs (#5044): a single name, as every document of

@@ -547,7 +547,7 @@ pub async fn usable_accounts(
 }
 
 /// `at` as RFC 3339 in UTC, to the second.
-fn rfc3339(at: Timestamp) -> String {
+pub(crate) fn rfc3339(at: Timestamp) -> String {
     at.to_datetime().map_or_else(|| at.to_string(), |at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 
@@ -560,8 +560,12 @@ fn limit_resets(
     now: Timestamp,
 ) -> Option<Timestamp> {
     let recorded = limits.get(credential).map(|limit| limit.resets_at).filter(|resets| *resets > now);
-    let published = judged.readings.limits.get(&*credential.0).map(Timestamp::from_datetime).filter(|resets| *resets > now);
-    recorded.max(published)
+    recorded.max(published_reset(credential, judged, now))
+}
+
+/// When a host's metrics publish `credential`'s usage limit resets, if it has not by `now`.
+fn published_reset(credential: &CredentialName, judged: &Judged, now: Timestamp) -> Option<Timestamp> {
+    judged.readings.limits.get(&*credential.0).map(Timestamp::from_datetime).filter(|resets| *resets > now)
 }
 
 /// Exclude each candidate whose bindings hold a usage limit not yet reset at `now` (#4906): the
@@ -578,8 +582,7 @@ pub fn exclude_unusable(
     exclude_at_limit(alternatives, limits, now);
     for alternative in alternatives.iter_mut() {
         for credential in alternative.candidates.keys() {
-            let published = judged.readings.limits.get(&*credential.0).map(Timestamp::from_datetime).filter(|resets| *resets > now);
-            if let Some(resets) = published {
+            if let Some(resets) = published_reset(credential, judged, now) {
                 let reason = format!("at its usage limit until {}, as the fleet's metrics report", rfc3339(resets));
                 alternative.exclusions.entry(credential.clone()).or_insert(reason);
             }
