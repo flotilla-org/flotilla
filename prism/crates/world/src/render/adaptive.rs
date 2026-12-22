@@ -80,7 +80,8 @@ impl Adaptive {
         d: &Device,
         q: &Queue,
         hz: u32,
-        options: crate::RendererOptions,
+        meter_only: Option<crate::MeterScope>,
+        trace: bool,
     ) -> Option<Self> {
         Some(Self {
             sealed: false,
@@ -88,8 +89,8 @@ impl Adaptive {
             policy: Policy::new(hz),
             limit: d.limits().max_texture_dimension_2d,
             latest: None,
-            meter_only: options.meter_only,
-            trace: options.trace_budget,
+            meter_only,
+            trace,
         })
     }
 

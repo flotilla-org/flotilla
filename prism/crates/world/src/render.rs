@@ -450,7 +450,12 @@ struct Sampling {
 }
 
 pub struct Renderer {
-    options: RendererOptions,
+    geometry: crate::GeometryPolicy,
+    trace_geometry: bool,
+    meter_only: Option<crate::MeterScope>,
+    trace_budget: bool,
+    raw_splats: bool,
+    topology_limit: usize,
     depth: depth::Policy,
     trace_depth: [bool; 2],
     grit: Option<grit::Grit>,
@@ -711,9 +716,9 @@ impl Renderer {
     }
 
     pub fn set_budget(&mut self, device: &Device, queue: &Queue, hz: Option<u32>) -> bool {
-        self.adaptive = hz
-            .filter(|v| (15..=240).contains(v))
-            .and_then(|hz| adaptive::Adaptive::new(device, queue, hz, self.options));
+        self.adaptive = hz.filter(|v| (15..=240).contains(v)).and_then(|hz| {
+            adaptive::Adaptive::new(device, queue, hz, self.meter_only, self.trace_budget)
+        });
         self.adaptive.is_some()
     }
 
@@ -799,7 +804,7 @@ impl Renderer {
                 d,
                 &lights,
                 self.depth != depth::Policy::Forward,
-                self.options.raw_splats,
+                self.raw_splats,
             ));
         }
     }
@@ -1098,8 +1103,13 @@ impl Renderer {
             surfels: None,
             vertex_count: 0,
             topology: Vec::new(),
-            partial_indices:options.partial_indices,
-            options,
+            partial_indices: options.partial_indices,
+            geometry: options.geometry,
+            trace_geometry: options.trace_geometry,
+            meter_only: options.meter_only,
+            trace_budget: options.trace_budget,
+            raw_splats: options.raw_splats,
+            topology_limit: options.topology_limit.unwrap_or(512 * 1024),
             depth,
             trace_depth: [options.trace_depth; 2],
             first_lens_pending: false,
@@ -1516,7 +1526,7 @@ impl Renderer {
             &mesh.indices,
             self.indices.size(),
             self.partial_indices,
-            self.options.topology_limit.unwrap_or(512 * 1024),
+            self.topology_limit,
         );
         let indices = &mesh.indices[index_offset..];
         let index_offset = (index_offset * size_of::<u32>()) as u64;
@@ -1572,8 +1582,8 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.source))
             {
-                self.resident = Some(Resident::upload(d, source, self.options.trace_geometry));
-                self.visibility = visibility::Visibility::upload(d, source, self.options.geometry);
+                self.resident = Some(Resident::upload(d, source, self.trace_geometry));
+                self.visibility = visibility::Visibility::upload(d, source, self.geometry);
             }
             self.placements
                 .extend(mesh.placements.iter().copied().map(Vec3::from));
