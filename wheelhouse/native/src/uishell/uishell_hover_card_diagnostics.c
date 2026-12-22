@@ -2264,7 +2264,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         uishell_sidebar_section_view_new(window, layout, neighbour, rd_nil_view_address, str8_lit("fixture-neighbour"), str8_lit("Neighbour"));
       }
       rd_arrangement_set(layout);
-      uishell_sidebar_local_ensure_default(&fixture);
+      uishell_sidebar_keep_default_group(&fixture);
       U64 sections_before = uishell_sidebar_window_locals(window)->section_count;
       UIShell_LocalGroup *existing_local = uishell_sidebar_local_new_group(window, str8_lit("Pinned"));
       String8 existing_group = push_str8_copy(entity_arena, existing_local->id);

@@ -281,55 +281,37 @@ uishell_sidebar_pin_migrate(CFG_Node *window)
 }
 
 // Moves pin `ghost` into `group` (from wherever it is), before the pin at
-// `index`, or last. `index` counts the group's pins as the insertion line
-// does, the pin moved included, so a pin moved down lands where the line
-// showed.
+// `index`, or last (max_U64): the core's MOVE_PIN, whose index counts the
+// pin moved, so a pin moved down lands where the insertion line showed.
 internal void
 uishell_sidebar_pin_place(CFG_Node *window, String8 ghost, String8 group_id, U64 index)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  UIShell_LocalGroup *group = uishell_sidebar_local_group(window, group_id);
-  if(!group || !uishell_sidebar_pin_by_ghost(window, ghost)) { return; }
-  Temp scratch = scratch_begin(0, 0);
-  String8 *order = push_array(scratch.arena, String8, group->pin_count+1);
-  String8 at = index < group->pin_count ? group->pins[index].ghost : str8_zero();
-  U64 count = 0;
-  for(U64 p = 0; p < group->pin_count; p++)
-  {
-    // Before itself, it stays where it is.
-    B32 self = str8_match(group->pins[p].ghost, ghost, 0);
-    if(self && !str8_match(at, ghost, 0)) { continue; }
-    if(!self && at.size && str8_match(group->pins[p].ghost, at, 0)) { order[count++] = ghost; }
-    order[count++] = group->pins[p].ghost;
-  }
-  if(!at.size) { order[count++] = ghost; }
-  uishell_sidebar_local_order_pins(state, group->id, order, count);
-  uishell_sidebar_local_settle(state, before);
-  scratch_end(scratch);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_MOVE_PIN);
+  intent.ghost = uishell_sidebar_text(ghost);
+  intent.group = uishell_sidebar_text(group_id);
+  intent.has_index = index != max_U64;
+  intent.index = index;
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
 // Removes pin `ghost`.
 internal void
 uishell_sidebar_pin_remove(CFG_Node *window, String8 ghost)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  if(!uishell_sidebar_pin_by_ghost(window, ghost)) { return; }
-  uishell_sidebar_local_remove(state, str8_lit(".ref"), ghost);
-  uishell_sidebar_local_settle(state, before);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_REMOVE_PIN);
+  intent.ghost = uishell_sidebar_text(ghost);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
-// Sets pin `ghost`'s own facts, as `values` gives them (its ghost, group and
-// position are ignored).
+// Sets pin `ghost`'s own facts, as `values` gives them (its ghost and group
+// are ignored); it stays where it is.
 internal void
 uishell_sidebar_pin_update(CFG_Node *window, String8 ghost, UIShell_LocalPin values)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_LocalPin *pin = uishell_sidebar_pin_by_ghost(window, ghost);
-  if(!pin) { return; }
-  values.ghost = pin->ghost;
-  uishell_sidebar_local_put_pin(state, &values, pin->group->id, pin - pin->group->pins);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_UPDATE_PIN);
+  intent.ghost = uishell_sidebar_text(ghost);
+  uishell_sidebar_local_intent_pin(&intent, &values);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
 // A sidebar View may claim a positioned drop unless a docking site has the
@@ -360,8 +342,7 @@ uishell_sidebar_pin_add(RD_WindowState *ws, String8 group, U64 index, Wheelhouse
   pin.label = uishell_sidebar_card_find(state, entity, &node) != WHEELHOUSE_NONE ? uishell_sidebar_string(node.label) : fallback_label;
   pin.source = source;
   pin.compact = compact;
-  uishell_sidebar_local_put_pin(state, &pin, area->id, area->pin_count);
-  uishell_sidebar_pin_place(window, pin.ghost, area->id, index);
+  uishell_sidebar_local_put_pin(state, &pin, area->id, index);
   state->pin_reveal = u64_hash_from_str8(pin.ghost);
   UIShell_LocalPin *added = uishell_sidebar_pin_by_ghost(window, pin.ghost);
   scratch_end(scratch);
@@ -443,30 +424,37 @@ uishell_sidebar_local_view_group(CFG_Node *window, CFG_Node *view)
   return section && section->group_count ? &section->groups[0] : 0;
 }
 
-// A new, empty local section, last among the sidebar's (after the default
-// one, made first if need be).
+// A new local section, last among the sidebar's, holding one group named
+// `label` (empty: none), whose name the section borrows. Returns the section.
 internal UIShell_LocalSection *
-uishell_sidebar_local_new_section(CFG_Node *window)
+uishell_sidebar_local_add_section(CFG_Node *window, String8 label)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  uishell_sidebar_local_ensure_default(state);
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
   Temp scratch = scratch_begin(0, 0);
   String8 id = string_from_guid(scratch.arena, make_guid());
-  U64 position = locals->section_count ? locals->sections[locals->section_count-1].position+1 : 0;
-  uishell_sidebar_local_put_section(state, id, str8_lit("Section"), position);
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, id);
+  String8 group = label.size ? string_from_guid(scratch.arena, make_guid()) : str8_zero();
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_ADD_SECTION);
+  intent.section = uishell_sidebar_text(id);
+  intent.group = uishell_sidebar_text(group);
+  intent.label = uishell_sidebar_text(label);
+  B32 added = uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
+  UIShell_LocalSection *section = added ? uishell_sidebar_local_section(window, id) : 0;
   scratch_end(scratch);
   return section;
 }
 
-// A new local section holding one group named `label`, whose name the
-// section borrows (uishell_sidebar_local_title); returns the group.
+// A new, empty local section, last among the sidebar's.
+internal UIShell_LocalSection *
+uishell_sidebar_local_new_section(CFG_Node *window)
+{
+  return uishell_sidebar_local_add_section(window, str8_zero());
+}
+
+// A new local section holding one group named `label`; returns the group.
 internal UIShell_LocalGroup *
 uishell_sidebar_local_new_group(CFG_Node *window, String8 label)
 {
-  UIShell_LocalSection *section = uishell_sidebar_local_new_section(window);
-  return section ? uishell_sidebar_local_add_group(window, section->id, label) : 0;
+  UIShell_LocalSection *section = uishell_sidebar_local_add_section(window, label);
+  return section && section->group_count ? &section->groups[0] : 0;
 }
 
 // A selected section View showing local section `section`, in `panel`,
@@ -669,6 +657,8 @@ uishell_sidebar_detached_bounds(RD_WindowState *ws)
 
 internal CFG_Node *uishell_sidebar_drag_local(UIShell_SidebarState *state);
 internal void uishell_sidebar_local_move_group(CFG_Node *window, String8 group, String8 section, String8 after);
+internal B32 uishell_sidebar_local_move_groups(CFG_Node *window, String8 *ids, U64 count, String8 section_id, String8 after, B32 new_section);
+internal void uishell_sidebar_local_delete_group(CFG_Node *window, String8 id);
 internal UIShell_LocalGroup *uishell_sidebar_section_drag_group(CFG_Node *window);
 internal UIShell_LocalSection *uishell_sidebar_section_drag_section(CFG_Node *window);
 internal void uishell_sidebar_local_drop_groups(CFG_Node *window, String8 from_section, String8 group, String8 section, String8 after);
@@ -845,9 +835,8 @@ uishell_sidebar_drag_finish(RD_WindowState *ws)
     if(!group && rd_panel_exists(strip) && state->drop_direction == Dir2_Invalid &&
        !dragged_group->is_default && rd_dock_can_create(str8_lit("sidebar_section"), rd_dock_host_from_panel(strip, RD_DOCK_UNMEASURED_WIDTH)))
     {
-      UIShell_LocalSection *section = uishell_sidebar_local_new_section(window);
-      String8 section_id = section ? push_str8_copy(scratch.arena, section->id) : str8_zero();
-      uishell_sidebar_local_move_group(window, dragged_id, section_id, str8_zero());
+      String8 section_id = string_from_guid(scratch.arena, make_guid());
+      uishell_sidebar_local_move_groups(window, &dragged_id, 1, section_id, str8_zero(), 1);
       CFG_Node *previous = rd_cfg_from_view(state->drop_previous_tab);
       uishell_sidebar_local_new_view_after(strip, section_id, rd_panel_address_match(rd_panel_from_cfg(previous), strip) ? previous : &cfg_nil_node);
       uishell_sidebar_drag_clear(state);
@@ -870,9 +859,7 @@ uishell_sidebar_drag_finish(RD_WindowState *ws)
         if(fresh)
         {
           uishell_sidebar_local_move_group(window, dragged_id, section, str8_zero());
-          UIShell_Locals *moved = uishell_sidebar_window_locals(window);
-          uishell_sidebar_local_remove(state, str8_lit(".group"), made_id);
-          uishell_sidebar_local_settle(state, moved);
+          uishell_sidebar_local_delete_group(window, made_id);
         }
         else { uishell_sidebar_local_move_group(window, dragged_id, section, made_id); }
       }
