@@ -1,5 +1,47 @@
 # Claude Code recognizer fixtures
 
+## Flotilla crew settings at 200×50, Claude Code 2.1.354 (flotilla-org/flotilla#5035)
+
+Recorded 2026-12-21 on Linux with **Claude Code 2.1.354** and cleat 0.1.0
+(`dc3d6c72aaa1`, Ghostty VT), at 200×50, following the [crew-settings
+reproduction below](#reproduction) with the crew's model alias: `--model opus`,
+which the banner shows as `Opus 5.6 · Claude subscription`. The scratch `work/`
+is a git repository with one commit, as for the 2.1.337 recording.
+
+| Cast | Terminal size | Expectations |
+| --- | --- | --- |
+| `crew-2.1.354-200x50.cast` | 200 columns × 50 rows | `crew-2.1.354-200x50.toml` |
+
+| Marker | Screen at marker |
+| --- | --- |
+| `empty` | Banner, `◐ medium · /effort` above the top rule, empty composer, footer `⏵⏵ bypass permissions on (shift+tab to cycle) · ← for agents`. |
+| `draft` | `❯ Describe the throwaway file.`; the footer drops `· ← for agents`. |
+| `cleared` | The draft cleared with `C-u`; the empty composer again. |
+| `working` | Bash sleep running; footer adds `· esc to interrupt`. |
+| `done` | `● Done.` and `✻ Worked for 22s · done 10:01 PM`. No panel. |
+| `done-panel` | A Write turn created `throwaway.txt`; the diff panel shows `1 file changed`. |
+| `draft-panel` | `❯ Describe the throwaway file.` with the panel open. |
+| `cleared-panel` | The draft cleared with `C-u`; panel open. |
+| `done-no-changes` | A Bash `rm` turn deleted the file; the panel reads `No changes this session`. |
+| `question` | AskUserQuestion: `Ask · Color`, Blue, Green and `3. Type something else`, footer `↑/↓ to navigate · enter to select · esc to cancel`. |
+
+The question dialog changed from 2.1.287's: the free-text option reads `Type
+something else` (was `Type something.`), the footer is lower case and leads with
+navigation, and no rule separates it from the options (nor is there a `Chat
+about this` option). The 2.1.287 rule therefore does not match it, and the
+screen read as `working`; `claude-code.toml` has a rule for the new dialog.
+Prompts were those of the 2.1.337 recording plus the sleep/printf and
+AskUserQuestion prompts below. Each `done*` marker also asserts that
+`composer[value='']` admits a send. No approval dialog was recorded: crews run
+with bypass permissions.
+
+Privacy: every input and marker event was decoded and reviewed; only throwaway
+text was typed. The only path is `/tmp/cc5035.1Or2xg/work/throwaway.txt` in the
+Write and `rm` tool calls. The OAuth token does not occur in the cast (checked
+by searching for every 16-character fragment of it), and the `grep` check under
+the no-login privacy pass finds only that path. The cast ends at the `question`
+marker.
+
 ## Flotilla crew settings at 200×50 with the diff panel (#4868)
 
 Recorded 2026-12-17 on Linux with **Claude Code 2.1.337** and cleat 0.1.0
@@ -346,8 +388,8 @@ Both casts were read in full (every output and input event, decoded) before comm
 ## Executable recognizer coverage (#353)
 
 Run `cargo test -p cleat --lib claude_code_cast_fixtures` with the prepared
-Ghostty VT backend. All 54 markers are checked, including the 26 crew-settings markers. The rule file declares only the
-three exact recorded versions; the 2.1.287 claim covers composer scenarios, not
+Ghostty VT backend. All 64 markers are checked, including the 36 crew-settings markers. The rule file declares only the
+four exact recorded versions; the 2.1.287 claim covers composer scenarios, not
 unrecorded authenticated states.
 
 The empty rule uses the shortcut hint in the adjacent footer, not faint styling
