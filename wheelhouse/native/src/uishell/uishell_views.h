@@ -65,20 +65,28 @@ struct UIShell_PendingViewState
   UIShell_CmdList deferred_cmds;
 };
 
-// The picker's fields, and the choices its workflow entries open with.
+// What is typed in the picker; what is chosen in it is the core's.
+typedef struct UIShell_PickerField UIShell_PickerField;
+struct UIShell_PickerField
+{
+  // Its row's key, hashed; 0 when unused.
+  U64 row;
+  // The core's count of texts it changed itself, when this one was read.
+  U64 texts;
+  UIShell_TextBox box;
+};
+
 typedef struct UIShell_PickerViewState UIShell_PickerViewState;
 struct UIShell_PickerViewState
 {
   B32 initialized;
-  U64 entry;
-  // UIShell_PickerField_*.
-  U8 text[5][1024];
-  U64 size[5];
-  TxtPt cursor[5], mark[5];
+  UIShell_PageFocus focus;
+  UIShell_TextBox message;
+  UIShell_PickerField fields[12];
+  // Why the last Start could not be made.
   U8 refusal[256];
   U64 refusal_size;
-  U8 project[256];                  // where a workflow starts, asked once: it allocates
-  U64 project_size;
+  B32 copied;
 };
 
 #endif // UISHELL_VIEWS_H
