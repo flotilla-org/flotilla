@@ -34,12 +34,6 @@ fn position() -> Position {
         y: 13.875,
     }
 }
-fn fake_with_state(
-    script: &str,
-    state: impl FnMut(serde_json::Map<String, serde_json::Value>) + Send + 'static,
-) -> Helper {
-    Helper::spawn_with_state(&mut common::python(script), state).unwrap()
-}
 fn executor(helper: &Helper) -> Executor {
     let mut executor = Executor::new(600.0).with_timeout(Duration::from_secs(3));
     executor.attach(helper.command_sender());
@@ -156,8 +150,9 @@ fn replacement_waits_for_helper_cleanup_ack_and_geometry_cleans_only_pointer() {
     // replacement is observed while the cleanup is still running, whatever the
     // scheduling.
     let (started_send, started) = std::sync::mpsc::channel();
-    let mut helper = fake_with_state(
-        r#"
+    let mut helper = Helper::spawn_with_state(
+        &mut common::python(
+            r#"
 cmd=command(); assert cmd['type']=='mouse_down'; ack(cmd)
 cmd=command(); assert cmd['type']=='key_down'; ack(cmd)
 cmd=command(); assert cmd['type']=='cleanup' and cmd['scope']=='pointer'; ack(cmd)
@@ -167,12 +162,14 @@ control(3,{'cleanup_started':True})
 release=command(); assert release['type']=='release'
 ack(cmd); ack(release)
 "#,
+        ),
         move |state| {
             if state.contains_key("cleanup_started") {
                 started_send.send(()).unwrap();
             }
         },
-    );
+    )
+    .unwrap();
     let target = Target::new(Config {
         modes: 7,
         ..Config::default()
