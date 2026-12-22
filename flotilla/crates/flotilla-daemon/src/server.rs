@@ -926,13 +926,16 @@ pub async fn serve_main_http(
 pub struct MainHttp(axum::Router);
 
 impl MainHttp {
-    /// `daemon`'s router, serving hooks with `hooks`; a shutdown its commands ask for goes nowhere.
+    /// `daemon`'s router, serving hooks with `hooks`, and `/metrics` where its `[http] metrics` says
+    /// so, as flotillad's own; a shutdown its commands ask for goes nowhere.
     pub fn for_daemon(daemon: &Arc<InProcessDaemon>, hooks: HookEndpoint, socket_path: PathBuf) -> Self {
         let commands = build_remote_command_router(daemon);
         let (shutdown_requests, _) = mpsc::unbounded_channel();
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
+        let metrics = daemon.config_store().load_daemon_config().is_ok_and(|config| config.http.metrics);
         let router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
             .with_hooks(hooks)
+            .with_load_metrics(Arc::default(), metrics)
             .with_commands(commands, shutdown_requests, socket_path)
             .into_router();
         Self(router)
