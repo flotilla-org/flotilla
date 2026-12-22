@@ -7,7 +7,7 @@ use axum::{
     Json,
     body::Body,
     extract::{Request, State},
-    http::StatusCode,
+    http::{Method, StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use futures::StreamExt;
@@ -16,7 +16,7 @@ use std::{
     path::Path,
     sync::{Arc, Mutex},
 };
-use tokio::sync::broadcast;
+use tokio::sync::{Semaphore, broadcast};
 
 const GIB: u64 = 1 << 30;
 
@@ -30,12 +30,21 @@ pub struct Engine {
     pub stats: Value,
     /// The user and group that own every path mounted, as an archive states them.
     pub owner: (u64, u64),
+    /// A delete is answered, the container already gone, once one is free.
+    pub deletes: Arc<Semaphore>,
     pub events: broadcast::Sender<String>,
 }
 impl Default for Engine {
     fn default() -> Self {
         let info = json!({"SecurityOptions": [], "CgroupDriver": "systemd"});
-        Self { containers: Default::default(), info, stats: json!({}), owner: (0, 0), events: broadcast::channel(64).0 }
+        Self {
+            containers: Default::default(),
+            info,
+            stats: json!({}),
+            owner: (0, 0),
+            deletes: Arc::new(Semaphore::new(64)),
+            events: broadcast::channel(64).0,
+        }
     }
 }
 impl Engine {
@@ -67,6 +76,13 @@ impl Engine {
     async fn answer(self, request: Request) -> Response {
         let (parts, body) = request.into_parts();
         let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        let response = self.respond(&parts, &body);
+        if parts.method == Method::DELETE {
+            self.deletes.acquire().await.unwrap().forget();
+        }
+        response
+    }
+    fn respond(&self, parts: &Parts, body: &[u8]) -> Response {
         let path: Vec<&str> = parts.uri.path().trim_start_matches("/v1.44/").split('/').collect();
         let mut held = self.containers.lock().unwrap();
         let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
@@ -101,7 +117,7 @@ impl Engine {
                 if at(&held, name).is_some() {
                     return (StatusCode::CONFLICT, Json(json!({"message": "name in use"}))).into_response();
                 }
-                let asked: Value = serde_json::from_slice(&body).unwrap();
+                let asked: Value = serde_json::from_slice(body).unwrap();
                 let id = format!("c{}", held.len());
                 let mounts = asked["HostConfig"]["Mounts"].as_array().cloned().unwrap_or_default();
                 let mounts: Vec<Value> = mounts

@@ -109,7 +109,7 @@ pub(super) fn spawn(
                 },
                 // A wait asks for a poll now; the next one is an interval later.
                 _ = observed.poll_now.notified() => clock.reset(),
-                _ = observed.claimed_now.notified() => {
+                _ = observed.released_now.notified() => {
                     let Some(instance) = weak.upgrade() else { break };
                     claim(&instance, &mut seen, &mut pushed);
                     continue;
@@ -352,10 +352,18 @@ struct Pushed {
     /// Deliveries that may be about another instance's environments, in order,
     /// until this instance's provision returns the id.
     unclaimed: BTreeMap<String, Vec<(VendorObservation, ObservedBy)>>,
+    /// Ends the vendor told of while a destroy of the environment was under
+    /// way, held back until that tells whose they are.
+    ended: BTreeMap<String, (VendorObservation, ObservedBy)>,
+}
+
+/// Whether a destroy of `id` is under way and its outcome not known.
+fn destroying(instance: &Instance, id: &str) -> bool {
+    instance.destroyed.recover().get(id).is_some_and(|state| state.pending > 0 && !state.confirmed)
 }
 
 /// Apply, in order, what was held back for each environment this instance's
-/// provision has since returned.
+/// provision has since returned, and each one's end once its destroy is over.
 fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: &mut Pushed) {
     let ids: Vec<_> = {
         let claimed = instance.observed.claimed.recover();
@@ -366,6 +374,11 @@ fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
             apply(instance, seen, pushed, v, &observed);
         }
     }
+    let ended: Vec<_> = pushed.ended.keys().filter(|id| !destroying(instance, id)).cloned().collect();
+    for id in ended {
+        let (v, observed) = pushed.ended.remove(&id).expect("just read");
+        apply(instance, seen, pushed, v, &observed);
+    }
 }
 
 /// One environment as the vendor reports it, with every transition it makes.
@@ -374,6 +387,11 @@ fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
 /// the next list makes its row.
 fn apply(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: &mut Pushed, v: VendorObservation, observed: &ObservedBy) {
     claim(instance, seen, pushed);
+    // The vendor may tell of an end before it answers the destroy that made it.
+    if matches!(v.state, Some(Observation::Gone { .. })) && destroying(instance, &v.id) {
+        pushed.ended.insert(v.id.clone(), (v, observed.clone()));
+        return;
+    }
     let row = instance.observed.row(&v.id).or_else(|| seen.get(&v.id).cloned());
     // Deliveries come at least once and in no promised order: one older than
     // what drydockd holds, or as old and in the same state, is overtaken by a

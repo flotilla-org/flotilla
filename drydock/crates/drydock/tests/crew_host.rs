@@ -8,6 +8,7 @@ mod engine;
 #[path = "support/tender.rs"]
 mod tender_support;
 use drydock::{
+    api::ObservationStream,
     client::{Client, Error},
     conformance::{self, Options, ResourceOptions, Scenario},
     daemon::ProviderApi,
@@ -17,8 +18,9 @@ use drydockd::Drydock;
 use engine::Engine;
 use futures::StreamExt;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 use tender_support::{eventually, private_dir};
+use tokio::sync::Semaphore;
 
 const GIB: u64 = 1 << 30;
 const PATIENCE: Duration = Duration::from_secs(20);
@@ -117,19 +119,28 @@ async fn a_remapping_engine_says_who_owns_a_mount() {
     }
 }
 
-/// Waits for the engine's container to be reported stopped.
-async fn stopped(records: &mut (impl StreamExt<Item = Result<ObserveRecord, Error>> + Unpin)) {
-    let stopped = async {
+/// The next event `wanted` picks, and those before it.
+async fn until(records: &mut ObservationStream, wanted: impl Fn(&Event) -> bool) -> (Event, Vec<Event>) {
+    let mut before = vec![];
+    let found = async {
         while let Some(record) = records.next().await {
-            if let ObserveRecord::Event { event } = record.unwrap()
-                && matches!(event.event, EventKind::Stopped { .. })
-            {
-                return;
+            if let ObserveRecord::Event { event } = record.unwrap() {
+                if wanted(&event) {
+                    return event;
+                }
+                before.push(event);
             }
         }
         panic!("the observation ended");
     };
-    tokio::time::timeout(PATIENCE, stopped).await.expect("a stopped event");
+    let event = tokio::time::timeout(PATIENCE, found).await.expect("the event");
+    (event, before)
+}
+fn stopped(event: &Event) -> bool {
+    matches!(event.event, EventKind::Stopped { .. })
+}
+fn gone(event: &Event) -> bool {
+    matches!(event.event, EventKind::Gone { .. })
 }
 
 // drydock#363: a container's end is known when the engine tells of it, long
@@ -148,8 +159,37 @@ async fn an_engines_events_are_followed_and_its_list_repairs_them() {
         if told {
             engine.tell(0, "die", json!({"exitCode": "1", "image": "i", "name": "n"}));
         }
-        stopped(&mut records).await;
+        until(&mut records, stopped).await;
     }
+}
+
+// The engine tells of a container's end before it answers the destroy that
+// made it. The end is reported once, when the answer has said it was asked
+// for; one nobody asked drydock for has no cause.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_destroy_is_the_requests_though_the_engine_tells_of_it_first() {
+    let engine = Engine { deletes: Arc::new(Semaphore::new(0)), ..Default::default() };
+    let (drydock, _dir) = over(&engine, "poll_seconds=86400").await;
+    let client = drydock.local();
+    eventually("drydockd follows the engine", || async { engine.followed().then_some(()) }).await;
+    for label in ["crew", "other"] {
+        assert!(make(&client, label, json!([])).await.is_none());
+    }
+    let mut records = ProviderApi::observe(&client, None).await.unwrap();
+    let destroying = tokio::spawn(async move { client.destroy("engine", "c0").await });
+    eventually("the container goes", || async { (engine.containers.lock().unwrap().len() == 1).then_some(()) }).await;
+    // An event after it on the same stream, so drydockd has read of the end.
+    engine.tell(0, "die", json!({"exitCode": "1"}));
+    let (_, before) = until(&mut records, stopped).await;
+    assert!(!before.iter().any(gone), "{before:?}");
+    engine.deletes.add_permits(1);
+    destroying.await.unwrap().unwrap();
+    let (event, _) = until(&mut records, gone).await;
+    assert_eq!((event.id.as_str(), &event.event), ("c0", &EventKind::Gone { cause: Some(GoneCause::DestroyedByRequest) }));
+
+    engine.tell(0, "destroy", json!({}));
+    let (event, _) = until(&mut records, gone).await;
+    assert_eq!((event.id.as_str(), &event.event), ("c1", &EventKind::Gone { cause: None }));
 }
 
 /// Runs these conformance scenarios, and answers each check that failed.
