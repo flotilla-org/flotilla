@@ -233,8 +233,8 @@ impl<L: EntryLog, S: EngineState> Durable<L, S> {
         inner.written.iter().filter(|(_, written)| **written >= self.options.snapshot_every).map(|(log, _)| log.clone()).collect()
     }
 
-    /// Takes a snapshot of `name`'s state: see the module documentation. None when the newest
-    /// snapshot already holds the state.
+    /// Takes a snapshot of `name`'s state: see the module documentation. None when the log holds
+    /// nothing yet or the newest snapshot already holds the state.
     pub fn snapshot(&self, name: &str) -> Result<Option<SnapshotInfo>, DurableError> {
         // Taken between two writes: commits apply under the same lock.
         let (position, parts) = {
@@ -247,7 +247,7 @@ impl<L: EntryLog, S: EngineState> Durable<L, S> {
             inner.written.insert(name.to_owned(), 0);
             (position, parts)
         };
-        if self.log.snapshots(name)?.first().is_some_and(|newest| newest.position >= position) {
+        if position == 0 || self.log.snapshots(name)?.first().is_some_and(|newest| newest.position >= position) {
             return Ok(None);
         }
         let refused = |reason: SnapshotRefusal| DurableError::Snapshot { log: name.to_owned(), position, reason };
