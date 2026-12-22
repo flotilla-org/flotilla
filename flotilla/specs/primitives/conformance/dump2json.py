@@ -131,12 +131,16 @@ def states(dump, prefix=""):
 def main(arguments):
     source, target = arguments
     with open(source) as handle:
-        nodes = list(states(handle.read()))
-    if not nodes:
-        raise SystemExit(f"{source}: no states")
+        dump = handle.read()
+    count = 0
+    # One state to a line, so neither this nor a reader holds a whole graph.
     with open(target, "w") as handle:
-        json.dump(nodes, handle)
-    print(f"{target}: {len(nodes)} states")
+        for state in states(dump):
+            handle.write(json.dumps(state) + "\n")
+            count += 1
+    if not count:
+        raise SystemExit(f"{source}: no states")
+    print(f"{target}: {count} states")
 
 
 if __name__ == "__main__":
