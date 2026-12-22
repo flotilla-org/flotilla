@@ -1,0 +1,35 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Where the values come from</title><style>
+:root{--bg:#1b1b1b;--card:#262626;--hover:#2f2f2f;--ink:#ececec;--mute:#a0a0a0;--faint:#858585;--accent:#d97757}
+*{box-sizing:border-box}body{margin:0;background:#0f0f0f;color:var(--ink);font:14px/1.5 -apple-system,system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column}
+button,textarea{font:inherit;color:inherit;background:none;border:0;padding:0}button{cursor:pointer;text-align:left}:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.sw{display:flex;gap:4px;padding:10px 14px 4px;flex-wrap:wrap}.sw button{padding:5px 12px;border-radius:99px;color:var(--mute)}.sw [aria-pressed=true]{background:var(--hover);color:var(--ink)}
+.note{padding:0 26px 12px;color:var(--mute);font-size:13px}.win{flex:1;background:var(--bg);margin:0 14px 14px;border-radius:12px;padding:32px 24px}.col{max-width:700px;margin:auto}
+h1{font-size:22px;font-weight:600;margin:0 0 16px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;margin-bottom:14px}
+.t{background:var(--card);border-radius:14px;padding:12px 16px}.t:hover{background:var(--hover)}.t.sel{background:var(--hover);box-shadow:inset 0 0 0 1.5px var(--accent)}.t strong{font-weight:550;display:block}.t span{color:var(--mute);font-size:13px}
+.comp{background:var(--card);border-radius:18px;padding:14px 14px 10px 16px}textarea{width:100%;resize:none;outline:0;min-height:48px}::placeholder{color:var(--faint)}
+.row{display:flex;gap:2px;align-items:center;font-size:13px;flex-wrap:wrap;color:var(--mute)}.chip{padding:3px 8px;border-radius:7px}.chip:hover,.chip[aria-expanded=true]{background:#383838}.chip.set{color:var(--ink)}
+.go{margin-left:auto;width:32px;height:32px;border-radius:99px;background:var(--ink);color:#111;font-size:16px;text-align:center}.go:disabled{background:#444;color:#888;cursor:default}
+.panel{background:var(--card);border-radius:14px;padding:6px;margin-top:8px}.o{display:grid;grid-template-columns:110px 1fr auto;gap:2px 12px;width:100%;padding:8px 10px;border-radius:9px}.o:hover{background:var(--hover)}.o>span:first-child{color:var(--mute)}.o small{color:var(--faint);font-size:13px}.o.set small{color:var(--accent)}
+@media(max-width:560px){.o{grid-template-columns:90px 1fr}.o small{grid-column:2}}
+.menu{padding:2px 0 8px 122px}.menu button{display:flex;justify-content:space-between;gap:12px;width:100%;padding:6px 10px;border-radius:8px}.menu button:hover:not(:disabled){background:var(--hover)}.menu small{color:var(--faint);font-size:13px}.menu button:disabled{color:var(--faint);cursor:default}.menu .on{background:var(--hover)}
+.bad{color:#f0a58b;font-size:13px;margin:10px 4px 0}.bad button{text-decoration:underline}
+</style><div class="sw" id="sw"></div><div class="note" id="note"></div><div class="win"><div class="col" id="col"></div></div><script>
+const A='Agent',M='Machine',C='Account',P='Project';
+const opts={[P]:[['flotilla',''],['wheelhouse','']],[A]:[['Codex',''],['Claude Opus',''],['Claude Sonnet','']],[M]:[['feta',''],['b3',''],['kiwi','No free space for another agent',1]],[C]:[['Any allowed',''],['Codex, main',''],['Codex, second','At its limit until 14:00',1]]};
+const base={[P]:['flotilla','the project you were in'],[A]:['Usually Codex','drawn at start: Codex 70%, Claude Opus 30%'],[M]:['feta','picked by flotilla: has room'],[C]:['Any allowed','drawn at start from 2 accounts']};
+const cases=[['Nothing chosen','Grey is what flotilla would use if you press start. Open Options to see why.',{},{}],
+['Project says','The project names an agent for this kind of work, so nothing is drawn.',{[A]:['Claude Opus','set by the flotilla project']},{}],
+['You chose last time','Your last choice for this project and task comes back in white, and can be undone.',{},{[A]:['Claude Opus','your choice last time']}],
+['Cannot start','flotilla would refuse this, so you find out before pressing start.',{},{[M]:['kiwi','your choice last time']}]];
+let c=0,open=false,row=null,mine={};const $=i=>document.getElementById(i);
+const val=k=>mine[k]||cases[c][2][k]||base[k];
+function pick(i){c=i;mine={...cases[i][3]};row=null;open=i>0}
+function draw(){const bad=val(M)[0]==='kiwi';
+$('sw').innerHTML=cases.map((x,i)=>`<button data-c="${i}" aria-pressed="${i===c}">${x[0]}</button>`).join('');$('note').textContent=cases[c][1];
+const chip=k=>`<button class="chip ${mine[k]?'set':''}" data-chip="${k}">${val(k)[0]} ⌄</button>`;
+const o=k=>`<button class="o ${mine[k]?'set':''}" data-r="${k}" aria-expanded="${row===k}"><span>${k}</span><span>${val(k)[0]}</span><small>${val(k)[1]}</small></button>`+(row===k?`<div class="menu">${mine[k]?`<button data-undo="${k}">Undo my choice<small>back to: ${(cases[c][2][k]||base[k])[0]}</small></button>`:''}${opts[k].map(v=>`<button data-v="${v[0]}" class="${val(k)[0]===v[0]?'on':''}" ${v[2]?'disabled':''}>${v[0]}<small>${v[1]}</small></button>`).join('')}</div>`:'');
+$('col').innerHTML=`<h1>New in flotilla</h1><div class="grid"><div class="t"><strong>Talk it through</strong><span>One agent, open until you end it</span></div><div class="t sel"><strong>Make a change</strong><span>One agent takes it to a pull request</span></div></div>
+<div class="comp"><textarea aria-label="Message" placeholder="What should change?"></textarea><div class="row">${chip(P)}${chip(A)}${mine[M]?chip(M):''}${mine[C]?chip(C):''}<button class="chip" data-open="1" aria-expanded="${open}">Options</button><button class="go" aria-label="Start" ${bad?'disabled':''}>↑</button></div></div>
+${bad?`<p class="bad">kiwi has no free space for another agent. <button data-undo="${M}">Use feta instead</button></p>`:''}${open?`<div class="panel">${[P,A,M,C].map(o).join('')}</div>`:''}`}
+document.onclick=e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;if(d.c)pick(+d.c);else if(d.open){open=!open;row=null}else if(d.chip){open=true;row=d.chip}else if(d.r)row=row===d.r?null:d.r;else if(d.undo){delete mine[d.undo];row=null}else if(d.v){mine[row]=[d.v,'your choice'];row=null}else return;draw()};draw();
+</script></html>

@@ -1,200 +1,431 @@
-//! The picker `+` opens (flotilla#4962): its entries, the one it opens on,
-//! the choices it remembers, and a workflow's Start. The rules are the
-//! core's (wheelhouse_core::picker); the screen is native's.
-use std::sync::OnceLock;
-
+//! The picker `+` opens: its form (wheelhouse_core::picker) over the C ABI, and the `flotilla
+//! convoy preview` it runs for one. docs/design/new-picker/README.md describes both.
 use super::*;
-use wheelhouse_core::picker::{self, Choices, ConvoyStart, Kind};
+use wheelhouse_core::picker::{Chip, Choice, Form, Request, Row, RowKind, Tile, Trouble, View};
 use wheelhouse_core::sidebar::Intent;
 
-/// An entry's kind: a local workspace, a terminal, or a workflow.
-pub const WHEELHOUSE_PICKER_WORKSPACE: u32 = 0;
-pub const WHEELHOUSE_PICKER_TERMINAL: u32 = 1;
-pub const WHEELHOUSE_PICKER_WORKFLOW: u32 = 2;
+/// How a row is set: one of its choices, any number of them, or a text.
+pub const WHEELHOUSE_PICKER_ONE: u32 = 0;
+pub const WHEELHOUSE_PICKER_MANY: u32 = 1;
+pub const WHEELHOUSE_PICKER_TEXT: u32 = 2;
 
-/// One entry of the picker's dropdown.
+/// A workflow a start can run.
 #[repr(C)]
-pub struct PickerEntryView {
+pub struct PickerTileView {
+    pub workflow: Text,
+    pub label: Text,
+    pub help: Text,
+    pub selected: u32,
+}
+
+/// What a start would use, under the message box; `own` when the person
+/// chose it.
+#[repr(C)]
+pub struct PickerChipView {
+    pub key: Text,
+    pub text: Text,
+    pub own: u32,
+    pub open: u32,
+}
+
+#[repr(C)]
+pub struct PickerChoiceView {
+    pub value: Text,
+    pub label: Text,
+    pub note: Text,
+    pub selected: u32,
+    pub dimmed: u32,
+    /// Nothing can choose it now.
+    pub refused: u32,
+}
+
+#[repr(C)]
+pub struct PickerRowView {
+    pub key: Text,
     /// WHEELHOUSE_PICKER_*.
     pub kind: u32,
     pub label: Text,
-    pub detail: Text,
+    /// What a start would use; a text row's own text.
+    pub value: Text,
+    /// What an empty text row would use.
+    pub placeholder: Text,
+    pub source: Text,
+    pub own: u32,
+    pub open: u32,
+    /// What undoing the person's choice goes back to; empty until known.
+    pub back_to: Text,
+    pub choices: *const PickerChoiceView,
+    pub choice_count: usize,
 }
 
-fn entries() -> &'static [picker::Entry] {
-    static ENTRIES: OnceLock<Vec<picker::Entry>> = OnceLock::new();
-    ENTRIES.get_or_init(picker::entries)
-}
-
-fn entry(index: usize) -> Result<&'static picker::Entry, String> {
-    entries().get(index).ok_or_else(|| format!("no picker entry {index}"))
-}
-
-/// How many entries the dropdown has.
-#[no_mangle]
-pub extern "C" fn wheelhouse_picker_entry_count() -> usize {
-    entries().len()
-}
-
-/// Entry `index`, its texts static; 0 past the last.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_entry(index: usize, out: *mut PickerEntryView) -> u32 {
-    let (Ok(entry), Some(out)) = (entry(index), out.as_mut()) else { return 0 };
-    let kind = match &entry.kind {
-        Kind::Workspace => WHEELHOUSE_PICKER_WORKSPACE,
-        Kind::Terminal => WHEELHOUSE_PICKER_TERMINAL,
-        Kind::Workflow(_) => WHEELHOUSE_PICKER_WORKFLOW,
-    };
-    *out = PickerEntryView { kind, label: Text::borrowed(entry.label), detail: Text::borrowed(entry.detail) };
-    1
-}
-
-/// The entry the picker in `workspace` opens on: the kind last started
-/// from its home, else its home's first-time kind. 0 on error.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_opening_entry(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    error_out: *mut *mut c_char,
-) -> usize {
-    run(h, error_out, |h| {
-        let origin = h.sidebar.picker_origin(workspace.into())?;
-        let kind = h.sidebar.picker_memory().opening_kind(&origin);
-        Ok(entries().iter().position(|entry| entry.kind == kind).unwrap_or(0))
-    })
-    .unwrap_or(0)
-}
-
-/// The project a start from the picker in `workspace` goes to: its home's,
-/// else `fleet`. Borrowed until the next picker call.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_project(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    out: *mut Text,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        h.picker_project = h.sidebar.picker_origin(workspace.into())?.project().to_owned();
-        if let Some(out) = out.as_mut() {
-            *out = Text::borrowed(&h.picker_project);
-        }
-        Ok(())
-    })
-    .is_some() as u32
-}
-
-/// A workflow start's choices; an empty text leaves one to the project's
-/// dispatch.
+/// Something a start would be refused for; with `undo` a row's key, undoing
+/// that row mends it, as `fix` says.
 #[repr(C)]
-pub struct PickerChoicesView {
-    pub agent: Text,
-    pub placement: Text,
-    pub surface: Text,
+pub struct PickerTroubleView {
+    pub text: Text,
+    pub undo: Text,
+    pub fix: Text,
 }
 
-/// The choices workflow entry `entry` opens with in the picker in
-/// `workspace`: its last ones in that project. Borrowed until the next
-/// picker call.
-#[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_choices(
-    h: *mut WheelhouseCore,
-    workspace: WorkspaceIdView,
-    entry: usize,
-    out: *mut PickerChoicesView,
-    error_out: *mut *mut c_char,
-) -> u32 {
-    run(h, error_out, |h| {
-        let Kind::Workflow(workflow) = &self::entry(entry)?.kind else { return Err("a local entry has no choices".into()) };
-        let origin = h.sidebar.picker_origin(workspace.into())?;
-        h.picker_choices = h.sidebar.picker_memory().choices(origin.project(), workflow.as_deref());
-        let text = |value: &Option<String>| Text::borrowed(value.as_deref().unwrap_or(""));
-        if let Some(out) = out.as_mut() {
-            *out = PickerChoicesView {
-                agent: text(&h.picker_choices.agent),
-                placement: text(&h.picker_choices.placement),
-                surface: text(&h.picker_choices.surface),
+/// What a picker shows: wheelhouse_core::picker::View. Borrowed until the
+/// next picker call.
+#[repr(C)]
+pub struct PickerView {
+    pub heading: Text,
+    pub tiles: *const PickerTileView,
+    pub tile_count: usize,
+    pub others: *const PickerTileView,
+    pub other_count: usize,
+    pub more: u32,
+    pub composing: u32,
+    pub prompt: Text,
+    pub chips: *const PickerChipView,
+    pub chip_count: usize,
+    pub options: u32,
+    pub rows: *const PickerRowView,
+    pub row_count: usize,
+    pub changed: Text,
+    pub troubles: *const PickerTroubleView,
+    pub trouble_count: usize,
+    pub unreachable: u32,
+    pub asking: u32,
+    pub ready: u32,
+    /// Changes when a text row's text did other than by its typing.
+    pub texts: u64,
+}
+
+/// Something a person does in a picker, with `key` a row's key or a
+/// workflow and `value` a choice's value or a text.
+pub const WHEELHOUSE_PICKER_CHOOSE_WORKFLOW: u32 = 0;
+pub const WHEELHOUSE_PICKER_TOGGLE_MORE: u32 = 1;
+pub const WHEELHOUSE_PICKER_TOGGLE_OPTIONS: u32 = 2;
+/// Open a chip's row among the options.
+pub const WHEELHOUSE_PICKER_OPEN_CHIP: u32 = 3;
+pub const WHEELHOUSE_PICKER_TOGGLE_ROW: u32 = 4;
+pub const WHEELHOUSE_PICKER_CHOOSE: u32 = 5;
+pub const WHEELHOUSE_PICKER_TYPE: u32 = 6;
+pub const WHEELHOUSE_PICKER_UNDO: u32 = 7;
+/// Put back the choices the last one replaced.
+pub const WHEELHOUSE_PICKER_RESTORE: u32 = 8;
+/// Ask flotilla again.
+pub const WHEELHOUSE_PICKER_RETRY: u32 = 9;
+
+/// Answers a picker's `flotilla convoy preview` in place of running it: 1
+/// with the document in `answer`, or 0 with why there is none. Borrowed
+/// until its next call.
+pub type PickerPreviews = extern "C" fn(argv: *const Text, count: usize, answer: *mut Text) -> u32;
+
+type Answer = (Request, Result<String, String>);
+
+/// The core's open pickers.
+#[derive(Default)]
+pub(crate) struct Pickers {
+    open: BTreeMap<WorkspaceId, Picker>,
+    previews: Option<PickerPreviews>,
+    command: String,
+}
+
+struct Picker {
+    form: Form,
+    /// The answer to the one request in flight, from the thread that waits for it.
+    answer: Arc<Mutex<Option<Answer>>>,
+    asking: bool,
+    /// The form changed since `shown` was made of it.
+    changed: bool,
+    shown: Shown,
+}
+
+/// A view, and the arrays that lend it to C.
+#[derive(Default)]
+struct Shown {
+    view: View,
+    tiles: Vec<PickerTileView>,
+    others: Vec<PickerTileView>,
+    chips: Vec<PickerChipView>,
+    choices: Vec<Vec<PickerChoiceView>>,
+    rows: Vec<PickerRowView>,
+    troubles: Vec<PickerTroubleView>,
+}
+
+impl Shown {
+    fn of(view: View) -> Self {
+        let tile = |tile: &Tile| PickerTileView {
+            workflow: Text::borrowed(&tile.workflow),
+            label: Text::borrowed(&tile.label),
+            help: Text::borrowed(&tile.help),
+            selected: tile.selected as u32,
+        };
+        let chip = |chip: &Chip| PickerChipView {
+            key: Text::borrowed(&chip.key),
+            text: Text::borrowed(&chip.text),
+            own: chip.own as u32,
+            open: chip.open as u32,
+        };
+        let choice = |choice: &Choice| PickerChoiceView {
+            value: Text::borrowed(&choice.value),
+            label: Text::borrowed(&choice.label),
+            note: Text::borrowed(&choice.note),
+            selected: choice.selected as u32,
+            dimmed: choice.dimmed as u32,
+            refused: choice.refused as u32,
+        };
+        let trouble = |trouble: &Trouble| PickerTroubleView {
+            text: Text::borrowed(&trouble.text),
+            undo: Text::borrowed(&trouble.undo),
+            fix: Text::borrowed(&trouble.fix),
+        };
+        let choices: Vec<Vec<_>> = view.rows.iter().map(|row| row.choices.iter().map(choice).collect()).collect();
+        let row = |(row, choices): (&Row, &Vec<PickerChoiceView>)| PickerRowView {
+            key: Text::borrowed(&row.key),
+            kind: match row.kind {
+                RowKind::One => WHEELHOUSE_PICKER_ONE,
+                RowKind::Many => WHEELHOUSE_PICKER_MANY,
+                RowKind::Text => WHEELHOUSE_PICKER_TEXT,
+            },
+            label: Text::borrowed(&row.label),
+            value: Text::borrowed(&row.value),
+            placeholder: Text::borrowed(&row.placeholder),
+            source: Text::borrowed(&row.source),
+            own: row.own as u32,
+            open: row.open as u32,
+            back_to: Text::borrowed(&row.back_to),
+            choices: choices.as_ptr(),
+            choice_count: choices.len(),
+        };
+        Self {
+            tiles: view.tiles.iter().map(tile).collect(),
+            others: view.others.iter().map(tile).collect(),
+            chips: view.chips.iter().map(chip).collect(),
+            rows: view.rows.iter().zip(&choices).map(row).collect(),
+            troubles: view.troubles.iter().map(trouble).collect(),
+            choices,
+            // Its texts stay where they are as it moves.
+            view,
+        }
+    }
+
+    fn lend(&self) -> PickerView {
+        let view = &self.view;
+        debug_assert_eq!(self.choices.len(), self.rows.len());
+        PickerView {
+            heading: Text::borrowed(&view.heading),
+            tiles: self.tiles.as_ptr(),
+            tile_count: self.tiles.len(),
+            others: self.others.as_ptr(),
+            other_count: self.others.len(),
+            more: view.more as u32,
+            composing: view.composing as u32,
+            prompt: Text::borrowed(&view.prompt),
+            chips: self.chips.as_ptr(),
+            chip_count: self.chips.len(),
+            options: view.options as u32,
+            rows: self.rows.as_ptr(),
+            row_count: self.rows.len(),
+            changed: Text::borrowed(&view.changed),
+            troubles: self.troubles.as_ptr(),
+            trouble_count: self.troubles.len(),
+            unreachable: view.unreachable as u32,
+            asking: view.asking as u32,
+            ready: view.ready as u32,
+            texts: view.texts,
+        }
+    }
+}
+
+impl Picker {
+    /// Takes the answer in, if it has come, and asks what the form wants next: one request at a
+    /// time, so choices made while it runs are asked about together after it.
+    fn follow(&mut self, previews: Option<PickerPreviews>, wake: Option<extern "C" fn()>) {
+        if let Some((request, answer)) = self.answer.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            self.asking = false;
+            self.changed = true;
+            self.form.answered(request, answer.as_deref().map_err(|reason| first_line(reason)));
+        }
+        while self.changed && !self.asking {
+            let Some(request) = self.form.wants() else { break };
+            if let Some(previews) = previews {
+                let answer = ask(previews, &request);
+                self.form.answered(request, answer.as_deref().map_err(String::clone));
+                continue;
+            }
+            let (slot, asked) = (self.answer.clone(), request.clone());
+            let done = move |answer| {
+                *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some((asked, answer));
+                if let Some(wake) = wake {
+                    wake();
+                }
             };
+            match spawn_answering(&request, Stdio::piped(), done) {
+                Ok(()) => self.asking = true,
+                Err(reason) => self.form.answered(request, Err(reason)),
+            }
+        }
+        if self.changed {
+            self.shown = Shown::of(self.form.view());
+            self.changed = false;
+        }
+    }
+}
+
+fn ask(previews: PickerPreviews, request: &Request) -> Result<String, String> {
+    let argv: Vec<Text> = request.iter().map(|word| Text::borrowed(word)).collect();
+    let mut answer = Text::borrowed("");
+    let given = previews(argv.as_ptr(), argv.len(), &mut answer);
+    let answer = unsafe { answer.read()? };
+    if given == 0 {
+        return Err(answer);
+    }
+    Ok(answer)
+}
+
+/// The rest of what a command says as it fails is usage hints.
+fn first_line(reason: &str) -> String {
+    let line = reason.lines().next().unwrap_or_default();
+    line.strip_prefix("error: ").unwrap_or(line).to_owned()
+}
+
+fn picker(h: &mut WheelhouseCore, workspace: WorkspaceId) -> Result<&mut Picker, String> {
+    // Looked up first: a shown picker's frame allocates nothing.
+    if !h.pickers.open.contains_key(&workspace) {
+        let origin = h.sidebar.picker_origin(workspace)?;
+        let form = Form::new(&origin, h.sidebar.picker_place(&origin));
+        let picker = Picker { form, answer: Default::default(), asking: false, changed: true, shown: Shown::default() };
+        h.pickers.open.insert(workspace, picker);
+    }
+    h.pickers.open.get_mut(&workspace).ok_or_else(|| "no picker".into())
+}
+
+/// What the picker in `workspace` shows, asking flotilla for a preview when
+/// its choices changed; `wake` (if not NULL) is called from another thread
+/// when an answer comes, so the host asks again. Asked each frame: one with
+/// nothing new allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_show(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    wake: Option<extern "C" fn()>,
+    out: *mut PickerView,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let previews = h.pickers.previews;
+        let picker = picker(h, workspace.into())?;
+        picker.follow(previews, wake);
+        if let Some(out) = out.as_mut() {
+            *out = picker.shown.lend();
         }
         Ok(())
     })
     .is_some() as u32
 }
 
-/// Remembers that the picker in `workspace` started local entry `entry`.
+/// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+/// `workspace`; 0, and why, when it can't be done.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_started_local(
+pub unsafe extern "C" fn wheelhouse_picker_act(
     h: *mut WheelhouseCore,
     workspace: WorkspaceIdView,
-    entry: usize,
+    act: u32,
+    key: Text,
+    value: Text,
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        let kind = self::entry(entry)?.kind.clone();
-        if matches!(kind, Kind::Workflow(_)) {
-            return Err("a workflow starts with wheelhouse_picker_start_convoy".into());
+        // Read before the next view replaces what they may be borrowed from.
+        let (key, value) = (key.read()?, value.read()?);
+        let workspace = workspace.into();
+        picker(h, workspace)?;
+        let memory = h.sidebar.picker_memory();
+        let picker = h.pickers.open.get_mut(&workspace).ok_or("no picker")?;
+        let form = &mut picker.form;
+        match act {
+            WHEELHOUSE_PICKER_CHOOSE_WORKFLOW => form.choose_workflow(&key, memory),
+            WHEELHOUSE_PICKER_TOGGLE_MORE => form.toggle_more(),
+            WHEELHOUSE_PICKER_TOGGLE_OPTIONS => form.toggle_options(),
+            WHEELHOUSE_PICKER_OPEN_CHIP => form.open_row(&key),
+            WHEELHOUSE_PICKER_TOGGLE_ROW => form.toggle_row(&key),
+            WHEELHOUSE_PICKER_CHOOSE => form.choose(&key, &value, memory)?,
+            WHEELHOUSE_PICKER_TYPE => form.type_text(&key, &value),
+            WHEELHOUSE_PICKER_UNDO => form.undo(&key, memory),
+            WHEELHOUSE_PICKER_RESTORE => form.restore(),
+            WHEELHOUSE_PICKER_RETRY => form.retry(),
+            _ => return Err(format!("no picker act {act}")),
         }
-        h.sidebar.picker_started_local(workspace.into(), kind)
+        picker.changed = true;
+        Ok(())
     })
     .is_some() as u32
 }
 
-/// A workflow's Start from the picker in `workspace_id`.
-#[repr(C)]
-pub struct PickerStartView {
-    pub workspace_id: WorkspaceIdView,
-    /// A workflow entry.
-    pub entry: usize,
-    /// The first message, the crew's brief.
-    pub brief: Text,
-    /// Empty: flotilla takes the brief cut short.
-    pub title: Text,
-    pub choices: PickerChoicesView,
-    /// Called (if not NULL) from another thread when flotilla refuses the
-    /// start, so the host asks again.
-    pub wake: Option<extern "C" fn()>,
+/// Forget the picker in `workspace`, which closed or became what it made.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_close(h: *mut WheelhouseCore, workspace: WorkspaceIdView) {
+    run(h, ptr::null_mut(), |h| Ok(h.pickers.open.remove(&workspace.into())));
 }
 
-/// Start a convoy from the picker (Intent::StartConvoy), running `flotilla
-/// convoy start`: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, or not
-/// a picker's workspace) or _INVALID.
+/// Have `previews` answer every picker of `h` instead of flotilla, for a
+/// host's own checks; NULL runs flotilla again.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_picker_start_convoy(
+pub unsafe extern "C" fn wheelhouse_picker_answer_previews(
     h: *mut WheelhouseCore,
-    start: *const PickerStartView,
+    previews: Option<extern "C" fn(argv: *const Text, count: usize, answer: *mut Text) -> u32>,
+) {
+    run(h, ptr::null_mut(), |h| {
+        h.pickers.previews = previews;
+        Ok(())
+    });
+}
+
+/// The start the picker in `workspace` would make of `message`, as a
+/// command; 0 with nothing chosen to start. Borrowed until the next picker
+/// call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_command(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    message: Text,
+    out: *mut Text,
+) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        let command = picker(h, workspace.into())?.form.command(message.borrow()?);
+        let Some(command) = command else { return Ok(false) };
+        h.pickers.command = command;
+        if let Some(out) = out.as_mut() {
+            *out = Text::borrowed(&h.pickers.command);
+        }
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
+}
+
+/// Start a convoy from the picker in `workspace` (Intent::StartConvoy) with
+/// `message` its crew's brief, running `flotilla convoy start`:
+/// WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse
+/// it, or has yet to say) or _INVALID. `wake` (if not NULL) is called from
+/// another thread when flotilla refuses the start, so the host asks again.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_start(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    message: Text,
+    wake: Option<extern "C" fn()>,
     request_out: *mut u64,
     error_out: *mut *mut c_char,
 ) -> u32 {
     let result = run(h, error_out, |h| {
-        let start = start.as_ref().ok_or("null start")?;
-        let Kind::Workflow(workflow) = &entry(start.entry)?.kind else { return Err("a local entry starts no convoy".into()) };
-        let workspace = start.workspace_id.into();
-        let optional = |text: Text| -> Result<Option<String>, String> { Ok(Some(text.read()?).filter(|text| !text.trim().is_empty())) };
-        let intent = Intent::StartConvoy {
-            workspace,
-            start: ConvoyStart {
-                project: h.sidebar.picker_origin(workspace)?.project().to_owned(),
-                workflow: workflow.clone(),
-                brief: start.brief.read()?,
-                title: optional(start.title)?,
-                choices: Choices {
-                    agent: optional(start.choices.agent)?,
-                    placement: optional(start.choices.placement)?,
-                    surface: optional(start.choices.surface)?,
-                },
-            },
+        let workspace = workspace.into();
+        let start = match picker(h, workspace)?.form.start(message.borrow()?) {
+            Ok(start) => start,
+            Err(reason) => return Ok(Err(reason)),
         };
-        // Its command's failure comes back as the start's refusal.
-        let (failures, wake) = (h.start_failures.clone(), start.wake);
+        let failures = h.start_failures.clone();
         let report = move |reason: String| {
-            // Its first line: the rest (usage hints) went to stderr.
-            let reason = reason.lines().next().unwrap_or_default().to_owned();
-            failures.lock().unwrap_or_else(|e| e.into_inner()).push((workspace, reason));
+            failures.lock().unwrap_or_else(|e| e.into_inner()).push((workspace, first_line(&reason)));
             if let Some(wake) = wake {
                 wake();
             }
         };
-        Ok(stream::apply_reporting(h, intent, request_out, report))
+        Ok(stream::apply_reporting(h, Intent::StartConvoy { workspace, start }, request_out, report))
     });
     stream::receipt(result, error_out)
 }

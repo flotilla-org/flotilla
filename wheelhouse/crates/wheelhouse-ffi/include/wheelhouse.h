@@ -581,12 +581,37 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A grid packing: a treemap, a rectangle per group by its tile count.
 #define WHEELHOUSE_OVERVIEW_TREEMAP 1
 
-// An entry's kind: a local workspace, a terminal, or a workflow.
-#define WHEELHOUSE_PICKER_WORKSPACE 0
+// How a row is set: one of its choices, any number of them, or a text.
+#define WHEELHOUSE_PICKER_ONE 0
 
-#define WHEELHOUSE_PICKER_TERMINAL 1
+#define WHEELHOUSE_PICKER_MANY 1
 
-#define WHEELHOUSE_PICKER_WORKFLOW 2
+#define WHEELHOUSE_PICKER_TEXT 2
+
+// Something a person does in a picker, with `key` a row's key or a
+// workflow and `value` a choice's value or a text.
+#define WHEELHOUSE_PICKER_CHOOSE_WORKFLOW 0
+
+#define WHEELHOUSE_PICKER_TOGGLE_MORE 1
+
+#define WHEELHOUSE_PICKER_TOGGLE_OPTIONS 2
+
+// Open a chip's row among the options.
+#define WHEELHOUSE_PICKER_OPEN_CHIP 3
+
+#define WHEELHOUSE_PICKER_TOGGLE_ROW 4
+
+#define WHEELHOUSE_PICKER_CHOOSE 5
+
+#define WHEELHOUSE_PICKER_TYPE 6
+
+#define WHEELHOUSE_PICKER_UNDO 7
+
+// Put back the choices the last one replaced.
+#define WHEELHOUSE_PICKER_RESTORE 8
+
+// Ask flotilla again.
+#define WHEELHOUSE_PICKER_RETRY 9
 
 // A node's content, new or changed: read it with wheelhouse_rich_delta_node.
 #define WHEELHOUSE_RICH_OP_UPSERT 0
@@ -2279,36 +2304,84 @@ typedef struct {
   uint32_t active;
 } WheelhouseOverviewCursor;
 
-// One entry of the picker's dropdown.
+// A workflow a start can run.
 typedef struct {
+  WheelhouseText workflow;
+  WheelhouseText label;
+  WheelhouseText help;
+  uint32_t selected;
+} WheelhousePickerTile;
+
+// What a start would use, under the message box; `own` when the person
+// chose it.
+typedef struct {
+  WheelhouseText key;
+  WheelhouseText text;
+  uint32_t own;
+  uint32_t open;
+} WheelhousePickerChip;
+
+typedef struct {
+  WheelhouseText value;
+  WheelhouseText label;
+  WheelhouseText note;
+  uint32_t selected;
+  uint32_t dimmed;
+  // Nothing can choose it now.
+  uint32_t refused;
+} WheelhousePickerChoice;
+
+typedef struct {
+  WheelhouseText key;
   // WHEELHOUSE_PICKER_*.
   uint32_t kind;
   WheelhouseText label;
-  WheelhouseText detail;
-} WheelhousePickerEntry;
+  // What a start would use; a text row's own text.
+  WheelhouseText value;
+  // What an empty text row would use.
+  WheelhouseText placeholder;
+  WheelhouseText source;
+  uint32_t own;
+  uint32_t open;
+  // What undoing the person's choice goes back to; empty until known.
+  WheelhouseText back_to;
+  const WheelhousePickerChoice *choices;
+  size_t choice_count;
+} WheelhousePickerRow;
 
-// A workflow start's choices; an empty text leaves one to the project's
-// dispatch.
+// Something a start would be refused for; with `undo` a row's key, undoing
+// that row mends it, as `fix` says.
 typedef struct {
-  WheelhouseText agent;
-  WheelhouseText placement;
-  WheelhouseText surface;
-} WheelhousePickerChoices;
+  WheelhouseText text;
+  WheelhouseText undo;
+  WheelhouseText fix;
+} WheelhousePickerTrouble;
 
-// A workflow's Start from the picker in `workspace_id`.
+// What a picker shows: wheelhouse_core::picker::View. Borrowed until the
+// next picker call.
 typedef struct {
-  WheelhouseWorkspaceId workspace_id;
-  // A workflow entry.
-  size_t entry;
-  // The first message, the crew's brief.
-  WheelhouseText brief;
-  // Empty: flotilla takes the brief cut short.
-  WheelhouseText title;
-  WheelhousePickerChoices choices;
-  // Called (if not NULL) from another thread when flotilla refuses the
-  // start, so the host asks again.
-  void (*wake)(void);
-} WheelhousePickerStart;
+  WheelhouseText heading;
+  const WheelhousePickerTile *tiles;
+  size_t tile_count;
+  const WheelhousePickerTile *others;
+  size_t other_count;
+  uint32_t more;
+  uint32_t composing;
+  WheelhouseText prompt;
+  const WheelhousePickerChip *chips;
+  size_t chip_count;
+  uint32_t options;
+  const WheelhousePickerRow *rows;
+  size_t row_count;
+  WheelhouseText changed;
+  const WheelhousePickerTrouble *troubles;
+  size_t trouble_count;
+  uint32_t unreachable;
+  uint32_t asking;
+  uint32_t ready;
+  // Changes when a text row's text did other than by its typing.
+  uint64_t texts;
+} WheelhousePicker;
 
 // A node's Container role, kind and status, and a Tool Run's summary, as a
 // delta's node has them.
@@ -4203,47 +4276,54 @@ size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
                                  int32_t dx,
                                  int32_t dy);
 
-// How many entries the dropdown has.
-size_t wheelhouse_picker_entry_count(void);
+// What the picker in `workspace` shows, asking flotilla for a preview when
+// its choices changed; `wake` (if not NULL) is called from another thread
+// when an answer comes, so the host asks again. Asked each frame: one with
+// nothing new allocates nothing.
+uint32_t wheelhouse_picker_show(WheelhouseCore *h,
+                                WheelhouseWorkspaceId workspace,
+                                void (*wake)(void),
+                                WheelhousePicker *out,
+                                char **error_out);
 
-// Entry `index`, its texts static; 0 past the last.
-uint32_t wheelhouse_picker_entry(size_t index, WheelhousePickerEntry *out);
+// Do WHEELHOUSE_PICKER_CHOOSE_WORKFLOW to _RETRY in the picker in
+// `workspace`; 0, and why, when it can't be done.
+uint32_t wheelhouse_picker_act(WheelhouseCore *h,
+                               WheelhouseWorkspaceId workspace,
+                               uint32_t act,
+                               WheelhouseText key,
+                               WheelhouseText value,
+                               char **error_out);
 
-// The entry the picker in `workspace` opens on: the kind last started
-// from its home, else its home's first-time kind. 0 on error.
-size_t wheelhouse_picker_opening_entry(WheelhouseCore *h,
-                                       WheelhouseWorkspaceId workspace,
-                                       char **error_out);
+// Forget the picker in `workspace`, which closed or became what it made.
+void wheelhouse_picker_close(WheelhouseCore *h, WheelhouseWorkspaceId workspace);
 
-// The project a start from the picker in `workspace` goes to: its home's,
-// else `fleet`. Borrowed until the next picker call.
-uint32_t wheelhouse_picker_project(WheelhouseCore *h,
+// Have `previews` answer every picker of `h` instead of flotilla, for a
+// host's own checks; NULL runs flotilla again.
+void wheelhouse_picker_answer_previews(WheelhouseCore *h,
+                                       uint32_t (*previews)(const WheelhouseText *argv,
+                                                            size_t count,
+                                                            WheelhouseText *answer));
+
+// The start the picker in `workspace` would make of `message`, as a
+// command; 0 with nothing chosen to start. Borrowed until the next picker
+// call.
+uint32_t wheelhouse_picker_command(WheelhouseCore *h,
                                    WheelhouseWorkspaceId workspace,
-                                   WheelhouseText *out,
-                                   char **error_out);
+                                   WheelhouseText message,
+                                   WheelhouseText *out);
 
-// The choices workflow entry `entry` opens with in the picker in
-// `workspace`: its last ones in that project. Borrowed until the next
-// picker call.
-uint32_t wheelhouse_picker_choices(WheelhouseCore *h,
-                                   WheelhouseWorkspaceId workspace,
-                                   size_t entry,
-                                   WheelhousePickerChoices *out,
-                                   char **error_out);
-
-// Remembers that the picker in `workspace` started local entry `entry`.
-uint32_t wheelhouse_picker_started_local(WheelhouseCore *h,
-                                         WheelhouseWorkspaceId workspace,
-                                         size_t entry,
-                                         char **error_out);
-
-// Start a convoy from the picker (Intent::StartConvoy), running `flotilla
-// convoy start`: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, or not
-// a picker's workspace) or _INVALID.
-uint32_t wheelhouse_picker_start_convoy(WheelhouseCore *h,
-                                        const WheelhousePickerStart *start,
-                                        uint64_t *request_out,
-                                        char **error_out);
+// Start a convoy from the picker in `workspace` (Intent::StartConvoy) with
+// `message` its crew's brief, running `flotilla convoy start`:
+// WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse
+// it, or has yet to say) or _INVALID. `wake` (if not NULL) is called from
+// another thread when flotilla refuses the start, so the host asks again.
+uint32_t wheelhouse_picker_start(WheelhouseCore *h,
+                                 WheelhouseWorkspaceId workspace,
+                                 WheelhouseText message,
+                                 void (*wake)(void),
+                                 uint64_t *request_out,
+                                 char **error_out);
 
 // 1 once flotilla publishes the convoy the picker in `workspace` started,
 // so WHEELHOUSE_INTENT_ADOPT_STARTED_CONVOY would hand the workspace on.
