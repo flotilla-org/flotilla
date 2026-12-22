@@ -256,7 +256,7 @@ async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_rep
     for _ in 0..40 {
         asked = here.wait(&asking, 30).await;
         assert!(asked["error"].is_null() && asked["unreached"].is_null(), "its home answers: {asked}");
-        if !asked["question"].is_null() {
+        if asked["question"]["message"].is_string() {
             break;
         }
     }
@@ -304,7 +304,8 @@ async fn one_wait_spans_convoys_of_two_homes() {
         let mut answers = Vec::new();
         for _ in 0..40 {
             answers = here.wait_all(&named.map(String::as_str), 30).await;
-            if answers.iter().zip(asks).all(|(answer, asks)| answer["question"].is_null() == asks.is_none()) {
+            // A wait another convoy's change ended may show a question before its message exists.
+            if answers.iter().zip(asks).all(|(answer, asks)| answer["question"]["message"].is_string() == asks.is_some()) {
                 break;
             }
         }
