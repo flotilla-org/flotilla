@@ -38,8 +38,9 @@ use flotilla_engine_store::follow::Followed;
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
 use flotilla_resources::{
     convoy_records::{ConvoyMemory, ConvoyNotes},
-    host_records::{HostChange, HostRecords},
+    host_records::HostRecords,
     lifecycle_reads::LifecycleReads,
+    lifecycle_reads::RecordChange,
     Host, Resource, ResourceError,
 };
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
@@ -386,9 +387,9 @@ pub(super) fn wakes(
         let memory = Arc::clone(&host_memory);
         async move {
             let woken = match changes.recv().await {
-                Ok(HostChange::Changed { name }) => memory.reading(host, &name),
+                Ok(RecordChange::Changed { name, .. }) => memory.reading(host, &name),
                 // A follower that lagged missed which hosts changed.
-                Ok(HostChange::Rescanned) | Err(RecvError::Lagged(_)) => memory.readers(host).into_iter().collect(),
+                Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => memory.readers(host).into_iter().collect(),
                 Err(RecvError::Closed) => return Some((ConvoyWake::Lost("the host changes closed".into()), changes)),
             };
             Some((ConvoyWake::Named(woken, "host capacity"), changes))

@@ -5,7 +5,7 @@ use std::{
     collections::HashMap,
     io::{self, BufReader},
     panic::{AssertUnwindSafe, catch_unwind},
-    process::{Command, Stdio},
+    process::{Command, ExitStatus, Stdio},
     sync::{
         Arc, Condvar, Mutex,
         mpsc::{self, Receiver, SyncSender},
@@ -61,6 +61,9 @@ struct StreamState {
     ignored_acks: u64,
     error: Option<io::Error>,
     ended: bool,
+    /// A command write found the helper's end of the stream closed. The
+    /// reader may not have seen that EOF yet.
+    helper_closed: bool,
     wake_pending: bool,
     pending: HashMap<u64, AckWaiter>,
 }
@@ -312,21 +315,21 @@ impl Helper {
     }
 
     pub fn finish(&mut self) -> io::Result<()> {
-        let deadline = Instant::now() + Duration::from_secs(1);
-        loop {
-            if let Some(status) = self.child.lock().unwrap().try_wait()? {
-                return if status.success() {
-                    Ok(())
-                } else {
-                    Err(io::Error::other(format!("renderer exited with {status}")))
-                };
-            }
-            if Instant::now() >= deadline {
-                return Err(io::Error::other("renderer closed socket without exiting"));
-            }
-            thread::sleep(Duration::from_millis(10));
+        let status = exit_after_close(&self.child)?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("renderer exited with {status}")))
         }
     }
+}
+
+/// Waits for a helper that closed its stream to exit. Its exit is the next
+/// event, however long it takes: an interpreter closes its socket while
+/// finalizing, before it exits (docs/helper-protocol.md: EOF, then the exit
+/// status is checked).
+fn exit_after_close(process: &Mutex<Process>) -> io::Result<ExitStatus> {
+    process.lock().unwrap().wait()
 }
 
 impl CommandSender {
@@ -335,11 +338,19 @@ impl CommandSender {
     }
 
     pub fn terminate(&self) {
-        end_stream(
-            &self.shared,
-            &self.process,
-            Some(io::Error::other("renderer terminated")),
-        );
+        // A draw that meets a crashed helper's closed stream lands here. Let
+        // that helper exit by itself: its exit status, not a kill, is what
+        // finish() reports (#5097). A helper still holding its stream is killed.
+        let closed = {
+            let state = self.shared.state.lock().unwrap();
+            state.ended || state.helper_closed
+        };
+        let error = if !closed {
+            Some(io::Error::other("renderer terminated"))
+        } else {
+            exit_after_close(&self.process).err()
+        };
+        end_stream(&self.shared, &self.process, error);
     }
 
     pub fn send_json_command(
@@ -398,6 +409,7 @@ impl CommandSender {
                 error.kind(),
                 io::ErrorKind::BrokenPipe | io::ErrorKind::ConnectionReset
             ) {
+                self.shared.state.lock().unwrap().helper_closed = true;
                 return Err(error);
             }
             end_stream(

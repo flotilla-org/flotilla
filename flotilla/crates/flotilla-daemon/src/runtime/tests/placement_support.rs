@@ -239,7 +239,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
             let kiwi_convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("kiwi Convoy");
             let kiwi_vessels = kiwi.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("kiwi Vessels");
             let feta_vessels = feta.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("feta Vessels");
-            let feta_clones = feta.resource_reads().listed::<Clone>().local(NAMESPACE).await.expect("feta Clones");
+            let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
             let feta_terminals = feta.resource_reads().listed::<TerminalSession>().local(NAMESPACE).await.expect("feta TerminalSessions");
             let feta_environments = feta.lifecycle_reads().environments().and_then(|environments| environments.live());
@@ -259,7 +259,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .and_then(|vessels| vessels.of_convoy(&convoy_name))
         .expect("feta launches")
         .into_iter()
-        .find(|launch| !launch.ended())
+        .find(|launch| !launch.reading.ended())
         .expect("feta's launch of the work");
     let actuator = feta.resource_reads().keyed::<Vessel>().get(NAMESPACE, &feta_launch.name).await.expect("feta actuator Vessel");
     assert_eq!(actuator.status.as_ref().map(|status| status.phase), Some(flotilla_resources::VesselPhase::Ready));
@@ -282,7 +282,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
     );
     // The work's checkout is feta's, ready there, and only there.
     let ready_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("feta's checkouts");
-    assert_eq!(ready_checkouts.iter().filter(|checkout| checkout.is_ready()).count(), 1, "{ready_checkouts:?}");
+    assert_eq!(ready_checkouts.iter().filter(|checkout| checkout.reading.is_ready()).count(), 1, "{ready_checkouts:?}");
     let kiwi_checkouts = kiwi.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("kiwi's checkouts");
     assert!(kiwi_checkouts.is_empty(), "the placement host's checkout is not kiwi's: {kiwi_checkouts:?}");
 

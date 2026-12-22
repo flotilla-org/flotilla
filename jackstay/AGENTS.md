@@ -20,8 +20,9 @@ cargo +nightly-2026-03-12 fmt "${pkgs[@]}" --check
 Also repeat build, test and Clippy with the relevant native feature
 (`--features backend-macos`, `backend-linux` or `backend-windows`); on macOS and
 Linux run `cargo test -p jackstay-net --locked --features vp9` and its Clippy;
-and run `scripts/smoke-viewer.sh` for viewer/ABI changes
-(`scripts/smoke-viewer.ps1` on Windows).
+and for viewer/ABI changes run, from the tree's root, `buck2 test //jackstay/...`:
+the reference viewers' smoke and tests (`smoke-viewer`, `viewer-*`, and
+`smoke-viewer-d3d11` on Windows) and the header checks (`abi-*`, Linux).
 Offline SDL uses `SDL_VIDEODRIVER=dummy`; this exercises synthetic content and
 cannot prove desktop capture. Hardware checks and porthole integration need
 separate live evidence. Windows capture tests create and capture only their own

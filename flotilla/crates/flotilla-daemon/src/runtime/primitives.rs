@@ -750,11 +750,11 @@ impl MessageDelivery {
                     // its session before the launch reads running.
                     // Stopped, as its view reads: released, or its process exited.
                     let stopped = terminal.exited() || matches!(terminal.reading, LifecycleReading::Released);
-                    return Ok::<_, String>(terminal.ended().then_some(stopped));
+                    return Ok::<_, String>(terminal.reading.ended().then_some(stopped));
                 }
                 Ok(match reads.feeders()?.get(&launch)? {
                     // Its session is made with its request, so it lives from before the feeder runs.
-                    Some(feeder) if !feeder.has_ended() => None,
+                    Some(feeder) if !feeder.reading.ended() => None,
                     Some(feeder) => Some(feeder.stopped()),
                     None => Some(false),
                 })
@@ -1170,7 +1170,7 @@ impl MessageDelivery {
                 }
                 Err(error) => {
                     debug!(message_id = %message, %error, "framing an engine turn without its old spelling");
-                    texts.push(format!("[from {}]\n\n{:?}", resource.spec().sender, resource.spec().body.value()));
+                    texts.push(flotilla_messaging::frame_turn(&flotilla_engine_messages::view::unspelled_turn_header(&resource)));
                 }
             }
             members.push(message);
@@ -1416,11 +1416,11 @@ impl DeliveryKinds {
 
 /// The engine's cursors over the records role routing reads, each read at a pass.
 struct RoutingFollowers {
-    terminals: Option<Box<dyn ChangeCursor<flotilla_resources::terminal_records::TerminalChange>>>,
+    terminals: Option<Box<dyn ChangeCursor<flotilla_resources::lifecycle_reads::RecordChange>>>,
     /// None where this home serves no feeders, which have no changes to follow.
-    feeders: Option<Option<Box<dyn ChangeCursor<flotilla_resources::feeder_records::FeederChange>>>>,
-    convoys: Option<Box<dyn ChangeCursor<flotilla_resources::convoy_records::ConvoyChange>>>,
-    vessels: Option<Box<dyn ChangeCursor<flotilla_resources::vessel_records::VesselChange>>>,
+    feeders: Option<Option<Box<dyn ChangeCursor<flotilla_resources::lifecycle_reads::RecordChange>>>>,
+    convoys: Option<Box<dyn ChangeCursor<flotilla_resources::lifecycle_reads::RecordChange>>>,
+    vessels: Option<Box<dyn ChangeCursor<flotilla_resources::lifecycle_reads::RecordChange>>>,
 }
 
 impl RoutingFollowers {

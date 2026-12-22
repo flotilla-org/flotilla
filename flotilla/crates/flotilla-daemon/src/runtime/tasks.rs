@@ -15,8 +15,8 @@ use chrono::Utc;
 use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_provisioning::engine::controller::Runner;
-use flotilla_resources::convoy_records::ConvoyChange;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::lifecycle_reads::RecordChange;
 
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
@@ -956,7 +956,7 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
         // writes, or its own watch events would keep this loop running.
         loop {
             let mut failed = false;
-            if let Err(error) = daemon.reconcile_pending_supervisor_turns_once(&namespace).await {
+            if let Err(error) = daemon.crew().reconcile_pending_supervisor_turns_once(&namespace).await {
                 warn!(%error, %namespace, "failed to reconcile pending supervisor turns");
                 failed = true;
             }
@@ -1201,11 +1201,11 @@ pub(super) async fn convoy_ensure_dependency_watches(
             let changed = futures::stream::unfold(convoys.changes(), |mut changes| async move {
                 loop {
                     let wake = match changes.recv().await {
-                        Ok(ConvoyChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
+                        Ok(RecordChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
                             Some((project, role)) => EnsureWake::Standing(project, role),
                             None => continue,
                         },
-                        Ok(ConvoyChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
+                        Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     };
                     return Some((wake, changes));
@@ -1311,20 +1311,15 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                 Some(owed) => owed.merge(selection),
                 None => selection,
             };
-            let result =
-                run_watched_operation(overrun_after, state.daemon.reconcile_convoy_ensures(&namespace, visiting.clone(), &*state), || {
-                    runtime_health.report_convoy_ensure_timeout(overrun_after);
-                    warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
-                })
-                .await;
+            let pass = state.daemon.convoy_ensures().reconcile_convoy_ensures(&*state.daemon, &namespace, visiting.clone(), &*state);
+            let result = run_watched_operation(overrun_after, pass, || {
+                runtime_health.report_convoy_ensure_timeout(overrun_after);
+                warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
+            })
+            .await;
             runtime_health.clear_convoy_ensure_timeout();
-            // The pass is judged with the time it deferred to: one that cannot be read fails it.
-            let due = state.daemon.convoy_ensure_next_due(&namespace).await;
-            let result = result.and_then(|changes| match &due {
-                Ok(_) => Ok(changes),
-                Err(error) => Err(format!("the next due ensure could not be read: {error}")),
-            });
-            let due = due.ok().flatten();
+            // The time the pass deferred an ensure to.
+            let due = state.daemon.convoy_ensures().next_due(&namespace);
             let retry = match result {
                 Ok(changes) => {
                     failures = 0;
@@ -1350,10 +1345,7 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                     EnsureSelection::Named(BTreeSet::new())
                 }
                 _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {
-                    match state.daemon.convoy_ensures_due_by(&namespace, clock.now()).await {
-                        Ok(due) => EnsureSelection::Named(due),
-                        Err(_) => EnsureSelection::Every,
-                    }
+                    EnsureSelection::Named(state.daemon.convoy_ensures().due_by(&namespace, clock.now()))
                 }
                 Some(wake) = dependency_events.next() => {
                     tokio::time::sleep(Duration::from_millis(200)).await;

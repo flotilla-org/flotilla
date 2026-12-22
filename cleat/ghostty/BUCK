@@ -13,6 +13,8 @@ http_archive(
     urls = ["https://github.com/rjwittams/ghostty/archive/{}.tar.gz".format(GHOSTTY_REF)],
     sha256 = "34b85313d49d567f09f0b660ab72e4aceb9e359935356c54009afe5583a11485",
     strip_prefix = "ghostty-" + GHOSTTY_REF,
+    # //cleat:terminfo checks the terminfo it defines.
+    visibility = ["//cleat/..."],
 )
 
 # (name, url, sha256): the packages `zig build -l` asks for, from build.zig.zon.

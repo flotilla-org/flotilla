@@ -121,7 +121,7 @@ async fn assert_supervisor_turn_passes_are_idle(
     let mut session_watch = sessions.watch(namespace).await.expect("terminal watch");
     let mut convoy_watch = convoys.watch(namespace).await.expect("convoy watch");
     for pass in 0..passes {
-        daemon.reconcile_pending_supervisor_turns_once(namespace).await.expect("idle pass succeeds");
+        daemon.crew().reconcile_pending_supervisor_turns_once(namespace).await.expect("idle pass succeeds");
         // Resource objects and list versions expose even writes of unchanged values.
         assert_eq!(
             serde_json::to_value(sessions.local(namespace).await.expect("terminal after pass")).expect("serialize terminals"),

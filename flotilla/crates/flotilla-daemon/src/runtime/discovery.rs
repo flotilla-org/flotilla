@@ -160,7 +160,7 @@ pub(super) async fn discover_ssh_host_profile(
         fearnought: direct.env_bag.find_binary(FEARNOUGHT).is_some(),
         max_vessels: direct.max_vessels,
     };
-    daemon.set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
+    daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::clone(&registry))?;
     let destination = direct.ssh_destination.ok_or_else(|| format!("SSH host {} has no destination", provisioning.host_id))?;
     let controller_home = daemon.discovery_runtime().env.get("HOME");
     let vessel_agent = vessel_agent_reach(config, &destination, &direct.env_bag, controller_home.as_deref());
@@ -402,7 +402,7 @@ pub(super) async fn apply_ssh_host_observation(
         // never a heartbeat emitted by a daemon on the target host.
         heartbeat_at: probe_succeeded.then(flotilla_resources::clock::now),
         ready,
-        free_space: FreeSpace { free_bytes, floor_bytes: Some(daemon.admission_free_space_floor_bytes()?) },
+        free_space: FreeSpace { free_bytes, floor_bytes: Some(daemon.admission().admission_free_space_floor_bytes()?) },
         conditions,
     };
     // Patched against the Host as its port holds it, so the probe's facts written meanwhile stand.

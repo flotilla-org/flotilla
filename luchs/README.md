@@ -21,24 +21,24 @@ and focus hints dispatch page focus/blur events and control the synthetic caret.
 
 ## Build and install
 
-Use Rust/Cargo and, on macOS, Xcode Command Line Tools with `swiftc`:
+Build with Buck2 from the tree's root; on macOS the helper needs Xcode's `swiftc`:
 
 ```sh
-cargo build --release --locked
-scripts/build-helper.sh target/release
+buck2 build //luchs:luchs-bin-luchs //luchs:luchs-webview-capture --show-output
 install -d "$HOME/.local/bin"
-install target/release/luchs target/release/luchs-webview-capture \
-    target/release/libjackstay.dylib "$HOME/.local/bin/"
+install <luchs-bin-luchs output> <luchs-webview-capture output>/luchs-webview-capture \
+    <luchs-webview-capture output>/libjackstay.dylib "$HOME/.local/bin/"
 ```
 
-The helper build builds Jackstay from this tree's `jackstay/` (a path dependency) and uses its `libjackstay.dylib` and Swift module headers. It links the helper
+`//luchs:luchs-webview-capture` (`scripts/build-helper.sh`) builds against this
+tree's `jackstay/`: its `libjackstay.dylib` and Swift module headers. It links the helper
 with an `@executable_path` rpath, checks the dylib's `@rpath/libjackstay.dylib`
-install name, and stages both files in the destination directory. The helper
+install name, and stages both files in its output directory. The helper
 checks the header/library ABI version at startup and fails on a mismatch.
 
-`scripts/test-helper.sh` runs the native helper tests (socket rights, snapshot
-recovery, page affordances and headless writer imports) on macOS; CI runs it
-after the helper build.
+`buck2 test //luchs:helper-tests` runs `scripts/test-helper.sh`, the native helper
+tests (socket rights, snapshot recovery, page affordances and headless writer
+imports), on macOS, after building the helper.
 
 The helper and `libjackstay.dylib` must sit beside the `luchs` executable.
 `--helper PATH` overrides its location, including for fake helpers on Linux
@@ -46,7 +46,7 @@ and Windows.
 When choosing a Swift helper elsewhere, place `libjackstay.dylib` in that helper's
 own directory; its rpath resolves relative to the helper, rather than `luchs`.
 The Rust workspace builds and tests on macOS, Linux and Windows (MSVC) without
-WebKit; only `scripts/build-helper.sh` compiles the Swift renderer. Linux and
+WebKit; only `//luchs:luchs-webview-capture` compiles the Swift renderer. Linux and
 Windows have no real renderer yet. On Windows the helper connects to a private
 named pipe instead of inheriting a socket (see the
 [helper protocol](docs/helper-protocol.md#windows-transport)).
@@ -193,7 +193,6 @@ cargo +stable build "${pkgs[@]}" --locked
 cargo +stable test "${pkgs[@]}" --locked
 cargo +stable clippy "${pkgs[@]}" --all-targets --locked -- -D warnings
 cargo +1.98.0 fmt "${pkgs[@]}" --check
-python3 scripts/test-cef-builder.py
 ```
 
 On a logged-in macOS desktop, `scripts/test-hover-window.sh` checks desktop focus

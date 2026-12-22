@@ -463,7 +463,7 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
     reconciler.prepare(&review).await.expect("gone checkout dependencies");
     let next = requested_checkouts(lease_engine).remove(&checkout_name).expect("requested again");
     assert_ne!(next.name, launch, "a lost checkout is requested as its next launch");
-    assert!(!next.ended());
+    assert!(!next.reading.ended());
 }
 
 #[tokio::test(start_paused = true)]
@@ -2550,7 +2550,7 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
 
     // Its request starts its planning, which requests its checkout; the checkout's realisation
     // wakes it to Ready, and its readiness seats its crew.
-    let checkout = || requested_checkouts(lease_engine).into_values().find(|checkout| !checkout.is_ready());
+    let checkout = || requested_checkouts(lease_engine).into_values().find(|checkout| !checkout.reading.is_ready());
     harness.wait_until(Duration::from_secs(5), || async { checkout().is_some() }).await;
     assert!(session().is_none(), "a vessel waiting for its checkout requests no terminal session");
     assert!(matches!(reading(lease_engine, &launch), LifecycleReading::InProgress), "{:?}", reading(lease_engine, &launch));

@@ -169,3 +169,61 @@ fn the_subjects_delta_path_allocates_nothing_when_idle() {
     eprintln!("subjects: a busy frame (one label changed): {min} to {max} allocations over {} frames", per_frame.len());
     assert_eq!(min, max, "{per_frame:?}");
 }
+
+#[test]
+fn opening_a_profile_pays_once_for_the_document_and_reuses_the_scene() {
+    use wheelhouse_core::overview::{document::Book, entries, OverviewWindow, ViewMode};
+
+    let sidebar = session();
+    let current = Some(local());
+    let rows = entries(&sidebar.snapshot_shared().surface);
+    let mut window = OverviewWindow::default();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 0.);
+    window.update(rows, current, 1.6, 1.);
+    let busy = allocations(|| {
+        let book = Book::read(include_str!("../examples/fourth.json")).unwrap();
+        window.set_document(Some(book.draft().clone()), 2.);
+        window.open(3.);
+    });
+    window.update_unchanged(current, 1.6, 4.);
+    assert!(!window.metrics().is_empty());
+    let version = window.content_version();
+    let idle = allocations(|| {
+        for tick in 5..1005 {
+            window.update_unchanged(current, 1.6, f64::from(tick));
+            black_box((window.metrics(), window.captions(), window.scene_at(f64::from(tick))));
+        }
+    });
+    eprintln!("profile load and open {busy}, 1000 idle scene reads {idle}");
+    assert_eq!(version, window.content_version());
+    assert_eq!(idle, 0);
+}
+
+#[test]
+fn rotating_a_cached_overview_reuses_the_spatial_inputs() {
+    use wheelhouse_core::overview::{entries, navigation::Navigation, spatial::SpatialInputs, OverviewWindow};
+
+    let sidebar = session();
+    let mut window = OverviewWindow::default();
+    window.update(entries(&sidebar.snapshot_shared().surface), Some(local()), 1.6, 1.);
+    let mut scene = SpatialInputs::default();
+    let mut nav = Navigation::default();
+    let revision = window.content_version();
+    let busy = allocations(|| assert!(scene.refresh(&window)));
+    assert!(!scene.tiles().is_empty());
+    nav.advance(&scene, revision, 1, None, 1., true);
+    let start = nav.pose().yaw;
+    nav.press(None);
+    let rotating = allocations(|| {
+        for tick in 1..=1000 {
+            assert!(!scene.refresh(&window));
+            nav.advance(&scene, revision, 1, None, f64::from(tick * 10), true);
+            nav.drag([tick as f32, 0.], [1440., 900.]);
+            black_box((nav.pose(), scene.tiles(), scene.branches()));
+        }
+    });
+    assert_ne!(start, nav.pose().yaw);
+    eprintln!("first spatial refresh {busy}, 1000 rotating frames {rotating}");
+    assert_eq!(rotating, 0);
+}

@@ -186,6 +186,28 @@ async fn resource_api_serves_user_callers_with_its_existing_contract() {
     assert_eq!(daemon.call(CallerAuth::Anonymous, get(path)).await.status, StatusCode::UNAUTHORIZED);
 }
 
+// #5086: the four lifecycle kinds are the engine's tables alone. Each, listed, read by name or with
+// every copy, by its plural or its kind, is refused naming the table to read instead; the kind
+// discovery no longer lists them.
+#[tokio::test]
+async fn resource_api_refuses_the_lifecycle_kinds_naming_their_tables() {
+    let daemon = Incarnation::new();
+    for (kind, table) in [("clones", "clone"), ("Environment", "environment"), ("checkouts", "checkout"), ("image-build", "image_build")] {
+        let collection = format!("/apis/flotilla.work/v1/namespaces/flotilla/{kind}");
+        for path in [collection.clone(), format!("{collection}/any"), format!("{collection}/any?allProvenances=true")] {
+            let reply = daemon.call(CallerAuth::Socket(None), get(&path)).await;
+            assert_eq!(reply.status, StatusCode::BAD_REQUEST, "{path}");
+            let message = reply.json()["message"].as_str().expect("message").to_owned();
+            assert!(message.contains(&format!("`flotilla table {table}`")), "{path}: {message}");
+        }
+    }
+    let discovery = daemon.call(CallerAuth::Socket(None), get("/apis/flotilla.work/v1")).await.json();
+    let kinds = discovery["kinds"].as_array().expect("kinds");
+    for retired in ["clones", "environments", "checkouts", "imagebuilds"] {
+        assert!(!kinds.contains(&serde_json::json!(retired)), "{retired} is not discovered: {kinds:?}");
+    }
+}
+
 // A collection watch streams the initial list and later changes as JSON lines.
 #[tokio::test(start_paused = true)]
 async fn resource_watch_streams_newline_delimited_events() {

@@ -2754,7 +2754,7 @@ async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
     // Legacy operation did not need the environment realised under the container's ID.
     // Once it is, that immutable ID enables the strict path.
     use flotilla_resources::environment_records::EnvironmentRecords;
-    assert!(!environments.environments.find("placed-environment").unwrap().unwrap().is_ready());
+    assert!(!environments.environments.find("placed-environment").unwrap().unwrap().reading.is_ready());
     environments.ready("placed-environment", "kernel-container", Default::default());
     let new_mounts = caller_mountinfo(&environment, true);
     let bound = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&new_mounts)).await.unwrap();

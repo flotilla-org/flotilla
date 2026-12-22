@@ -369,11 +369,11 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
         Some(store) => (store.held_credentials().await?, store.credential_expiry().await),
         None => (BTreeSet::new(), BTreeMap::new()),
     };
-    let (disk_free_bytes, disk_probe_error) = match daemon.admission_free_space_bytes().await {
+    let (disk_free_bytes, disk_probe_error) = match daemon.admission().free_space_bytes().await {
         Ok(bytes) => (bytes, None),
         Err(error) => (None, Some(error)),
     };
-    let free_space = FreeSpace { free_bytes: disk_free_bytes, floor_bytes: Some(daemon.admission_free_space_floor_bytes()?) };
+    let free_space = FreeSpace { free_bytes: disk_free_bytes, floor_bytes: Some(daemon.admission().admission_free_space_floor_bytes()?) };
     let mut conditions = runtime_health.conditions().await;
     conditions.extend(daemon.project_image_layer_conditions().await);
     conditions.extend(daemon.observation_credential_conditions().await);

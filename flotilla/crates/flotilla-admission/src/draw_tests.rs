@@ -36,7 +36,7 @@ fn weights() -> DispatchWeightsSpec {
             ("dummy".to_owned(), harness(3.0, &[("strong", "dummy-strong")])),
             ("terminal-only".to_owned(), harness(1.0, &[("plain", "plain")])),
         ]),
-        surface_default: Default::default(),
+        ..Default::default()
     }
 }
 

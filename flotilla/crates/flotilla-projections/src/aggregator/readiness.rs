@@ -4,7 +4,7 @@ use flotilla_protocol::{
     result_set::{Readiness, ReadinessBlocker, ReadinessState},
     LifecycleReading,
 };
-use flotilla_resources::checkout_records::{CheckoutChange, CheckoutLaunch};
+use flotilla_resources::{checkout_records::CheckoutLaunch, lifecycle_reads::RecordChange};
 use flotilla_resources::{CrewWorkPhase, CrewWorkState, VesselPhase};
 
 use super::*;
@@ -145,15 +145,12 @@ impl Aggregator {
                     continue;
                 };
                 if let CheckoutSpec::Worktree(spec) = &checkout.spec {
-                    // The clone launch the checkout was made from, at the checkout's home (#3108).
+                    // The clone launch the checkout was made from, at the checkout's home (#3108). Clone
+                    // is no resource kind, so it is referred to by its engine kind's name, in the
+                    // checkout's API version.
                     let clone_ref = || {
-                        ResourceRef::new(
-                            api_version(CloneResource::API_PATHS),
-                            CloneResource::API_PATHS.kind,
-                            &convoy.namespace,
-                            &spec.clone_ref,
-                        )
-                        .on_host(host.clone())
+                        ResourceRef::new(api_version(Checkout::API_PATHS), "Clone", &convoy.namespace, &spec.clone_ref)
+                            .on_host(host.clone())
                     };
                     match self.lifecycle_reads.clones().and_then(|clones| clones.get(&spec.clone_ref, Some(&checkout.home))) {
                         Ok(Some(clone)) => {
@@ -239,13 +236,13 @@ pub(super) type HeldCheckouts = Result<BTreeMap<String, CheckoutLaunch>, String>
 
 /// Waits for the engine's next checkout commit: what changed (a rescan where changes were
 /// missed), none once the changes end; never returns where none are followed.
-pub(super) async fn next_checkout_change(changes: &mut Option<tokio::sync::broadcast::Receiver<CheckoutChange>>) -> Option<CheckoutChange> {
+pub(super) async fn next_checkout_change(changes: &mut Option<tokio::sync::broadcast::Receiver<RecordChange>>) -> Option<RecordChange> {
     let Some(receiver) = changes.as_mut() else {
         return std::future::pending().await;
     };
     match receiver.recv().await {
         Ok(change) => Some(change),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(CheckoutChange::Rescanned),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(RecordChange::Rescanned),
         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
             *changes = None;
             None

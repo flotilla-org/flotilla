@@ -21,11 +21,12 @@ use flotilla_engine_store::{
 };
 use flotilla_resources::{
     checkout_records::{
-        launched, CheckoutChange, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, Inspection, Integration, Landed,
-        Launches, HOLDER_ENDED, HOLDER_NOT_OPEN,
+        launched, CheckoutHolder, CheckoutLaunch, CheckoutRecord, CheckoutRecords, Inspection, Integration, Landed, Launches, HOLDER_ENDED,
+        HOLDER_NOT_OPEN,
     },
-    host_direct_environment_name, CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey,
-    HOST_DIRECT_NAME_PREFIX,
+    host_direct_environment_name,
+    lifecycle_reads::RecordChange,
+    CheckoutSpec, CheckoutWorktreeSpec, FreshCloneCheckoutSpec, ObservedCheckoutSpec, RepositoryKey, HOST_DIRECT_NAME_PREFIX,
 };
 use flotilla_schema::{ChangeItem, Identity, Kind, NewChange, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::StoreHandle;
@@ -40,6 +41,7 @@ use flotilla_state_machines::{
 use super::{
     launch_log::StagedFacts,
     reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -222,16 +224,13 @@ pub struct EngineCheckouts {
     /// What each launch is created under, staged here for the launch log that creates it.
     inputs: StagedFacts<Vec<ChangeItem>>,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<CheckoutChange>,
+    feed: RecordFeed,
     /// When this home last inspected each launch successfully, by launch: an inspection that
     /// changes nothing writes nothing, so its time is kept here, in memory only. One entry per
     /// launch this daemon inspected; a restart forgets them and readers fall back on the record's
     /// last write.
     inspections: std::sync::Mutex<std::collections::HashMap<String, Timestamp>>,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 /// How often a request that loses a race to another requester of the same checkout reads again.
 const REQUEST_ATTEMPTS: usize = 3;
@@ -251,7 +250,7 @@ impl EngineCheckouts {
             reads: StoreReads::new(store),
             inputs,
             homes: Arc::new(homes),
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            feed: RecordFeed::new([<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE]),
             inspections: Default::default(),
         }
     }
@@ -266,17 +265,7 @@ impl EngineCheckouts {
     /// Follows the checkouts' records in `service`'s log, at every home, telling
     /// [`CheckoutRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch =
-            super::watch::EngineWatch::start(service, [<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE])
-                .map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(checkout_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn now() -> Timestamp {
@@ -434,30 +423,19 @@ impl EngineCheckouts {
 
 impl CheckoutRecords for EngineCheckouts {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE]
+        self.feed.codes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CheckoutChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(
-            &self.reads,
-            [<Resource<Checkout> as Kind>::CODE, CheckoutFacts::CODE, CheckoutIntegration::CODE],
-            checkout_change,
-        );
-        match cursor {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn home(&self) -> &str {
         self.lifecycles.home()
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<CheckoutChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<CheckoutRecord>, String> {
@@ -537,14 +515,6 @@ impl CheckoutRecords for EngineCheckouts {
             None => self.log.create(launch, &stored_integration(Inspection::default(), Some(Self::now())), &Self::change()),
         };
         written.map(|_| ()).map_err(|error| format!("record the failed inspection of checkout {launch}: {error}"))
-    }
-}
-
-/// What a followed write of the kinds tells readers.
-fn checkout_change(followed: flotilla_engine_store::follow::Followed) -> CheckoutChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => CheckoutChange::Changed { name: identity.name, home: identity.home },
-        flotilla_engine_store::follow::Followed::Rescan(_) => CheckoutChange::Rescanned,
     }
 }
 

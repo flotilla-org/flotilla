@@ -1,10 +1,15 @@
 #!/usr/bin/env bash
-# CI runs this script for the feeder tests. Crew credentials can't change
-# .github/workflows, so add each feeder's tests here, not in the workflow.
-# Node 24 and Python 3.12 are installed; install a feeder's own packages here
-# (for example `npm ci --prefix feeders/<name>`) before running its tests.
+# The feeder tests, as `buck2 test //fearnought:feeder-tests` runs them
+# (targets.bzl). Add each feeder's tests here. Node 24 and Python 3.12 are on
+# PATH; install a feeder's own packages here (for example
+# `npm ci --prefix feeders/<name>`) before running its tests.
+#
+# FEEDERS_TEST is the Buck-built feeders integration test
+# (//fearnought:fearnought-test-feeders), and CARGO_BIN_EXE_fearnought-test-feeder
+# the test feeder it reads as it runs.
 set -euo pipefail
 cd "$(dirname "$0")/.."
+: "${FEEDERS_TEST:?run as buck2 test //fearnought:feeder-tests}"
 
 node feeders/codex/test-codex-feeder.mjs
 python3 feeders/claude-log/test-claude-to-events.py
@@ -12,4 +17,4 @@ python3 feeders/claude-log/test-claude-to-events.py
 node feeders/claude-sdk/test-claude-sdk-feeder.mjs
 
 # fearnought-client against the real server running each feeder.
-cargo test --locked -p fearnought --test feeders -- --ignored
+"$FEEDERS_TEST" --ignored

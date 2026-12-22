@@ -136,7 +136,7 @@ pub async fn run_resource_command(cli: &Cli, command: ResourceSubCommand, format
                 .map_err(|e| color_eyre::eyre::eyre!(e))?;
             if let Some(project) = args.project.as_deref() {
                 let kind = response.plural.as_str();
-                if !matches!(kind, "convoys" | "vessels" | "terminalsessions" | "environments" | "checkouts") {
+                if !matches!(kind, "convoys" | "vessels" | "terminalsessions") {
                     return Err(color_eyre::eyre::eyre!("--project is unsupported for resource kind `{kind}`"));
                 }
                 let names: std::collections::HashSet<_> = if kind == "convoys" {

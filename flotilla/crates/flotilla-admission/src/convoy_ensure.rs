@@ -1,4 +1,4 @@
-//! Narrow ports between the composition root and standing-convoy controller.
+//! The ports the standing-convoy controller reaches the composition root through.
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
@@ -6,52 +6,9 @@ use flotilla_protocol::CanonicalHostId;
 use flotilla_resources::convoy::engine::RelaunchCause;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::relaunches::CrewLaunch;
-use flotilla_resources::{Convoy as ResourceConvoy, ConvoyEnsure, ConvoyProvisioningState, ReadResourceObject, ResourceObject};
+use flotilla_resources::{Convoy as ResourceConvoy, ConvoyEnsure, ConvoyProvisioningState, ResourceObject};
 
 use crate::convoy_admission::PreparedConvoyAdmission;
-use crate::reconcilers::convoy_ensure::EnsureSelection;
-
-/// Controller entry points injected by the runtime; core only delegates.
-#[async_trait]
-pub trait ConvoyEnsureReconciler: Send + Sync {
-    async fn active_ensured_convoys(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        namespace: &str,
-        name: &str,
-    ) -> Result<Vec<ReadResourceObject<ResourceConvoy>>, String>;
-    /// One pass over the ensures `selection` names.
-    async fn reconcile_convoy_ensures(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        namespace: &str,
-        selection: EnsureSelection,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<Vec<String>, String>;
-    async fn reconcile_convoy_ensure_now(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        namespace: &str,
-        name: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<String, String>;
-    async fn roll_convoy_ensure(&self, admission: &dyn ConvoyEnsureAdmission, namespace: &str, name: &str) -> Result<String, String>;
-    async fn reap_ensured_convoy(
-        &self,
-        admission: &dyn ConvoyEnsureAdmission,
-        namespace: &str,
-        ensure_name: &str,
-        convoy_name: &str,
-    ) -> Result<(), String>;
-    /// The earliest time a pass deferred an ensure to (a strike's backoff or an admission
-    /// refusal's retry): nothing else wakes the pass then.
-    fn next_due(&self, namespace: &str) -> Option<chrono::DateTime<chrono::Utc>>;
-    /// The ensures deferred to `at` or earlier.
-    fn due_by(&self, namespace: &str, at: chrono::DateTime<chrono::Utc>) -> std::collections::BTreeSet<String>;
-    /// Role `role` of project `project`, as derived from its generations (#3108); `None` when
-    /// no ensure declares it.
-    async fn standing_role(&self, namespace: &str, project: &str, role: &str) -> Result<Option<crate::standing::StandingRole>, String>;
-}
 
 /// Admission and lifecycle operations used by the standing-convoy controller.
 /// Preparation is read-only with respect to convoy creation; commit admits under
@@ -160,7 +117,7 @@ impl StandingConvoyBackingInspector for ResourceStandingConvoyBackingInspector {
             .into_iter()
             // An ended environment is dead: released, given up, or observed gone (Lost, or Failed
             // when its home said why). Exhaustion is not yet GiveUp.
-            .filter(|environment| !environment.ended())
+            .filter(|environment| !environment.reading.ended())
             .map(|environment| format!("Environment/{} is {}", environment.name, environment.reading.label()))
             .collect::<Vec<_>>();
         if not_dead.is_empty() {

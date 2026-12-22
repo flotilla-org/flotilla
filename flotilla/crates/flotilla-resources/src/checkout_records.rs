@@ -8,6 +8,7 @@
 //! when an inspected value changes; when the values were last confirmed is judged at read time.
 //! Nothing here is stored in this shape.
 
+use crate::lifecycle_reads::RecordChange;
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
@@ -80,18 +81,6 @@ impl<I> CheckoutRecord<I> {
         launched(&self.name)
     }
 
-    pub fn is_ready(&self) -> bool {
-        matches!(self.reading, LifecycleReading::Ready { .. })
-    }
-
-    /// Whether it has ended: released, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
-    }
-
     /// The path it is checked out at.
     pub fn path(&self) -> Option<&str> {
         match &self.spec {
@@ -104,7 +93,7 @@ impl<I> CheckoutRecord<I> {
 /// Each checkout's latest launch among `records`, by checkout name: later launches of a checkout
 /// replace earlier ones.
 pub fn latest_launches<I>(records: impl IntoIterator<Item = CheckoutRecord<I>>) -> std::collections::BTreeMap<String, CheckoutRecord<I>> {
-    let number = |record: &CheckoutRecord<I>| record.name.rsplit_once('#').and_then(|(_, n)| n.parse::<u32>().ok()).unwrap_or(0);
+    let number = |record: &CheckoutRecord<I>| crate::launch_name::LaunchName::number_of(&record.name);
     let mut latest = std::collections::BTreeMap::<String, CheckoutRecord<I>>::new();
     for record in records {
         match latest.get(record.checkout_name()) {
@@ -143,55 +132,11 @@ impl<I> CheckoutRecord<I> {
         }
     }
 
-    /// This launch in the shape the surfaces' rows take, under the checkout's name: its spec, its
-    /// phase and path from its reading, its holder as the convoy label and its authority as the
-    /// authority label. A read view, never stored. Its integration is not in it: a reader of
-    /// integration reads [`CheckoutRecord::integration`], with the forge observation's states.
-    pub fn read_view(&self) -> crate::ResourceObject<crate::Checkout> {
-        use crate::{CheckoutPhase, CheckoutStatus, LifecycleAuthority};
-        let (phase, message) = match &self.reading {
-            LifecycleReading::Ready { .. } => (CheckoutPhase::Ready, None),
-            LifecycleReading::Released => (CheckoutPhase::Gone, None),
-            LifecycleReading::Lost { reason } => (CheckoutPhase::Gone, reason.clone()),
-            LifecycleReading::Failed { reason } => (CheckoutPhase::Failed, Some(reason.clone())),
-            LifecycleReading::GaveUp { cause } => (CheckoutPhase::Failed, Some(cause.clone())),
-            LifecycleReading::InProgress => (CheckoutPhase::Pending, self.waiting.clone()),
-            LifecycleReading::Retrying { cause, .. } | LifecycleReading::Exhausted { cause } => {
-                (CheckoutPhase::Pending, Some(cause.clone()))
-            }
-        };
-        let authority =
-            if matches!(self.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };
-        let mut labels = std::collections::BTreeMap::from([
-            (crate::AUTHORITY_LABEL.to_string(), authority.as_label_value().to_string()),
-            (crate::REPO_KEY_LABEL.to_string(), self.spec.repo_ref().to_string()),
-        ]);
-        if let Some(CheckoutHolder::Convoy(launch)) = &self.holder {
-            labels.insert(crate::CONVOY_LABEL.to_string(), launched(launch).to_owned());
-        }
-        crate::ResourceObject {
-            metadata: crate::ObjectMeta {
-                name: self.checkout_name().to_owned(),
-                namespace: String::new(),
-                resource_version: self.name.clone(),
-                labels,
-                annotations: Default::default(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.requested_at,
-                merge: None,
-            },
-            spec: self.spec.clone(),
-            status: Some(CheckoutStatus {
-                degraded: self.degraded.clone(),
-                phase,
-                path: self.ready_path().map(str::to_owned),
-                commit: None,
-                branch_provenance: Default::default(),
-                integration: Default::default(),
-                message,
-            }),
+    /// The convoy that holds it, by the convoy's name; none for a checkout no convoy holds.
+    pub fn convoy(&self) -> Option<&str> {
+        match &self.holder {
+            Some(CheckoutHolder::Convoy(launch)) => Some(launched(launch)),
+            None => None,
         }
     }
 }
@@ -312,15 +257,6 @@ impl Integration {
     }
 }
 
-/// What changed among the checkouts, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CheckoutChange {
-    /// The launch `name` at `home` changed: its lifecycle, its facts or its integration.
-    Changed { name: String, home: String },
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
-}
-
 /// Which launches [`CheckoutRecords::launches`] reads.
 #[derive(Clone, Copy, Debug)]
 pub enum Launches<'a> {
@@ -371,12 +307,12 @@ pub trait CheckoutRecords: Send + Sync {
     fn inspection_failed(&self, launch: &str) -> Result<(), String>;
     /// The checkouts' changes from now on, as their records are written or replicated here.
     /// Where none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<CheckoutChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the checkouts' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<CheckoutChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
 }

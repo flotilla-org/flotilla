@@ -226,7 +226,7 @@ impl EngineHome {
     /// Admits launch `launch`, which [`Self::reserve`] reserved, with `spec` and `status`.
     pub async fn admit_reserved(&self, launch: &str, spec: ConvoySpec, status: ConvoyStatus) {
         let convoy = flotilla_engine_convoys_testkit::convoy(&self.namespace, launch, spec, status.clone());
-        self.engine().admit_reserved(&convoy).await.expect("admit the launch");
+        self.engine().admit_reserved(&convoy, &[]).await.expect("admit the launch");
         set_notes(&self.path(), launch, &status);
     }
 

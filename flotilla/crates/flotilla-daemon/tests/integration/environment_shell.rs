@@ -5,7 +5,7 @@ use flotilla_address::{record_name, Address, Kind};
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
-use flotilla_resources::{terminal_records::launch_of, Environment, ResourceObject, TerminalSession, TerminalSessionPhase};
+use flotilla_resources::{terminal_records::launch_of, ResourceObject, TerminalSession, TerminalSessionPhase};
 
 // A shell in a crew's live environment is a terminal session in no vessel, addressed under this
 // home by its launch name, and it runs; an environment this home does not hold is refused, named.
@@ -15,13 +15,13 @@ async fn a_shell_starts_in_a_live_environment_and_an_unknown_one_is_refused() {
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let crews = format!("env-{}-", flotilla_resources::convoy::launch_of(&convoy));
     let environment = daemon
-        .wait("the crew's environment ready", |environment: &ResourceObject<Environment>| {
-            environment.metadata.name.starts_with(&crews)
-                && environment.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::EnvironmentPhase::Ready)
+        .wait_row("the crew's environment ready", "environment", "", |row| {
+            row["resource.name"].as_str().is_some_and(|name| name.starts_with(&crews)) && row["state"] == "Realised"
         })
-        .await
-        .metadata
-        .name;
+        .await["resource.name"]
+        .as_str()
+        .expect("its name")
+        .to_owned();
 
     let started = daemon.execute(CommandAction::EnvironmentShell { environment: format!("prov:{environment}") }).await;
     let CommandValue::TerminalStarted { address } = &started else { panic!("a shell starts: {started:?}") };

@@ -41,7 +41,9 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
     async fn reconcile_now(&self, namespace: &str, kind: &str, name: &str) -> Result<String, String> {
         let normalized = kind.to_ascii_lowercase().replace(['_', '-'], "");
         match normalized.as_str() {
-            "convoyensure" | "convoyensures" => self.state.daemon.reconcile_convoy_ensure_now(namespace, name, &*self.state).await,
+            "convoyensure" | "convoyensures" => {
+                self.state.daemon.convoy_ensures().reconcile_convoy_ensure_now(&*self.state.daemon, namespace, name, &*self.state).await
+            }
             "manifestroot" | "manifestroots" => {
                 let roots = self.state.daemon.manifest_roots();
                 let root = roots.root(namespace, name).await?.ok_or_else(|| format!("ManifestRoot {name} not found"))?;
@@ -83,7 +85,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     .map_err(|error| format!("renew clone: {error}"))??;
                 Ok(match renewal {
                     flotilla_resources::clone_records::CloneRenewal::Started(launch) => format!("Clone/{name}: launch {launch} requested"),
-                    flotilla_resources::clone_records::CloneRenewal::Live(record) if record.is_ready() => {
+                    flotilla_resources::clone_records::CloneRenewal::Live(record) if record.reading.is_ready() => {
                         format!("Clone/{name} is already ready")
                     }
                     flotilla_resources::clone_records::CloneRenewal::Live(record) => {

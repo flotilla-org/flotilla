@@ -150,7 +150,7 @@ async fn bound_admission_prioritizes_typed_limit_over_misleading_diagnostic() {
         resources.keyed::<Repository>().create("flotilla", &test_meta(&key.to_string()), repository).await.expect("repository");
         keys.push(key);
     }
-    let error = daemon.resolve_convoy_change_request(&keys, "main", Some("1")).await.expect_err("no usable observation");
+    let error = daemon.admission.resolve_convoy_change_request(&keys, "main", Some("1")).await.expect_err("no usable observation");
     assert!(error.contains("budget=GraphQL") && error.contains("kind=primary"), "return the classified limit: {error}");
     assert!(!error.contains("diagnostics unavailable"), "an ordinary error's words cannot override classification");
     assert_eq!(runner.calls.lock().expect("calls").len(), 2, "consult both repositories");

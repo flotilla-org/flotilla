@@ -165,6 +165,6 @@ refused with `--session`, which resumes a session under its own.
 The Claude SDK feeder's test loads a scripted stand-in for the SDK, which
 `FEARNOUGHT_CLAUDE_SDK` names; unset, the feeder imports the SDK itself.
 
-`ci/test-feeders.sh` runs each feeder's tests, against a scripted stand-in
+`ci/test-feeders.sh` (`buck2 test //fearnought:feeder-tests`) runs each feeder's tests, against a scripted stand-in
 for its harness, and then `fearnought-client` against the server running
 each one.

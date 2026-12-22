@@ -7,16 +7,18 @@ call sites at it; parser, settings, mounts, renderer, commands and checker
 remain real linked collaborators.
 Debug assertions stay enabled. Only the debug arena inspection table is
 excluded: its 256 GiB virtual reservation exceeds the native 8 GiB cap.
+Buck builds the same harness (//wheelhouse:docking-integration); this compiles
+it after native/build.sh.
 """
 import argparse
 import os
-import re
 from pathlib import Path
 import shlex
 import subprocess
 import sys
 
 from shell_embed import shell_embed_object
+from shell_harness import harness_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
@@ -31,22 +33,8 @@ parser.add_argument('--cleat-include', type=Path,
 args = parser.parse_args()
 andamento = args.core_lib.resolve()
 cleat = args.cleat_lib.resolve()
-# Reuse the production amalgamation's includes, replacing only its application
-# entry point. This keeps the command routing and UI collaborators real.
-main = (ROOT / 'native/src/uishell/uishell_main.c').read_text()
-prefix = main[:main.index('internal void\nentry_point(CmdLine *cmd_line)')]
-arena_table_definition = '#define ARENA_TABLE_DEBUG BUILD_DEBUG'
-assert arena_table_definition in prefix, 'production arena table definition changed; review the capped harness boundary'
-prefix = prefix.replace(arena_table_definition, '#define ARENA_TABLE_DEBUG 0')
-prefix = re.sub(r'^#include "uishell/[^"]*diagnostics.c"\n', '', prefix, flags=re.M)
-prefix = prefix.replace('#include "shell/shell_inc.c"', '''
-internal Rng2F32 integration_client_rect(WM_Window window);
-#define wm_client_rect_from_window integration_client_rect
-#include "shell/shell_inc.c"
-#undef wm_client_rect_from_window
-''')
 source = BUILD / 'docking_integration.c'
-source.write_text(prefix + '\n#include "shell/tests/docking_integration.c"\n')
+source.write_text(harness_source('docking_integration'))
 # binnacle.h, for the table View (#506).
 BINNACLE_INCLUDE = subprocess.check_output([sys.executable, str(ROOT/'tools/binnacle-include.py')], text=True).strip()
 compiler = shlex.split(os.environ.get('CC', 'clang'))

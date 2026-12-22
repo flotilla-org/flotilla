@@ -273,7 +273,7 @@ impl ControllerRuntimeState {
         } else {
             self.daemon
                 .resolve_environment_ref(env_ref)
-                .and_then(|environment| self.daemon.environment_bag_for_environment(&environment.id))
+                .and_then(|environment| self.daemon.environment_manager().environment_bag(&environment.id))
         };
         harness_home(&|key| {
             env.iter()
@@ -610,7 +610,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
             let mut held = Vec::new();
             for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
                 launched = true;
-                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.ended()));
+                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.reading.ended()));
             }
             Ok::<_, String>((launched, held))
         }))

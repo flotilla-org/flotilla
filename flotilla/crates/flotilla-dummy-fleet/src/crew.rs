@@ -506,7 +506,7 @@ impl Crew {
         // the work.
         let of = flotilla_resources::convoy::launch_of(&identity.convoy);
         let vessel = identity.vessel.strip_prefix(&format!("{of}-")).unwrap_or(&identity.vessel);
-        let vessel = vessel.rsplit_once('#').map_or(vessel, |(work, _)| work);
+        let vessel = flotilla_resources::launch_name::LaunchName::launch_of(vessel);
         format!("{role}/{vessel}/{}", identity.role)
     }
 

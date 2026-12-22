@@ -21,7 +21,10 @@ with no Tender running, and one an older Dashboard saved with a daemon
 reached over ssh, and keeps their rows, as the logical state shows them at each stage, in
 subscriptions.txt.
 
-Pass --update-goldens to rewrite them after an intended change.
+Pass --update-goldens to rewrite them after an intended change. Buck builds
+the harness and runs this with --binary and --fake-tables
+(//wheelhouse:state-behaviour); after native/build.sh, pass its core and
+Cleat library directories instead and the harness is compiled here.
 """
 import argparse
 import difflib
@@ -36,48 +39,62 @@ import sys
 import tempfile
 
 from shell_embed import shell_embed_object
+from shell_harness import harness_source
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILD = ROOT / 'build'
 GOLDENS = ROOT / 'native/src/uishell/tests/state_behaviour'
 BUILD.mkdir(exist_ok=True)
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-parser.add_argument('core_lib', type=Path)
-parser.add_argument('cleat_lib', type=Path)
+parser.add_argument('core_lib', type=Path, nargs='?', help='with cleat_lib: compile the harness against these')
+parser.add_argument('cleat_lib', type=Path, nargs='?')
+parser.add_argument('--binary', type=Path, help='the compiled harness (//wheelhouse:state-behaviour-harness)')
+parser.add_argument('--fake-tables', type=Path, help="binnacle-testkit's fake-tables binary")
 parser.add_argument('--core-include', type=Path,
                     default=ROOT/'crates/wheelhouse-ffi/include')
 parser.add_argument('--cleat-include', type=Path,
                     default=Path(os.environ.get('WHEELHOUSE_CLEAT_DIR', ROOT.parent/'cleat'))/'crates/cleat/include')
 parser.add_argument('--update-goldens', action='store_true', help='rewrite the goldens from this run')
 args = parser.parse_args()
+if (args.binary is None) == (args.core_lib is None or args.cleat_lib is None):
+    parser.error('pass either --binary or core_lib and cleat_lib')
 
-# Reuse the production amalgamation's includes, replacing only its entry
-# point, as tools/test-docking-integration.py does.
-main = (ROOT / 'native/src/uishell/uishell_main.c').read_text()
-prefix = main[:main.index('internal void\nentry_point(CmdLine *cmd_line)')]
-arena_table_definition = '#define ARENA_TABLE_DEBUG BUILD_DEBUG'
-assert arena_table_definition in prefix, 'production arena table definition changed; review the capped harness boundary'
-# The debug arena table's 256 GiB reservation exceeds the native 8 GiB cap.
-prefix = prefix.replace(arena_table_definition, '#define ARENA_TABLE_DEBUG 0')
-prefix = re.sub(r'^#include "uishell/[^"]*diagnostics.c"\n', '', prefix, flags=re.M)
-source = BUILD / 'state_behaviour.c'
-source.write_text(prefix + '\n#include "uishell/tests/state_behaviour.c"\n')
-binary = BUILD / 'state_behaviour'
-andamento, cleat = args.core_lib.resolve(), args.cleat_lib.resolve()
-# binnacle.h, for the table View (#506).
-BINNACLE_INCLUDE = subprocess.check_output([sys.executable, str(ROOT/'tools/binnacle-include.py')], text=True).strip()
-compiler = shlex.split(os.environ.get('CC', 'clang'))
-command = compiler + [
-    '-g', '-O0', '-D_GNU_SOURCE', '-DBUILD_DEBUG=1', '-DNO_ASYNC=1',
-    '-DWM_STUB=1', '-DR_BACKEND=0', '-DFP_BACKEND=0', '-ffunction-sections', '-fdata-sections',
-    '-Wno-initializer-overrides', '-Wno-unused-value',
-    '-Wno-incompatible-pointer-types-discards-qualifiers',
-    '-I'+str(ROOT/'native/src'), '-I'+str(args.core_include.resolve()), '-I'+str(ROOT/'crates/wheelhouse-ingress/include'), '-I'+BINNACLE_INCLUDE,
-    '-I'+str(args.cleat_include.resolve()), str(source), str(shell_embed_object(compiler)),
-    '-L'+str(andamento), '-lwheelhouse_ffi', '-lwheelhouse_ingress', '-Wl,-rpath,'+str(andamento),
-    '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
-    '-Wl,--gc-sections', '-o', str(binary)]
-subprocess.run(command, check=True)
+
+def compile_harness():
+    """The harness, compiled against native/build.sh's libraries."""
+    source = BUILD / 'state_behaviour.c'
+    source.write_text(harness_source('state_behaviour'))
+    binary = BUILD / 'state_behaviour'
+    andamento, cleat = args.core_lib.resolve(), args.cleat_lib.resolve()
+    # binnacle.h, for the table View (#506).
+    binnacle_include = subprocess.check_output([sys.executable, str(ROOT/'tools/binnacle-include.py')], text=True).strip()
+    compiler = shlex.split(os.environ.get('CC', 'clang'))
+    command = compiler + [
+        '-g', '-O0', '-D_GNU_SOURCE', '-DBUILD_DEBUG=1', '-DNO_ASYNC=1',
+        '-DWM_STUB=1', '-DR_BACKEND=0', '-DFP_BACKEND=0', '-ffunction-sections', '-fdata-sections',
+        '-Wno-initializer-overrides', '-Wno-unused-value',
+        '-Wno-incompatible-pointer-types-discards-qualifiers',
+        '-I'+str(ROOT/'native/src'), '-I'+str(args.core_include.resolve()), '-I'+str(ROOT/'crates/wheelhouse-ingress/include'), '-I'+binnacle_include,
+        '-I'+str(args.cleat_include.resolve()), str(source), str(shell_embed_object(compiler)),
+        '-L'+str(andamento), '-lwheelhouse_ffi', '-lwheelhouse_ingress', '-Wl,-rpath,'+str(andamento),
+        '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
+        '-Wl,--gc-sections', '-o', str(binary)]
+    subprocess.run(command, check=True)
+    return binary
+
+
+def build_fake_tables():
+    """binnacle-testkit's fake-tables, built with Cargo from binnacle's own
+    workspace, wherever Cargo checked it out: this one has binnacle-testkit
+    as a test dependency alone."""
+    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version=1', '--locked'], cwd=ROOT, text=True))
+    testkit = Path(next(p['manifest_path'] for p in metadata['packages'] if p['name'] == 'binnacle-testkit'))
+    subprocess.run(['cargo', 'build', '--manifest-path', str(testkit), '-p', 'binnacle-testkit',
+                    '--features', 'fake-tables', '--bin', 'fake-tables', '--locked', '--target-dir', str(BUILD / 'fake-tables')], check=True)
+    return BUILD / 'fake-tables/debug/fake-tables'
+
+
+binary = args.binary.resolve() if args.binary else compile_harness()
 
 # A stand-in for flotillad: binnacle's fake tables serving project "fleet",
 # its convoy and the convoy's agent session, described as flotillad
@@ -106,13 +123,7 @@ FLOTILLAD_TABLES = {
                       [{'resource.home': 'feta', 'resource.name': 's1', 'convoy': 'c1', 'role': 'coder', 'state': 'Live',
                         'address': 'host:feta/convoy:c1/role:coder/session:s1'}]),
 }
-# Built from binnacle's own workspace, wherever Cargo checked it out: this
-# one has binnacle-testkit as a test dependency alone.
-metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--format-version=1', '--locked'], cwd=ROOT, text=True))
-testkit = Path(next(p['manifest_path'] for p in metadata['packages'] if p['name'] == 'binnacle-testkit'))
-subprocess.run(['cargo', 'build', '--manifest-path', str(testkit), '-p', 'binnacle-testkit',
-                '--features', 'fake-tables', '--bin', 'fake-tables', '--locked', '--target-dir', str(BUILD / 'fake-tables')], check=True)
-fake_tables = BUILD / 'fake-tables/debug/fake-tables'
+fake_tables = args.fake_tables.resolve() if args.fake_tables else build_fake_tables()
 
 # A fresh user file and Dashboard each run: the scenario starts from a first
 # launch, with the Dashboard directory given as --dashboard gives it.

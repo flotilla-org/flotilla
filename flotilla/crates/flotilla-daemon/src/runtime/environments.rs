@@ -538,7 +538,7 @@ pub(super) async fn mark_unavailable_environment(
         debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
         return Ok(());
     }
-    let registered_container = state.daemon.environment_container_name(env_id);
+    let registered_container = state.daemon.environment_manager().environment_container_name(env_id);
     state.daemon.remove_provisioned_environment(env_id);
     state.provisioned_environments.lock().await.retain(|_, active| active.handle.id() != env_id);
     if let Some(container_id) = registered_container {
@@ -586,12 +586,12 @@ async fn still_wanted(state: &ControllerRuntimeState, env_id: &EnvironmentId) ->
     let name = env_id.as_str().to_owned();
     tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let Some(environment) = reads.environments()?.get(&name, None)? else { return Ok(false) };
-        if environment.ended() {
+        if environment.reading.ended() {
             return Ok(false);
         }
         match environment.vessel.as_deref() {
             None => Ok(true),
-            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.ended())),
+            Some(vessel) => Ok(reads.vessels()?.get(vessel, None)?.is_some_and(|vessel| !vessel.reading.ended())),
         }
     }))
     .await

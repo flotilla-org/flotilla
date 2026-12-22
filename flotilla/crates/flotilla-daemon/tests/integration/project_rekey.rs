@@ -18,8 +18,8 @@ use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction, ConvoyAutoAttach, ConvoyStartIntent};
 use flotilla_provider_runtime::{ChannelLabel, CommandOutput, CommandRunner, HttpClient, ProcessCommandRunner};
 use flotilla_resources::{
-    definition_provenance::SUPERSEDED_BY_ANNOTATION, Checkout, Forge, ForgeKind, ForgeSpec, Project, Repository, RepositoryKey,
-    RepositorySpec, Resource, ResourceObject,
+    definition_provenance::SUPERSEDED_BY_ANNOTATION, Forge, ForgeKind, ForgeSpec, Project, Repository, RepositoryKey, RepositorySpec,
+    Resource, ResourceObject,
 };
 
 const OPS: &str = "https://github.com/robert/ops";
@@ -229,10 +229,8 @@ async fn fleet() -> Fleet {
         .build();
     let started = feta.execute(CommandAction::ConvoyStart { intent: Box::new(start) }).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "{started:?}");
-    feta.wait("a live checkout of drydock under its old key", |checkout: &ResourceObject<Checkout>| {
-        *checkout.spec.repo_ref() == remote_key(DRYDOCK)
-    })
-    .await;
+    let drydock = remote_key(DRYDOCK).to_string();
+    feta.wait_row("a live checkout of drydock under its old key", "checkout", "", |row| row["repository"] == drydock.as_str()).await;
     feta.apply::<Forge>("github", github()).await;
     settle(&feta, &kiwi).await;
     Fleet { feta, kiwi, feta_ops, kiwi_ops, _dir: dir }

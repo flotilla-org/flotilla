@@ -1,6 +1,5 @@
 //! The engine's real ports keep the engine port contract that the in-memory port keeps for the
-//! crates below them: a plain kind, a kind with a status, and a kind the engine holds, read through
-//! its lifecycle views. A port that refuses what the in-memory one takes fails here. Host, Project
+//! crates below them: a plain kind and a kind with a status. A port that refuses what the in-memory one takes fails here. Host, Project
 //! and the forge observations keep its refusal of stale writes.
 
 use std::sync::Arc;
@@ -9,22 +8,20 @@ use chrono::{TimeZone, Utc};
 use flotilla_kind_records_testkit::{
     contract::{self, Samples, Subject},
     profile_of,
-    samples::{Artifacts, Environments, Repositories},
+    samples::{Artifacts, Repositories},
     Profile,
 };
 use flotilla_provisioning::engine::{
     artifacts::EngineArtifacts, hosts::EngineHosts, observations::EngineObservations, projects::EngineProjects,
     repositories::EngineRepositories,
 };
-use flotilla_provisioning_testkit::{environments::EnvironmentFixture, other_home::OtherHome, EngineFixture};
+use flotilla_provisioning_testkit::other_home::OtherHome;
 use flotilla_resources::{
-    address::record_name, engine_records::KindRecords, environment_records::LaunchFacts, Artifact, ChangeRequest,
-    ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, Clock, DeclarationRefusedCondition, Environment, Host,
-    HostConnection, HostSpec, HostStatus, Issue, IssueSpec, IssueStatus, Observation, ObservedChangeRequestState, ObservedIssueState,
-    Project, ProjectSpec, ProjectStatus, Repository, Resource,
+    address::record_name, engine_records::KindRecords, Artifact, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec,
+    ChangeRequestStatus, Clock, DeclarationRefusedCondition, Host, HostConnection, HostSpec, HostStatus, Issue, IssueSpec, IssueStatus,
+    Observation, ObservedChangeRequestState, ObservedIssueState, Project, ProjectSpec, ProjectStatus, Repository, Resource,
 };
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::LifecycleViews;
 use flotilla_store_testkit::PausedClock;
 
 fn clock() -> Arc<dyn Clock> {
@@ -87,48 +84,6 @@ async fn the_repository_port_keeps_the_contract() {
     let subject =
         Decided::<Repository, _>::open(Repositories, |service| Arc::new(EngineRepositories::open(service, clock()).expect("repositories")));
     contract::check(&subject).await;
-}
-
-/// Environments at `alpha`, requested and realised as their controller would, read through the
-/// lifecycle views.
-struct Held {
-    fixture: EnvironmentFixture,
-    port: Arc<LifecycleViews>,
-}
-
-#[async_trait::async_trait]
-impl Subject<Environment> for Held {
-    fn port(&self) -> Arc<dyn KindRecords<Environment>> {
-        self.port.clone()
-    }
-    fn profile(&self) -> Profile {
-        profile_of(Environment::API_PATHS.kind)
-    }
-    fn samples(&self) -> &dyn Samples<Environment> {
-        &Environments
-    }
-    async fn hold(&self, index: usize) {
-        let (name, spec) = Environments.sample(index);
-        self.fixture.request(&name, &spec, None);
-    }
-    async fn change(&self, index: usize) -> Option<()> {
-        self.fixture.ready(&Environments.sample(index).0, "backing", LaunchFacts::default());
-        Some(())
-    }
-}
-
-#[tokio::test(start_paused = true)]
-async fn the_environment_views_keep_the_contract() {
-    // Every lifecycle kind's readings over a daemon's decided store, its environments' changes
-    // followed from the log, as a daemon composes them.
-    let directory = tempfile::tempdir().expect("temp dir");
-    let registry = flotilla_provisioning::stored::decided_registry().expect("decided registry");
-    let service = Arc::new(Service::open(&directory.path().join("decided.sqlite"), "alpha", registry).expect("store"));
-    let engine = EngineFixture::over_service(&service);
-    let following = engine.environments.environments.follow(service).expect("follow the environments");
-    let port = Arc::new(LifecycleViews::new(engine.reads()));
-    contract::check(&Held { fixture: engine.environments, port }).await;
-    following.abort();
 }
 
 /// A port written through, whose status keeps more than the rest of the contract describes: held to

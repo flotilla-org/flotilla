@@ -6,12 +6,14 @@
 # Entries run in file order, each once per OS in `os` ("linux", "macos",
 # "windows"). An entry runs the app or a command:
 #
-#   flag     runs ./build/wheelhouse --<flag>_diagnostics, with
+#   flag     runs the app (the runner's --binary, ./build/wheelhouse by
+#            default) as <app> --<flag>_diagnostics, with
 #              --user:"$task_dir/<prefix>-user" --project:"$task_dir/<prefix>-project"
 #            before it; prefix = "" gives bare user and project. pre_args go
 #            between the directories and the flag, args after the flag.
 #            On Linux the app runs under `timeout 120s xvfb-run -a`.
-#   command  a shell-quoted command line, run as is (not under xvfb-run).
+#   command  a shell-quoted command line, run as is (not under xvfb-run);
+#            $binary in it, or in an env value, is the app.
 #   env      variables set for that one run, written before the command.
 #
 # $task_dir is the one temporary directory the runner makes for the whole
@@ -21,7 +23,7 @@
 format = 1
 
 [[diagnostic]]
-command = "xvfb-run -a -s '-screen 0 1280x800x24' python3 tools/test-wayland-popups.py --skip-unavailable build/wheelhouse"
+command = "xvfb-run -a -s '-screen 0 1280x800x24' python3 tools/test-wayland-popups.py --skip-unavailable $binary"
 os = ["linux"]
 
 [[diagnostic]]
@@ -57,11 +59,11 @@ os = ["linux", "macos"]
 # VT engine, and the Linux job builds Cleat without one (vt: none). Running
 # them there needs a ghostty-vt build.
 [[diagnostic]]
-command = "bash tools/test-remote-terminal.sh ./build/wheelhouse"
+command = "bash tools/test-remote-terminal.sh $binary"
 os = ["macos"]
 
 [[diagnostic]]
-command = "bash tools/test-shared-terminals.sh ./build/wheelhouse"
+command = "bash tools/test-shared-terminals.sh $binary"
 os = ["macos"]
 
 [[diagnostic]]
@@ -218,6 +220,7 @@ os = ["macos"]
 
 [[diagnostic]]
 command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
+env = { WHEELHOUSE_BINARY = "$binary" }
 os = ["linux"]
 
 # Glass levels and caps on a menu, and the old keys' migration (#923). Xvfb's

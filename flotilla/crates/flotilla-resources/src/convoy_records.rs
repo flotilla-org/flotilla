@@ -10,6 +10,7 @@
 //! ([`ConvoyMemory`]) and traced on each change; it is lost on restart, and each judgement then
 //! starts again from observation. Readers at other homes see none of it.
 
+use crate::lifecycle_reads::RecordChange;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{
@@ -663,15 +664,6 @@ impl ConvoyRecord {
     }
 }
 
-/// A change to the convoys' records.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ConvoyChange {
-    /// Launch `name` held at `home`, or a record about it, was written.
-    Changed { name: String, home: String },
-    /// A home's records moved without entries to read: read them all again.
-    Rescanned,
-}
-
 /// The refusal of plain name `name`, whose role convoys in each of `projects` hold: it names each
 /// candidate as `<name>@<project>`.
 pub fn several_projects<P: AsRef<str>>(name: &str, projects: impl IntoIterator<Item = P>) -> String {
@@ -769,12 +761,12 @@ pub trait ConvoyRecords: Send + Sync {
         Ok(self.every()?.records.into_iter().filter(|record| record.admitted_at >= since && record.failure().is_some()).collect())
     }
     /// The launches whose records change, as they are written or replicated here, from now on.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the launches' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<ConvoyChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
     /// What this home observes of its own launches.
@@ -1014,7 +1006,7 @@ pub struct OpenLaunches {
 
 struct HeldOpen {
     open: BTreeSet<String>,
-    cursor: Box<dyn crate::lifecycle_reads::ChangeCursor<ConvoyChange>>,
+    cursor: Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>,
     through: BTreeMap<String, u64>,
 }
 

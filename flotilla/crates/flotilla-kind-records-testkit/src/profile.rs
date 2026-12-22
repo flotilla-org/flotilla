@@ -23,16 +23,12 @@ const SPEC_ONLY: Profile = Profile { writes: true, status: false, labels: false,
 /// A kind written as a spec, with a status kept in the same record: writing it moves the version.
 const SPEC_WITH_STATUS: Profile = Profile { status: true, status_moves_version: true, ..SPEC_ONLY };
 
-/// A kind the engine holds as its machines run: read through the port, never written to it.
-const HELD: Profile = Profile { writes: false, ..SPEC_ONLY };
-
 /// The profile of `kind`'s engine port. Each is checked against the real port by the port contract
 /// in `flotilla-provisioning`'s `kind_records_contract` tests; a kind is added here with its check.
 pub fn profile_of(kind: &str) -> Profile {
     match kind {
         "Artifact" => SPEC_ONLY,
         "Repository" => SPEC_WITH_STATUS,
-        "Environment" => HELD,
         other => panic!("{other} has no in-memory port profile; check one against its real port first"),
     }
 }

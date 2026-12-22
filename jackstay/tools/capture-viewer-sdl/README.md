@@ -4,34 +4,25 @@ The default mode creates synthetic frames and consumes them through Jackstay's
 public C API in the same process. This mode needs no porthole daemon. The existing
 SDL rendering path remains available to Katzensteg's SDL interception.
 
-From the Jackstay checkout:
+Buck builds the viewer, its test programs and their tests (`jackstay/targets.bzl`),
+linking Jackstay of the same commit. From the tree's root:
 
 ```sh
-./scripts/smoke-viewer.sh
+buck2 test //jackstay:smoke-viewer          # 30 synthetic frames, SDL dummy driver
+buck2 test //jackstay/...                   # with every viewer-* test
+buck2 build //jackstay:capture-viewer-sdl --out build/viewer/capture-viewer-sdl
 ```
 
-Leave `--frames` off the resulting `build/viewer/capture-viewer-sdl` command to
-keep the window open. `SDL_VIDEODRIVER=dummy` supports offline synthetic checks;
-it is not a substitute for real desktop capture evidence.
-
-## External library build
-
-Build Jackstay first, with `--features backend-macos` on macOS. CMake defaults to
-the current Jackstay checkout's headers and debug library. For an installed or
-separately built library, pass both locations:
-
-```sh
-cmake -S tools/capture-viewer-sdl -B build/viewer \
-  -DJACKSTAY_LIB=/absolute/path/to/libjackstay.dylib \
-  -DJACKSTAY_INCLUDE_DIR=/absolute/path/to/jackstay/include
-cmake --build build/viewer
-ctest --test-dir build/viewer --output-on-failure
-```
+The examples below run the programs from `build/viewer/`; build each one there
+the same way (`capture-input-source`, `audio-source-fixture`, ...). Leave
+`--frames` off a `capture-viewer-sdl` command to keep the window open.
+`SDL_VIDEODRIVER=dummy` supports offline synthetic checks; it is not a substitute
+for real desktop capture evidence.
 
 The viewer requires an exact header/library ABI version match during 0.x and
-exits before connecting when they differ. Rebuild both together after an ABI change.
+exits before connecting when they differ.
 
-Linux uses `libjackstay.so`. The CTest smoke checks 30 generated frames through
+The smoke checks 30 generated frames through
 the C ABI and SDL software renderer. It fails on missing/corrupt frames or renderer
 failure. The library and viewer support synthetic operation on macOS/Linux; the
 SDL native presenter uses Metal and rejects `--native` on Linux. Linux native
@@ -100,14 +91,13 @@ The optional pipeline smoke compiles the real Metal shaders and initializes the
 presenter without capture or shared events:
 
 ```sh
-cmake --build build/viewer --target metal-presenter-smoke
+buck2 build //jackstay:metal-presenter-smoke --out build/viewer/metal-presenter-smoke
 ./build/viewer/metal-presenter-smoke
 ```
 
 The separate-process acceptance test opens two temporary viewer windows, renders
 BGRA and RGBA frames from its own native producer, and verifies clean exit returns
-the admission reservation. Build with `scripts/smoke-viewer.sh` first so the
-library includes the macOS bridge:
+the admission reservation. Build the viewer into `build/viewer/` first, as above:
 
 ```sh
 JACKSTAY_VIEWER_TEST_BINARY="$PWD/build/viewer/capture-viewer-sdl" \
@@ -199,11 +189,11 @@ input socket retains cooperative behavior. Focus
 loss clears held state but retains the controller; reconnecting starts empty.
 The input connection has its own heartbeat worker, independent of rendering.
 
-`ctest --test-dir build/viewer --output-on-failure` includes separate-process
+The viewer's Buck tests include separate-process
 cooperative input, all typing modes, viewer-process-death cleanup, track
-selection/presentation/teardown, and the actual toolkit minimal example. The
-latter uses Cargo in offline mode and an isolated runtime directory; cached or
-vendored crates are required, and its first run may build the example. `--input-self-test` is a
+selection/presentation/teardown, and the actual toolkit minimal example, which
+Buck builds (`//jackstay:producer-example-minimal`) and runs in an isolated
+runtime directory. `--input-self-test` is a
 fixture for that test, not ordinary interactive behavior. The text fixture feeds
 the same event translator as live SDL input because sdl2-compat cannot translate
 pushed SDL2 text-input events. Native desktop input and live desktop capture are

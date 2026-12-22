@@ -13,13 +13,14 @@ use flotilla_resources::{
     agent_activity::AgentSessionReads,
     checkout_records::CheckoutRecords,
     clone_records::CloneRecords,
-    convoy_records::{ConvoyChange, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords},
-    environment_records::{EnvironmentChange, EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
+    convoy_records::{ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords},
+    environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords},
     held_joins::HeldJoins,
     image_build_records::ImageBuildRecords,
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, LifecycleReads, ProvisioningKind},
-    terminal_records::{TerminalChange, TerminalLaunchRequest, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal},
-    vessel_records::{VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    terminal_records::{TerminalLaunchRequest, TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal},
+    vessel_records::{VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
     EnvironmentSpec,
 };
 
@@ -224,11 +225,11 @@ impl VesselRecords for CountedVessels {
         self.port().realise(name, realisation)
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.port().changes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<VesselChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         self.port().cursor()
     }
 }
@@ -312,11 +313,11 @@ impl ConvoyRecords for CountedConvoys {
         self.records.linked_to(subject)
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.records.changes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<ConvoyChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         self.records.cursor()
     }
 
@@ -368,11 +369,11 @@ impl EnvironmentRecords for CountedEnvironments {
         self.port().request(name, spec, vessel)
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<EnvironmentChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.port().changes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<EnvironmentChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         self.port().cursor()
     }
 
@@ -446,11 +447,11 @@ impl TerminalRecords for CountedTerminals {
         self.port().renew(session)
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<TerminalChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.port().changes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<TerminalChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         self.port().cursor()
     }
 

@@ -115,7 +115,7 @@ impl TableSql {
     }
 
     /// The current name of a column an entry names: its own name, or an earlier one.
-    fn current<'n>(&'n self, name: &'n str) -> &'n str {
+    pub(crate) fn current<'n>(&'n self, name: &'n str) -> &'n str {
         self.aliases.get(name).map_or(name, String::as_str)
     }
 

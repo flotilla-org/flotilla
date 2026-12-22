@@ -8,9 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use flotilla_agent::adapter::{
-    minimum_harness_version, required_agent_adapters, AgentRequirement, CrewAssignment, CrewBriefTemplateResolver,
-};
+use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_agent_connector::{valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
@@ -32,6 +30,7 @@ use flotilla_protocol::{
     PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
+use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
@@ -141,6 +140,12 @@ pub struct ConvoyAdmission {
     /// The draw that selects a requester's account (#3884); tests fix the seed.
     #[builder(default = std::sync::RwLock::new(Arc::new(crate::random::SeededRandom::from_entropy())))]
     random: std::sync::RwLock<Arc<dyn crate::random::RandomSource>>,
+    /// The accounts' usage readings the account draw judges pace and reserve by (#5046): none
+    /// until composition installs this host's, and with a metrics query every host's.
+    #[builder(default = std::sync::RwLock::new(Arc::new(flotilla_resources::account_usage::NoReadings)))]
+    usage_readings: std::sync::RwLock<Arc<dyn flotilla_resources::account_usage::UsageReadings>>,
+    /// Where a crew stopped at its account's limit is told to a person (#5046); none tells no one.
+    attentions: Option<Arc<dyn flotilla_resources::attentions::Attentions>>,
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
@@ -183,6 +188,8 @@ struct AdmissionRuntime<'a> {
     random: Arc<dyn crate::random::RandomSource>,
     /// The account records: the usage limits the accounts-first step reads (#5044).
     accounts: &'a dyn flotilla_resources::account_access::AccountRecords,
+    /// The accounts' usage readings (#5046).
+    usage_readings: Arc<dyn flotilla_resources::account_usage::UsageReadings>,
     /// The convoys as the store holds them now, which a request snapshot does not copy: a
     /// generated branch is not one an open convoy works on (#4840).
     live_convoys: &'a dyn KindListed<ResourceConvoy>,
@@ -238,6 +245,7 @@ impl ConvoyAdmission {
                 builds: PlacementBuildJoiner { kinds: &self.kinds },
                 random: self.account_random(),
                 accounts: &*self.accounts,
+                usage_readings: self.usage_readings(),
                 live_convoys: &*self.kinds.convoys,
             },
         }
@@ -704,9 +712,9 @@ impl ConvoyAdmission {
                 ensure: None,
                 provenance: BTreeMap::new(),
             },
+            &bindings,
         )
         .await?;
-        self.accounts.open(namespace, bindings).await?;
         let address = convoy_address(&admission.spec.role, &admission.spec.project_ref);
         let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
         Ok((admission.name, address, admission.naming, warnings))
@@ -736,26 +744,32 @@ impl ConvoyAdmission {
         Ok(name)
     }
 
+    /// Admits launch `name` as `bundle` froze it, its requesters' account `bindings` opening in
+    /// the launch's own write (#5052).
     async fn create_convoy_with_workflow_snapshot(
         &self,
         namespace: &str,
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
+        bindings: &[PendingBinding],
     ) -> Result<(), String> {
-        self.write_launch(namespace, name, bundle, LaunchCommit::Admit).await.map(|_| ())
+        self.write_launch(namespace, name, bundle, LaunchCommit::Admit, bindings).await.map(|_| ())
     }
 
     /// Writes what admission froze for launch `name` (its briefs, workflow and placement
     /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, or
     /// a standing convoy's crew relaunched in place under its configuration (#4957), which returns
-    /// the crew launches it started. The snapshots of a launch never admitted are released; a
-    /// refused relaunch leaves its convoy's as they were.
+    /// the crew launches it started. Either way the account `bindings` admission chose commit in
+    /// that same write (#5052): the home's binding pass, woken by the launch, never finds its
+    /// requesters unbound and draws over them. The snapshots of a launch never admitted are
+    /// released; a refused relaunch leaves its convoy's as they were.
     async fn write_launch(
         &self,
         namespace: &str,
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
         commit: LaunchCommit<'_>,
+        bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
         let ConvoySnapshotBundle {
             spec,
@@ -795,12 +809,11 @@ impl ConvoyAdmission {
             let seed = ConvoyStatus { placement_decision, naming, ensure_admission: ensure.cloned(), ..ConvoyStatus::default() };
             let convoy = self.launch_object(namespace, name, spec, workflow, seed, annotations)?;
             let result = match commit {
-                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy).await.map(|()| Vec::new()),
+                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy, bindings).await.map(|()| Vec::new()),
                 LaunchCommit::Relaunch { reason } => {
                     let works: Vec<String> = workflow.vessels.iter().map(|vessel| vessel.name.clone()).collect();
-                    self.convoys
-                        .relaunch(&convoy, &works, flotilla_resources::convoy::engine::RelaunchCause::Roll, reason, Some(&convoy))
-                        .await
+                    let cause = flotilla_resources::convoy::engine::RelaunchCause::Roll;
+                    self.convoys.relaunch(&convoy, &works, cause, reason, Some(&convoy), bindings).await
                 }
             };
             if result.is_err() {
@@ -1141,26 +1154,11 @@ impl ConvoyAdmission {
             }
             roots.sort();
             roots.dedup();
-            let members = requirement
-                .crew
-                .iter()
-                .enumerate()
-                .map(|(index, member)| flotilla_agent::adapter::CrewBriefMember {
-                    role: member.role.clone(),
-                    state: if requirement.starts_eagerly(index) { "active" } else { "latent" }.to_string(),
-                    is_agent: matches!(member.source, CrewSource::Agent { .. }),
-                    vessel: None,
-                })
-                .chain(flotilla_agent::adapter::other_vessel_members(&workflow.vessels, &requirement.name))
-                .collect::<Vec<_>>();
+            let members = flotilla_agent::adapter::seat_members(Some(requirement), &requirement.name, &workflow.vessels, &|index, _| {
+                requirement.starts_eagerly(index)
+            });
             for process in &requirement.crew {
                 let CrewSource::Agent { prompt, brief_template, .. } = &process.source else { continue };
-                let assignment = match prompt.as_deref() {
-                    Some(prompt) => CrewAssignment::Prompt(prompt),
-                    None if !spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-                    None if spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
-                    None => CrewAssignment::Unassigned,
-                };
                 let mut options = templates.render_options_with_fork_stance(
                     brief_template.as_deref(),
                     Some(&spec.project_ref),
@@ -1174,22 +1172,6 @@ impl ConvoyAdmission {
                     convoy: name.to_string(),
                     vessel_ref: format!("{name}-{}", requirement.name),
                 };
-                let mut brief = flotilla_agent::adapter::build_convoy_crew_brief_with_options(
-                    &convoy,
-                    &context,
-                    &requirement.name,
-                    &process.role,
-                    assignment,
-                    &members,
-                    &options,
-                )?;
-                flotilla_agent::adapter::append_convoy_work_context(
-                    &mut brief.content,
-                    &convoy,
-                    &repository_refs,
-                    &requirement.credential_scopes,
-                    None,
-                );
                 let project = spec.project_ref.as_str();
                 let address = flotilla_resources::crew_role_address(project, name, &requirement.name, &process.role);
                 let mut book =
@@ -1211,8 +1193,19 @@ impl ConvoyAdmission {
                 }
                 book.contacts.sort_by(|a, b| a.address.cmp(&b.address));
                 book.contacts.dedup_by(|a, b| a.address == b.address);
-                brief.content.push('\n');
-                brief.content.push_str(&book.render());
+                let brief = flotilla_agent::adapter::SeatBrief {
+                    convoy: &convoy,
+                    context: &context,
+                    vessel: &requirement.name,
+                    role: &process.role,
+                    prompt: prompt.as_deref(),
+                    members: &members,
+                    options: &options,
+                    repository_refs: &repository_refs,
+                    credential_scopes: &requirement.credential_scopes,
+                    work_dir: None,
+                }
+                .render(&book)?;
                 writer.put_brief(namespace, name, &process.role, name, brief.content.as_bytes(), options.charter_commit.as_deref()).await?;
             }
         }
@@ -1339,9 +1332,9 @@ impl ConvoyAdmission {
                 ensure: Some(&ensure.spec),
                 provenance: annotations,
             },
+            &bindings,
         )
         .await?;
-        self.accounts.open(namespace, bindings).await?;
         Ok(admission.name)
     }
 
@@ -1397,9 +1390,9 @@ impl ConvoyAdmission {
                     provenance: annotations,
                 },
                 LaunchCommit::Relaunch { reason: changes },
+                &bindings,
             )
             .await?;
-        self.accounts.open(namespace, bindings).await?;
         Ok(launches)
     }
 }
@@ -1502,13 +1495,11 @@ impl ConvoyAdmission {
                     ensure: None,
                     provenance: BTreeMap::new(),
                 },
+                &bindings,
             )
             .await
         {
-            Ok(()) => match self.accounts.open(namespace, bindings).await {
-                Ok(()) => CommandValue::ConvoyCreated { name: address },
-                Err(message) => CommandValue::Error { message },
-            },
+            Ok(()) => CommandValue::ConvoyCreated { name: address },
             Err(message) => CommandValue::Error { message },
         }
     }
@@ -1523,8 +1514,11 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         placements: AdmittedPlacements<'_>,
         pins: &[(String, String)],
-    ) -> Result<Vec<flotilla_resources::account_access::PendingBinding>, String> {
+    ) -> Result<Vec<PendingBinding>, String> {
         let by_role = account_pins(pins)?;
+        let weights = self.fleet_weights(namespace).await?;
+        let readings = self.usage_readings();
+        let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         crate::account_access::choose_bindings(
             &self.kinds.account_access(),
             &*self.accounts,
@@ -1536,6 +1530,7 @@ impl ConvoyAdmission {
             placements.vessels,
             placements.convoy,
             &by_role,
+            usage,
             &*self.account_random(),
             flotilla_schema::Timestamp::from_datetime(&self.clock.now()),
         )
@@ -1551,8 +1546,30 @@ impl ConvoyAdmission {
         *self.random.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = random;
     }
 
-    /// The home pass over one convoy's account bindings (#3882 lifecycle). Only binding a
-    /// requester that has none is serialised against admission; the rest is per convoy.
+    fn usage_readings(&self) -> Arc<dyn flotilla_resources::account_usage::UsageReadings> {
+        Arc::clone(&self.usage_readings.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    /// Replace where the account draw reads usage from (#5046): composition installs this host's
+    /// readings, and with a metrics query every host's.
+    pub fn set_usage_readings(&self, readings: Arc<dyn flotilla_resources::account_usage::UsageReadings>) {
+        *self.usage_readings.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = readings;
+    }
+
+    /// The fleet's dispatch weights: its DispatchWeights record, else the built-in weights.
+    async fn fleet_weights(&self, namespace: &str) -> Result<flotilla_resources::DispatchWeightsSpec, String> {
+        match self.kinds.dispatch_weights.get(namespace, flotilla_resources::dispatch_weights::FLEET_WEIGHTS).await {
+            Ok(record) => Ok(record.spec),
+            Err(ResourceError::NotFound { .. }) => Ok(flotilla_resources::DispatchWeightsSpec::builtin()),
+            Err(error) => Err(format!("dispatch weights: {error}")),
+        }
+    }
+
+    /// The home pass over one convoy's account bindings (#3882 lifecycle). It binds only a
+    /// requester that truly has none: the bindings admission chose are written with the launch
+    /// itself (#5052), so the pass, woken by the launch, never finds them missing. Each usage limit
+    /// it records on an open binding is acted on once, as the fleet's `at_limit` says (#5046):
+    /// recording it is the edge, and the same notice again records nothing.
     pub async fn reconcile_convoy_accounts(
         &self,
         namespace: &str,
@@ -1564,9 +1581,22 @@ impl ConvoyAdmission {
             Err(error) => return Err(format!("read convoy `{convoy}`: {error}")),
         };
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
+        let weights = self.fleet_weights(namespace).await?;
+        let readings = self.usage_readings();
+        let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         let (mut changes, unbound) =
-            crate::account_access::reconcile_convoy_bindings(&self.kinds.account_access(), &*self.accounts, namespace, &convoy, now)
+            crate::account_access::reconcile_convoy_bindings(&self.kinds.account_access(), &*self.accounts, namespace, &convoy, usage, now)
                 .await?;
+        let limited: Vec<(String, String)> = changes
+            .iter()
+            .filter_map(|(binding, change)| match change {
+                crate::account_access::BindingChange::LimitObserved(notice) => Some((binding.clone(), notice.clone())),
+                _ => None,
+            })
+            .collect();
+        for (binding, notice) in limited {
+            changes.extend(self.act_at_limit(namespace, &convoy, &binding, &notice, weights.at_limit, usage, now).await?);
+        }
         if !unbound.is_empty() {
             // Re-read: the convoy may have ended since. A requester another path (admission, a
             // rebind) bound meanwhile keeps that binding: `open` keeps an open one.
@@ -1582,7 +1612,97 @@ impl ConvoyAdmission {
         Ok(changes)
     }
 
-    /// An explicit rebind of one requester's account (#3882).
+    /// Acts on a usage limit just recorded on open binding `binding` (#5046). Under `move` another
+    /// usable account is drawn and the crew rebound to it, the closed binding recording why; with
+    /// none usable, and under `ask`, the crew stays stopped and a person is told once: the reset,
+    /// the accounts usable now, and the one action that moves it.
+    #[allow(clippy::too_many_arguments)]
+    async fn act_at_limit(
+        &self,
+        namespace: &str,
+        convoy: &ResourceObject<ResourceConvoy>,
+        binding: &str,
+        notice: &str,
+        at_limit: flotilla_resources::AtLimit,
+        usage: crate::account_access::Usage<'_>,
+        now: flotilla_schema::Timestamp,
+    ) -> Result<Vec<(String, crate::account_access::BindingChange)>, String> {
+        use crate::account_access::BindingChange;
+        let Some(record) = self.accounts.binding(namespace, binding).await? else { return Ok(Vec::new()) };
+        let Some((_, role)) = flotilla_resources::account_access::requester_parts(&record.spec.requester) else { return Ok(Vec::new()) };
+        let credential = record.spec.credential.0.to_string();
+        let limit = self.accounts.credential_limits(namespace).await?.remove(&record.spec.credential);
+        let resets = limit.as_ref().map(|limit| crate::account_access::rfc3339(limit.resets_at));
+        let mut fell_back = None;
+        let pinned = matches!(record.spec.selection, flotilla_resources::account_access::Selection::Pin { .. });
+        if at_limit == flotilla_resources::AtLimit::Move && pinned {
+            // A pinned account is a person's choice: only a person moves it.
+            fell_back = Some(format!("the role's account is pinned to `{credential}`"));
+        } else if at_limit == flotilla_resources::AtLimit::Move {
+            let reason = format!("moved at its usage limit (at_limit: move): {notice}");
+            match crate::account_access::rebind(
+                &self.kinds.account_access(),
+                &*self.kinds.convoys,
+                &*self.accounts,
+                namespace,
+                &convoy.metadata.name,
+                &role,
+                None,
+                usage,
+                &*self.account_random(),
+                now,
+                &reason,
+            )
+            .await
+            {
+                Ok(opened) => {
+                    tracing::info!(convoy = %convoy.metadata.name, %role, from = %credential, to = %opened.credential, %reason, "crew moved to another account at its usage limit");
+                    return Ok(vec![(binding.to_owned(), BindingChange::Moved { to: opened.credential.0.to_string(), reason })]);
+                }
+                Err(error) => fell_back = Some(error),
+            }
+        }
+        // Asking: the accounts usable now, judged only here, as a move judged its own.
+        let (_, accounts) = crate::account_access::role_accounts(
+            &self.kinds.account_access(),
+            &*self.kinds.convoys,
+            &*self.accounts,
+            namespace,
+            &convoy.metadata.name,
+            &role,
+            usage,
+            now,
+        )
+        .await?;
+        let usable: Vec<String> = accounts.alternative.usable().into_iter().map(|name| name.0.to_string()).collect();
+        let mut told = format!("`{role}` stopped at its account's usage limit: {notice}\n");
+        match &resets {
+            Some(resets) => told.push_str(&format!("Account `{credential}` resets at {resets}.\n")),
+            None => told.push_str(&format!("Account `{credential}` states no reset.\n")),
+        }
+        if usable.is_empty() {
+            let why = accounts.alternative.exclusions.iter().map(|(name, why)| format!("`{name}`: {why}")).collect::<Vec<_>>().join("; ");
+            told.push_str(&format!("No other account is usable now ({why}).\n"));
+        } else {
+            let names = usable.iter().map(|name| format!("`{name}`")).collect::<Vec<_>>().join(", ");
+            told.push_str(&format!("Usable accounts now: {names}.\n"));
+        }
+        if let Some(error) = &fell_back {
+            told.push_str(&format!("at_limit is `move`, but it could not move: {error}\n"));
+        }
+        told.push_str(&format!("To move it: flotilla convoy rebind {} --role {role}", convoy.metadata.name));
+        let Some(attentions) = &self.attentions else {
+            tracing::warn!(convoy = %convoy.metadata.name, %role, reason = %told, "a crew at its usage limit has no one to tell");
+            return Ok(vec![(binding.to_owned(), BindingChange::Asked(told))]);
+        };
+        let began_at = limit.as_ref().and_then(|limit| limit.observed_at.to_datetime()).unwrap_or_else(|| self.clock.now());
+        let fact = flotilla_resources::attentions::Fact::AccountLimit { convoy: convoy.metadata.name.clone(), role: role.clone() };
+        attentions.raise(namespace, &flotilla_resources::attentions::Attention::new(fact, told.clone(), began_at)).await?;
+        Ok(vec![(binding.to_owned(), BindingChange::Asked(told))])
+    }
+
+    /// An explicit rebind of one requester's account (#3882). A person told the crew stopped at its
+    /// limit (#5046) is told no more: the action was taken.
     pub async fn rebind_account(
         &self,
         namespace: &str,
@@ -1591,7 +1711,10 @@ impl ConvoyAdmission {
         pin: Option<&str>,
     ) -> Result<flotilla_resources::AccountBindingSpec, String> {
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
-        crate::account_access::rebind(
+        let weights = self.fleet_weights(namespace).await?;
+        let readings = self.usage_readings();
+        let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
+        let opened = crate::account_access::rebind(
             &self.kinds.account_access(),
             &*self.kinds.convoys,
             &*self.accounts,
@@ -1599,10 +1722,19 @@ impl ConvoyAdmission {
             convoy,
             role,
             pin,
+            usage,
             &*self.account_random(),
             now,
+            flotilla_resources::account_access::REBIND_REASON,
         )
-        .await
+        .await?;
+        if let Some(attentions) = &self.attentions {
+            let subject = flotilla_resources::attentions::Subject::ConvoyRole { convoy: convoy.to_owned(), role: role.to_owned() };
+            if let Err(error) = attentions.clear(namespace, flotilla_resources::attentions::Sender::Capabilities, &subject).await {
+                tracing::warn!(%convoy, %role, %error, "the rebound crew's usage-limit message could not be withdrawn");
+            }
+        }
+        Ok(opened)
     }
 }
 
@@ -1838,7 +1970,7 @@ impl AdmissionReadContext<'_> {
             live.extend(
                 flotilla_resources::checkout_records::latest_launches(launches)
                     .into_values()
-                    .filter(|checkout| !checkout.ended() && checkout.branch() == branch)
+                    .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
                     .map(|checkout| (*key, checkout)),
             );
         }
@@ -2462,6 +2594,10 @@ impl AdmissionReadContext<'_> {
             cascade.set(&format!("roles.{role}.{ACCOUNT_SETTING}"), credential, override_layer);
         }
         let harnesses: Vec<&str> = weights.harnesses.keys().map(String::as_str).collect();
+        let usage = crate::account_access::Usage {
+            readings: &*self.runtime.usage_readings,
+            reserve: weights.reserve_percent.map(|reserve| reserve.0),
+        };
         let accounts = crate::account_access::usable_accounts(
             &self.kinds.account_access(),
             self.runtime.accounts,
@@ -2471,6 +2607,7 @@ impl AdmissionReadContext<'_> {
             &workflow.spec,
             &harnesses,
             &pins,
+            usage,
             flotilla_schema::Timestamp::from_datetime(&self.runtime.clock.now()),
         )
         .await?;
@@ -5135,6 +5272,12 @@ fn require_open_continuation(status: &flotilla_protocol::ChangeRequestStatus, id
 
 #[cfg(test)]
 pub async fn handler_contract_fixture() -> HandlerContractFixture {
+    handler_contract_fixture_with(|path| path).await
+}
+
+/// [`handler_contract_fixture`], admission writing its convoys through `wrap` of the engine's path.
+#[cfg(test)]
+pub async fn handler_contract_fixture_with(wrap: impl FnOnce(EngineConvoyPath) -> EngineConvoyPath) -> HandlerContractFixture {
     use flotilla_discovery_testkit::fake_discovery;
 
     // Discovery stands in for host/subprocess I/O; orchestration and stores are real.
@@ -5160,7 +5303,7 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     let admission = ConvoyAdmission::builder()
         .kinds(crate::test_support::kinds_of(&engine.engine))
         .home(NodeId::new(engine.engine.home()))
-        .convoys(engine.convoys.path())
+        .convoys(wrap(engine.convoys.path()))
         .accounts(Arc::clone(&engine.engine.ports.accounts))
         .discovered_checkouts(DiscoveredCheckouts::default())
         .config(Arc::clone(&config))
@@ -5178,6 +5321,7 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
         .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
         // The engine's readings, as composition installs them; none is held here.
         .lifecycle_reads(Arc::clone(crate::test_support::no_held_checkouts()))
+        .attentions(engine.messages.attentions())
         .build();
     HandlerContractFixture { owner: admission, namespace: provisioning_namespace, temp, engine }
 }

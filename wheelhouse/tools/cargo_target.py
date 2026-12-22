@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Print a Cargo member's target directory or resolve the Cleat diagnostic binary."""
+"""Print a Cargo member's target directory or resolve the Cleat diagnostic binary
+(WHEELHOUSE_CLEAT_BIN when set)."""
 import json
 import os
 import subprocess
@@ -34,9 +35,13 @@ if __name__ == "__main__":
     if mode == "--cleat-target":
         print(cleat_target_directory())
     elif mode == "--cleat-bin":
-        # Match native/build.sh, which selects release when the variable is present.
-        profile = "release" if "release" in os.environ else "debug"
-        print(cleat_target_directory() / profile / "cleat")
+        if os.environ.get("WHEELHOUSE_CLEAT_BIN"):
+            # A Cleat built elsewhere: Buck's, for its tests (targets.bzl).
+            print(Path(os.environ["WHEELHOUSE_CLEAT_BIN"]).resolve())
+        else:
+            # Match native/build.sh, which selects release when the variable is present.
+            profile = "release" if "release" in os.environ else "debug"
+            print(cleat_target_directory() / profile / "cleat")
     else:
         # Keep Cargo configuration and relative paths scoped to the caller.
         print(target_directory(mode, cwd=Path.cwd()))

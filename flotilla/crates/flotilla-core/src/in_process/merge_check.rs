@@ -24,7 +24,7 @@ impl ManagedCloneMergeCheck {
         tokio::task::spawn_blocking(carry(move || {
             let home = reads.home()?.to_string();
             let clones = reads.clones()?.of_repository(&repository)?;
-            Ok(clones.into_iter().filter(|clone| clone.home == home && clone.is_ready()).max_by_key(|clone| clone.requested_at))
+            Ok(clones.into_iter().filter(|clone| clone.home == home && clone.reading.is_ready()).max_by_key(|clone| clone.requested_at))
         }))
         .await
         .map_err(|error| format!("clone readings: {error}"))?

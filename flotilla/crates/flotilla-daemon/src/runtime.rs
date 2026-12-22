@@ -33,10 +33,10 @@ mod tender_events;
 pub(crate) mod tender_link;
 mod terminal;
 mod vessel_requests_controller;
+use flotilla_resources::launch_name::LaunchName;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
-use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
@@ -87,7 +87,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_catalog, credential_reads, ensure_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -236,6 +236,14 @@ impl DaemonRuntime {
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
         daemon.require_lifecycle_reads_installed()?;
+        // The account draw reads this host's own crews' usage, and with `[admission]
+        // usage_query_url` every host's from the metrics server (#5046).
+        let usage = crate::account_usage::FleetUsage::new(
+            daemon.account_usage(),
+            daemon_config.admission.usage_query_url.as_deref(),
+            Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
+        )?;
+        daemon.admission().set_usage_readings(Arc::new(usage));
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
@@ -585,19 +593,6 @@ impl DaemonRuntime {
         let controller_metrics = Arc::new(flotilla_store::load_metrics::ControllerMetricsRegistry::default());
         let mut controller_state = None;
         let mut delivery_stop = None;
-        daemon
-            .install_convoy_ensure_reconciler(Arc::new(
-                EnsureReconciler::builder()
-                    .teardown(daemon.convoy_teardown())
-                    .reads(ensure_reads(&daemon.resource_reads()))
-                    .attentions(daemon.attentions())
-                    .home(daemon.node_id().clone())
-                    .clock(daemon.clock_for_scenarios())
-                    .manifest_roots(daemon.manifest_roots())
-                    .standing_roles(daemon.standing_roles())
-                    .build(),
-            ))
-            .await;
         if options.start_controllers {
             // ADR 0062: composed images are built by this host's build
             // service (the host's owned BuildKit builder) when a
@@ -828,6 +823,7 @@ impl StartupRestoration {
             controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(
                 runtime.clone(),
                 self.fleet.clone(),
+                crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon)),
                 doors,
                 Arc::clone(replication),
             )));
@@ -1569,7 +1565,7 @@ fn spawn_convoy_controller(
                 daemon.crew_message_path(),
             )
             .with_forges(daemon.forge_records())
-            .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
+            .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
@@ -1598,7 +1594,7 @@ fn spawn_convoy_controller(
                     Arc::clone(home.memory()),
                     daemon.host_records(),
                     daemon.crew_message_path(),
-                    daemon.reconciler_wakes(namespace_string.clone()),
+                    daemon.crew().reconciler_wakes(namespace_string.clone()),
                     daemon.convoy_wakes(),
                 )
             });
@@ -1853,7 +1849,7 @@ async fn open_provisioning_lifecycles(
 /// launches, oldest first: its session, `<..>-<vessel>-<role>`, as named aboard each launch of its
 /// work in its convoy held here up to `vessel`. Its own session alone where those cannot be read.
 fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads, launch: &str, vessel: &str) -> Vec<String> {
-    let Some((session, _)) = launch.rsplit_once('#') else { return Vec::new() };
+    let Some(LaunchName { of: session, .. }) = LaunchName::parse(launch) else { return Vec::new() };
     let own = vec![session.to_owned()];
     if vessel.is_empty() || !session.contains(vessel) {
         return own;

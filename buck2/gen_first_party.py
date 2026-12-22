@@ -206,6 +206,8 @@ BUILDSCRIPT_ENV = {
         "PROFILE": PROFILE,
     },
     "flotilla": BUILD_ID_ENV,
+    # The vessel CLI, `flotilla-cli`'s binary, hands off to the same siblings (#5116).
+    "flotilla-cli": BUILD_ID_ENV,
     "flotilla-tui": BUILD_ID_ENV,
     "flotilla-table": BUILD_ID_ENV,
     "flotilla-mcp": BUILD_ID_ENV,

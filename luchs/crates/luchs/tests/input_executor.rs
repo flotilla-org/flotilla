@@ -1,7 +1,7 @@
 mod common;
 use jackstay::input::*;
 use luchs::{
-    helper::Helper,
+    helper::{CommandOutcome, Helper},
     input::{Executor, ScrollRemainder},
 };
 use std::time::Duration;
@@ -42,6 +42,9 @@ fn executor(helper: &Helper) -> Executor {
 
 #[test]
 fn acknowledged_input_maps_executed_unsupported_failed_and_timeout() {
+    // Only the last command has a short deadline, and the helper acks it only
+    // after the test has seen it time out, so a slow ack can't be mistaken for
+    // a timeout or a late one for an answer.
     let mut helper = fake(
         r#"
 for outcome in ['executed', 'unsupported', 'failed']:
@@ -49,22 +52,29 @@ for outcome in ['executed', 'unsupported', 'failed']:
     assert cmd['type']=='text' and cmd['text']=='é🙂\u0000'
     ack(cmd,outcome)
 cmd=command()
-time.sleep(0.5)
-ack(cmd)
+release=command(); assert release['type']=='release'
+ack(cmd); ack(release)
 "#,
     );
-    let mut executor = executor(&helper).with_timeout(Duration::from_millis(300));
-    for outcome in [
-        Outcome::Executed,
-        Outcome::Unsupported,
-        Outcome::Uncertain,
-        Outcome::Uncertain,
-    ] {
+    let mut executor = executor(&helper);
+    for outcome in [Outcome::Executed, Outcome::Unsupported, Outcome::Uncertain] {
         assert_eq!(
             executor.execute(work(Operation::Event(Event::Text("é🙂\0".into())))),
             outcome
         );
     }
+    let mut executor = executor.with_timeout(Duration::from_millis(300));
+    assert_eq!(
+        executor.execute(work(Operation::Event(Event::Text("é🙂\0".into())))),
+        Outcome::Uncertain
+    );
+    let release = helper
+        .send_json_command(
+            serde_json::json!({"type": "release"}),
+            Duration::from_secs(3),
+        )
+        .unwrap();
+    assert_eq!(release.wait(), CommandOutcome::Executed);
     helper.finish().unwrap();
     assert_eq!(helper.ignored_acks(), 1);
 }
@@ -146,18 +156,30 @@ fn pump(target: &Target, e: &mut Executor) {
 }
 #[test]
 fn replacement_waits_for_helper_cleanup_ack_and_geometry_cleans_only_pointer() {
-    let mut helper = fake(
-        r#"
+    // The helper holds the cleanup ack until the test releases it, so the
+    // replacement is observed while the cleanup is still running, whatever the
+    // scheduling.
+    let (started_send, started) = std::sync::mpsc::channel();
+    let mut helper = Helper::spawn_with_state(
+        &mut common::python(
+            r#"
 cmd=command(); assert cmd['type']=='mouse_down'; ack(cmd)
 cmd=command(); assert cmd['type']=='key_down'; ack(cmd)
 cmd=command(); assert cmd['type']=='cleanup' and cmd['scope']=='pointer'; ack(cmd)
 cmd=command(); assert cmd['type']=='key_up' and cmd['key_code']==0 and cmd['press']==42; ack(cmd)
 cmd=command(); assert cmd['type']=='cleanup' and cmd['scope']=='all'
 control(3,{'cleanup_started':True})
-time.sleep(0.15)
-ack(cmd)
+release=command(); assert release['type']=='release'
+ack(cmd); ack(release)
 "#,
-    );
+        ),
+        move |state| {
+            if state.contains_key("cleanup_started") {
+                started_send.send(()).unwrap();
+            }
+        },
+    )
+    .unwrap();
     let target = Target::new(Config {
         modes: 7,
         ..Config::default()
@@ -206,10 +228,17 @@ ack(cmd)
     let id = w.id;
     let handle = std::thread::spawn(move || e.execute(w));
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
-    std::thread::sleep(Duration::from_millis(50));
+    started.recv().unwrap();
     assert!(!handle.is_finished());
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
+    let release = helper
+        .send_json_command(
+            serde_json::json!({"type": "release"}),
+            Duration::from_secs(3),
+        )
+        .unwrap();
     assert_eq!(handle.join().unwrap(), Outcome::Executed);
+    assert_eq!(release.wait(), CommandOutcome::Executed);
     // Ack alone is not the library barrier: completion must also be recorded.
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
     target.complete(id, Outcome::Executed).unwrap();

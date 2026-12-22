@@ -24,12 +24,15 @@ use flotilla_read_surface::ResourceReads;
 use flotilla_resources::checkout_records::CheckoutRecords as _;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::terminal_records::TerminalRecords as _;
-use flotilla_resources::vessel_records::{VesselChange, VesselRecords as _, VesselStep};
 use flotilla_resources::StatusPatch;
 use flotilla_resources::{
     external_patches, Artifact, ChangeRequest, Convoy, ConvoyAttention, HoldAct, Issue, LeafMaker, NudgeObligation, ObservedChecks,
     Project, ResourceError, RetryCeiling, StallEvidenceSource, StallRung, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
     TerminalAttentionState, TerminalSession, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, TurnDeliveryRung,
+};
+use flotilla_resources::{
+    lifecycle_reads::RecordChange,
+    vessel_records::{VesselRecords as _, VesselStep},
 };
 use flotilla_resources::{
     BoundChangeRequest, CheckoutSpec, ControllerRetry, ConvoyPhase, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, CrewWorkPhase,
@@ -1341,11 +1344,11 @@ fn convoy_controller(
                     Err(broadcast::error::RecvError::Closed) => return Ok(()),
                 },
                 change = vessel_changes.recv() => match change {
-                    Ok(VesselChange::Changed { name, home }) => match vessels.get(&name, Some(&home)).map_err(ResourceError::other)? {
+                    Ok(RecordChange::Changed { name, home }) => match vessels.get(&name, Some(&home)).map_err(ResourceError::other)? {
                         Some(vessel) => vessel.convoy,
                         None => continue,
                     },
-                    Ok(VesselChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                    Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => {
                         for convoy in convoys.local("flotilla").await? {
                             pass(convoy.metadata.name).await?;
                         }

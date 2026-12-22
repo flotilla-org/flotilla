@@ -16,7 +16,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
-    terminal_records::{TerminalChange, TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
+    lifecycle_reads::RecordChange,
+    terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     ConditionValue,
 };
 use flotilla_test_support::TestSocketDir;
@@ -310,7 +311,7 @@ async fn launch_changes_and_a_restarted_tender_drive_the_publications() {
         follow(&publisher, HOST, launches, changes, feeder_changes, registrations, &sockets).await;
     };
     let binding = binding_path(&tender.paths.runtime, &publication());
-    let change = |home: &str| TerminalChange::Changed { name: "terminal-work-coder#1".into(), home: home.into() };
+    let change = |home: &str| RecordChange::Changed { name: "terminal-work-coder#1".into(), home: home.into() };
     let script = async {
         *launches.lock().unwrap() = vec![launch(1, HOST_DIRECT, &root, "default@1")];
         changed.send(change("elsewhere")).expect("followed");

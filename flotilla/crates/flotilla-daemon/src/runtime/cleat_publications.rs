@@ -15,10 +15,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_protocol::result_set::{CleatEndpoint, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, FEARNOUGHT_PUBLICATION_NAME};
-use flotilla_resources::{
-    feeder_records::{FeederChange, FeederRecord},
-    terminal_records::{TerminalChange, TerminalRecord},
-};
+use flotilla_resources::{feeder_records::FeederRecord, lifecycle_reads::RecordChange, terminal_records::TerminalRecord};
 use flotilla_store::load_metrics::{attributed, caller};
 use tender_types::{
     api::{PublicationEntry, PublishEndpoint},
@@ -260,8 +257,8 @@ pub(super) async fn follow(
     publisher: &CleatPublisher,
     home: &str,
     launches: impl Fn() -> Result<Vec<CarriedDaemon>, String>,
-    mut changes: broadcast::Receiver<TerminalChange>,
-    mut feeder_changes: broadcast::Receiver<FeederChange>,
+    mut changes: broadcast::Receiver<RecordChange>,
+    mut feeder_changes: broadcast::Receiver<RecordChange>,
     mut registered: watch::Receiver<()>,
     sockets: &dyn CleatSockets,
 ) {
@@ -273,7 +270,7 @@ pub(super) async fn follow(
     let forward = tokio::spawn(async move {
         loop {
             match changes.recv().await {
-                Ok(TerminalChange::Changed { home: changed, .. }) if changed != forward_home => {}
+                Ok(RecordChange::Changed { home: changed, .. }) if changed != forward_home => {}
                 Ok(_) | Err(RecvError::Lagged(_)) => drop(wake.send(())),
                 Err(RecvError::Closed) => return,
             }
@@ -283,7 +280,7 @@ pub(super) async fn follow(
     let forward_feeders = tokio::spawn(async move {
         loop {
             match feeder_changes.recv().await {
-                Ok(FeederChange::Changed { home: changed, .. }) if changed != feeder_home => {}
+                Ok(RecordChange::Changed { home: changed, .. }) if changed != feeder_home => {}
                 Ok(_) | Err(RecvError::Lagged(_)) => drop(feeder_wake.send(())),
                 Err(RecvError::Closed) => return,
             }

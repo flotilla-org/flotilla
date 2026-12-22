@@ -9,8 +9,8 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_protocol::{FleetStaleness, HostName, QueryId, Relationship, SubjectKind};
 use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
-    Checkout, CheckoutSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, InputMeta,
-    ObservedCheckoutSpec, Project, ProjectSpec, RepositoryKey, ResourceProvenance, TerminalSessionSource, TerminalSessionSpec,
+    CheckoutSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, InputMeta, ObservedCheckoutSpec,
+    Project, ProjectSpec, RepositoryKey, ResourceProvenance, TerminalSessionSource, TerminalSessionSpec,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 
@@ -493,15 +493,13 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
         assert!(rows.iter().all(|row| row.path == "/srv/widgets" && row.resource.host.as_ref() == Some(&row.host)));
     }
     // kiwi reads feta's checkout from the engine, homed on feta; kiwi holds none of its own.
-    let sources = kiwi.resource_reads().listed::<Checkout>().listed("flotilla").await.expect("checkout sources");
-    assert!(!sources.is_empty(), "kiwi reads feta's checkout");
-    assert!(
-        sources
-            .iter()
-            .all(|source| matches!(&source.provenance, ResourceProvenance::Replica { origin_root, .. } if *origin_root == *feta.node_id())),
-        "every checkout kiwi lists is homed on feta"
-    );
-    assert!(kiwi.resource_reads().listed::<Checkout>().local("flotilla").await.expect("local checkouts").is_empty());
+    let lifecycle = kiwi.lifecycle_reads();
+    let reads = lifecycle.checkouts().expect("checkouts");
+    let every = reads.every().expect("every home's checkouts");
+    let feta_home = feta.lifecycle_reads().checkouts().expect("feta's checkouts").home().to_owned();
+    assert!(!every.is_empty(), "kiwi reads feta's checkout");
+    assert!(every.iter().all(|launch| launch.home == feta_home), "every checkout kiwi reads is homed on feta: {every:?}");
+    assert!(reads.here().expect("kiwi's own checkouts").is_empty());
     checkouts.finish(&launch, flotilla_provisioning_testkit::Ending::Released);
     flotilla_daemon_testkit::engine::engine(&feta).terminals.release(&independent);
     tokio::time::timeout(Duration::from_secs(5), async {

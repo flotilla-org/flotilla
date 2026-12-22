@@ -6,10 +6,13 @@ use std::{
 };
 
 use flotilla_protocol::{RepoIdentity, RepoSelector};
-use flotilla_resources::checkout_records::Launches;
+use flotilla_resources::checkout_records::{CheckoutLaunch, Launches};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
-use flotilla_resources::{Checkout, CheckoutPhase, CheckoutSpec, Project, Repository, RepositoryKey};
+use flotilla_resources::{
+    Checkout, CheckoutPhase, CheckoutSpec, CheckoutStatus, LifecycleAuthority, ObjectMeta, Project, Repository, RepositoryKey,
+    ResourceObject, AUTHORITY_LABEL, CONVOY_LABEL, REPO_KEY_LABEL,
+};
 use flotilla_store::kind_ports::KindListed;
 
 use flotilla_paths::path_context::canonical_or_original;
@@ -121,7 +124,7 @@ pub async fn local_checkouts_with_lifecycle_reads(
     namespace: &str,
     local_host: &str,
     reads: &dyn LifecycleReads,
-) -> Result<Vec<flotilla_resources::ResourceObject<Checkout>>, String> {
+) -> Result<Vec<ResourceObject<Checkout>>, String> {
     let mut checkouts =
         discovered.views(namespace).into_iter().map(|checkout| (checkout.metadata.name.clone(), checkout)).collect::<BTreeMap<_, _>>();
     let held = flotilla_resources::checkout_records::latest_launches(reads.checkouts()?.launches(Launches::Here)?);
@@ -130,7 +133,7 @@ pub async fn local_checkouts_with_lifecycle_reads(
     for name in held.keys() {
         checkouts.remove(name);
     }
-    let ready = held.into_values().filter(|record| record.is_ready()).collect::<Vec<_>>();
+    let ready = held.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
     // The environments those checkouts stand on that run directly on this host.
     let mut local_environments = BTreeSet::new();
     let standing_on = ready.iter().filter_map(|record| record.spec.env_ref()).collect::<BTreeSet<_>>();
@@ -149,10 +152,8 @@ pub async fn local_checkouts_with_lifecycle_reads(
             CheckoutSpec::Observed(spec) => spec.host_ref == local_host,
             spec => spec.env_ref().is_some_and(|env| local_environments.contains(env)),
         };
-        if local {
-            let mut view = record.read_view();
-            view.metadata.namespace = namespace.to_owned();
-            checkouts.insert(view.metadata.name.clone(), view);
+        if let (true, Some(path)) = (local, record.ready_path()) {
+            checkouts.insert(record.checkout_name().to_owned(), ready_checkout(&record, namespace, path));
         }
     }
     Ok(checkouts
@@ -177,6 +178,41 @@ pub async fn local_checkouts_with_lifecycle_reads(
             checkout
         })
         .collect())
+}
+
+/// The engine's ready launch `record` as a ready checkout at `path`, under the checkout's name:
+/// its holding convoy and its authority (adopted for an observed spec) are its labels.
+fn ready_checkout(record: &CheckoutLaunch, namespace: &str, path: &str) -> ResourceObject<Checkout> {
+    let authority =
+        if matches!(record.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };
+    let mut labels = BTreeMap::from([
+        (AUTHORITY_LABEL.to_owned(), authority.as_label_value().to_owned()),
+        (REPO_KEY_LABEL.to_owned(), record.spec.repo_ref().to_string()),
+    ]);
+    if let Some(convoy) = record.convoy() {
+        labels.insert(CONVOY_LABEL.to_owned(), convoy.to_owned());
+    }
+    ResourceObject {
+        metadata: ObjectMeta {
+            name: record.checkout_name().to_owned(),
+            namespace: namespace.to_owned(),
+            resource_version: record.name.clone(),
+            labels,
+            annotations: BTreeMap::new(),
+            owner_references: Vec::new(),
+            finalizers: Vec::new(),
+            deletion_timestamp: None,
+            creation_timestamp: record.requested_at,
+            merge: None,
+        },
+        spec: record.spec.clone(),
+        status: Some(CheckoutStatus {
+            degraded: record.degraded.clone(),
+            phase: CheckoutPhase::Ready,
+            path: Some(path.to_owned()),
+            ..Default::default()
+        }),
+    }
 }
 
 /// Whether `spec` is a direct environment of `local_host`: one its provider address places on

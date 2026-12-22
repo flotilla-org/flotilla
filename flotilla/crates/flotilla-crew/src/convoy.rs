@@ -310,7 +310,7 @@ impl ConvoyReconciler {
             .held_checkouts(obj)
             .await?
             .into_values()
-            .any(|checkout| !checkout.ended() && !matches!(checkout.spec, CheckoutSpec::Observed(_)));
+            .any(|checkout| !checkout.reading.ended() && !matches!(checkout.spec, CheckoutSpec::Observed(_)));
         if holding {
             // The Checkout controller releases them; their changes wake the convoy again.
             return Ok(());

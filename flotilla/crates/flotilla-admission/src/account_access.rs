@@ -30,6 +30,9 @@ use flotilla_store::{
     StoreQuery,
 };
 
+use flotilla_resources::account_usage::{Readings, UsageReadings};
+
+use crate::account_pace::{self, AccountPace};
 use crate::agent_draw::AccountsFor;
 use crate::random::RandomSource;
 use crate::support::{authoritative_placement_host, is_ssh_host, placement_target_host};
@@ -72,6 +75,58 @@ impl RequesterAlternatives {
     pub fn usable(&self) -> Vec<&CredentialName> {
         self.candidates.keys().filter(|name| !self.exclusions.contains_key(*name)).collect()
     }
+}
+
+/// What a draw reads accounts' usage from (#5046): the readings, and the reserve the weights keep.
+#[derive(Clone, Copy)]
+pub struct Usage<'a> {
+    pub readings: &'a dyn UsageReadings,
+    /// The percentage of any window an account keeps back; none keeps no reserve.
+    pub reserve: Option<f64>,
+}
+
+impl Usage<'_> {
+    /// No readings and no reserve: every account is on pace, as before #5046.
+    pub fn none() -> Usage<'static> {
+        Usage { readings: &flotilla_resources::account_usage::NoReadings, reserve: None }
+    }
+}
+
+/// The readings of a draw's candidates and each one's judgement (#5046).
+#[derive(Debug, Clone, Default)]
+pub struct Judged {
+    pub readings: Readings,
+    pub paces: BTreeMap<CredentialName, AccountPace>,
+}
+
+impl Judged {
+    /// Each usable candidate's weight in the draw, in [`RequesterAlternatives::usable`]'s order:
+    /// an account with no reading is on pace.
+    fn weights(&self, usable: &[&CredentialName]) -> Vec<f64> {
+        usable.iter().map(|credential| self.paces.get(*credential).map_or(AccountPace::default().weight(), AccountPace::weight)).collect()
+    }
+
+    /// The judgements of `credentials`, for a draw's working.
+    pub fn of<'a>(&self, credentials: impl IntoIterator<Item = &'a str>) -> BTreeMap<String, AccountPace> {
+        credentials
+            .into_iter()
+            .filter_map(|credential| Some((credential.to_owned(), self.paces.get(&CredentialName(credential.to_owned().into()))?.clone())))
+            .filter(|(_, pace)| !pace.windows.is_empty())
+            .collect()
+    }
+}
+
+/// Reads the usage of every candidate in `alternatives` at once and judges each (#5046).
+pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlternatives], now: Timestamp) -> Judged {
+    let credentials: BTreeSet<&CredentialName> = alternatives.iter().flat_map(|alternative| alternative.candidates.keys()).collect();
+    let names: Vec<String> = credentials.iter().map(|credential| credential.0.to_string()).collect();
+    let readings = if names.is_empty() { Readings::default() } else { usage.readings.readings(&names).await };
+    let at = now.to_datetime().unwrap_or_else(flotilla_resources::clock::now);
+    let paces = credentials
+        .into_iter()
+        .map(|credential| (credential.clone(), account_pace::judge(&credential.0, &readings, at, usage.reserve)))
+        .collect();
+    Judged { readings, paces }
 }
 
 /// The scope a grant permits for the Claude subscription family: the whole account. Core
@@ -422,6 +477,7 @@ pub async fn usable_accounts(
     workflow: &WorkflowTemplateSpec,
     harnesses: &[&str],
     pins: &BTreeMap<String, String>,
+    usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<BTreeMap<String, BTreeMap<String, AccountsFor>>, String> {
     let access_of = |harness: &str| flotilla_agent::account_access::declared_account_access(harness);
@@ -449,22 +505,21 @@ pub async fn usable_accounts(
     }
     let mut alternatives = resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters).await?;
     let limits = accounts.credential_limits(namespace).await?;
-    exclude_at_limit(&mut alternatives, &limits, now);
+    let judged = judge_candidates(usage, &alternatives, now).await;
+    exclude_unusable(&mut alternatives, &limits, &judged, now);
     let mut usable: BTreeMap<String, BTreeMap<String, AccountsFor>> = BTreeMap::new();
     for alternative in alternatives {
         let requester = &alternative.requester;
-        let resets = alternative
-            .exclusions
-            .keys()
-            .filter_map(|credential| limits.get(credential).filter(|limit| limit.resets_at > now))
-            .map(|limit| rfc3339(limit.resets_at))
-            .min();
+        let resets =
+            alternative.exclusions.keys().filter_map(|credential| limit_resets(credential, &limits, &judged, now)).min().map(rfc3339);
         let mut accounts = AccountsFor {
             access: requester.access.to_string(),
             usable: alternative.usable().into_iter().map(|name| name.0.to_string()).collect(),
             unusable: alternative.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
             earliest_reset: resets,
             refusal: None,
+            paces: judged.of(alternative.candidates.keys().map(|name| &*name.0)),
+            readings_unavailable: judged.readings.unavailable.clone(),
         };
         if let Some(pin) = pins.get(&requester.role) {
             let credential = CredentialName(pin.clone().into());
@@ -492,24 +547,66 @@ pub async fn usable_accounts(
 }
 
 /// `at` as RFC 3339 in UTC, to the second.
-fn rfc3339(at: Timestamp) -> String {
+pub(crate) fn rfc3339(at: Timestamp) -> String {
     at.to_datetime().map_or_else(|| at.to_string(), |at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
+/// When `credential`'s usage limit resets, if it is at one at `now`: the latest its bindings
+/// record (#4906), or one a host published (#5046), whichever resets later.
+fn limit_resets(
+    credential: &CredentialName,
+    limits: &BTreeMap<CredentialName, UsageLimitEntry>,
+    judged: &Judged,
+    now: Timestamp,
+) -> Option<Timestamp> {
+    let recorded = limits.get(credential).map(|limit| limit.resets_at).filter(|resets| *resets > now);
+    recorded.max(published_reset(credential, judged, now))
+}
+
+/// When a host's metrics publish `credential`'s usage limit resets, if it has not by `now`.
+fn published_reset(credential: &CredentialName, judged: &Judged, now: Timestamp) -> Option<Timestamp> {
+    judged.readings.limits.get(&*credential.0).map(Timestamp::from_datetime).filter(|resets| *resets > now)
 }
 
 /// Exclude each candidate whose bindings hold a usage limit not yet reset at `now` (#4906): the
 /// harness reported it, and the credential stays unusable until the reset its notice states. The
 /// limit is the vendor's word, never a derived one; a candidate already excluded keeps its reason.
+/// Then, from `judged` (#5046), each one a host's metrics publish at a limit, and each under the
+/// reserve.
+pub fn exclude_unusable(
+    alternatives: &mut [RequesterAlternatives],
+    limits: &BTreeMap<CredentialName, UsageLimitEntry>,
+    judged: &Judged,
+    now: Timestamp,
+) {
+    exclude_at_limit(alternatives, limits, now);
+    for alternative in alternatives.iter_mut() {
+        for credential in alternative.candidates.keys() {
+            if let Some(resets) = published_reset(credential, judged, now) {
+                let reason = format!("at its usage limit until {}, as the fleet's metrics report", rfc3339(resets));
+                alternative.exclusions.entry(credential.clone()).or_insert(reason);
+            }
+            if let Some(reason) = judged.paces.get(credential).and_then(|pace| pace.under_reserve.clone()) {
+                alternative.exclusions.entry(credential.clone()).or_insert(reason);
+            }
+        }
+    }
+}
+
+/// [`exclude_unusable`] over the account records' limits and `usage` read now.
 pub async fn exclude_limited(
     alternatives: &mut [RequesterAlternatives],
     accounts: &dyn AccountRecords,
     namespace: &str,
+    usage: Usage<'_>,
     now: Timestamp,
-) -> Result<(), String> {
-    exclude_at_limit(alternatives, &accounts.credential_limits(namespace).await?, now);
-    Ok(())
+) -> Result<Judged, String> {
+    let judged = judge_candidates(usage, alternatives, now).await;
+    exclude_unusable(alternatives, &accounts.credential_limits(namespace).await?, &judged, now);
+    Ok(judged)
 }
 
-/// [`exclude_limited`] over the credentials' latest `limits`.
+/// The bindings' latest `limits` (#4906) alone.
 fn exclude_at_limit(alternatives: &mut [RequesterAlternatives], limits: &BTreeMap<CredentialName, UsageLimitEntry>, now: Timestamp) {
     for alternative in alternatives.iter_mut() {
         for (credential, limit) in limits {
@@ -526,9 +623,16 @@ fn limited(item: &str, limit: &UsageLimitEntry) -> String {
     format!("at its usage limit until {until}, as {item} reported")
 }
 
-/// Select one credential (#3882 as amended by #3884): an authorized, usable pin wins; an
-/// unauthorized or unusable pin refuses; otherwise a uniform draw over the usable candidates.
-pub fn select(alternatives: &RequesterAlternatives, pin: Option<(&str, &str)>, random: &dyn RandomSource) -> Result<Selected, String> {
+/// Select one credential (#3882 as amended by #3884 and #5046): an authorized, usable pin wins; an
+/// unauthorized or unusable pin refuses; otherwise a draw over the usable candidates by pace
+/// ([`AccountPace::weight`]), which is the uniform draw it always was while every candidate is on
+/// pace, as with no readings.
+pub fn select(
+    alternatives: &RequesterAlternatives,
+    pin: Option<(&str, &str)>,
+    judged: &Judged,
+    random: &dyn RandomSource,
+) -> Result<Selected, String> {
     let requester = &alternatives.requester;
     if let Some((pin, pinned_by)) = pin {
         let credential = CredentialName(pin.to_string().into());
@@ -547,8 +651,21 @@ pub fn select(alternatives: &RequesterAlternatives, pin: Option<(&str, &str)>, r
     if usable.is_empty() {
         return Err(format!("role `{}` has no usable credential for `{}`", requester.role, requester.access));
     }
-    let bound = u32::try_from(usable.len()).map_err(|_| "too many candidates for a draw".to_string())?;
-    let index = random.below(bound);
+    let weights = judged.weights(&usable);
+    let index = if weights.iter().all(|weight| *weight == weights[0]) {
+        random.below(u32::try_from(usable.len()).map_err(|_| "too many candidates for a draw".to_string())?) as usize
+    } else {
+        crate::agent_draw::pick(&weights, random)
+    };
+    let total: f64 = weights.iter().sum();
+    tracing::info!(
+        role = %requester.role,
+        credential = %usable[index],
+        p = weights[index] / total,
+        weights = ?usable.iter().zip(&weights).map(|(name, weight)| (name.0.to_string(), *weight)).collect::<Vec<_>>(),
+        "account drawn by pace"
+    );
+    let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
     Ok(Selected { credential: usable[index as usize].clone(), selection: Selection::Draw { index } })
 }
 
@@ -598,11 +715,12 @@ pub async fn choose_bindings(
     placements: &BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
     fallback: Option<(&FulfilmentKindSpec, &PlacementDecision)>,
     pins: &BTreeMap<String, String>,
+    usage: Usage<'_>,
     random: &dyn RandomSource,
     now: Timestamp,
 ) -> Result<Vec<PendingBinding>, String> {
     let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
-    exclude_limited(&mut alternatives, accounts, namespace, now).await?;
+    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
     let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
     if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
         return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
@@ -614,7 +732,7 @@ pub async fn choose_bindings(
             check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
         }
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
-        let selected = select(alternative, pin, random)?;
+        let selected = select(alternative, pin, &judged, random)?;
         pending.push(binding_record(project_ref, convoy, alternative, selected, now)?);
     }
     Ok(pending)
@@ -638,6 +756,14 @@ pub enum BindingChange {
     EpochAppended(String),
     /// A usage limit the requester's harness reported, by its notice (#4906).
     LimitObserved(String),
+    /// At that limit, the crew was moved to credential `to` (#5046, `at_limit: move`), for
+    /// `reason`, which the closed binding records.
+    Moved {
+        to: String,
+        reason: String,
+    },
+    /// At that limit, a person was told, in these words (#5046).
+    Asked(String),
     Revoked(String),
     Closed(String),
 }
@@ -666,11 +792,14 @@ async fn delivered_anywhere(accounts: &dyn AccountRecords, namespace: &str, bind
     Ok(provisions.iter().any(|provision| provision.spec.delivered.is_some()))
 }
 
-/// A requester the home pass found without a binding; it is bound under the admission lock.
+/// A requester the home pass found without a binding, such as one added after admission: a
+/// requester admission bound is never one, as its binding is written with its launch (#5052).
 pub struct Unbound {
     alternatives: RequesterAlternatives,
     /// The single subscription credential the admitted snapshot carried, which stays bound.
     carried: Option<String>,
+    /// Its candidates' usage, which the draw weighs them by (#5046).
+    judged: Judged,
 }
 
 /// The home pass over one convoy's requesters (#3882 lifecycle): teardown closes their bindings;
@@ -682,6 +811,7 @@ pub async fn reconcile_convoy_bindings(
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy: &ResourceObject<Convoy>,
+    usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<(Vec<(String, BindingChange)>, Vec<Unbound>), String> {
     let bindings = accounts.convoy_bindings(namespace, &convoy.metadata.name, true).await?;
@@ -712,16 +842,20 @@ pub async fn reconcile_convoy_bindings(
             changes.push((binding.name.clone(), BindingChange::LimitObserved(notice)));
         }
     }
-    // A requester still to be bound draws past credentials at their limit.
-    exclude_limited(&mut alternatives, accounts, namespace, now).await?;
     let bound = bindings
         .iter()
         .filter_map(|binding| requester_parts(&binding.spec.requester).map(|(_, role)| (role, binding.spec.requirement.clone())))
         .collect::<BTreeSet<_>>();
+    alternatives.retain(|alternative| {
+        !alternative.candidates.is_empty() && !bound.contains(&(alternative.requester.role.clone(), alternative.requester.access.clone()))
+    });
+    if alternatives.is_empty() {
+        return Ok((changes, Vec::new()));
+    }
+    // A requester still to be bound draws past credentials at their limit, or under the reserve.
+    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
     let unbound = alternatives
         .into_iter()
-        .filter(|alternative| !alternative.candidates.is_empty())
-        .filter(|alternative| !bound.contains(&(alternative.requester.role.clone(), alternative.requester.access.clone())))
         .map(|alternative| {
             let carried = workflow
                 .vessels
@@ -737,7 +871,7 @@ pub async fn reconcile_convoy_bindings(
                 })
                 .and_then(|carried| <[String; 1]>::try_from(carried).ok())
                 .map(|[single]| single);
-            Unbound { alternatives: alternative, carried }
+            Unbound { alternatives: alternative, carried, judged: judged.clone() }
         })
         .collect();
     Ok((changes, unbound))
@@ -796,15 +930,37 @@ async fn reconcile_open_binding(
 
 /// Records on open `binding` the usage limit its requester's harness reports (#4906); the binding
 /// records only one reported while it was open, as a notice from before a rebind is the previous
-/// credential's. Answers the notice when it was appended.
+/// credential's. Nor does it record the very limit (the same notice and reset) an earlier binding
+/// of the requester recorded (#5046): a harness repeating, after a move, the notice that moved it
+/// says nothing of the new account, and would otherwise move it again. Answers the notice when it
+/// was appended.
 async fn observe_reported_limit(
     accounts: &dyn AccountRecords,
     namespace: &str,
     binding: &BindingRecord,
     limits: &BTreeMap<String, UsageLimitEntry>,
 ) -> Result<Option<String>, String> {
-    let Some((_, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
+    let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
     let Some(limit) = limits.get(&role) else { return Ok(None) };
+    let earlier: Vec<CredentialName> = accounts
+        .convoy_bindings(namespace, &convoy, true)
+        .await?
+        .into_iter()
+        .filter(|earlier| earlier.name != binding.name && earlier.spec.requester == binding.spec.requester)
+        .filter(|earlier| earlier.spec.requirement == binding.spec.requirement && !earlier.spec.state.value.is_open())
+        .map(|earlier| earlier.spec.credential)
+        .filter(|credential| *credential != binding.spec.credential)
+        .collect();
+    if !earlier.is_empty() {
+        let recorded = accounts.credential_limits(namespace).await?;
+        let repeated = earlier
+            .iter()
+            .filter_map(|credential| recorded.get(credential))
+            .any(|held| *held.notice == *limit.notice && held.resets_at == limit.resets_at);
+        if repeated {
+            return Ok(None);
+        }
+    }
     let notice = limit.notice.to_string();
     Ok(accounts.observe_limit(namespace, binding, limit.clone()).await?.then_some(notice))
 }
@@ -820,7 +976,7 @@ async fn reread(accounts: &dyn AccountRecords, namespace: &str, binding: &Bindin
         .ok_or_else(|| format!("account binding `{}` is gone", binding.name))
 }
 
-/// Bind requesters the home pass found without a binding; the caller holds the admission lock.
+/// Bind requesters the home pass found without a binding; one bound meanwhile keeps its binding.
 pub async fn bind_unbound(
     accounts: &dyn AccountRecords,
     namespace: &str,
@@ -830,8 +986,8 @@ pub async fn bind_unbound(
     now: Timestamp,
 ) -> Result<Vec<(String, BindingChange)>, String> {
     let mut pending = Vec::new();
-    for Unbound { alternatives, carried } in unbound {
-        let selected = select(&alternatives, carried.as_deref().map(|credential| (credential, SNAPSHOT_PIN)), random)?;
+    for Unbound { alternatives, carried, judged } in unbound {
+        let selected = select(&alternatives, carried.as_deref().map(|credential| (credential, SNAPSHOT_PIN)), &judged, random)?;
         pending.push(binding_record(Some(&convoy.spec.project_ref), &convoy.metadata.name, &alternatives, selected, now)?);
     }
     let changes = pending.iter().map(|binding| (binding.name.clone(), BindingChange::Opened)).collect();
@@ -839,30 +995,37 @@ pub async fn bind_unbound(
     Ok(changes)
 }
 
-/// An explicit rebind (#3882 lifecycle): the old binding is closed and kept for attribution, and
-/// a new one opens by pin or draw for the requester. Its places see the new opening, remove the
-/// old copies and restart the harness, which continues its conversation on the new account.
+/// One role of a convoy and the accounts it could move to now (#5046): its alternatives less the
+/// credentials at a limit or under the reserve, its open binding, and its candidates' usage.
+pub struct RoleAccounts {
+    pub alternative: RequesterAlternatives,
+    pub current: Option<BindingRecord>,
+    pub judged: Judged,
+}
+
+/// [`RoleAccounts`] of `role` in convoy `convoy_name`, recording on its open binding a limit its
+/// harness reported that the binding pass has not yet recorded, so the credential is skipped
+/// (#4906).
 #[allow(clippy::too_many_arguments)]
-pub async fn rebind(
+pub async fn role_accounts(
     reads: &AccountAccessReads,
     convoys: &dyn KindKeyed<Convoy>,
     accounts: &dyn AccountRecords,
     namespace: &str,
     convoy_name: &str,
     role: &str,
-    pin: Option<&str>,
-    random: &dyn RandomSource,
+    usage: Usage<'_>,
     now: Timestamp,
-) -> Result<AccountBindingSpec, String> {
+) -> Result<(ResourceObject<Convoy>, RoleAccounts), String> {
     let convoy = convoys.get(namespace, convoy_name).await.map_err(|error| format!("convoy `{convoy_name}`: {error}"))?;
     let workflow = admitted_workflow(&*reads.templates, namespace, &convoy)
         .await?
         .ok_or_else(|| format!("convoy `{convoy_name}` has no admitted workflow yet"))?;
     let project = Some(convoy.spec.project_ref.as_str());
     let mut alternatives = current_alternatives(reads, namespace, project, &convoy.spec.repositories, &workflow).await?;
+    alternatives.retain(|alternative| alternative.requester.role == role);
     let access = alternatives
-        .iter()
-        .find(|alternative| alternative.requester.role == role)
+        .first()
         .map(|alternative| alternative.requester.access.clone())
         .ok_or_else(|| format!("role `{role}` of convoy `{convoy_name}` declares no account requirement"))?;
     let current =
@@ -880,16 +1043,39 @@ pub async fn rebind(
         }
         None => None,
     };
-    exclude_limited(&mut alternatives, accounts, namespace, now).await?;
-    let alternative = alternatives.iter().find(|alternative| alternative.requester.role == role).expect("the role's alternatives");
-    let selected = select(alternative, pin.map(|pin| (pin, REBIND_PIN)), random)?;
-    let opened = binding_record(project, convoy_name, alternative, selected, now)?;
+    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
+    let alternative = alternatives.into_iter().next().expect("the role's alternatives");
+    Ok((convoy, RoleAccounts { alternative, current, judged }))
+}
+
+/// An explicit rebind (#3882 lifecycle): the old binding is closed for `reason` and kept for
+/// attribution, and a new one opens by pin or draw for the requester. Its places see the new
+/// opening, remove the old copies and restart the harness, which continues its conversation on the
+/// new account.
+#[allow(clippy::too_many_arguments)]
+pub async fn rebind(
+    reads: &AccountAccessReads,
+    convoys: &dyn KindKeyed<Convoy>,
+    accounts: &dyn AccountRecords,
+    namespace: &str,
+    convoy_name: &str,
+    role: &str,
+    pin: Option<&str>,
+    usage: Usage<'_>,
+    random: &dyn RandomSource,
+    now: Timestamp,
+    reason: &str,
+) -> Result<AccountBindingSpec, String> {
+    let (convoy, RoleAccounts { alternative, current, judged }) =
+        role_accounts(reads, convoys, accounts, namespace, convoy_name, role, usage, now).await?;
+    let selected = select(&alternative, pin.map(|pin| (pin, REBIND_PIN)), &judged, random)?;
+    let opened = binding_record(Some(convoy.spec.project_ref.as_str()), convoy_name, &alternative, selected, now)?;
     let delivered_until = match current {
         Some(current) => delivered_anywhere(accounts, namespace, &current.name).await?.then_some(now),
         None => None,
     };
     let spec = opened.spec.clone();
-    accounts.rebind(namespace, opened, delivered_until, now).await?;
+    accounts.rebind_because(namespace, opened, delivered_until, now, reason).await?;
     Ok(spec)
 }
 
@@ -1023,7 +1209,7 @@ mod tests {
     #[test]
     fn a_seeded_draw_is_uniform_over_usable_candidates_only() {
         let set = alternatives(&["box-a", "box-b", "box-c"], &["box-b"]);
-        let draw = |seed| select(&set, None, &SeededRandom::new(seed)).expect("draw");
+        let draw = |seed| select(&set, None, &Judged::default(), &SeededRandom::new(seed)).expect("draw");
         assert_eq!(draw(7), draw(7));
         let drawn = (0..64).map(|seed| draw(seed).credential.0).collect::<BTreeSet<_>>();
         assert_eq!(drawn, BTreeSet::from(["box-a".into(), "box-c".into()]));
@@ -1037,7 +1223,7 @@ mod tests {
     fn an_excluded_pin_refuses_with_the_exclusion() {
         let set = alternatives(&["box-a", "box-b"], &["box-b"]);
         assert_eq!(
-            select(&set, Some(("box-b", CONVOY_START_PIN)), &SeededRandom::new(1)).expect_err("excluded"),
+            select(&set, Some(("box-b", CONVOY_START_PIN)), &Judged::default(), &SeededRandom::new(1)).expect_err("excluded"),
             "account pin `box-b` for role `coder` is refused: host `b1` does not hold it"
         );
     }
