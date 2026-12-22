@@ -100,6 +100,41 @@ The first two hashes match the two different images in the original baseline. Bo
 
 The replay deliberately delays only the worker under `WH_PRISM_HOLD_RETURN` in benchmark mode. No default pacing or queue change. Use matching retained poses to diagnose visual differences and keep wrong-time images visible in the frame-index comparison. Measure any future queue policy against the stale interval, input safety, linked observers and recovery.
 
+### Interrupted navigation
+
+The initial receipt audit also exposed a camera jump. A second Up started
+at the prior destination while the first move was still in progress. Now
+the window records the contribution of each visited branch at the input
+edge. A reversal reuses that branch's entry. Ordinary moves still use just
+the two endpoints. The worker receives immutable contributions directly
+from Rust. Each lens fits its own shots and applies the same weights as the
+geometry and hit boxes. A removed or reparented departure cancels the
+blend. The native pose ABI stays unchanged.
+
+The signed Expedition replay above reports Euclidean steps between the
+retained layer images either side of each change. Compare matching requested
+blends, since the new source state can advance the revision independently.
+The reference is `df63def`. The new executable is `6449b1c8cac2` with FFI
+`d20468621d97`. Distances are in scene units.
+
+| Input at 90 frames per phase | Retained blends | Eye before → after | Aim before → after |
+| --- | --- | --- | --- |
+| First Up | 0.30184 → 0.00786 | 0.12448 → 0.01238 | 0.13976 → 0.01355 |
+| Second Up | 0.23193 → 0.00786 | 0.13693 → 0.01492 | 0.14962 → 0.00796 |
+
+Across ten signed launches, 74 of 80 phase images matched the previous build
+byte for byte. The six changes were all the intended mid-motion capture at
+90 frames per phase. The four longer replays settled on the original image
+`6dc91e8d8e33`, including both 65 ms holds. The held CPU run skipped a step
+on each return. Its second eye step measured 0.0174. All 67 core overview,
+45 renderer including Metal, and seven allocation tests passed.
+
+The motion test reverses 32 times at 40 ms intervals and checks eye, aim and
+every hit pivot at the same instant before and after each command. This
+proves position continuity for that fixture. Velocity can still change on a
+reversal. Receipts describe the retained layer, not monitor presentation.
+The linked observer's separate replay clock needs its own interruption test.
+
 ### Shared catalogue saves
 
 At `a7b2da2`, the signed fleet + Prism release binary SHA-256 was `ee6207f67ec3dd50e28cbc30006236bd7c5d9bb22b169b8e55622d6894613095`. The fixture starts with 111 subjects and six profiles, adds an unsupported profile definition, copies the first presentation and extends its hierarchy. The seventh presentation has four levels after Update. The combined host saved one catalogue for the entire book. A reader linked to the portable Wheelhouse core at `e6c1880` opened both Update and Revert outputs, re-saved and reloaded each. Both resulting JSON objects equalled their inputs. The original 24,339-byte JSON string became 5,020 UTF-8 bytes before escaping in the user file. These sizes describe this fixture only.

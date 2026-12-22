@@ -115,9 +115,22 @@ impl Motion {
         }
     }
 
-    pub fn apply(&mut self, mesh: &mut Mesh, boxes: &Arc<[HitBox]>, pose: LensState, content_changed: bool) -> (Arc<[HitBox]>, bool) {
+    pub fn apply(
+        &mut self,
+        mesh: &mut Mesh,
+        boxes: &Arc<[HitBox]>,
+        pose: LensState,
+        departure: Option<&[wheelhouse_core::overview::navigation::Contribution]>,
+        content_changed: bool,
+    ) -> (Arc<[HitBox]>, bool) {
         debug_assert_eq!(self.nodes.len(), boxes.len());
-        self.path(boxes, pose.target, pose.previous, 1. - pose.blend);
+        if let Some(origin) = departure {
+            for c in origin {
+                self.path(boxes, pose.target, c.branch, c.weight * (1. - pose.blend));
+            }
+        } else {
+            self.path(boxes, pose.target, pose.previous, 1. - pose.blend);
+        }
         self.path(boxes, pose.target, pose.branch, pose.blend);
         let mut moved = false;
         let mut active = false;

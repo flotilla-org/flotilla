@@ -223,6 +223,29 @@ mod navigation_tests {
     }
 
     #[test]
+    fn interrupted_return_retains_the_sample_and_rejects_a_moved_departure() {
+        let mut scene = tree();
+        let mut nav = Navigation::default();
+        nav.advance(&scene, 7, 1, Some(1), 0., false);
+        for id in [2, 3] {
+            assert_eq!(nav.activate(&scene, 1, 3, 42, false), Some(Destination::Branch(id)));
+            nav.advance(&scene, 7, 1, Some(1), 0., false);
+        }
+        assert!(nav.up());
+        nav.advance(&scene, 7, 1, Some(1), 50., true);
+        let t = nav.pose().blend;
+        assert!(nav.up());
+        let (pose, origin) = nav.sample();
+        assert_eq!((pose.branch, pose.blend), (0, 0.));
+        let weights = origin.unwrap();
+        assert_eq!(weights.iter().map(|c| (c.branch, c.weight)).collect::<Vec<_>>(), [(3, 1. - t), (2, t)]);
+        scene.branches.iter_mut().find(|b| b.id == 3).unwrap().parent = 4;
+        nav.advance(&scene, 8, 1, Some(1), 100., true);
+        assert!(nav.sample().1.is_none());
+        assert!(!nav.moving());
+    }
+
+    #[test]
     fn leaving_a_branch_that_disappears_or_moves_during_the_return_flight() {
         for replacement_parent in [None, Some(4), Some(2)] {
             let mut scene = tree();

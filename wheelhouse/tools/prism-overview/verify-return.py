@@ -1,6 +1,7 @@
 """Compare requested and retained poses during two rapid Up actions."""
 import argparse
 import hashlib
+import math
 import os
 from pathlib import Path
 import re
@@ -84,6 +85,23 @@ def receipt(path, policy, length):
 
     def blend(p):
         return round(struct.unpack('>f', bytes.fromhex(p[2]))[0], 5)
+
+    # Pair by the input poses that produced the retained images. Revision
+    # numbers change when a move carries extra source state across a reversal.
+    def vector(bits):
+        return [struct.unpack('>f', bytes.fromhex(v))[0] for v in bits.split(',')]
+
+    for offset, source, dest in [(79, KIND, CONVOY), (86, CONVOY, 0)]:
+        for i in range(length + offset, end + 1):
+            if i - 1 not in records or i not in records:
+                continue
+            a, b = (records[j][1] for j in (i - 1, i))
+            if a not in requests or b not in requests or (requests[a][0], requests[b][0]) != (source, dest):
+                continue
+            eye, aim = (math.dist(vector(x), vector(y)) for x, y in zip(cameras[a], cameras[b]))
+            print(path.name, 'Up', offset, 'frame', i, 'blends', blend(requests[a]), blend(requests[b]),
+                  'eye step', round(eye, 5), 'aim step', round(aim, 5))
+            break
 
     print(path.name, 'old branch frames', old_frames, 'frame', end, 'wanted', key[1], 'retained', retained[1],
           'blend', blend(pose), 'retained blend', blend(requests[retained]), digest[:12])

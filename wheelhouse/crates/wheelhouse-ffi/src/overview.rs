@@ -1294,7 +1294,7 @@ pub unsafe extern "C" fn wheelhouse_spatial_render(
         if !h.navigation.matches_revision(revision) || h.spatial_inputs.revision() != Some(revision) {
             return Ok(-1);
         }
-        Ok(submit(layer, &h.spatial_inputs, width, height, texture, h.navigation.pose(), revision))
+        Ok(submit(layer, &h.spatial_inputs, width, height, texture, h.navigation.sample(), revision))
     })
     .unwrap_or(-1)
 }
