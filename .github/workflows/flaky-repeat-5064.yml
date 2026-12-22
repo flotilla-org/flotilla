@@ -54,6 +54,9 @@ jobs:
         run: brew install libvpx pkg-config
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y libpipewire-0.3-dev
+      # Before Buck, whose parallel actions would race rustup's install.
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
       - run: buck2/fetch-tools.sh
       - run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
       - name: Build before (main's test) and after (this branch's)
