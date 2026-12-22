@@ -2130,6 +2130,48 @@ typedef struct {
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
 
+// Native label budget and identity. Scene records remain in Rust.
+typedef struct {
+  size_t tile_count;
+  size_t branch_count;
+  uint64_t revision;
+} WheelhouseSpatialInputs;
+
+// A resolved spatial click. At most one of branch and item is set.
+// Both zero means enter the top-level group.
+typedef struct {
+  uint64_t branch;
+  uint64_t item;
+} WheelhouseDestination;
+
+typedef struct {
+  uint32_t mode;
+  float yaw;
+  float pitch;
+  float zoom;
+  float focus;
+  uint64_t target;
+  uint64_t branch;
+  uint64_t previous;
+  float blend;
+} WheelhouseSpatialPose;
+
+// Occurrence seen at a pointer edge. A replacement worker can reuse all three IDs.
+typedef struct {
+  uint64_t generation;
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+} WheelhouseSpatialPick;
+
+// A window's keyboard focus. Indexes are only valid for a single draw.
+typedef struct {
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+  uint32_t active;
+} WheelhouseOverviewCursor;
+
 // One entry of the picker's dropdown.
 typedef struct {
   // WHEELHOUSE_PICKER_*.
@@ -3053,6 +3095,16 @@ typedef struct {
 
 
 
+
+
+
+
+
+
+
+
+
+
 #ifdef __cplusplus
 extern "C" {
 #endif // __cplusplus
@@ -3947,6 +3999,55 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+// Refresh the per-window scene after overview update.
+uint32_t wheelhouse_navigation_prepare(WheelhouseCore *h, WheelhouseSpatialInputs *out);
+
+// Resolve the displayed occurrence at the prepared revision. Inspect leaves the path unchanged.
+uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
+                                     uint64_t revision,
+                                     uint32_t inspect,
+                                     uint64_t group,
+                                     uint64_t cluster,
+                                     uint64_t item,
+                                     WheelhouseDestination *out);
+
+// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
+uint32_t wheelhouse_spatial_camera(WheelhouseCore *h,
+                                   uint32_t mode,
+                                   uint64_t group,
+                                   double now_ms,
+                                   uint32_t motion,
+                                   WheelhouseSpatialPose *out);
+
+// Return the new pose after moving up one branch. Zero means already at the root.
+uint32_t wheelhouse_spatial_up(WheelhouseCore *h, WheelhouseSpatialPose *out);
+
+// Cancel a gesture and clear the path when leaving the view.
+uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
+
+// Multiply the lens zoom by a positive finite factor.
+uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
+
+// Begin a gesture on the displayed occurrence. A zero generation starts an empty drag.
+uint32_t wheelhouse_spatial_begin_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
+
+// Drag by a cumulative displacement in viewport units. A drag cancels click activation.
+uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
+
+// Return one for a click on the original occurrence in the same producer generation.
+uint32_t wheelhouse_spatial_finish_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
+
+// Resolve or step a cursor using clipped tile rectangles in viewport units.
+// A zero direction only reconciles the previous occurrence. Missing targets
+// clear focus, so Return cannot activate the replacement at an old index.
+size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
+                                 const WheelhouseOverviewRect *targets,
+                                 size_t count,
+                                 WheelhouseOverviewCursor *cursor,
+                                 double aspect,
+                                 int32_t dx,
+                                 int32_t dy);
 
 // How many entries the dropdown has.
 size_t wheelhouse_picker_entry_count(void);

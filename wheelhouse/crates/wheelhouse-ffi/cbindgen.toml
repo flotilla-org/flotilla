@@ -36,6 +36,8 @@ after_includes = """
 typedef struct BinnacleGrid BinnacleGrid;"""
 
 [export.rename]
+"SpatialPick" = "WheelhouseSpatialPick"
+"SpatialPose" = "WheelhouseSpatialPose"
 "Text" = "WheelhouseText"
 "Bytes" = "WheelhouseBytes"
 "WorkspaceIdView" = "WheelhouseWorkspaceId"
@@ -89,12 +91,12 @@ typedef struct BinnacleGrid BinnacleGrid;"""
 
 [export]
 # Only its slot numbers cross the ABI.
-exclude = ["Family"]
+exclude = ["Family", "Dir", "HostKind", "ItemView", "Rule", "SubjectVerb"]
 
 [parse]
-# wheelhouse-text defines the repr(C) arrays a text layout writes.
+# The text arrays and spatial pose are shared with Rust consumers.
 parse_deps = true
-include = ["wheelhouse-text"]
+include = ["wheelhouse-text", "wheelhouse-core"]
 
 [fn]
 sort_by = "None"
