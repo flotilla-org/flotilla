@@ -152,6 +152,68 @@ pub enum WindowsNativeAttachReply {
     },
 }
 
+/// The reply line is bounded; Jackstay setup bytes follow it.
+pub const MAX_NATIVE_ATTACH_REPLY: usize = 16 * 1024;
+
+/// Why a Windows native attach exchange did not open.
+#[derive(Debug)]
+pub enum NativeAttachError {
+    Io(std::io::Error),
+    /// A reply that is too long or not a [`WindowsNativeAttachReply`].
+    Protocol(String),
+    /// The session refused: wrong token, closed or failed session, or the
+    /// connection limit. The message is the daemon's.
+    Rejected(String),
+}
+
+impl std::fmt::Display for NativeAttachError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Io(error) => write!(f, "native attach I/O: {error}"),
+            Self::Protocol(message) => write!(f, "native attach protocol: {message}"),
+            Self::Rejected(message) => write!(f, "native attach rejected: {message}"),
+        }
+    }
+}
+
+impl std::error::Error for NativeAttachError {}
+
+/// The consumer's side of a Windows native attach: send one
+/// [`WindowsNativeAttachRequest`] line on `stream` and read the one
+/// [`WindowsNativeAttachReply`] line. The track handshake and Jackstay setup
+/// follow on the same stream, for the publication returned with its epoch.
+pub fn exchange_native_attach<S: std::io::Read + std::io::Write>(
+    stream: &mut S,
+    session_id: &str,
+    attach_token: &str,
+) -> Result<(WindowsNativePublication, u64), NativeAttachError> {
+    let mut line = serde_json::to_vec(&WindowsNativeAttachRequest::OpenNativeCapture {
+        session_id: session_id.to_owned(),
+        attach_token: attach_token.to_owned(),
+    })
+    .map_err(|error| NativeAttachError::Protocol(error.to_string()))?;
+    line.push(b'\n');
+    stream.write_all(&line).map_err(NativeAttachError::Io)?;
+    stream.flush().map_err(NativeAttachError::Io)?;
+    // One byte at a time: setup bytes follow the newline.
+    let mut reply = Vec::new();
+    loop {
+        if reply.len() == MAX_NATIVE_ATTACH_REPLY {
+            return Err(NativeAttachError::Protocol("attach reply is too large".to_owned()));
+        }
+        let mut byte = [0];
+        stream.read_exact(&mut byte).map_err(NativeAttachError::Io)?;
+        if byte == *b"\n" {
+            break;
+        }
+        reply.push(byte[0]);
+    }
+    match serde_json::from_slice(&reply).map_err(|error| NativeAttachError::Protocol(error.to_string()))? {
+        WindowsNativeAttachReply::NativeCaptureOpened { publication, epoch } => Ok((publication, epoch)),
+        WindowsNativeAttachReply::Rejected { message } => Err(NativeAttachError::Rejected(message)),
+    }
+}
+
 /// Request output dimensions in pixels, independently of source geometry.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -230,6 +292,58 @@ mod tests {
             serde_json::to_string(&reply).unwrap(),
             r#"{"op":"native_capture_opened","publication":"d3d11","epoch":1}"#
         );
+    }
+
+    /// The consumer's request bytes, then a scripted reply and whatever follows it.
+    struct Peer {
+        written: Vec<u8>,
+        reply: std::io::Cursor<Vec<u8>>,
+    }
+
+    impl std::io::Read for Peer {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            self.reply.read(buf)
+        }
+    }
+
+    impl std::io::Write for Peer {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.written.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn peer(reply: &[u8]) -> Peer {
+        Peer {
+            written: Vec::new(),
+            reply: std::io::Cursor::new(reply.to_vec()),
+        }
+    }
+
+    #[test]
+    fn the_attach_exchange_reads_exactly_one_reply_line() {
+        use super::{WindowsNativePublication, exchange_native_attach};
+        let mut stream = peer(b"{\"op\":\"native_capture_opened\",\"publication\":\"cpu\",\"epoch\":3}\nSETUP");
+        let opened = exchange_native_attach(&mut stream, "s\"1", "t").unwrap();
+        assert_eq!(opened, (WindowsNativePublication::Cpu, 3));
+        assert_eq!(stream.written, b"{\"op\":\"open_native_capture\",\"session_id\":\"s\\\"1\",\"attach_token\":\"t\"}\n");
+        assert_eq!(stream.reply.position(), stream.reply.get_ref().len() as u64 - 5, "setup bytes stay unread");
+    }
+
+    #[test]
+    fn the_attach_exchange_reports_refusals_and_bad_replies() {
+        use super::{NativeAttachError, exchange_native_attach};
+        let refused = exchange_native_attach(&mut peer(b"{\"op\":\"rejected\",\"message\":\"caf\\u00e9 closed\"}\n"), "s", "t");
+        assert!(matches!(refused, Err(NativeAttachError::Rejected(message)) if message == "caf\u{e9} closed"));
+        let unknown = exchange_native_attach(&mut peer(b"{\"op\":\"native_capture_opened\",\"publication\":\"gl\",\"epoch\":1}\n"), "s", "t");
+        assert!(matches!(unknown, Err(NativeAttachError::Protocol(_))));
+        let closed = exchange_native_attach(&mut peer(b"{\"op\""), "s", "t");
+        assert!(matches!(closed, Err(NativeAttachError::Io(_))));
+        let long = vec![b' '; super::MAX_NATIVE_ATTACH_REPLY + 1];
+        assert!(matches!(exchange_native_attach(&mut peer(&long), "s", "t"), Err(NativeAttachError::Protocol(_))));
     }
 
     #[test]

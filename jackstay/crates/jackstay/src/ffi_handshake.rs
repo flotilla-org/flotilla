@@ -125,7 +125,7 @@ pub struct FtHandshakeOffer {
     tracks: Vec<FtTrackOffer>,
 }
 
-fn status(error: handshake::Error) -> FtStatus {
+pub(crate) fn status(error: handshake::Error) -> FtStatus {
     match error {
         handshake::Error::Input(error) => ffi_input::status(error),
         handshake::Error::Refused { .. } => FT_STATUS_UNSUPPORTED,

@@ -33,6 +33,10 @@ BINARY = Path(os.environ.get('WHEELHOUSE_BIN', ROOT / 'build/wheelhouse')).resol
 if sys.platform != 'darwin':
     raise SystemExit('This native driver requires macOS; session checks are portable.')
 
+# The source links Jackstay's own library; Wheelhouse carries the consumer.
+subprocess.run(['cargo', 'build', '--manifest-path', str(JACKSTAY / 'crates/jackstay/Cargo.toml'),
+                '-p', 'jackstay', '--locked', '--target-dir', str(LIB.parent)], cwd=ROOT, check=True)
+
 with tempfile.TemporaryDirectory(prefix='wh-js-native-', dir='/tmp') as temporary:
     work = Path(temporary)
     subprocess.run(['clang', '-Wall', '-Wextra', '-Werror',

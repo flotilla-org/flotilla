@@ -10,12 +10,9 @@
 //! D3D11 setup (`D3d11SetupClient::from_stream`) or CPU setup
 //! (`CpuSetupClient::from_stream`), as the returned publication says.
 
-use std::io::{Read, Write};
-
 use jackstay::local::{self, Endpoint, Scope, Stream, Transport};
 use porthole_protocol::capture_sessions::{
-    NATIVE_ATTACH_TRANSPORT_WINDOWS_LOCAL_ENDPOINT, NativeCaptureInfo, WindowsNativeAttachReply, WindowsNativeAttachRequest,
-    WindowsNativePublication,
+    NATIVE_ATTACH_TRANSPORT_WINDOWS_LOCAL_ENDPOINT, NativeAttachError, NativeCaptureInfo, WindowsNativePublication, exchange_native_attach,
 };
 
 /// Why a native attach did not open.
@@ -54,33 +51,14 @@ pub fn open(session_id: &str, native: &NativeCaptureInfo) -> Result<Opened, Open
     }
     let endpoint = Endpoint::new(Scope::Session, &native.endpoint, Transport::LocalStream)?;
     let mut stream = local::connect(&endpoint)?.into_stream();
-    let mut line = serde_json::to_vec(&WindowsNativeAttachRequest::OpenNativeCapture {
-        session_id: session_id.to_owned(),
-        attach_token: native.attach_token.clone(),
+    let (publication, epoch) = exchange_native_attach(&mut stream, session_id, &native.attach_token).map_err(|error| match error {
+        NativeAttachError::Io(error) => OpenError::Io(error),
+        NativeAttachError::Protocol(message) => OpenError::Protocol(message),
+        NativeAttachError::Rejected(message) => OpenError::Rejected(message),
+    })?;
+    Ok(Opened {
+        publication,
+        epoch,
+        stream: crate::capture_tracks::select_video(stream)?,
     })
-    .map_err(|error| OpenError::Protocol(error.to_string()))?;
-    line.push(b'\n');
-    stream.write_all(&line)?;
-    stream.flush()?;
-    // One byte at a time: Jackstay setup bytes follow the newline.
-    let mut reply = Vec::new();
-    loop {
-        if reply.len() == 16 * 1024 {
-            return Err(OpenError::Protocol("attach reply is too large".to_owned()));
-        }
-        let mut byte = [0];
-        stream.read_exact(&mut byte)?;
-        if byte == *b"\n" {
-            break;
-        }
-        reply.push(byte[0]);
-    }
-    match serde_json::from_slice(&reply).map_err(|error| OpenError::Protocol(error.to_string()))? {
-        WindowsNativeAttachReply::NativeCaptureOpened { publication, epoch } => Ok(Opened {
-            publication,
-            epoch,
-            stream: crate::capture_tracks::select_video(stream)?,
-        }),
-        WindowsNativeAttachReply::Rejected { message } => Err(OpenError::Rejected(message)),
-    }
 }

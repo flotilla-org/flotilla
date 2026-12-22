@@ -1,6 +1,8 @@
 pub mod acquisition;
 pub mod audio;
 pub mod control_page;
+#[cfg(any(target_os = "macos", target_os = "linux", windows))]
+pub mod consumer;
 #[cfg(unix)]
 pub mod daemon;
 pub mod handshake;

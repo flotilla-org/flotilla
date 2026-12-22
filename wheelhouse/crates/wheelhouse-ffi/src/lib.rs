@@ -39,6 +39,8 @@ pub mod composer;
 pub mod dashboard;
 pub mod dock;
 pub mod documents;
+/// cbindgen:ignore
+pub mod jackstay;
 pub mod lifecycle;
 pub mod locals;
 pub mod overview;
