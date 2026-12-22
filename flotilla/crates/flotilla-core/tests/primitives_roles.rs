@@ -92,7 +92,7 @@ async fn located(primitives: &MessagePrimitives, receiver: &str, record: &str) -
 async fn system_producers_send_as_their_fleet_roles() {
     let dir = tempfile::tempdir().expect("tempdir");
     let primitives = primitives(&dir).await;
-    for role in ["turn-rules", "nudge", "stall-judge", "capabilities", "fleet-store", "standing", "teardown"] {
+    for role in ["turn-rules", "nudge", "stall-judge", "capabilities", "fleet-store", "standing", "started-convoys", "teardown"] {
         let sender = format!("system:{role}");
         let record = flotilla_resources::message_record_name(CREW, &sender, role);
         primitives.admit(&record, &intent(&sender, CREW)).await.expect("admitted");
