@@ -131,8 +131,10 @@ async fn github_app_mint_satisfies_http_contract() {
         minter
             .resolve_installation(&GithubAppInstallationRequest {
                 repository: "example/flotilla".into(),
-                app_id_path: app.to_string_lossy().into_owned(),
-                private_key_path: key.to_string_lossy().into_owned(),
+                signer: GithubAppSigner::LocalKey {
+                    app_id_path: app.to_string_lossy().into_owned(),
+                    private_key_path: key.to_string_lossy().into_owned()
+                },
             })
             .await
             .expect("accepted installation discovery"),
@@ -149,8 +151,10 @@ async fn github_app_mint_satisfies_http_contract() {
         let token = minter
             .mint(&GithubAppMintRequest {
                 installation_id: 9876,
-                app_id_path: app.to_string_lossy().into_owned(),
-                private_key_path: key.to_string_lossy().into_owned(),
+                signer: GithubAppSigner::LocalKey {
+                    app_id_path: app.to_string_lossy().into_owned(),
+                    private_key_path: key.to_string_lossy().into_owned(),
+                },
                 repositories: vec!["flotilla".into(), "cleat".into()],
                 permissions,
             })

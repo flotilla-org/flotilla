@@ -194,8 +194,7 @@ impl RelayClient {
 
 struct HttpRelayConnector {
     endpoint: url::Url,
-    install_id: String,
-    token_file: PathBuf,
+    config: RelayConfig,
     client: reqwest::Client,
 }
 
@@ -208,7 +207,7 @@ impl HttpRelayConnector {
         if config.install_id.is_empty() || config.install_id.contains('/') {
             return Err("invalid relay install id".into());
         }
-        Ok(Self { endpoint, install_id: config.install_id, token_file: config.consumer_token_file, client: reqwest::Client::new() })
+        Ok(Self { endpoint, config, client: reqwest::Client::new() })
     }
 
     fn stream_url(&self, cursor: u64) -> Result<url::Url, String> {
@@ -217,26 +216,17 @@ impl HttpRelayConnector {
             .map_err(|_| "relay endpoint cannot be a base URL".to_string())?
             .pop_if_empty()
             .push("i")
-            .push(&self.install_id)
+            .push(&self.config.install_id)
             .push("stream");
         url.query_pairs_mut().append_pair("cursor", &cursor.to_string()).append_pair("bodies", "false");
         Ok(url)
-    }
-
-    fn token(&self) -> Result<String, String> {
-        let token = std::fs::read_to_string(&self.token_file).map_err(|e| format!("read relay consumer credential: {e}"))?;
-        let token = token.trim().to_string();
-        if token.is_empty() {
-            return Err("relay consumer credential is empty".into());
-        }
-        Ok(token)
     }
 }
 
 #[async_trait]
 impl RelayConnector for HttpRelayConnector {
     async fn connect(&self, cursor: u64) -> Result<Box<dyn RelaySession>, String> {
-        let token = self.token()?;
+        let token = self.config.consumer_token().await?;
         let mut ws_url = self.stream_url(cursor)?;
         ws_url.set_scheme(if ws_url.scheme() == "https" { "wss" } else { "ws" }).map_err(|_| "invalid websocket scheme")?;
         let mut request = ws_url.as_str().into_client_request().map_err(|e| e.to_string())?;

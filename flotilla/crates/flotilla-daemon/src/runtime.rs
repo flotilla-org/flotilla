@@ -323,6 +323,10 @@ impl DaemonRuntime {
             Arc::clone(&daemon.discovery_runtime().http),
             config.state_dir().as_path().to_path_buf(),
         ));
+        // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
+        if let Some(relay) = &relay {
+            credential_store.set_flotilla_work(relay.clone());
+        }
         // Cleanup must precede admitting commands that can mint new staging files.
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
