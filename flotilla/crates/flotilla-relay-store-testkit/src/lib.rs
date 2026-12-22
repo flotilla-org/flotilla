@@ -63,6 +63,7 @@ struct Upload {
 struct State {
     token: String,
     down: bool,
+    failing_part: Option<usize>,
     refusal: Option<(StatusCode, String)>,
     objects: BTreeMap<String, Object>,
     uploads: BTreeMap<String, Upload>,
@@ -107,6 +108,11 @@ impl Relay {
     /// Whether requests fail to reach the relay.
     pub fn set_down(&self, down: bool) {
         self.state.lock().unwrap().down = down;
+    }
+
+    /// Fails the upload of the part numbered so; none again.
+    pub fn fail_part(&self, part: Option<usize>) {
+        self.state.lock().unwrap().failing_part = part;
     }
 
     /// Refuses every authenticated request so.
@@ -206,6 +212,9 @@ impl State {
         match (request.method.as_str(), query.get("uploadId")) {
             ("PUT", Some(upload)) => {
                 let part: usize = query["partNumber"].parse().expect("a part number");
+                if self.failing_part == Some(part) {
+                    return refused(StatusCode::INTERNAL_SERVER_ERROR, "the bucket failed");
+                }
                 self.writes.push(body.len());
                 self.uploads.get_mut(upload).expect("an upload under way").parts.insert(part, body);
                 stored()

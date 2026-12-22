@@ -965,7 +965,8 @@ mod tests {
     }
 
     // A blob over a part's size reaches an install's bucket whole, its media type with it, in
-    // requests no larger than a part.
+    // requests no larger than a part. One that fails part way leaves no upload behind, and the next
+    // pass sends it again.
     #[tokio::test]
     async fn a_large_blob_reaches_the_relay_in_parts() {
         const PART: usize = flotilla_relay_store::PART_BYTES;
@@ -975,8 +976,13 @@ mod tests {
         let tiered = TieredBlobStore::over(state.path(), &stores);
         let bytes: Vec<u8> = (0..PART * 2 + 5).map(|index| (index / 7) as u8).collect();
         let digest = tiered.put_with_media_type(&bytes, "video/mp4").await.expect("put");
+        relay.fail_part(Some(2));
+        assert_eq!(tiered.sync_once().await.expect("sync").pending_count, 1);
+        assert_eq!((relay.writes(), relay.uploads_under_way()), (vec![PART], 0));
+        assert!(!stores[0].has(&digest).await.expect("has"));
+        relay.fail_part(None);
         assert_eq!(tiered.sync_once().await.expect("sync"), BlobSyncStatus::default());
-        assert_eq!(relay.writes(), [PART, PART, 5]);
+        assert_eq!(relay.writes()[1..], [PART, PART, 5]);
         assert_eq!(relay.media_type(digest.as_str()).as_deref(), Some("video/mp4"));
         assert_eq!(relay.uploads_under_way(), 0);
         assert!(stores[0].get(&digest).await.expect("get") == Some(bytes), "the parts join as they were cut");
