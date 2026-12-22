@@ -257,28 +257,23 @@ fn spec_parts(node: &Value) -> Value {
     Value::Object(parts)
 }
 
-/// The harness's graph in the shape [`graph::check`] reads: each probe's
+/// A node of the harness's graph in the shape [`graph::check`] reads: its probe's
 /// outcome becomes `Moved` to the convoy's parts after it, or the refusal.
 /// The start state, before any admission, is no probe.
-fn spec_nodes(nodes: &[Value]) -> Vec<Value> {
+fn spec_node(node: &Value) -> Option<Value> {
     let result = |node: &Value, outcome: &Value| match tag(outcome) {
         "Accepted" => variant("Moved", spec_parts(node)),
         _ => variant("Refused", payload(outcome).clone()),
     };
-    nodes
-        .iter()
-        .filter_map(|node| {
-            let probe = &node["probe"];
-            let p = payload(probe);
-            let probe = match tag(probe) {
-                "Unadmitted" => return None,
-                "Admitted" => variant("Admitted", json!({ "request": p["request"], "result": result(node, &p["outcome"]) })),
-                "Stepped" => variant("Stepped", json!({ "from": p["from"], "event": p["event"], "result": result(node, &p["outcome"]) })),
-                other => panic!("unknown probe {other}"),
-            };
-            Some(json!({ "probe": probe }))
-        })
-        .collect()
+    let probe = &node["probe"];
+    let p = payload(probe);
+    let probe = match tag(probe) {
+        "Unadmitted" => return None,
+        "Admitted" => variant("Admitted", json!({ "request": p["request"], "result": result(node, &p["outcome"]) })),
+        "Stepped" => variant("Stepped", json!({ "from": p["from"], "event": p["event"], "result": result(node, &p["outcome"]) })),
+        other => panic!("unknown probe {other}"),
+    };
+    Some(json!({ "probe": probe }))
 }
 
 /// The world admission reads: the request's project exists when the spec's
@@ -447,9 +442,8 @@ impl Conformance for ConvoyConformance {
 }
 
 /// Every admission probe: refused with the same variant, or the same Open work.
-fn check_admissions(nodes: &[Value], report: &mut Report) {
-    for node in nodes.iter().filter(|node| tag(&node["probe"]) == "Admitted") {
-        let probe = payload(&node["probe"]);
+fn check_admissions(admissions: &[Value], report: &mut Report) {
+    for probe in admissions {
         let (request, result) = (&probe["request"], &probe["result"]);
         let home = Home::<Convoy>::new("home").expect("valid declaration");
         let request_value = request;
@@ -475,9 +469,9 @@ fn check_admissions(nodes: &[Value], report: &mut Report) {
 #[test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
 fn convoy_follows_the_full_graph() {
-    let nodes = spec_nodes(&graph::load(ConvoyConformance::MACHINE));
+    let graph = graph::load_as(ConvoyConformance::MACHINE, |node| spec_node(&node));
     let mut report = Report::new("convoy");
-    check_admissions(&nodes, &mut report);
-    graph::check::<ConvoyConformance>(&nodes, &mut report);
+    check_admissions(&graph.admissions, &mut report);
+    graph::check::<ConvoyConformance>(&graph, &mut report);
     report.finish();
 }
