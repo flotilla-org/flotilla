@@ -1122,6 +1122,11 @@ mod arrangement_abi {
                 with_tab(&mut e, Some(t));
                 e
             }
+            Edit::CloseTab { tab: t, keep_view } => {
+                let mut e = blank_edit(if *keep_view { WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW } else { WHEELHOUSE_EDIT_CLOSE_TAB });
+                with_tab(&mut e, Some(t));
+                e
+            }
             Edit::Drop { tab: t, to, dir, after } => {
                 let mut e = WheelhouseEdit { panel: to.0, dir: abi_dir(*dir), ..blank_edit(WHEELHOUSE_EDIT_DROP) };
                 with_tab(&mut e, t.as_ref());
@@ -1241,6 +1246,13 @@ mod arrangement_abi {
                 WheelhouseArrangementIntent { panel: panel.0, delta: *delta, floor: *floor, ..b(WHEELHOUSE_INTENT_RESIZE_PANEL) }
             }
             Intent::EqualizePanel { panel, .. } => tabbed(WHEELHOUSE_INTENT_EQUALIZE_PANEL, *panel, None, None, None),
+            Intent::CycleTab { panel, forward, .. } => {
+                tabbed(WHEELHOUSE_INTENT_CYCLE_TAB, *panel, None, None, Some(if *forward { Dir::Right } else { Dir::Left }))
+            }
+            Intent::ShiftTab { tab: t, forward, .. } => {
+                tabbed(WHEELHOUSE_INTENT_SHIFT_TAB, PanelId(0), Some(t), None, Some(if *forward { Dir::Right } else { Dir::Left }))
+            }
+            Intent::RotateColumns { panel, .. } => tabbed(WHEELHOUSE_INTENT_ROTATE_COLUMNS, *panel, None, None, None),
         }
     }
 
@@ -1260,7 +1272,7 @@ mod arrangement_abi {
         let t = draw_tab(&tc, &a, next_tab);
         let after = tc.draw(gs::booleans()).then(|| draw_tab(&tc, &a, next_tab));
         let from_b = tc.draw(gs::booleans()) && !tabs(&b).is_empty();
-        let intent = match tc.draw(gs::integers::<u8>().max_value(8)) {
+        let intent = match tc.draw(gs::integers::<u8>().max_value(11)) {
             0 => Intent::SelectTab { owner, panel: p, tab: after },
             1 => Intent::MoveTab { owner, tab: t, to: p, after },
             2 => Intent::CloseTab { owner, tab: t },
@@ -1277,6 +1289,9 @@ mod arrangement_abi {
                 delta: tc.draw(gs::floats::<f32>().min_value(-1.0).max_value(1.0).allow_nan(false).allow_infinity(false)),
                 floor: 0.05,
             },
+            8 => Intent::CycleTab { owner, panel: p, forward: tc.draw(gs::booleans()) },
+            9 => Intent::ShiftTab { owner, tab: t, forward: tc.draw(gs::booleans()) },
+            10 => Intent::RotateColumns { owner, panel: p },
             _ => Intent::EqualizePanel { owner, panel: p },
         };
         let hidden: Vec<Tab> = vec![];

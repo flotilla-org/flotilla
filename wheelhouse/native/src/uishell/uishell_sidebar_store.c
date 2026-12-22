@@ -72,7 +72,6 @@
 internal String8 uishell_sidebar_section_key(CFG_Node *view);
 internal UIShell_SectionTitle *uishell_sidebar_section_title(UIShell_SidebarState *state, String8 key);
 internal void uishell_sidebar_section_titles(UIShell_SidebarState *state);
-internal B32 uishell_sidebar_section_container(UIShell_SidebarState *state, String8 key);
 
 typedef struct UIShell_SidebarDoc UIShell_SidebarDoc;
 struct UIShell_SidebarDoc
@@ -161,12 +160,13 @@ uishell_sidebar_docks(Arena *arena, CFG_Node *owner)
   return docks;
 }
 
-// Setting releases `view`; its panel stays until the next frame's layout
-// closes it if it has no tabs left (uishell_sidebar_close_empty_panels).
+// Closes `view` as close_tab does; setting releases it. Its panel stays
+// until the next frame's layout closes it if it has no tabs left
+// (uishell_sidebar_close_empty_panels).
 internal void
 uishell_sidebar_docks_remove(UIShell_SidebarDocks *docks, UIShell_SidebarDockView *view)
 {
-  if(rd_arrangement_remove_tab(view->arrangement, view->view)) { docks->dirty = 1; }
+  if(rd_arrangement_close_tab(view->arrangement, view->view, 0, rd_tab_is_shown)) { docks->dirty = 1; }
   view->node = &cfg_nil_node;
 }
 
@@ -441,15 +441,6 @@ uishell_sidebar_store_device_view(CFG_Node *device, String8 key)
   return &cfg_nil_node;
 }
 
-// Whether the core noted `key` as `kind` (WHEELHOUSE_NOTE_*).
-internal B32
-uishell_sidebar_store_noted(WheelhouseSidebarArrangement *a, U32 kind, String8 key)
-{
-  for(U64 i = 0; a && i < a->note_count; i++)
-  { if(a->notes[i].kind == kind && str8_match(uishell_sidebar_string(a->notes[i].key), key, 0)) { return 1; } }
-  return 0;
-}
-
 typedef struct UIShell_SidebarFollow UIShell_SidebarFollow;
 struct UIShell_SidebarFollow
 {
@@ -625,9 +616,6 @@ uishell_sidebar_store_follow(UIShell_SidebarState *state, CFG_Node *window)
       break;
     }
     if(!rd_view_address_is_nil(f.views[t])) { continue; }
-    // The container of local sections, placed while there were none (as
-    // before they are first published), shows them in its place instead.
-    if(uishell_sidebar_store_noted(stored, WHEELHOUSE_NOTE_UNRESOLVED, key) && uishell_sidebar_section_container(state, key)) { continue; }
     if(str8_match(str8_prefix(key, 2), str8_lit("u:"), 0))
     {
       // A View of this host's own: as this device saved it. Another
@@ -690,40 +678,6 @@ uishell_sidebar_store_follow(UIShell_SidebarState *state, CFG_Node *window)
   return 1;
 }
 
-// The container region of local sections, which the core places while
-// there are none (before Wheelhouse first publishes them), no longer
-// resolves once they exist: they are in its place. Its View goes, with its
-// panel when that has nothing else, and the next commit forgets it.
-internal void
-uishell_sidebar_store_drop_containers(UIShell_SidebarState *state, CFG_Node *window)
-{
-  for(U64 i = 0; i < state->sidebar_gone_count; i++)
-  {
-    String8 key = state->sidebar_gone[i];
-    if(!uishell_sidebar_section_container(state, key)) { continue; }
-    Temp scratch = scratch_begin(0, 0);
-    RD_Arrangement *a = uishell_sidebar_store_dock(scratch.arena, window);
-    RD_PanelID *emptied = push_array(scratch.arena, RD_PanelID, 1);
-    U64 emptied_count = 0;
-    B32 changed = 0;
-    for(RD_ArrangementPanel *p = a->root; p != &rd_nil_arrangement_panel; p = rd_arrangement_next(a->root, p))
-    {
-      B32 lost = 0;
-      for(RD_ArrangementTab *t = p->first_tab, *t_next = 0; t; t = t_next)
-      {
-        t_next = t->next;
-        if(!str8_match(uishell_sidebar_store_key(rd_cfg_from_view(t->view)), key, 0)) { continue; }
-        rd_arrangement_remove_tab(a, t->view);
-        lost = changed = 1;
-      }
-      if(lost && p->tab_count == 0 && p != a->root && !emptied_count) { emptied[emptied_count++] = p->id; }
-    }
-    for(U64 e = 0; e < emptied_count; e++) { rd_arrangement_remove(a, emptied[e]); }
-    if(changed) { rd_arrangement_set(a); }
-    scratch_end(scratch);
-  }
-}
-
 //- Sync
 
 // Follows the core when there is no live copy of this host's own yet: in a
@@ -737,35 +691,21 @@ uishell_sidebar_store_load(UIShell_SidebarState *state, CFG_Node *window)
   if(device || !marked) { uishell_sidebar_store_follow(state, window); }
 }
 
-// Commits `doc` at `expected`. A stale commit is made again at the
-// generation that moved it, and what the core placed meanwhile, which `doc`
-// can't have, is added to *placed_out (from `arena`): committing without it
-// closed it, so the caller restores it. Returns the arrangement after
-// (COMMITTED, or STALE twice over), or 0 with the sidebar's error set.
+// Commits `doc` at `expected`, the core making a stale commit again at the
+// generation that moved it. What the core placed meanwhile, which that
+// closed, is added to *placed_out (from `arena`) for the caller to restore.
+// Returns the arrangement after, or 0 with the sidebar's error set.
 internal WheelhouseSidebarArrangement *
 uishell_sidebar_store_commit(Arena *arena, UIShell_SidebarState *state, UIShell_SidebarDoc *doc, U64 expected, String8List *placed_out)
 {
   WheelhouseSidebarDoc out = uishell_sidebar_store_core_doc(doc);
-  WheelhouseSidebarArrangement *after = 0;
   char *error = 0;
-  for(U32 attempt = 0; attempt < 2; attempt++)
+  WheelhouseSidebarArrangement *after = UIShell_StoreCall(state, wheelhouse_sidebar_arrangement_commit_over_stale(state->core, &out, expected, &error));
+  state->sidebar_commits += 1;
+  for(U64 i = 0; after && i < after->note_count; i++)
   {
-    wheelhouse_string_free(error);
-    error = 0;
-    wheelhouse_sidebar_arrangement_free(after);
-    after = UIShell_StoreCall(state, wheelhouse_sidebar_arrangement_commit(state->core, &out, expected, &error));
-    state->sidebar_commits += 1;
-    if(!after || after->status != WHEELHOUSE_STALE) { break; }
-    // Stale: the core reconciled what was declared since, and this is its
-    // document now. The edit is committed again at its generation, keeping
-    // what it placed.
-    for(U64 i = 0; i < after->note_count; i++)
-    {
-      String8 key = uishell_sidebar_string(after->notes[i].key);
-      if(after->notes[i].kind != WHEELHOUSE_NOTE_PLACED || uishell_sidebar_store_listed(doc->keys, doc->tab_count, key)) { continue; }
-      str8_list_push(arena, placed_out, push_str8_copy(arena, key));
-    }
-    expected = after->generation;
+    if(after->notes[i].kind != WHEELHOUSE_NOTE_CLOSED_WHILE_STALE) { continue; }
+    str8_list_push(arena, placed_out, push_str8_copy(arena, uishell_sidebar_string(after->notes[i].key)));
   }
   if(!after || after->status != WHEELHOUSE_COMMITTED)
   { uishell_sidebar_set_error(state, error ? str8_cstring(error) : str8_lit("The sidebar's arrangement was not committed")); }
@@ -804,7 +744,6 @@ uishell_sidebar_store_sync(UIShell_SidebarState *state, CFG_Node *window, B32 fo
   // What resolves follows the core even when the document doesn't move.
   B32 notes = followed || moved || !state->sidebar_synced;
   if(!followed && notes) { uishell_sidebar_store_read_notes(state); }
-  if(notes) { uishell_sidebar_store_drop_containers(state, window); }
   if(marked)
   {
     uishell_sidebar_store_assign_keys(window);
