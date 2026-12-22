@@ -7,10 +7,13 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use flotilla_agent::account_access::{AccountProvisioner, ClaudeDirect, EnvironmentKind};
 use flotilla_protocol::ConvoyStartIntent;
-use flotilla_resources::account_access::{AccessName, BindingRecord, BindingState};
+use flotilla_provisioning_testkit::TerminalsFixture;
+use flotilla_resources::account_access::{AccessName, AccountProvisionSpec, BindingRecord, BindingState, Delivered};
 use flotilla_resources::attentions::{OpenAttention, Sender, Subject};
 use flotilla_resources::dispatch_weights::FLEET_WEIGHTS;
+use flotilla_resources::terminal_records::{TerminalRecords, TerminalRenewal};
 use flotilla_resources::{AtLimit, DispatchWeights, DispatchWeightsSpec, InputMeta, PrincipalRef};
 use flotilla_schema::{Ref, Timestamp};
 use flotilla_state_machines::machines::agent_session::{Activity, AgentSessionRequest, ObservedStop};
@@ -54,17 +57,49 @@ fn now(fixture: &HandlerContractFixture) -> Timestamp {
     Timestamp::from_datetime(&flotilla_resources::clock::now())
 }
 
-/// The coder's session reports that its harness stopped the turn at `notice`, resetting at
-/// 2031-01-05T18:00:00Z, as Claude Code does (#4906), a minute after whatever came before.
-async fn stop_at_limit(fixture: &HandlerContractFixture, launch: &str, notice: &str) {
+/// Starts the coder's harness on the account it is bound to, as its place does: once its last
+/// launch has ended, its next is requested, the account delivered there and the launch run. Answers the launch,
+/// which its AgentSession is named as.
+async fn run_harness(fixture: &HandlerContractFixture, launch: &str) -> String {
+    let (terminals, accounts) = (&fixture.engine.engine.engine.terminals, &fixture.engine.engine.ports.accounts);
+    let request = TerminalsFixture::agent(launch, "coder", "place");
+    let running = match terminals.terminals.get(&request.session, None).expect("the last launch") {
+        Some(last) => {
+            terminals.exited(&last.name, "stopped to move");
+            match terminals.terminals.renew(&request.session).expect("the next launch") {
+                TerminalRenewal::Started(next) => next,
+                TerminalRenewal::Live(record) => panic!("still live: {record:?}"),
+            }
+        }
+        None => terminals.request(&request),
+    };
+    let bound = open_binding(fixture, launch).await;
+    let delivered = Delivered { epoch: "1".into(), generation: "generation".into(), at: now(fixture) };
+    let provision = AccountProvisionSpec {
+        binding: Ref::new(bound.name.clone(), bound.home.clone()),
+        place: request.environment.clone(),
+        environment_kind: "docker".into(),
+        plan: ClaudeDirect.plan(EnvironmentKind::Docker).expect("a plan"),
+        home: "/home/coder".into(),
+        delivered: Some(delivered),
+    };
+    accounts.record_provision("flotilla", &format!("{}.place", bound.name), launch, &provision, true).await.expect("delivered");
+    terminals.ready(&running, &running, &Default::default());
+    running
+}
+
+/// Harness `session` of `launch`'s coder reports that it stopped the turn at [`NOTICE`], as Claude
+/// Code does (#4906), a minute after whatever came before.
+async fn stop_at_limit(fixture: &HandlerContractFixture, launch: &str, session: &str) {
     tokio::time::sleep(std::time::Duration::from_secs(60)).await;
     let sessions = fixture.engine.messages.primitives().sessions();
-    let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launch, "host"), role: "coder".into(), vessel: None };
-    sessions.ensure("coder-session", request, now(fixture)).expect("session");
+    let home = fixture.engine.engine.home();
+    let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launch, home), role: "coder".into(), vessel: None };
+    sessions.ensure(session, request, now(fixture)).expect("session");
     let resets_at = Timestamp::from_datetime(&"2031-01-05T18:00:00Z".parse().expect("time"));
-    let stop = ObservedStop { notice: notice.into(), resets_at: Some(resets_at) };
-    sessions.observe("coder-session", Activity::Working, "UserPromptSubmit".into(), now(fixture)).expect("working");
-    sessions.observe_stop("coder-session", Activity::Idle, "StopFailure".into(), Some(stop), now(fixture)).expect("stopped");
+    let stop = ObservedStop { notice: NOTICE.into(), resets_at: Some(resets_at) };
+    sessions.observe(session, Activity::Working, "UserPromptSubmit".into(), now(fixture)).expect("working");
+    sessions.observe_stop(session, Activity::Idle, "StopFailure".into(), Some(stop), now(fixture)).expect("stopped");
 }
 
 async fn bindings(fixture: &HandlerContractFixture, launch: &str) -> Vec<BindingRecord> {
@@ -94,7 +129,7 @@ pub(crate) async fn limit_elsewhere(fixture: &HandlerContractFixture, credential
     let candidate = Candidate { account: None, grants: BTreeMap::new(), epoch: 1, binaries: Default::default() };
     let alternatives =
         RequesterAlternatives { requester, candidates: BTreeMap::from([(name.clone(), candidate)]), exclusions: BTreeMap::new() };
-    let selected = Selected { credential: name, selection: Selection::Draw { index: 0 } };
+    let selected = Selected { credential: name, selection: Selection::Draw { index: 0, chance_ppm: None }, working: Default::default() };
     accounts
         .open("flotilla", vec![binding_record(Some("project"), &convoy, &alternatives, selected, now(fixture)).expect("binding")])
         .await
@@ -116,7 +151,8 @@ async fn under_ask_a_crew_at_its_limit_tells_a_person_once_and_its_action_moves_
     let (fixture, launch) = started(AtLimit::Ask, 3).await;
     let bound = open_binding(&fixture, &launch).await;
     let credential = bound.spec.credential.0.to_string();
-    stop_at_limit(&fixture, &launch, NOTICE).await;
+    let session = run_harness(&fixture, &launch).await;
+    stop_at_limit(&fixture, &launch, &session).await;
 
     let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
     assert!(changes.iter().any(|(_, change)| matches!(change, BindingChange::LimitObserved(_))), "{changes:?}");
@@ -135,7 +171,7 @@ async fn under_ask_a_crew_at_its_limit_tells_a_person_once_and_its_action_moves_
     assert_eq!(open_binding(&fixture, &launch).await.name, bound.name, "the crew stays on its account");
 
     // The same notice again, and the pass again: nothing more.
-    stop_at_limit(&fixture, &launch, NOTICE).await;
+    stop_at_limit(&fixture, &launch, &session).await;
     let again = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
     assert!(again.is_empty(), "{again:?}");
     assert_eq!(told(&fixture).await, told_once);
@@ -148,16 +184,21 @@ async fn under_ask_a_crew_at_its_limit_tells_a_person_once_and_its_action_moves_
 }
 
 // Behaviour (#5046, `move`): the pass that records the limit rebinds the crew to another usable
-// account with nobody acting, the closed binding recording why, and tells no one. A repeated
-// notice moves it no more: the new binding opened after the notice was reported. Over seeds the
+// account with nobody acting, the closed binding recording why, and tells no one. Over seeds the
 // draw lands on each of the other accounts and never the limited one.
+//
+// A notice belongs to the account the harness that gives it was started on (#5139), whatever it
+// says: every account here gives the same notice and reset. One the first account's harness gives
+// after the move, before it is stopped, moves nothing and leaves the new account usable; one the
+// new account's harness gives moves the crew again, past both limited accounts.
 #[tokio::test(start_paused = true)]
-async fn under_move_a_crew_at_its_limit_moves_to_another_account_once() {
+async fn under_move_a_crew_moves_at_the_limit_of_the_account_it_runs_on() {
     let mut landed = std::collections::BTreeSet::new();
     for seed in 0..6 {
         let (fixture, launch) = started(AtLimit::Move, seed).await;
         let bound = open_binding(&fixture, &launch).await;
-        stop_at_limit(&fixture, &launch, NOTICE).await;
+        let first = run_harness(&fixture, &launch).await;
+        stop_at_limit(&fixture, &launch, &first).await;
         let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
         let to = changes
             .iter()
@@ -178,10 +219,21 @@ async fn under_move_a_crew_at_its_limit_moves_to_another_account_once() {
         }
         assert!(told(&fixture).await.is_empty(), "seed {seed}: nobody is asked");
 
-        stop_at_limit(&fixture, &launch, NOTICE).await;
+        stop_at_limit(&fixture, &launch, &first).await;
+        let late = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
+        assert!(late.is_empty(), "seed {seed}: the first account's harness says nothing of the second: {late:?}");
+        assert_eq!(open_binding(&fixture, &launch).await.name, rebound.name, "seed {seed}");
+        let limited = fixture.engine.engine.ports.accounts.credential_limits("flotilla").await.expect("limits");
+        assert_eq!(limited.keys().collect::<Vec<_>>(), [&bound.spec.credential], "seed {seed}");
+
+        let second = run_harness(&fixture, &launch).await;
+        let ended = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
+        assert!(ended.is_empty(), "seed {seed}: nor does what it left once the second's runs: {ended:?}");
+        stop_at_limit(&fixture, &launch, &second).await;
         let again = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
-        assert!(again.is_empty(), "seed {seed}: {again:?}");
-        assert_eq!(open_binding(&fixture, &launch).await.name, rebound.name, "seed {seed}: moved once");
+        assert!(again.iter().any(|(_, change)| matches!(change, BindingChange::Moved { .. })), "seed {seed}: {again:?}");
+        let third = open_binding(&fixture, &launch).await.spec.credential;
+        assert!(third != rebound.spec.credential && third != bound.spec.credential, "seed {seed}: {third}");
         landed.insert(to);
     }
     assert!(landed.len() > 1, "the move is a draw: {landed:?}");
@@ -196,7 +248,8 @@ async fn under_move_with_no_account_usable_it_asks() {
     for other in ["claude-a", "claude-b", "claude-c", "claude-d"].into_iter().filter(|other| *other != bound.spec.credential.0.as_ref()) {
         limit_elsewhere(&fixture, other).await;
     }
-    stop_at_limit(&fixture, &launch, NOTICE).await;
+    let session = run_harness(&fixture, &launch).await;
+    stop_at_limit(&fixture, &launch, &session).await;
     let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
     assert!(changes.iter().any(|(_, change)| matches!(change, BindingChange::Asked(_))), "{changes:?}");
     assert_eq!(open_binding(&fixture, &launch).await.name, bound.name, "the crew stays");
@@ -222,7 +275,8 @@ async fn under_move_a_pinned_crew_at_its_limit_asks() {
         fixture.owner.admit_convoy_start("flotilla", &intent, &PrincipalRef::implicit_for_namespace("flotilla")).await.expect("started");
     let bound = open_binding(&fixture, &launch).await;
     assert_eq!(bound.spec.credential.0.as_ref(), "claude-b");
-    stop_at_limit(&fixture, &launch, NOTICE).await;
+    let session = run_harness(&fixture, &launch).await;
+    stop_at_limit(&fixture, &launch, &session).await;
     let changes = fixture.owner.reconcile_convoy_accounts("flotilla", &launch).await.expect("pass");
     assert!(changes.iter().any(|(_, change)| matches!(change, BindingChange::Asked(_))), "{changes:?}");
     assert_eq!(open_binding(&fixture, &launch).await.name, bound.name, "the pinned crew stays");

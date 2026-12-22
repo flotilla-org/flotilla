@@ -2,6 +2,7 @@
 
 load("@prelude//rust:cargo_buildscript.bzl", _prelude_buildscript_run = "buildscript_run")
 load("@prelude//rust:outputs.bzl", "RustcExtraOutputsInfo")
+load("//buck2/script_test:defs.bzl", "script_test")
 
 def incremental():
     """rustc's own incremental cache for first-party crates, as Cargo's dev
@@ -84,3 +85,28 @@ rustfmt_check = rule(
         "_checker": attrs.default_only(attrs.exec_dep(default = "root//buck2:rustfmt-check")),
     },
 )
+
+def sharded_rust_test(name, shards, rustc_flags, run_env, env = {}, target_compatible_with = [], **kwargs):
+    """A `rust_test` run as `shards` tests side by side, for one that would
+    take too long alone: its binary is built once, as `<name>-binary`, and
+    `<name>-1` to `<name>-<shards>` each run their part of the tests it lists
+    (buck2/rust_shard.py). `<name>` is all of them."""
+    native.rust_binary(
+        name = name + "-binary",
+        env = env,
+        rustc_flags = ["--test"] + rustc_flags,
+        target_compatible_with = target_compatible_with,
+        **kwargs
+    )
+    tests = ["{}-{}".format(name, index) for index in range(1, shards + 1)]
+    for index, test in enumerate(tests):
+        script_test(
+            name = test,
+            cmd = ["{python}", "buck2/rust_shard.py", "{}/{}".format(index + 1, shards), "$(location :{}-binary)".format(name)],
+            srcs = ["//buck2:rust_shard.py"],
+            cwd = ".",
+            # As the prelude runs a rust_test.
+            env = env | run_env,
+            target_compatible_with = target_compatible_with,
+        )
+    native.test_suite(name = name, tests = [":" + test for test in tests], visibility = ["PUBLIC"])

@@ -1,0 +1,226 @@
+{
+  "bindings": {
+    "convoy-a.coder.claude-subscription.1798200000000000": {
+      "account": "cred-3@example.com",
+      "candidates": [
+        "cred-1",
+        "cred-2",
+        "cred-3",
+        "cred-4",
+        "cred-5",
+        "cred-6",
+        "cred-7"
+      ],
+      "credential": "cred-3",
+      "epochs": [
+        {
+          "position": 0,
+          "record": {
+            "epoch": "1",
+            "observed_at": 1798200000000000
+          },
+          "version": 2
+        },
+        {
+          "position": 1,
+          "record": {
+            "epoch": "2",
+            "observed_at": 1798200060000000
+          },
+          "version": 6
+        }
+      ],
+      "exclusions": {
+        "cred-6": "at its usage limit until 2026-12-20T18:00:00Z, as claude-code reported",
+        "cred-7": "host `b5` does not hold it"
+      },
+      "grants": {
+        "fleet": {
+          "scope": "account"
+        },
+        "lab": {
+          "scope": "account"
+        }
+      },
+      "item": "claude-code",
+      "opened_at": 1798200000000000,
+      "requester": "project:fleet/convoy:convoy-a/role:coder",
+      "requirement": "claude:subscription",
+      "selection": {
+        "by": "draw",
+        "index": 2
+      },
+      "state": {
+        "since": 1798200000000000,
+        "value": {
+          "state": "open"
+        }
+      }
+    },
+    "convoy-a.reviewer.claude-subscription.1798200001000000": {
+      "account": "cred-1@example.com",
+      "candidates": [
+        "cred-1",
+        "cred-2",
+        "cred-3"
+      ],
+      "credential": "cred-1",
+      "epochs": [
+        {
+          "position": 0,
+          "record": {
+            "epoch": "1",
+            "observed_at": 1798200001000000
+          },
+          "version": 10
+        }
+      ],
+      "exclusions": {},
+      "grants": {
+        "lab": {
+          "scope": "account"
+        }
+      },
+      "item": "claude-code",
+      "opened_at": 1798200001000000,
+      "requester": "project:fleet/convoy:convoy-a/role:reviewer",
+      "requirement": "claude:subscription",
+      "selection": {
+        "by": "pin",
+        "pinned_by": "convoy start --account"
+      },
+      "state": {
+        "since": 1798200001000000,
+        "value": {
+          "state": "open"
+        }
+      }
+    },
+    "convoy-b.coder.claude-subscription.1798200002000000": {
+      "account": "cred-1@example.com",
+      "candidates": [
+        "cred-1",
+        "cred-2"
+      ],
+      "credential": "cred-1",
+      "epochs": [
+        {
+          "position": 0,
+          "record": {
+            "epoch": "1",
+            "observed_at": 1798200002000000
+          },
+          "version": 12
+        }
+      ],
+      "exclusions": {
+        "cred-2": "at its usage limit until 2026-12-20T18:00:00Z, as claude-code reported"
+      },
+      "grants": {
+        "lab": {
+          "scope": "account"
+        }
+      },
+      "item": "claude-code",
+      "opened_at": 1798200002000000,
+      "requester": "project:fleet/convoy:convoy-b/role:coder",
+      "requirement": "claude:subscription",
+      "selection": {
+        "by": "draw",
+        "index": 0
+      },
+      "state": {
+        "since": 1798200300000000,
+        "value": {
+          "delivered_until": null,
+          "reason": "rebind",
+          "state": "closed"
+        }
+      }
+    },
+    "convoy-b.coder.claude-subscription.1798200300000000": {
+      "account": "cred-4@example.com",
+      "candidates": [
+        "cred-3",
+        "cred-4"
+      ],
+      "credential": "cred-4",
+      "epochs": [
+        {
+          "position": 0,
+          "record": {
+            "epoch": "1",
+            "observed_at": 1798200300000000
+          },
+          "version": 15
+        }
+      ],
+      "exclusions": {},
+      "grants": {
+        "lab": {
+          "scope": "account"
+        }
+      },
+      "item": "claude-code",
+      "opened_at": 1798200300000000,
+      "requester": "project:fleet/convoy:convoy-b/role:coder",
+      "requirement": "claude:subscription",
+      "selection": {
+        "by": "draw",
+        "index": 1
+      },
+      "state": {
+        "since": 1798200300000000,
+        "value": {
+          "state": "open"
+        }
+      }
+    },
+    "convoy-c.coder.claude-subscription.1798200003000000": {
+      "account": "cred-5@example.com",
+      "candidates": [
+        "cred-5"
+      ],
+      "credential": "cred-5",
+      "epochs": [
+        {
+          "position": 0,
+          "record": {
+            "epoch": "1",
+            "observed_at": 1798200003000000
+          },
+          "version": 17
+        }
+      ],
+      "exclusions": {},
+      "grants": {
+        "lab": {
+          "scope": "account"
+        }
+      },
+      "item": "claude-code",
+      "opened_at": 1798200003000000,
+      "requester": "project:fleet/convoy:convoy-c/role:coder",
+      "requirement": "claude:subscription",
+      "selection": {
+        "by": "draw",
+        "index": 0
+      },
+      "state": {
+        "since": 1798200400000000,
+        "value": {
+          "delivered_until": 1798200400000000,
+          "reason": "binding revoked: no authorizing grant",
+          "state": "revoked"
+        }
+      }
+    }
+  },
+  "limits": {
+    "cred-3": {
+      "notice": "You've hit your weekly limit · resets Dec 21, 6pm (UTC)",
+      "observed_at": 1798200120000000,
+      "resets_at": 1798286400000000
+    }
+  }
+}

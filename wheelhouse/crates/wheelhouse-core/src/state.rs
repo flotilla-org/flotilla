@@ -4819,6 +4819,16 @@ impl ControllerState {
             .collect()
     }
 
+    /// A workspace's (tab's) live facts, by name.
+    #[cfg(test)]
+    pub(crate) fn tab_facts(&self, workspace: WorkspaceId) -> FactMap {
+        self.metadata
+            .resolved(&EntityId::Tab(workspace), self.now())
+            .named()
+            .map(|(key, fact)| (key.clone(), fact.entry.value.clone()))
+            .collect()
+    }
+
     /// The Workspace Layout a workspace of `subject` shows, the user having
     /// chosen `chosen`, planned over its `slots`: `None` when its kind's
     /// template has no layout that applies. A matcher reads the facts of a

@@ -66,7 +66,7 @@ impl Ntfy {
     }
 }
 
-async fn person_inbox(fleet: &TestDaemon) -> Vec<PersonInboxItem> {
+pub(crate) async fn person_inbox(fleet: &TestDaemon) -> Vec<PersonInboxItem> {
     let CommandValue::PersonInbox(listing) = fleet.execute(CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) }).await else {
         panic!("a person inbox")
     };
@@ -101,7 +101,7 @@ async fn post_form(socket: &std::path::Path, path: &str, form: &str) -> (hyper::
     (status, String::from_utf8_lossy(&response.into_body().collect().await.expect("body").to_bytes()).into_owned())
 }
 
-async fn get_page(socket: &std::path::Path, path: &str) -> (hyper::StatusCode, String) {
+pub(crate) async fn get_page(socket: &std::path::Path, path: &str) -> (hyper::StatusCode, String) {
     use http_body_util::BodyExt;
     let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
     let (mut sender, connection) = hyper::client::conn::http1::handshake(hyper_util::rt::TokioIo::new(stream)).await.expect("handshake");

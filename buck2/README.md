@@ -73,7 +73,10 @@ For a package `p` in project `proj`:
 - `//proj:p`: its library (or proc macro);
 - `//proj:p-bin-<bin>`: each binary;
 - `//proj:p-unittest`, `//proj:p-bin-<bin>-unittest`: the library's and binaries' unit tests;
-- `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`).
+- `//proj:p-test-<name>`: each integration test (`tests/<name>.rs`). One that takes minutes is
+  built once and run as several tests side by side, `//proj:p-test-<name>-1` and on, which
+  `//proj:p-test-<name>` names together: `TEST_SHARDS` in `gen_first_party.py` gives the number.
+  Raise it when a shard takes 5 minutes on CI, which ends a test at 15 (#5156).
 
 Third-party crates are `//third-party:<crate>`; a crate the tree uses at two versions has the
 older ones renamed (`base64-0_22`).

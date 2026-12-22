@@ -1,11 +1,21 @@
+import { createServer, type AddressInfo } from "node:net";
 import { defineConfig, devices } from "@playwright/test";
 
-// BINNACLE_E2E_PORT lets parallel worktrees run end-to-end tests at once.
-const port = Number(process.env.BINNACLE_E2E_PORT ?? 5755);
-/** The consumer fixture's built app, served by `vite preview` on the next port (see consumer.spec.ts). */
-const consumer = port + 1;
-/** The shared fake table server the described source reads (see described.spec.ts). */
-const fake = port + 2;
+/** `count` ports nothing listens on: held together, so that they differ, then let go. */
+async function freePorts(count: number): Promise<number[]> {
+  const held = Array.from({ length: count }, () => createServer());
+  await Promise.all(held.map((server) => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve))));
+  const ports = held.map((server) => (server.address() as AddressInfo).port);
+  await Promise.all(held.map((server) => new Promise((resolve) => server.close(resolve))));
+  return ports;
+}
+
+// Several runs on one machine each serve on their own ports (#5156). Playwright loads this file
+// again in each worker, which finds the runner's ports in the environment it inherits.
+process.env.BINNACLE_E2E_PORTS ??= (await freePorts(3)).join();
+/** The demo; the consumer fixture's built app, served by `vite preview` (see consumer.spec.ts); the
+ * shared fake table server the described source reads (see described.spec.ts). */
+const [port, consumer, fake] = process.env.BINNACLE_E2E_PORTS.split(",");
 const fixtures = "../crates/binnacle-described/tests";
 
 export default defineConfig({

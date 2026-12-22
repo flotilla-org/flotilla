@@ -52,13 +52,14 @@
 //!
 //! The frozen promise kinds and each row's stamps and times are not in the spec.
 
-use flotilla_schema::{Frozen, Text, Timestamp};
+use flotilla_quint_testkit::convoy::{authority_of, id, kinds, request_of, seat, seat_of, seat_text};
+use flotilla_schema::{Frozen, Timestamp};
 use flotilla_state_machines::{
     machines::convoy::{
-        Abandon, AbandonCause, AddSeat, AdmissionBytes, AdmittedPromise, Authority, Configuration, Convoy, ConvoyRefusal, ConvoyRequest,
-        ConvoySpec, ConvoyState, Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Priority,
-        Progress, PromiseId, PromiseKinds, PromiseSource, Reassign, Reject, Relaunch, RelaunchCause, ReplaceSeat, Resupervise, Retire,
-        RetireDuty, RetireSeat, Retract, Seat, SeatName, Submit, Terms, Unlink,
+        Abandon, AbandonCause, AddSeat, AdmissionBytes, Configuration, Convoy, ConvoyRefusal, ConvoyRequest, ConvoySpec, ConvoyState,
+        Declare, Deliver, Duty, DutyId, DutyScope, FailSeat, Keep, Link, LinkSource, MemoryConvoyWorld, Progress, PromiseId, PromiseSource,
+        Reassign, Reject, Relaunch, RelaunchCause, ReplaceSeat, Resupervise, Retire, RetireDuty, RetireSeat, Retract, Seat, SeatName,
+        Submit, Unlink,
     },
     Home, Ref, Resource, WriteError,
 };
@@ -73,38 +74,6 @@ use crate::{
 const LAUNCH_OF: &str = "c";
 const DECIDER: &str = "decider";
 const REVISION: &str = "r";
-
-fn id(v: &Value) -> u32 {
-    u32::try_from(number(v)).expect("model id")
-}
-
-fn seat(v: &Value) -> SeatName {
-    SeatName::new(text(v), "")
-}
-
-fn seat_text(seat: &SeatName) -> Value {
-    assert!(seat.seat.is_empty(), "model seats have no discriminator: {seat:?}");
-    json!(seat.role)
-}
-
-/// A map keyed by text: TLC prints it as a record (`{"a": ..}`), and an empty
-/// one as an empty sequence.
-fn named(v: &Value) -> Vec<(&str, &Value)> {
-    match v {
-        Value::Object(fields) => fields.iter().map(|(key, value)| (key.as_str(), value)).collect(),
-        Value::Array(items) if items.is_empty() => Vec::new(),
-        _ => pairs(v).iter().map(|p| (text(&p[0]), &p[1])).collect(),
-    }
-}
-
-fn source_of(v: &Value) -> PromiseSource {
-    match tag(v) {
-        "Template" => PromiseSource::Template,
-        "Dispatch" => PromiseSource::Dispatch,
-        "Crew" => PromiseSource::Crew,
-        other => panic!("source {other}"),
-    }
-}
 
 fn source_name(source: PromiseSource) -> &'static str {
     match source {
@@ -139,49 +108,12 @@ fn cause_name(cause: AbandonCause) -> &'static str {
     }
 }
 
-fn authority_of(v: &Value) -> Authority {
-    match tag(v) {
-        "Operator" => Authority::Operator,
-        "ConvoySupervisor" => Authority::ConvoySupervisor,
-        "Dispatcher" => Authority::Dispatcher,
-        "Owner" => Authority::Owner,
-        "OwnerSupervisor" => Authority::OwnerSupervisor,
-        other => panic!("authority {other}"),
-    }
-}
-
-fn duty_of(v: &Value) -> Duty {
-    let scope = match tag(&v["scope"]) {
-        "Lifetime" => DutyScope::Lifetime,
-        "WhileOpen" => DutyScope::WhileOpen { promises: set(payload(&v["scope"])).iter().map(|p| PromiseId(id(p))).collect() },
-        other => panic!("scope {other}"),
-    };
-    Duty { owner: seat(&v["owner"]), scope, terms: Terms { note: Some(text(&v["terms"]).into()), ..Terms::default() } }
-}
-
 fn duty_value(duty: &Duty) -> Value {
     let scope = match &duty.scope {
         DutyScope::Lifetime => bare("Lifetime"),
         DutyScope::WhileOpen { promises } => variant("WhileOpen", set_of(promises.iter().map(|p| int(p.0.into())))),
     };
     json!({ "owner": seat_text(&duty.owner), "scope": scope, "terms": duty.terms.note.as_deref().unwrap_or_default() })
-}
-
-/// A seat as admission takes it: the spec's `{parent, supervisedBy}`.
-fn seat_of(name: &str, v: &Value) -> Seat {
-    let parent = match tag(&v["parent"]) {
-        "Root" => None,
-        _ => Some(seat(payload(&v["parent"]))),
-    };
-    Seat {
-        failed: None,
-        retired: false,
-        replacements: 0,
-        role: name.into(),
-        seat: Text::default(),
-        parent,
-        supervised_by: address(&v["supervisedBy"]),
-    }
 }
 
 fn seat_value(seat: &Seat) -> Value {
@@ -204,49 +136,6 @@ fn link_source_name(source: LinkSource) -> &'static str {
         LinkSource::Operator => "ByOperator",
         LinkSource::Relay => "Relay",
         LinkSource::Branch => "Branch",
-    }
-}
-
-fn kinds() -> Frozen<PromiseKinds> {
-    Frozen::new(PromiseKinds::default()).expect("freeze")
-}
-
-fn request_of(request: &Value) -> ConvoyRequest {
-    let promises = pairs(&request["promises"])
-        .iter()
-        .map(|p| {
-            let admitted = &p[1];
-            // The spec names promises by id; a label is per-convoy data it does not model.
-            let promise = AdmittedPromise {
-                label: format!("p{}", id(&p[0])),
-                kind: text(&admitted["promise"]["kind"]).into(),
-                target: address(&admitted["promise"]["target"]),
-                source: source_of(&admitted["source"]),
-                owner: seat(&admitted["owner"]),
-            };
-            (PromiseId(id(&p[0])), promise)
-        })
-        .collect();
-    let duties = pairs(&request["duties"]).iter().map(|p| (DutyId(id(&p[0])), duty_of(&p[1]))).collect();
-    // Parents before the seats under them, as admission takes them.
-    let mut seats: Vec<Seat> = named(&request["seats"]).into_iter().map(|(name, v)| seat_of(name, v)).collect();
-    seats.sort_by_key(|seat| seat.parent.is_some());
-    ConvoyRequest {
-        started_by: None,
-        title: None,
-        branches: Vec::new(),
-        role: String::new(),
-        launch_of: LAUNCH_OF.into(),
-        workflow_ref: "w".into(),
-        admission: flotilla_schema::Frozen::new(flotilla_state_machines::machines::convoy::AdmissionBytes::new(Vec::new()))
-            .expect("freeze"),
-        project: address(&request["project"]),
-        promises,
-        duties,
-        seats,
-        priority: Priority(id(&request["priority"])),
-        kinds: kinds(),
-        features: Default::default(),
     }
 }
 
@@ -348,25 +237,10 @@ fn parts(spec: &ConvoySpec, state: &ConvoyState) -> Value {
 /// The request that admitted an initial open convoy: its fixed fields, its
 /// promises as admitted and its seats.
 fn admitted_request(convoy: &Value) -> ConvoyRequest {
-    let promises: Vec<Value> = pairs(&convoy["promises"])
-        .iter()
-        .map(|p| {
-            assert!(list(&p[1]["submissions"]).is_empty(), "an initial convoy's promises have no submissions");
-            json!([p[0], { "promise": p[1]["promise"], "source": p[1]["source"], "owner": p[1]["owner"] }])
-        })
-        .collect();
-    let seats: Map<String, Value> = named(&convoy["seats"])
-        .into_iter()
-        .map(|(name, v)| (name.to_owned(), json!({ "parent": v["parent"], "supervisedBy": v["supervisedBy"] })))
-        .collect();
-    let request = json!({
-        "project": convoy["project"],
-        "promises": { "#map": promises },
-        "duties": convoy["duties"],
-        "seats": Value::Object(seats),
-        "priority": convoy["priority"],
-    });
-    request_of(&request)
+    for p in pairs(&convoy["promises"]) {
+        assert!(list(&p[1]["submissions"]).is_empty(), "an initial convoy's promises have no submissions");
+    }
+    request_of(convoy, LAUNCH_OF)
 }
 
 /// The harness's convoy, the one each run admits.
@@ -383,28 +257,23 @@ fn spec_parts(node: &Value) -> Value {
     Value::Object(parts)
 }
 
-/// The harness's graph in the shape [`graph::check`] reads: each probe's
+/// A node of the harness's graph in the shape [`graph::check`] reads: its probe's
 /// outcome becomes `Moved` to the convoy's parts after it, or the refusal.
 /// The start state, before any admission, is no probe.
-fn spec_nodes(nodes: &[Value]) -> Vec<Value> {
+fn spec_node(node: &Value) -> Option<Value> {
     let result = |node: &Value, outcome: &Value| match tag(outcome) {
         "Accepted" => variant("Moved", spec_parts(node)),
         _ => variant("Refused", payload(outcome).clone()),
     };
-    nodes
-        .iter()
-        .filter_map(|node| {
-            let probe = &node["probe"];
-            let p = payload(probe);
-            let probe = match tag(probe) {
-                "Unadmitted" => return None,
-                "Admitted" => variant("Admitted", json!({ "request": p["request"], "result": result(node, &p["outcome"]) })),
-                "Stepped" => variant("Stepped", json!({ "from": p["from"], "event": p["event"], "result": result(node, &p["outcome"]) })),
-                other => panic!("unknown probe {other}"),
-            };
-            Some(json!({ "probe": probe }))
-        })
-        .collect()
+    let probe = &node["probe"];
+    let p = payload(probe);
+    let probe = match tag(probe) {
+        "Unadmitted" => return None,
+        "Admitted" => variant("Admitted", json!({ "request": p["request"], "result": result(node, &p["outcome"]) })),
+        "Stepped" => variant("Stepped", json!({ "from": p["from"], "event": p["event"], "result": result(node, &p["outcome"]) })),
+        other => panic!("unknown probe {other}"),
+    };
+    Some(json!({ "probe": probe }))
 }
 
 /// The world admission reads: the request's project exists when the spec's
@@ -573,13 +442,12 @@ impl Conformance for ConvoyConformance {
 }
 
 /// Every admission probe: refused with the same variant, or the same Open work.
-fn check_admissions(nodes: &[Value], report: &mut Report) {
-    for node in nodes.iter().filter(|node| tag(&node["probe"]) == "Admitted") {
-        let probe = payload(&node["probe"]);
+fn check_admissions(admissions: &[Value], report: &mut Report) {
+    for probe in admissions {
         let (request, result) = (&probe["request"], &probe["result"]);
         let home = Home::<Convoy>::new("home").expect("valid declaration");
         let request_value = request;
-        let request = request_of(request_value);
+        let request = request_of(request_value, LAUNCH_OF);
         let world = projects(&request, boolean(&request_value["projectKnown"]));
         let rust = match home.create(LAUNCH_OF, request.clone(), &world, Timestamp(0)) {
             Ok(_) => variant("Moved", ConvoyConformance::encode(&home)),
@@ -601,9 +469,9 @@ fn check_admissions(nodes: &[Value], report: &mut Report) {
 #[test]
 #[ignore = "export graphs with specs/primitives/check.sh"]
 fn convoy_follows_the_full_graph() {
-    let nodes = spec_nodes(&graph::load(ConvoyConformance::MACHINE));
+    let graph = graph::load_as(ConvoyConformance::MACHINE, |node| spec_node(&node));
     let mut report = Report::new("convoy");
-    check_admissions(&nodes, &mut report);
-    graph::check::<ConvoyConformance>(&nodes, &mut report);
+    check_admissions(&graph.admissions, &mut report);
+    graph::check::<ConvoyConformance>(&graph, &mut report);
     report.finish();
 }

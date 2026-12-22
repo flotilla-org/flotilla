@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """`fleet-install channel` and `fleet-install follow`, driven through the installer's command line.
 
-Run by scripts/test-fleet-install.sh, which builds the generation fixtures and the process
+Run by scripts/fleet-install-tests/follow.sh, whose fixtures.sh builds the generation fixtures and the process
 doubles (systemctl, loginctl, the package-store curl) this suite installs with. One stand-in
 server plays Forgejo's raw-file API for the channel repository and ntfy's JSON stream and publish
 endpoints; the suite waits on what that server receives, never on a clock.

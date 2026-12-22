@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::arg::shell_quote;
-use flotilla_resources::{account_access::AccessName, Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
+use flotilla_resources::{Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -643,9 +643,6 @@ pub struct AgentLaunchPlan {
 pub struct AgentRequirement {
     pub adapter: String,
     pub model: Option<String>,
-    /// The account access the item declares in its registration (#3907),
-    /// resolved through grants into a per-requester binding.
-    account_access: Option<AccessName>,
 }
 
 const CLAUDE_CODE_ADAPTER_ID: &str = "claude-code";
@@ -699,26 +696,13 @@ pub fn required_agent_adapters<'a>(crew: impl IntoIterator<Item = &'a flotilla_r
 
 impl AgentRequirement {
     fn new(adapter: impl Into<String>, model: Option<String>) -> Self {
-        let adapter = adapter.into();
-        let account_access = crate::account_access::declared_account_access(&adapter);
-        Self { adapter, model, account_access }
-    }
-
-    /// The account access this item declares. A session for it starts only
-    /// in the explicit home its binding delivers; it never falls through to
-    /// ambient or interactive login.
-    pub fn account_access(&self) -> Option<&AccessName> {
-        self.account_access.as_ref()
+        Self { adapter: adapter.into(), model }
     }
 }
 
 /// The executable a built-in harness runs, as discovery finds it on `PATH`.
 pub fn harness_binary(adapter: &str) -> Option<&'static str> {
-    match adapter {
-        "claude-code" => Some("claude"),
-        "codex" => Some("codex"),
-        _ => None,
-    }
+    PROBED_HARNESSES.into_iter().find(|harness| harness.adapter == adapter).map(|harness| harness.binary)
 }
 
 /// Minimum CLI version required by the launch flags, available without local discovery.
@@ -1488,26 +1472,32 @@ pub trait AgentAdapterFactory: Send + Sync {
     }
 }
 
-/// An adapter id and the executable its harness runs.
+/// A harness's registration: its adapter id, the executable it runs and what it declares.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Harness {
     pub adapter: &'static str,
     pub binary: &'static str,
+    /// The account access its crews need, in its provider family's vocabulary (#3907), resolved
+    /// through grants into a per-requester binding; none for a harness that declares none.
+    pub account_access: Option<&'static str>,
 }
 
-/// The adapters whose harness binary discovery looks for by default.
-const PROBED_ADAPTERS: [&str; 2] = ["claude-code", "codex"];
+/// The harnesses whose binary discovery looks for by default.
+pub const PROBED_HARNESSES: [Harness; 2] = [
+    Harness { adapter: "claude-code", binary: "claude", account_access: Some(crate::account_access::CLAUDE_SUBSCRIPTION) },
+    Harness { adapter: "codex", binary: "codex", account_access: None },
+];
 
 /// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
 pub fn is_harness_binary(binary: &str) -> bool {
-    PROBED_ADAPTERS.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))
+    PROBED_HARNESSES.into_iter().any(|harness| harness.binary == binary)
 }
 
 /// The built-in harnesses, each running its [`harness_binary`], and the canary's where
 /// `env` enables it, as discovery does.
 pub fn built_in_harnesses(env: &dyn flotilla_provider_runtime::EnvVars) -> impl Iterator<Item = Harness> {
     let canary = (env.get(FLEET_CANARY_ENV).as_deref() == Some("1")).then_some(fleet_canary::HARNESS);
-    PROBED_ADAPTERS.into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
+    PROBED_HARNESSES.into_iter().chain(canary)
 }
 
 /// Enables the credential-free canary adapter.
@@ -1856,68 +1846,19 @@ mod tests {
         )
         .content;
 
-        // Glue: every dispatched brief carries the canonical guidance without a project checkout.
-        // The renderer may demote the document title, but must preserve the artifact heading.
+        // The snapshot pins the brief's wording byte for byte: the canonical decision-ledger guidance
+        // (carried without a project checkout), the settlement order and the PR rules.
+        // Glue: the renderer demotes the document title, so the docs file must still open with it.
         assert!(include_str!("../../../docs/agents/decision-ledger.md").starts_with("# Decision ledger\n"));
-        assert!(content.contains("```markdown\n## Decision ledger\n"));
-        let guidance = include_str!("../../../docs/agents/decision-ledger.md").replacen(
-            "# Decision ledger\n",
-            "### Ledger template and guidance\n",
-            1,
-        );
-        assert!(content.contains(guidance.trim()));
         assert_eq!(content.matches("**Brief silence:**").count(), 1);
-        assert!(!content.contains("\n# Decision ledger\n"));
-        assert!(!content.contains("\n\n\nFor repository assignments"));
-        assert!(!content.contains("See `docs/agents/decision-ledger.md`"));
-        assert!(content.contains("## Decision ledger"));
-        assert!(content.contains("ordered least-confident first"));
-        assert!(content.contains("**Brief silence:**"));
-        assert!(content.contains("**Choice:**"));
-        assert!(content.contains("**Alternative:**"));
-        assert!(content.contains("**If asking were free:**"));
-        assert!(content.contains("The trailing `### Friction` section is optional"));
-        assert!(content.contains("each field is one line"));
-        assert!(content.contains("entries are numbered `1.`, `2.`, … in order"));
-        assert!(content.contains("flotilla artifact put --kind decision-ledger <path>"));
         // Settlement admits the ledger only after a clean final shepherd snapshot.
         // Select the brief section before the canonical fenced example, which repeats its heading.
         let settlement = content.split_once("\n## Decision ledger\n").expect("ledger section").1;
-        // #2690: settlement gives pending checks a yield path before the clean snapshot gate.
-        // Glue: fixed brief wording is checked through the real template renderer.
-        assert!(settlement.contains(SETTLEMENT_YIELD));
         let clean = settlement.find("Only after the final shepherd snapshot is clean").expect("clean snapshot gate");
         let put = settlement.find("flotilla artifact put --kind decision-ledger <path>").expect("artifact put");
         let complete = settlement.find("Your part ends when every promise is kept or retracted").expect("promise settlement");
         assert!(clean < put && put < complete);
-        assert!(settlement.contains("checks settled green, every review item answered, and no conflict"));
-        assert!(settlement.contains("You may draft the ledger file while working"));
-        assert!(settlement.contains("The ledger artifact keeps its promise"));
-        assert!(settlement.contains("take a new clean final snapshot before resubmitting the ledger"));
         assert_eq!(content.matches("follows the settlement order in `## Decision ledger`").count(), 1);
-        assert!(content.contains("Follow the settlement order in `## Decision ledger`: submit your PR"));
-        assert!(content.contains("Only an operator may force settlement, with `crew complete --force`."));
-        assert!(content.contains("Background delegates and sub-agents must never run those verbs"));
-        assert!(content.contains("Crews never enact failure"));
-        assert!(content.contains("--propose <resume|reduce-scope|fail>"));
-        assert!(!content.contains("crew fail"));
-        assert!(content.contains("## Assignment\n\nFix the flux capacitor."));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
-        assert!(content.contains("ready for review unless the human instruction says draft"));
-        assert!(content.contains("a draft stays a draft until every condition it was given is met"));
-        assert!(!content.contains("never a draft"));
-        assert!(content
-            .contains("with a bracketed pattern (`[c]argo`) so the calling shell is not matched. Commit before running a mutation check."));
-        assert!(content.contains("Put review fixes in new commits; rewrite history only when asked."));
-        assert!(content.contains("If the target branch itself does not compile, look for an open fix first"));
-        assert!(content.contains("If CI fails on a test this PR does not touch, rerun the failed job once and note the rerun in the PR"));
-        assert!(!content.contains("mark it ready"));
-        assert!(content.contains("Every item in every review is in scope"));
-        assert!(content.contains("Reply to each finding with a fix and commit, concrete reasoning, or a filed follow-up issue number"));
-        assert!(content.contains("While checks are pending, report the PR URL and current state, then yield at the turn boundary."));
-        assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
-        assert!(content.contains("merely behind the target branch is ready as it is"));
-        assert!(!content.contains("three rebase attempts"));
         insta::assert_snapshot!("dispatched_crew_brief", content);
     }
 
@@ -1954,17 +1895,8 @@ mod tests {
         .expect("render standing brief")
         .content;
 
-        assert!(!content.contains("flotilla crew complete"));
-        assert!(!content.contains("flotilla crew fail"));
-        assert!(!content.contains("flotilla crew stall"));
-        assert!(content.contains("Write the pull request body with the `pr` skill, inside the repository's pull request template, keeping the line that closes the issue, or `Part of #N` with no closing line when the human instruction scopes the pull request to part of the issue or to one pull request of several."));
-        assert!(content.contains("Open a pull request (ready for review unless the human instruction says draft)"));
-        assert!(content.contains("ADR carry:"));
-        assert!(content.contains("yield at the turn boundary"));
-        assert!(content.contains("Rebase only when the forge reports a conflict with the target branch"));
-        assert!(!content.contains("three rebase attempts"));
-        assert!(content.contains("Governors begin every orientation sweep with this command"));
-        assert!(content.contains("The Project is the current island charter"));
+        // The snapshot pins the wording: no completion, failure or stall verbs, the PR rules and the
+        // governor's orientation sweep over the island charter.
         insta::assert_snapshot!("standing_crew_brief", content);
     }
 

@@ -9,6 +9,7 @@ mod cleat_publications;
 mod convoy_controller;
 mod credential_delivery;
 mod credentials;
+mod decisions;
 mod discovery;
 mod docker;
 mod environments;
@@ -318,7 +319,12 @@ impl DaemonRuntime {
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
         }
-        let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::clone(&daemon.discovery_runtime().env)));
+        let declarations = daemon.discovery_runtime().account_declarations();
+        let claude = declarations
+            .iter()
+            .filter(|(_, access)| access.0 == flotilla_agent::account_access::CLAUDE_SUBSCRIPTION)
+            .map(|(harness, _)| harness);
+        let agent_material = Arc::new(AgentMaterialRegistry::new(Arc::clone(&daemon.discovery_runtime().env)).with_claude_homes(claude));
         let health = DaemonHealthIdentity {
             // Each daemon start is a new generation.
             generation: Some(uuid::Uuid::new_v4().to_string()),
@@ -1483,6 +1489,7 @@ fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, n
         planning,
         namespace,
         state.daemon.account_records(),
+        state.daemon.discovery_runtime().account_declarations(),
         state.daemon.repository_records(),
         state.config.base_path().as_path().to_path_buf(),
     )

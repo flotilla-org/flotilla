@@ -5,8 +5,8 @@
 
 import { expect, test } from "@playwright/test";
 
-/** playwright.config.ts serves the consumer one port above the demo. */
-const CONSUMER = `http://127.0.0.1:${Number(process.env.BINNACLE_E2E_PORT ?? 5755) + 1}`;
+/** The second of playwright.config.ts's ports serves the consumer. */
+const CONSUMER = `http://127.0.0.1:${process.env.BINNACLE_E2E_PORTS!.split(",")[1]}`;
 
 test("a Vite app built against the package loads the wasm and shows the grid", async ({ page }) => {
   const wasm: string[] = [];

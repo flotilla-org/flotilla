@@ -21,7 +21,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_agent::{
-    account_access::{declared_account_access, CLAUDE_OAUTH_TOKEN_FILE_ENV},
+    account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV,
     adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
 };
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId};
@@ -310,7 +310,7 @@ impl FearnoughtServers {
             None if requirement.credential_refs.is_empty() => Vec::new(),
             None => return Err("host-local credential store unavailable".into()),
         };
-        let access = declared_account_access(&record.harness);
+        let access = self.state.daemon.discovery_runtime().account_declarations().access(&record.harness).cloned();
         let account = AccountLaunch {
             namespace: &namespace,
             convoy,

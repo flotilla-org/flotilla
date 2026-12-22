@@ -241,7 +241,7 @@ event domain.
 
 The provisioning lifecycle kinds (Environment, ImageBuild, Clone and Checkout,
 #3629) run the same lifecycle graph through their stored kinds:
-`crates/flotilla-provisioning/tests/lifecycle_conformance.rs` writes every edge
+`crates/flotilla-provisioning/tests/integration/lifecycle_conformance.rs` writes every edge
 through the decided store's log and reads the state back from the stored row and
 its log entries, under the spec's policy. TerminalSession (#3629 layer 6) runs
 the same graph there. `crates/flotilla-engine-store/tests/crew_conformance.rs`

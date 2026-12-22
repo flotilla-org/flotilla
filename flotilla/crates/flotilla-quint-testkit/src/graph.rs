@@ -10,9 +10,11 @@
 //! state value in the spec's ITF shape, which must equal the spec's state.
 
 use std::{
-    collections::{btree_map::Entry, BTreeMap, BTreeSet, VecDeque},
+    collections::{btree_map::Entry, BTreeMap, BTreeSet, HashMap, VecDeque},
     env, fs,
+    io::BufReader,
     path::PathBuf,
+    rc::Rc,
 };
 
 use flotilla_schema::Timestamp;
@@ -79,43 +81,102 @@ pub trait Conformance {
     const UNREALISABLE: &'static [(&'static str, usize)] = &[];
 }
 
+/// An exported graph: its initial states, admissions and distinct probes. Few of a graph's values
+/// are distinct (the ManifestRoot graph's 167,040 probes are over 2,880 states and 58 events), so
+/// equal ones are held once.
+#[derive(Default)]
+pub struct Graph {
+    initials: Vec<State>,
+    /// Every `Admitted({request, result})` probe's payload.
+    pub admissions: Vec<Value>,
+    probes: Vec<Probe>,
+}
+
+/// A spec value and its number: values equal in canonical form have one number.
+#[derive(Clone)]
+struct State {
+    id: usize,
+    value: Rc<Value>,
+}
+
+/// The values of a graph being read, each held once by its canonical text ([`normalise`]).
+#[derive(Default)]
+struct Values(HashMap<String, State>);
+
+impl Values {
+    fn hold(&mut self, value: &Value) -> State {
+        let id = self.0.len();
+        self.0.entry(normalise(value).to_string()).or_insert_with(|| State { id, value: Rc::new(value.clone()) }).clone()
+    }
+}
+
 /// The exported graph of `machine`, from `$QUINT_GRAPH_DIR`.
-pub fn load(machine: &str) -> Vec<Value> {
+pub fn load(machine: &str) -> Graph {
+    load_as(machine, Some)
+}
+
+/// [`load`], with each node first put in the shape [`check`] reads, `{state, probe}`, by `shape`;
+/// a node it answers `None` for is no probe.
+pub fn load_as(machine: &str, mut shape: impl FnMut(Value) -> Option<Value>) -> Graph {
     let dir = env::var_os("QUINT_GRAPH_DIR")
         .map(PathBuf::from)
         .unwrap_or_else(|| panic!("set QUINT_GRAPH_DIR to a directory written by specs/primitives/conformance/export.sh"));
     let path = dir.join(format!("{machine}.graph.json"));
-    let text = fs::read_to_string(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
-    let nodes: Vec<Value> = serde_json::from_str(&text).unwrap_or_else(|e| panic!("decoding {}: {e}", path.display()));
-    assert!(!nodes.is_empty(), "{} has no states", path.display());
-    nodes
-}
-
-/// A canonical key for a spec value.
-fn key(v: &Value) -> String {
-    normalise(v).to_string()
+    let file = fs::File::open(&path).unwrap_or_else(|e| panic!("reading {}: {e}", path.display()));
+    let nodes = serde_json::Deserializer::from_reader(BufReader::new(file)).into_iter::<Value>();
+    let (mut graph, mut values, mut seen) = (Graph::default(), Values::default(), BTreeSet::new());
+    let mut read = 0;
+    for node in nodes {
+        read += 1;
+        let Some(node) = shape(node.unwrap_or_else(|e| panic!("decoding {}: {e}", path.display()))) else { continue };
+        let probe = &node["probe"];
+        match tag(probe) {
+            "Started" => graph.initials.push(values.hold(&node["state"])),
+            // Admissions are checked by the convoy module; accepted ones start paths.
+            "Admitted" => {
+                let admission = payload(probe);
+                if tag(&admission["result"]) == "Moved" {
+                    graph.initials.push(values.hold(payload(&admission["result"])));
+                }
+                graph.admissions.push(admission.clone());
+            }
+            "Stepped" => {
+                let p = payload(probe);
+                let [from, event, result] = ["from", "event", "result"].map(|part| values.hold(&p[part]));
+                if seen.insert((from.id, event.id, result.id)) {
+                    let moved = (tag(&result.value) == "Moved").then(|| values.hold(payload(&result.value)));
+                    graph.probes.push(Probe { from, event: event.value, result: result.value, moved });
+                }
+            }
+            other => panic!("unknown probe {other}"),
+        }
+    }
+    assert!(read > 0, "{} has no states", path.display());
+    graph
 }
 
 /// One accepted spec step on a path.
 #[derive(Clone)]
 struct Edge {
-    from: Value,
-    event: Value,
-    to: Value,
+    from: Rc<Value>,
+    event: Rc<Value>,
+    to: Rc<Value>,
 }
 
 /// The shortest event path from an initial state to one spec state.
 #[derive(Clone)]
 struct Path {
-    initial: Value,
+    initial: Rc<Value>,
     steps: Vec<Edge>,
 }
 
 /// One probe: a spec state, an event and the spec's result.
 struct Probe {
-    from: Value,
-    event: Value,
-    result: Value,
+    from: State,
+    event: Rc<Value>,
+    result: Rc<Value>,
+    /// The state an accepted step reaches.
+    moved: Option<State>,
 }
 
 /// What a check found, printed and asserted by [`Report::finish`].
@@ -197,55 +258,31 @@ fn build<M: Conformance>(path: &Path, replay: Replay) -> Result<M::Subject, Stri
     Ok(subject)
 }
 
-/// Checks every reachable state and every probe of `nodes` against the Rust machine.
-pub fn check<M: Conformance>(nodes: &[Value], report: &mut Report) {
-    let mut initials = Vec::new();
-    let mut probes = Vec::new();
-    let mut seen = BTreeSet::new();
-    for node in nodes {
-        let probe = &node["probe"];
-        match tag(probe) {
-            "Started" => initials.push(node["state"].clone()),
-            // Admissions are checked by the convoy module; accepted ones start paths.
-            "Admitted" => {
-                let result = &payload(probe)["result"];
-                if tag(result) == "Moved" {
-                    initials.push(payload(result).clone());
-                }
-            }
-            "Stepped" => {
-                let p = payload(probe);
-                if seen.insert(key(probe)) {
-                    probes.push(Probe { from: p["from"].clone(), event: p["event"].clone(), result: p["result"].clone() });
-                }
-            }
-            other => panic!("unknown probe {other}"),
-        }
-    }
-
+/// Checks every reachable state and every probe of `graph` against the Rust machine.
+pub fn check<M: Conformance>(graph: &Graph, report: &mut Report) {
     // The spec's transition relation, and the shortest path to each state.
-    let mut moves: BTreeMap<String, Vec<(Value, Value)>> = BTreeMap::new();
-    for probe in &probes {
-        if tag(&probe.result) == "Moved" {
-            moves.entry(key(&probe.from)).or_default().push((probe.event.clone(), payload(&probe.result).clone()));
+    let mut moves: BTreeMap<usize, Vec<(&Rc<Value>, &State)>> = BTreeMap::new();
+    for probe in &graph.probes {
+        if let Some(to) = &probe.moved {
+            moves.entry(probe.from.id).or_default().push((&probe.event, to));
         }
     }
-    let mut paths: BTreeMap<String, Path> = BTreeMap::new();
+    let mut paths: BTreeMap<usize, Path> = BTreeMap::new();
     let mut queue = VecDeque::new();
-    for initial in &initials {
-        if let Entry::Vacant(slot) = paths.entry(key(initial)) {
-            slot.insert(Path { initial: initial.clone(), steps: Vec::new() });
-            queue.push_back(initial.clone());
+    for initial in &graph.initials {
+        if let Entry::Vacant(slot) = paths.entry(initial.id) {
+            slot.insert(Path { initial: Rc::clone(&initial.value), steps: Vec::new() });
+            queue.push_back(initial);
         }
     }
     while let Some(state) = queue.pop_front() {
-        let path = paths[&key(&state)].clone();
-        for (event, to) in moves.get(&key(&state)).into_iter().flatten() {
-            if let Entry::Vacant(slot) = paths.entry(key(to)) {
+        let path = paths[&state.id].clone();
+        for &(event, to) in moves.get(&state.id).into_iter().flatten() {
+            if let Entry::Vacant(slot) = paths.entry(to.id) {
                 let mut next = path.clone();
-                next.steps.push(Edge { from: state.clone(), event: event.clone(), to: to.clone() });
+                next.steps.push(Edge { from: Rc::clone(&state.value), event: Rc::clone(event), to: Rc::clone(&to.value) });
                 slot.insert(next);
-                queue.push_back(to.clone());
+                queue.push_back(to);
             }
         }
     }
@@ -259,9 +296,9 @@ pub fn check<M: Conformance>(nodes: &[Value], report: &mut Report) {
     }
 
     // Every probe: the same acceptance, the same target or refusal, and no write on refusal.
-    for probe in &probes {
-        let Some(path) = paths.get(&key(&probe.from)) else {
-            report.disagreements.push(format!("probe from {} which no path reaches", show(&probe.from)));
+    for probe in &graph.probes {
+        let Some(path) = paths.get(&probe.from.id) else {
+            report.disagreements.push(format!("probe from {} which no path reaches", show(&probe.from.value)));
             continue;
         };
         // A path that fails to build was reported above.
@@ -275,7 +312,7 @@ pub fn check<M: Conformance>(nodes: &[Value], report: &mut Report) {
         }
         report.pairs += 1;
         let disagree =
-            |rust: String| format!("from {} by {}: spec {}, rust {rust}", show(&probe.from), show(&probe.event), show(&probe.result));
+            |rust: String| format!("from {} by {}: spec {}, rust {rust}", show(&probe.from.value), show(&probe.event), show(&probe.result));
         match (tag(&probe.result), step) {
             ("Moved", Step::Accepted) => {
                 let rust = normalise(&M::encode(&subject));

@@ -67,6 +67,15 @@ const EXIT_RECEIPT_BATCH: &str = "flotilla-agent-exits";
 /// `$0` of the checkout-removal script run by `flotilla_vcs::vcs::remove_checkout_tree`.
 const REMOVE_CHECKOUT_TREE: &str = "flotilla-remove-checkout";
 
+/// Where a dummy vessel's agent keeps its artifact store, one file for each entry.
+const ARTIFACT_STORE: &str = "/var/lib/dummy-vessel/artifacts";
+
+/// `$0` of the script that makes a requester's account directory, run by `flotilla_agent::account_access`.
+const REQUESTER_HOME: &str = "flotilla-requester-home";
+
+/// `$0` of the script that finds the user's durable state directory, run by `super::runner::home_base`.
+const DURABLE_BASE: &str = "flotilla-durable-base";
+
 /// Registry key of the dummy provider instance.
 pub const DUMMY_ENVIRONMENT_INSTANCE: &str = "dummy";
 
@@ -613,7 +622,8 @@ struct DummyAgentState {
 /// The resident agent of a dummy vessel: its file operations are the in-memory file tree's,
 /// its command runner the dummy's, and it serves the controller's forward by recording its host
 /// target, where a dummy crew in the vessel connects. Tools pushed to it are present in the tree
-/// at their vessel paths, holding the host path they came from rather than their bytes.
+/// at their vessel paths, holding the host path they came from rather than their bytes, and so are
+/// the artifacts of its store ([`ARTIFACT_STORE`]).
 struct DummyVesselAgent {
     runner: Arc<DummyCommandRunner>,
     state: Arc<DummyAgentState>,
@@ -703,6 +713,23 @@ impl super::VesselAgent for DummyVesselAgent {
     }
     async fn architecture(&self) -> Result<String, String> {
         Ok("amd64".into())
+    }
+    async fn fetch_artifact(&self, sha256: &str, urls: &[String], _unpack: super::PinUnpack) -> Result<(), String> {
+        let entry = format!("dummy vessel copy of {}\n", urls.join(" "));
+        self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
+    }
+    async fn push_artifact(&self, sha256: &str, file: &Path, _unpack: super::PinUnpack) -> Result<(), String> {
+        let entry = format!("dummy vessel copy of {}\n", file.display());
+        self.runner.write_file(&Path::new(ARTIFACT_STORE).join(sha256), &entry).await
+    }
+    async fn link_artifact(&self, path: &Path, sha256: &str, _member: &Path) -> Result<(), String> {
+        if !self.has_artifact(sha256).await? {
+            return Err(format!("the dummy vessel's store holds no {sha256}"));
+        }
+        self.symlink(path, &Path::new(ARTIFACT_STORE).join(sha256)).await
+    }
+    async fn has_artifact(&self, sha256: &str) -> Result<bool, String> {
+        Ok(self.runner.has_path(&Path::new(ARTIFACT_STORE).join(sha256)))
     }
     fn follows_files(&self) -> bool {
         true
@@ -1002,6 +1029,11 @@ impl DummyCommandRunner {
                 ["-c", script, "fearnought", dir, _program] => self.fearnought(script, Path::new(dir)),
                 ["-c", _, REMOVE_CHECKOUT_TREE, path] => {
                     self.change(DummyFileChange::Removed { path: (*path).into() });
+                    succeeded("")
+                }
+                ["-c", _, DURABLE_BASE] => succeeded(format!("{DUMMY_HOME}/.local/state/flotilla")),
+                ["-c", _, REQUESTER_HOME, path] => {
+                    self.change(DummyFileChange::Made { paths: Path::new(path).ancestors().map(Path::to_path_buf).collect() });
                     succeeded("")
                 }
                 ["-c", script, positional @ ..] => Self::script(script, positional),
@@ -1393,11 +1425,11 @@ mod tests {
         let literal = runner.run_output("sh", &["-c", "command -v gh"], root, &ChannelLabel::Default).await.expect("spawned");
         assert_eq!(literal.exit_code, Some(1));
         let script = runner
-            .run_output("sh", &["-c", "umask 077 && mkdir -p \"$1\"", "flotilla-requester-home", "/x"], root, &ChannelLabel::Default)
+            .run_output("sh", &["-c", "exec absent \"$1\"", "flotilla-absent", "/x"], root, &ChannelLabel::Default)
             .await
             .expect("spawned");
         assert_eq!(script.exit_code, Some(127));
-        assert!(script.stderr.starts_with("flotilla-requester-home:"), "{}", script.stderr);
+        assert!(script.stderr.starts_with("flotilla-absent:"), "{}", script.stderr);
 
         // Discovery's binary lookup now resolves the crew harness and finds no other harness,
         // rather than taking an empty success for a relative path.
