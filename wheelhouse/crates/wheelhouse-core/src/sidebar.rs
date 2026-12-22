@@ -1360,14 +1360,6 @@ impl Sidebar {
         if provider.is_empty() || provider == LOCAL_PROVIDER {
             return Err(format!("a provider needs a name other than {:?}", LOCAL_PROVIDER));
         }
-        if self.publisher.as_ref().is_some_and(|publisher| publisher.provider == provider) {
-            return Ok(());
-        }
-        let sent = self.publisher.take().map(|publisher| (publisher.provider, publisher.sent));
-        if let Some((old, sent)) = sent {
-            let now = self.now_ms();
-            self.apply_patches(now, Some(&old), local_workspaces::patches(&sent, &BTreeMap::new()));
-        }
         self.publisher = Some(Publisher { provider: provider.to_owned(), ..Default::default() });
         self.publish_workspaces();
         Ok(())
@@ -1377,8 +1369,8 @@ impl Sidebar {
     /// the same receipt opens `spare` as a new subjectless workspace in the
     /// default group. The host supplies the ID, as it does every Workspace
     /// ID; once used, none is opened until the host sets another.
-    pub fn set_spare_workspace(&mut self, spare: Option<WorkspaceId>) {
-        self.spare_workspace = spare;
+    pub fn set_spare_workspace(&mut self, spare: WorkspaceId) {
+        self.spare_workspace = Some(spare);
     }
 
     /// `effects` (a close's or a removal's), and then, if they leave no

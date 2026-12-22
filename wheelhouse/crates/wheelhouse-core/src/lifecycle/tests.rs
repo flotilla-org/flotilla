@@ -715,7 +715,7 @@ fn the_last_close_opens_the_spare() {
         sidebar.register_workspace(id);
     }
     sidebar.observe(vec![tab(one, 0), tab(two, 1)], vec![]);
-    sidebar.set_spare_workspace(Some(spare));
+    sidebar.set_spare_workspace(spare);
     let close = |sidebar: &mut Sidebar, workspace| match sidebar.apply_intent(Intent::CloseWorkspace { workspace, keep: false }) {
         IntentReceipt::Accepted { effects, .. } => effects,
         refused => panic!("{refused:?}"),

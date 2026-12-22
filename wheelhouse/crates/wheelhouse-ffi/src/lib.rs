@@ -1431,7 +1431,7 @@ pub unsafe extern "C" fn wheelhouse_set_spare_workspace(
     error_out: *mut *mut c_char,
 ) -> u32 {
     run(h, error_out, |h| {
-        h.sidebar.set_spare_workspace(Some(spare.into()));
+        h.sidebar.set_spare_workspace(spare.into());
         Ok(())
     })
     .is_some() as u32

@@ -159,8 +159,7 @@ pub unsafe extern "C" fn wheelhouse_set_keeps_default_group(h: *mut WheelhouseCo
 /// (its ID the Workspace ID), placed by its one home and ordered by its tab,
 /// and name it on its tab (.host.kind/.host.id); the core republishes as
 /// the tabs, the Lives and the local groups change, and retracts what
-/// closes. `provider` is not "local". Calling again with the same provider
-/// changes nothing.
+/// closes. `provider` is not "local"; the host calls this once.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_publish_local_workspaces(h: *mut WheelhouseCore, provider: Text, error_out: *mut *mut c_char) -> u32 {
     run(h, error_out, |h| h.sidebar.publish_local_workspaces(&provider.read()?)).is_some() as u32
