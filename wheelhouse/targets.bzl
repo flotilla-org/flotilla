@@ -404,7 +404,6 @@ def targets():
             "DEFAULT": [],
             "prelude//os:linux": ["-Wl,--push-state,--no-as-needed", "-lpipewire-0.3", "-Wl,--pop-state"],
         }),
-        visibility = ["PUBLIC"],
     )
 
     app_headers = select({
