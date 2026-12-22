@@ -282,12 +282,12 @@ pub fn convoy_subject_rows(
     context: &flotilla_protocol::ReferenceContext,
 ) -> Vec<flotilla_protocol::result_set::ConvoySubjectRow> {
     let mut rows = Vec::new();
-    for entry in convoy.spec.subjects.clone() {
+    for entry in &convoy.spec.subjects {
         rows.push(flotilla_protocol::result_set::ConvoySubjectRow {
             url: entry.subject.url(context),
             short: entry.subject.short(context),
             repository_key: None,
-            subject: entry.subject,
+            subject: entry.subject.clone(),
             relationship: entry.relationship,
             declared: true,
         });
@@ -311,14 +311,14 @@ pub fn convoy_subject_rows(
 /// judgement. Distinct requests, including two in one repository, do not.
 pub fn subject_relationship_conflicts(convoy: &ResourceObject<Convoy>) -> Vec<Subject> {
     let mut relationships = BTreeMap::<Subject, BTreeSet<Relationship>>::new();
-    let declared = convoy.spec.subjects.clone();
+    let declared = &convoy.spec.subjects;
     let adopted = declared
         .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
         .map(|entry| entry.subject.clone())
         .collect::<BTreeSet<_>>();
     for entry in declared {
-        relationships.entry(entry.subject).or_default().insert(entry.relationship);
+        relationships.entry(entry.subject.clone()).or_default().insert(entry.relationship);
     }
     for entry in convoy.status.iter().flat_map(|status| &status.subjects) {
         // Working on a declared adopted request also produces work on it,
@@ -417,10 +417,9 @@ pub fn observed_change_request_subjects(
     let adopted = convoy
         .spec
         .subjects
-        .clone()
-        .into_iter()
+        .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
-        .map(|entry| entry.subject)
+        .map(|entry| entry.subject.clone())
         .collect::<Vec<_>>();
     let mut subjects = Vec::new();
     for name in expected {
@@ -597,9 +596,9 @@ pub fn select_convoy_child_sources<T: Resource + Clone>(
 ///
 /// The convoy's declared and discovered subject set is the sole source of
 /// change-request settlement obligations.
-pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Result<Vec<Subject>, String> {
+pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Vec<Subject> {
     let mut subjects = Vec::new();
-    let declared = convoy.spec.subjects.clone();
+    let declared = &convoy.spec.subjects;
     let discovered = convoy.status.iter().flat_map(|status| &status.subjects);
     let superseded = declared
         .iter()
@@ -622,7 +621,7 @@ pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Result
             subjects.push(subject.clone());
         }
     }
-    Ok(subjects)
+    subjects
 }
 
 /// An active change-request subject whose address does not resolve, such as
@@ -649,7 +648,7 @@ fn change_request_addresses(
 ) -> Result<(Vec<LeafAddress>, Vec<UnresolvedChangeRequestSubject>), String> {
     let mut addresses = Vec::new();
     let mut unresolved = Vec::new();
-    for subject in active_change_request_subjects(convoy)? {
+    for subject in active_change_request_subjects(convoy) {
         match crate::address::subject_address(&subject, forges).and_then(|address| crate::address::leaf_for(&address)) {
             Ok(address) if !addresses.contains(&address) => addresses.push(address),
             Ok(_) => {}

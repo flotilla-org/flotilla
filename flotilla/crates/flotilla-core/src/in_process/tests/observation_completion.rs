@@ -358,15 +358,15 @@ async fn pr_submission_observation_case(rate_limited: bool, missing_artifact: bo
     let repository = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository");
     let repository_key = repository.key();
     resources.keyed::<Repository>().create("flotilla", &test_meta(&repository_key.to_string()), repository).await.expect("repository");
-    let ready = flotilla_resources::CrewCompletionExpectation::Condition(flotilla_resources::CompletionCondition::ChangeRequest {
+    let ready = flotilla_resources::CompletionCondition::ChangeRequest {
         field_path: ".ready".to_string(),
         operator: flotilla_protocol::LeafOperator::Equal,
         literal: "true".to_string(),
         optional_when_absent: false,
-    });
+    };
     let mut conditions = vec![ready];
     if missing_artifact {
-        conditions.push(flotilla_resources::CrewCompletionExpectation::artifact_exists(
+        conditions.push(flotilla_resources::CompletionCondition::artifact_exists(
             "coder",
             "review-bundle",
             flotilla_resources::ArtifactSubjectBinding::Convoy,

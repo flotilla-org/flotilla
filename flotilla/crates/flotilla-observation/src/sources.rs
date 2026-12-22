@@ -217,7 +217,7 @@ fn convoy_change_request_credential_refs(
     requested: &ChangeRequestKey,
     forges: &[flotilla_resources::ForgeSpec],
 ) -> Result<BoundConvoyCredentialRefs, String> {
-    let bound_numbers = active_change_request_subjects(convoy)?
+    let bound_numbers = active_change_request_subjects(convoy)
         .into_iter()
         .filter(|bound| {
             bound.kind == flotilla_protocol::SubjectKind::ChangeRequest

@@ -963,12 +963,10 @@ fn discovery_owner(status: &ConvoyStatus) -> Option<(&str, &str)> {
                 .iter()
                 .filter(|crew| {
                     crew.deliverer
-                        || crew.completion_conditions.iter().any(|condition| {
-                            matches!(
-                                condition,
-                                crate::CrewCompletionExpectation::Condition(crate::CompletionCondition::ChangeRequest { .. })
-                            )
-                        })
+                        || crew
+                            .completion_conditions
+                            .iter()
+                            .any(|condition| matches!(condition, crate::CompletionCondition::ChangeRequest { .. }))
                 })
                 .map(move |crew| (&vessel.name, &crew.role))
         })

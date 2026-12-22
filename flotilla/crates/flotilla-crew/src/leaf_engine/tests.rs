@@ -370,7 +370,7 @@ fn supervised_workflow() -> WorkflowSnapshot {
                     prompt: None,
                     brief_template: None,
                 })
-                .completion_conditions(vec![flotilla_resources::CrewCompletionExpectation::artifact_exists(
+                .completion_conditions(vec![flotilla_resources::CompletionCondition::artifact_exists(
                     "coder",
                     "decision-ledger",
                     flotilla_resources::ArtifactSubjectBinding::Convoy,

@@ -66,11 +66,11 @@ use flotilla_resources::terminal_records::{
     AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords,
 };
 use flotilla_resources::{
-    Artifact, ArtifactSpec, ArtifactSubjectBinding, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec, ConvoyStatus,
-    CrewCompletionExpectation, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec,
-    HostStatus, InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief,
-    TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase,
-    WorkState, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, ROLE_LABEL,
+    Artifact, ArtifactSpec, ArtifactSubjectBinding, CompletionCondition, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec,
+    ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus,
+    InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief, TerminalCrewContext,
+    TerminalSession, TerminalSessionSource, TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState,
+    WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, ROLE_LABEL,
 };
 use flotilla_store::kind_ports::{ApplyMeta, KindListed};
 use flotilla_store::off_frame;
@@ -1932,7 +1932,7 @@ async fn artifact_environment_reference_contract() {
                                 .role("coder".into())
                                 .promises(vec![flotilla_resources::TemplatePromise::decision_ledger("coder")])
                                 .source(CrewSource::Tool { command: "test".into() })
-                                .completion_conditions(vec![CrewCompletionExpectation::artifact_exists(
+                                .completion_conditions(vec![CompletionCondition::artifact_exists(
                                     "coder",
                                     "decision-ledger",
                                     ArtifactSubjectBinding::Convoy,
@@ -3246,11 +3246,7 @@ async fn seed_supervision_crew_in(daemon: &InProcessDaemon, namespace: &str, nam
                 .role(role.into())
                 .promises(vec![flotilla_resources::TemplatePromise::decision_ledger(role)])
                 .source(CrewSource::Tool { command: "test".into() })
-                .completion_conditions(vec![CrewCompletionExpectation::artifact_exists(
-                    role,
-                    "decision-ledger",
-                    ArtifactSubjectBinding::Convoy,
-                )])
+                .completion_conditions(vec![CompletionCondition::artifact_exists(role, "decision-ledger", ArtifactSubjectBinding::Convoy)])
                 .build()])
             .build()],
         stall_nudges: Default::default(),

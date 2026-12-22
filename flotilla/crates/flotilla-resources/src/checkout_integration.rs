@@ -32,7 +32,6 @@ fn subject_change_request_id(
     // Subjects keep the spelling they were recorded with; compare the
     // repositories they name.
     let ids = crate::active_change_request_subjects(convoy)
-        .ok()?
         .into_iter()
         .filter(|subject| {
             crate::address::subject_address(subject, forges).is_ok_and(|address| address.parent().as_ref() == Some(&repository))

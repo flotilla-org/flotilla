@@ -2913,8 +2913,7 @@ impl InProcessDaemon {
             let relationships = refreshed
                 .spec
                 .subjects
-                .clone()
-                .into_iter()
+                .iter()
                 .filter(|entry| entry.subject == subject)
                 .map(|entry| entry.relationship)
                 .chain(
@@ -3496,10 +3495,9 @@ impl InProcessDaemon {
         let adopted = convoy
             .spec
             .subjects
-            .clone()
-            .into_iter()
+            .iter()
             .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Adopts)
-            .map(|entry| entry.subject)
+            .map(|entry| entry.subject.clone())
             .collect::<Vec<_>>();
         // Subjects keep the spelling they were recorded with; one request is
         // one subject whatever its spelling.

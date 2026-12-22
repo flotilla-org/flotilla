@@ -276,10 +276,10 @@ pub use workflow_template::{
     builtin_workflow_templates, conversation_workflow_spec, implement_review_workflow_spec, interactive_single_workflow_spec,
     leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, resolve_inputs, single_agent_shepherd_workflow_spec,
     single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit,
-    CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InputRefusal,
-    InputType, InterpolationField, InterpolationLocation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable,
-    SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowStart,
-    WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
+    CompletionCondition, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InputRefusal, InputType, InterpolationField,
+    InterpolationLocation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable, SupervisionTarget, TemplatePromise,
+    TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowStart, WorkflowTemplate, WorkflowTemplateSpec,
+    CONVERSATION_WORKFLOW, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

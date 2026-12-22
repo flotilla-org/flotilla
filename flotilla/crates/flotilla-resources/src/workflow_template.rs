@@ -599,7 +599,7 @@ pub struct CrewSpec {
     // These are not new template promises; stock templates never author them.
     #[builder(default)]
     #[serde(default, rename = "legacy_checks", skip_serializing_if = "Vec::is_empty")]
-    pub completion_conditions: Vec<CrewCompletionExpectation>,
+    pub completion_conditions: Vec<CompletionCondition>,
     /// Template obligations owned by this role. Admission freezes the declarations
     /// and exclusions together; excluded obligations are never seeded into status.
     #[builder(default)]
@@ -655,22 +655,16 @@ impl TemplatePromise {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum CrewCompletionExpectation {
-    Condition(CompletionCondition),
-}
-
-impl CrewCompletionExpectation {
+impl CompletionCondition {
     pub fn artifact_exists(producer: &str, kind: &str, about: ArtifactSubjectBinding) -> Self {
-        Self::Condition(CompletionCondition::Artifact {
+        Self::Artifact {
             producer: producer.to_string(),
             kind: kind.to_string(),
             about,
             field_path: ".exists".to_string(),
             operator: LeafOperator::Equal,
             literal: "true".to_string(),
-        })
+        }
     }
 }
 
@@ -1331,8 +1325,7 @@ fn validate_vessel(
 
     for process in &vessel.crew {
         validate_promises(&vessel.name, process, errors);
-        for expectation in &process.completion_conditions {
-            let CrewCompletionExpectation::Condition(condition) = expectation;
+        for condition in &process.completion_conditions {
             let (address, field_path, operator, literal) = match condition {
                 CompletionCondition::Artifact { producer, kind, field_path, operator, literal, .. } => (
                     flotilla_protocol::LeafAddress::Artifact {

@@ -468,7 +468,7 @@ vessels:
     validate(&spec).expect("new artifact kind is admitted as template data");
     assert!(matches!(
         &spec.vessels[0].crew[0].completion_conditions[0],
-        flotilla_resources::CrewCompletionExpectation::Condition(flotilla_resources::CompletionCondition::Artifact { kind, .. })
+        flotilla_resources::CompletionCondition::Artifact { kind, .. }
             if kind == "toy-report"
     ));
     assert!(spec.vessels[0].crew[0].promises.is_empty());
