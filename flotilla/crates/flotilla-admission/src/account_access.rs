@@ -641,27 +641,27 @@ pub fn select(
     judged: &Judged,
     random: &dyn RandomSource,
 ) -> Result<Selected, String> {
-    let mut working = account_working(alternatives, judged);
-    let chosen = choose(alternatives, pin, judged, random);
+    let (mut working, choice) = weigh_accounts(alternatives, pin, judged);
+    let chosen = choice.and_then(|choice| choose(choice, pin, random));
     match &chosen {
-        Ok((credential, selection, odds)) => {
-            working.odds = odds.clone();
-            working.drawn = Some(credential.0.to_string());
-            if let Selection::Pin { pinned_by } = selection {
-                working.pinned_by = Some(pinned_by.to_string());
-            }
-        }
+        Ok((credential, _)) => working.drawn = Some(credential.0.to_string()),
         Err(refusal) => working.refusal = Some(refusal.clone()),
     }
     log_account_draw(&alternatives.requester.role, random.seed(), &working);
-    let (credential, selection, _) = chosen?;
+    let (credential, selection) = chosen?;
     Ok(Selected { credential, selection, working })
 }
 
-/// The account draw's working before the choice: the candidates, the exclusions and the paces.
-fn account_working(alternatives: &RequesterAlternatives, judged: &Judged) -> AccountWorking {
+/// The account draw's working before anything is drawn: the candidates, the exclusions and the
+/// paces, and each usable candidate's chance under `pin`, or why none can be chosen; with the
+/// choice it settles. A preview reports this working, and a start draws from it.
+pub fn weigh_accounts(
+    alternatives: &RequesterAlternatives,
+    pin: Option<(&str, &str)>,
+    judged: &Judged,
+) -> (AccountWorking, Result<AccountChoice, String>) {
     let requester = &alternatives.requester;
-    AccountWorking {
+    let mut working = AccountWorking {
         requirement: requester.access.0.to_string(),
         item: requester.item.clone(),
         vessel: requester.vessel.clone(),
@@ -669,7 +669,20 @@ fn account_working(alternatives: &RequesterAlternatives, judged: &Judged) -> Acc
         excluded: alternatives.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
         paces: judged.of(alternatives.candidates.keys().map(|name| &*name.0)),
         ..AccountWorking::default()
+    };
+    let choice = account_choice(alternatives, pin.map(|(pin, _)| pin), judged);
+    match &choice {
+        Ok(AccountChoice::Pinned(credential)) => {
+            working.odds = BTreeMap::from([(credential.0.to_string(), 1.0)]);
+            working.pinned_by = pin.map(|(_, pinned_by)| pinned_by.to_owned());
+        }
+        Ok(AccountChoice::Draw { usable, weights }) => {
+            let total: f64 = weights.iter().sum();
+            working.odds = usable.iter().zip(weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
+        }
+        Err(refusal) => working.refusal = Some(refusal.clone()),
     }
+    (working, choice)
 }
 
 /// The account draw's working, on the `dispatch.account` span the OpenTelemetry path exports, as
@@ -687,18 +700,12 @@ fn log_account_draw(role: &str, seed: u64, working: &AccountWorking) {
     }
 }
 
-/// The credential, how it was chosen and each usable candidate's chance, or why none can be.
-fn choose(
-    alternatives: &RequesterAlternatives,
-    pin: Option<(&str, &str)>,
-    judged: &Judged,
-    random: &dyn RandomSource,
-) -> Result<(CredentialName, Selection, BTreeMap<String, f64>), String> {
-    let (usable, weights) = match account_choice(alternatives, pin.map(|(pin, _)| pin), judged)? {
+/// The credential `choice` settles on and how: the pin, or a draw by the weights.
+fn choose(choice: AccountChoice, pin: Option<(&str, &str)>, random: &dyn RandomSource) -> Result<(CredentialName, Selection), String> {
+    let (usable, weights) = match choice {
         AccountChoice::Pinned(credential) => {
             let pinned_by = pin.map_or_else(String::new, |(_, pinned_by)| pinned_by.to_owned());
-            let odds = BTreeMap::from([(credential.0.to_string(), 1.0)]);
-            return Ok((credential, Selection::Pin { pinned_by: pinned_by.into() }, odds));
+            return Ok((credential, Selection::Pin { pinned_by: pinned_by.into() }));
         }
         AccountChoice::Draw { usable, weights } => (usable, weights),
     };
@@ -708,11 +715,10 @@ fn choose(
         crate::agent_draw::pick(&weights, random)
     };
     let total: f64 = weights.iter().sum();
-    let odds: BTreeMap<String, f64> = usable.iter().zip(&weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
     let chance_ppm = Some(flotilla_resources::account_access::ppm_of(weights[index] / total));
     let credential = usable[index].clone();
     let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
-    Ok((credential, Selection::Draw { index, chance_ppm }, odds))
+    Ok((credential, Selection::Draw { index, chance_ppm }))
 }
 
 /// What a requester's account is chosen from: its pin, or the usable candidates drawn among by
@@ -725,7 +731,7 @@ pub enum AccountChoice {
 
 /// The choice open to `alternatives` under `pin`, each usable candidate weighed by its pace in
 /// `judged`; a pin it cannot use, or no usable candidate, refuses it.
-pub fn account_choice(alternatives: &RequesterAlternatives, pin: Option<&str>, judged: &Judged) -> Result<AccountChoice, String> {
+fn account_choice(alternatives: &RequesterAlternatives, pin: Option<&str>, judged: &Judged) -> Result<AccountChoice, String> {
     let requester = &alternatives.requester;
     if let Some(pin) = pin {
         let credential = CredentialName(pin.to_string().into());

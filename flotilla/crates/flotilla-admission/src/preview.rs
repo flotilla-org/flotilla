@@ -12,7 +12,7 @@ use flotilla_store::{kind_ports::KindListed, StoreQuery};
 use serde_json::Value;
 
 use crate::{
-    account_access::{account_choice, AccountChoice, Judged, RequesterAlternatives},
+    account_access::{weigh_accounts, Judged, RequesterAlternatives, CONVOY_START_PIN},
     agent_draw::{AccountsFor, Working},
     convoy_admission::{declared_shapes, PreparedConvoyAdmission, SAMPLED_LAYER as SAMPLED_SETTING_LAYER},
 };
@@ -214,26 +214,20 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
         for alternative in alternatives {
             let role = &alternative.requester.role;
             let mut account = field("account", Some(role), "Account");
-            match account_choice(alternative, pins.get(role).map(String::as_str), judged) {
-                Ok(AccountChoice::Pinned(credential)) => {
-                    account.value = Value::String(credential.0.to_string());
-                    account.source = source(SourceKind::Request);
-                }
-                Ok(AccountChoice::Draw { usable, weights }) => {
-                    let total: f64 = weights.iter().sum();
-                    let odds = usable.iter().zip(&weights).map(|(credential, weight)| (credential.0.to_string(), weight / total)).collect();
-                    drawn(&mut account, &odds);
-                }
-                Err(reason) => {
+            let pin = pins.get(role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
+            let (working, _) = weigh_accounts(alternative, pin, judged);
+            match (&working.pinned_by, working.refusal) {
+                (_, Some(reason)) => {
                     preview.refusals.push(PreviewRefusal { field: Some("account".into()), role: Some(role.clone()), reason });
                 }
+                (Some(_), None) => {
+                    account.value = Value::String(working.odds.keys().next().cloned().unwrap_or_default());
+                    account.source = source(SourceKind::Request);
+                }
+                (None, None) => drawn(&mut account, &working.odds),
             }
-            account.options = alternative
-                .candidates
-                .keys()
-                .map(|credential| PreviewOption { value: credential.0.to_string(), ..Default::default() })
-                .collect();
-            account.notes = alternative.exclusions.iter().map(|(credential, reason)| format!("{}: {reason}", credential.0)).collect();
+            account.options = working.candidates.iter().map(|value| PreviewOption { value: value.clone(), ..Default::default() }).collect();
+            account.notes = working.excluded.iter().map(|(credential, reason)| format!("{credential}: {reason}")).collect();
             preview.fields.push(account);
         }
     }
