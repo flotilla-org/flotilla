@@ -16,7 +16,6 @@ use drydock::{
     client::{Client, Error, ProvisionError},
     config::Config,
     daemon::{Daemon, HostOption, ProviderApi, Seams},
-    exposures::Timing,
 };
 use drydock_protocol::*;
 use futures::StreamExt;
@@ -74,11 +73,7 @@ impl Drydock {
         let run = self.dir.path().join("run");
         let connection = HostConnection::ExternalUnix { path: self.host.clone() };
         let option = HostOption { optional: false, name: "rust".into(), connection };
-        let seams = Seams {
-            tender: self.tender.clone(),
-            timing: Timing { retry: Duration::from_millis(50), ..Default::default() },
-            ..Seams::new(Arc::new(Digests))
-        };
+        let seams = Seams { tender: self.tender.clone(), ..Seams::new(Arc::new(Digests)) };
         let config = Config::parse(&self.config).unwrap();
         let daemon = Daemon::start_with_seams(config, &run, run.join("keys"), vec![option], seams).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();

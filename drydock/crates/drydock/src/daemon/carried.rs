@@ -347,7 +347,6 @@ impl Daemon {
     async fn forget_carried(&self, name: &str, cause: Option<GoneCause>) -> Vec<Environment> {
         let Some(carrier) = self.carried.write().unwrap().remove(name) else { return vec![] };
         let Some(carriage) = &carrier.carriage else { return vec![] };
-        self.owners.forget(name);
         self.hosts[carriage.host].handle.uncarry(name, cause).await
     }
     fn children(&self, provider: &str, environment: &str) -> Vec<String> {

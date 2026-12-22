@@ -6,8 +6,7 @@
 use std::path::PathBuf;
 
 use flotilla_resources::{ConditionValue, HostCondition};
-use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
-pub(crate) use tender_client::{ControlError, TenderControl};
+pub(crate) use tender_client::{ControlError, TenderControl, TenderWatch};
 use tender_types::{api::PublicationList, paths::control_socket, Scope};
 use tokio::sync::mpsc;
 use tracing::{info, warn};
@@ -71,46 +70,6 @@ impl TenderLink {
         if self.health.failures.lock().expect("runtime health lock poisoned").remove(TENDER_CONDITION_TYPE).is_some() {
             info!("a Tender instance answers again; publishing");
             self.health.heartbeat_now.notify_one();
-        }
-    }
-}
-
-/// Tender's runtime directory, watched for its control socket appearing or going: a Tender that
-/// starts binds it afresh, under a new epoch. Its parent is watched while it does not exist.
-pub(super) struct TenderWatch {
-    runtime: PathBuf,
-    watcher: Option<RecommendedWatcher>,
-    watching: Option<PathBuf>,
-}
-
-impl TenderWatch {
-    pub(super) fn new(runtime: PathBuf, wake: mpsc::UnboundedSender<()>) -> Self {
-        let (directory, control) = (runtime.clone(), control_socket(&runtime));
-        let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            // An error may hide a change, so it wakes a pass too; reading the directory changes nothing.
-            let changed = |event: notify::Event| {
-                !matches!(event.kind, EventKind::Access(_)) && event.paths.iter().any(|path| *path == directory || *path == control)
-            };
-            if event.map_or(true, changed) {
-                let _ = wake.send(());
-            }
-        });
-        let watcher = watcher.inspect_err(|error| warn!(%error, "not watching for Tender; only launch changes publish")).ok();
-        Self { runtime, watcher, watching: None }
-    }
-
-    pub(super) fn arm(&mut self) {
-        let target = if self.runtime.is_dir() { Some(self.runtime.as_path()) } else { self.runtime.parent() };
-        let (Some(watcher), Some(target)) = (self.watcher.as_mut(), target) else { return };
-        if self.watching.as_deref() == Some(target) {
-            return;
-        }
-        if let Some(watching) = self.watching.take() {
-            let _ = watcher.unwatch(&watching);
-        }
-        match watcher.watch(target, RecursiveMode::NonRecursive) {
-            Ok(()) => self.watching = Some(target.to_path_buf()),
-            Err(error) => warn!(directory = %target.display(), %error, "not watching for Tender; only launch changes publish"),
         }
     }
 }

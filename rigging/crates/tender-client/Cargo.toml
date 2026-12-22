@@ -9,6 +9,7 @@ repository = "https://github.com/flotilla-org/rigging"
 # A service's client of its account's Tender: `tender-types` has the types and
 # paths, this the HTTP.
 [dependencies]
+notify = {workspace = true, features = ["macos_kqueue"]}
 reqwest = {workspace = true}
 rigging-http-client = {workspace = true}
 rigging-http-wire = {workspace = true}
@@ -16,6 +17,8 @@ rigging-process = {workspace = true}
 serde = {workspace = true, features = ["derive"]}
 serde_json = {workspace = true}
 tender-types = {workspace = true}
+tokio = {workspace = true, features = ["sync"]}
+tracing = {workspace = true}
 
 [lints.clippy]
 absolute_paths = "warn"

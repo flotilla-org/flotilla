@@ -69,7 +69,7 @@ impl Observed {
     }
     /// What the observer holds of `id`: its row, or what this instance's
     /// provision returned of it before any list showed it.
-    fn held(&self, id: &str) -> Option<Environment> {
+    pub(super) fn held(&self, id: &str) -> Option<Environment> {
         self.row(id).or_else(|| self.claimed.recover().get(id).cloned())
     }
     /// Watch `id` closely until the observer holds it as `settles` says,

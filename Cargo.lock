@@ -9902,6 +9902,7 @@ dependencies = [
 name = "tender-client"
 version = "0.1.0"
 dependencies = [
+ "notify",
  "reqwest 0.13.5",
  "rigging-http-client",
  "rigging-http-wire",
@@ -9909,6 +9910,8 @@ dependencies = [
  "serde",
  "serde_json",
  "tender-types",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

@@ -120,12 +120,9 @@ pub struct Inner {
     /// This daemon, for the relays of instances carried after it started.
     this: Arc<std::sync::OnceLock<std::sync::Weak<Inner>>>,
     starting: tokio::sync::watch::Sender<BTreeMap<String, Client>>,
-    owners: scope::Owners,
     machines: memory::Machines,
     #[cfg(unix)]
     tender: Result<PathBuf, String>,
-    #[cfg(unix)]
-    retry: Duration,
 }
 /// A child's socket, served until the daemon goes.
 struct Relay {
@@ -437,12 +434,9 @@ impl Daemon {
             run: run.to_owned(),
             this: daemon.clone(),
             starting,
-            owners: Default::default(),
             machines: Default::default(),
             #[cfg(unix)]
             tender,
-            #[cfg(unix)]
-            retry: timing.retry,
             config,
             staging,
             modules,
@@ -659,7 +653,7 @@ impl Daemon {
         let socket = server.path()?;
         let publisher = self.config.publication.clone().map(|publication| {
             let tender = self.tender.clone().map_err(std::io::Error::other)?;
-            Ok::<_, std::io::Error>(Arc::new(publication::Publisher { tender, publication, socket, retry: self.retry }))
+            Ok::<_, std::io::Error>(Arc::new(publication::Publisher { tender, publication, socket }))
         });
         let publisher = publisher.transpose()?;
         let following = publisher.clone().map(|publisher| AbortOnDrop(tokio::spawn(async move { publisher.follow().await })));

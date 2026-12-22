@@ -15,32 +15,6 @@ pub(super) struct Scoped {
     pub(super) caller: Caller,
 }
 
-/// The caller each environment was made for, by its instance and id. An id is
-/// never another caller's later, so what was read once stays right.
-#[derive(Default)]
-pub(super) struct Owners(std::sync::Mutex<BTreeMap<String, BTreeMap<String, Option<Caller>>>>);
-impl Owners {
-    fn of(&self, provider: &str, id: &str) -> Option<Option<Caller>> {
-        self.0.lock().unwrap().get(provider)?.get(id).cloned()
-    }
-    fn saw(&self, provider: &str, row: &Environment) {
-        self.0.lock().unwrap().entry(provider.to_owned()).or_default().insert(row.id.clone(), row.caller.clone());
-    }
-    /// A complete list: what is in none is forgotten.
-    fn listed(&self, provider: &str, rows: &[Environment]) {
-        let rows = rows.iter().map(|row| (row.id.clone(), row.caller.clone())).collect();
-        self.0.lock().unwrap().insert(provider.to_owned(), rows);
-    }
-    pub(super) fn forget(&self, provider: &str) {
-        self.0.lock().unwrap().remove(provider);
-    }
-    fn destroyed(&self, provider: &str, id: &str) {
-        if let Some(held) = self.0.lock().unwrap().get_mut(provider) {
-            held.remove(id);
-        }
-    }
-}
-
 fn no_environment() -> Error {
     Error::Protocol(ProtocolError::NotFound { reason: "unknown environment".into(), missing: Some(Missing::Environment) })
 }
@@ -63,13 +37,10 @@ impl Scoped {
     /// One the vendor does not hold is the operation's own to answer.
     async fn environment(&self, provider: &str, id: &str) -> Result<&Daemon, Error> {
         let daemon = self.instance(provider)?;
-        let made_for = match daemon.owners.of(provider, id) {
+        let made_for = match daemon.runtime(provider)?.made_for(provider, id).await {
             Some(caller) => caller,
             None => match ProviderApi::inspect(daemon, provider, id).await {
-                Ok(row) => {
-                    daemon.owners.saw(provider, &row);
-                    row.caller
-                }
+                Ok(row) => row.caller,
                 Err(Error::Protocol(ProtocolError::NotFound { .. })) => return Ok(daemon),
                 Err(error) => return Err(error),
             },
@@ -137,19 +108,15 @@ impl ProviderApi for Scoped {
     }
     async fn list(&self, p: &str) -> Result<Vec<Environment>, Error> {
         let mut rows = self.instance(p)?.list(p).await?;
-        self.daemon.owners.listed(p, &rows);
         rows.retain(|row| self.caller.owns(row.caller.as_ref()));
         Ok(rows)
     }
     async fn inspect(&self, p: &str, id: &str) -> Result<Environment, Error> {
         let row = self.instance(p)?.inspect(p, id).await?;
-        self.daemon.owners.saw(p, &row);
         if self.caller.owns(row.caller.as_ref()) { Ok(row) } else { Err(no_environment()) }
     }
     async fn destroy(&self, p: &str, id: &str) -> Result<(), Error> {
-        self.environment(p, id).await?.destroy(p, id).await?;
-        self.daemon.owners.destroyed(p, id);
-        Ok(())
+        self.environment(p, id).await?.destroy(p, id).await
     }
     async fn reach(&self, p: &str, id: &str) -> Result<Reach, Error> {
         self.environment(p, id).await?.reach(p, id).await

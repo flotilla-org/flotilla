@@ -1,22 +1,26 @@
 //! The control API of the account's Tender, as a service that publishes
 //! through it uses it: who this instance is, what it publishes, and who is
-//! behind a connection Tender made to a published endpoint.
+//! behind a connection Tender made to a published endpoint. [`TenderWatch`] says
+//! when to look again.
 
 use std::{error, fmt, path::Path};
 
 use reqwest::{Method, Request, StatusCode, Url, header};
-use rigging_http_client::{HttpClient, ReqwestHttpClient, StreamingBody, http_channel_label};
+use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
 use rigging_http_wire::Encoding;
 use rigging_process::busy;
 use serde::{Serialize, de::DeserializeOwned};
 use tender_types::{
     Publication, PublicationId,
     api::{
-        BINDINGS, BindingEntry, Caller, EVENTS, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint,
-        TRUSTED, TrustedMember, WITHDRAW, caller_path,
+        BINDINGS, BindingEntry, Caller, ErrorBody, IDENTITY, Instance, PUBLICATIONS, PUBLISH, PublicationList, PublishEndpoint, TRUSTED,
+        TrustedMember, WITHDRAW, caller_path,
     },
     paths::control_socket,
 };
+
+mod watch;
+pub use watch::TenderWatch;
 
 #[derive(Debug)]
 pub enum ControlError {
@@ -78,18 +82,6 @@ impl TenderControl {
 
     pub async fn withdraw(&self, id: &PublicationId) -> Result<(), ControlError> {
         self.call(Method::POST, WITHDRAW, Some(id)).await
-    }
-
-    /// Tender's change feed, open: it ends when this run of Tender does.
-    pub async fn events(&self) -> Result<StreamingBody, ControlError> {
-        let request = Self::request(Method::GET, EVENTS, None::<&()>, Encoding::Json.sequence_type())?;
-        let _busy = busy::busy();
-        let response = self.0.execute_streaming(request, &http_channel_label("GET", EVENTS)).await.map_err(ControlError::Unreachable)?;
-        let status = response.status();
-        if status.is_success() {
-            return Ok(response.into_body());
-        }
-        Err(ControlError::Refused { status, code: status.as_str().to_owned(), message: "the change feed did not open".to_owned() })
     }
 
     fn request(method: Method, path: &str, body: Option<&impl Serialize>, accept: &'static str) -> Result<Request, ControlError> {
