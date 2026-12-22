@@ -19,7 +19,7 @@ use binnacle_memory::{TextMatcher, compare_f64};
 use crate::items::Attribute;
 use crate::items::{
     Body, Description, Group, GroupBy, GroupKey, GroupOrder, Groups, ItemId, ItemRead, Members,
-    Missing, NotApplied, OrderBy, Query, Response, Several, Structure,
+    Membership, Missing, NotApplied, OrderBy, Query, Response, Several, Structure,
 };
 use crate::memory::{Figure, Read, figure};
 
@@ -27,6 +27,7 @@ use crate::memory::{Figure, Read, figure};
 enum Level {
     Field {
         field: usize,
+        ranks: HashMap<Value, usize>,
         several: Several,
         missing: Missing,
     },
@@ -50,6 +51,15 @@ enum Level {
 }
 
 impl Level {
+    fn rank(&self, key: &GroupKey) -> usize {
+        match (self, key) {
+            (Level::Field { ranks, .. }, GroupKey::Value(value)) => {
+                ranks.get(value).copied().unwrap_or(usize::MAX)
+            }
+            _ => usize::MAX,
+        }
+    }
+
     /// Whether reading it walks relations past an item's own parent.
     fn walks(&self) -> bool {
         match self {
@@ -73,10 +83,25 @@ fn read_level(
             field,
             several,
             missing: own,
+        }
+        | GroupBy::OrderedField {
+            field,
+            several,
+            missing: own,
+            ..
         } => description
             .field_at(*field)
             .filter(|&f| description.fields[f].attribute == Attribute::Categorical)
             .map(|field| Level::Field {
+                ranks: {
+                    let mut ranks = HashMap::new();
+                    if let GroupBy::OrderedField { order, .. } = level {
+                        for (i, value) in order.iter().enumerate() {
+                            ranks.entry(value.clone()).or_insert(i);
+                        }
+                    }
+                    ranks
+                },
                 field,
                 several: *several,
                 missing: missing.unwrap_or(*own),
@@ -297,7 +322,20 @@ struct Items<'a, I> {
     by_id: HashMap<ItemId, usize>,
 }
 
-impl<I: ItemRead> Items<'_, I> {
+impl<'a, I: ItemRead> Items<'a, I> {
+    fn new(items: &'a [I], levels: &[Level]) -> Self {
+        let by_id = if levels.iter().any(Level::walks) {
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| (item.id(), i))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+        Self { items, by_id }
+    }
+
     /// The groups item `i` is in at `level`, each once.
     fn keys(&self, i: usize, level: &Level) -> Vec<GroupKey> {
         let item = &self.items[i];
@@ -323,6 +361,7 @@ impl<I: ItemRead> Items<'_, I> {
                 .unwrap_or_else(|| none(missing)),
             Level::Field {
                 field,
+                ref ranks,
                 several,
                 missing,
             } => {
@@ -335,7 +374,15 @@ impl<I: ItemRead> Items<'_, I> {
                 }
                 match (distinct.len(), several) {
                     (0, _) => none(missing),
-                    (1, _) | (_, Several::First) => vec![GroupKey::Value(distinct[0].clone())],
+                    (1, _) => vec![GroupKey::Value(distinct[0].clone())],
+                    (_, Several::First) => {
+                        let first = distinct
+                            .iter()
+                            .copied()
+                            .min_by_key(|v| ranks.get(*v).copied().unwrap_or(usize::MAX))
+                            .unwrap();
+                        vec![GroupKey::Value(first.clone())]
+                    }
                     (_, Several::Mixed) => vec![GroupKey::Mixed],
                     (_, Several::Each) => distinct
                         .into_iter()
@@ -402,6 +449,34 @@ fn by_figure(a: Figure, b: Figure) -> Ordering {
     }
 }
 
+/// Locate one selected item without querying or opening its sibling groups.
+/// Uses the same slicers, relation walks and value policies as [`answer`].
+/// Intended for a single focus change, not a loop over every item.
+pub fn membership<I: ItemRead>(
+    description: &Description,
+    items: &[I],
+    structure: &Structure,
+    id: ItemId,
+) -> Membership {
+    let applied = applied(description, structure);
+    let levels = items
+        .iter()
+        .position(|item| item.id() == id)
+        .filter(|&i| applied.slicers.keeps(&items[i]))
+        .map(|i| {
+            let lookup = Items::new(items, &applied.levels);
+            applied
+                .levels
+                .iter()
+                .map(|level| lookup.keys(i, level))
+                .collect()
+        });
+    Membership {
+        levels,
+        not_applied: applied.not_applied,
+    }
+}
+
 /// The answer to `query` over `items`, which `description` describes. Each
 /// item's id is its own; `items` may come in any order.
 ///
@@ -415,16 +490,7 @@ fn by_figure(a: Figure, b: Figure) -> Ordering {
 pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query) -> Response {
     let applied = applied(description, &query.structure);
     let mut not_applied = applied.not_applied.clone();
-    let needs_ids = applied.levels.iter().any(Level::walks);
-    let lookup = Items {
-        items,
-        by_id: match needs_ids {
-            true => (items.iter().enumerate())
-                .map(|(i, item)| (item.id(), i))
-                .collect(),
-            false => HashMap::new(),
-        },
-    };
+    let lookup = Items::new(items, &applied.levels);
     let mut kept: Vec<usize> = (0..items.len())
         .filter(|&i| applied.slicers.keeps(&items[i]))
         .collect();
@@ -537,10 +603,16 @@ pub fn answer<I: ItemRead>(description: &Description, items: &[I], query: &Query
                 SortDirection::Descending => o.reverse(),
             };
             match order.by {
-                OrderBy::Key => match order.direction {
-                    SortDirection::Ascending => a.0.cmp(&b.0),
-                    SortDirection::Descending => b.0.cmp(&a.0),
-                },
+                OrderBy::Key => {
+                    let cmp = level
+                        .rank(&a.0)
+                        .cmp(&level.rank(&b.0))
+                        .then_with(|| a.0.cmp(&b.0));
+                    match order.direction {
+                        SortDirection::Ascending => cmp,
+                        SortDirection::Descending => cmp.reverse(),
+                    }
+                }
                 _ => o.then_with(|| a.0.cmp(&b.0)),
             }
         }
