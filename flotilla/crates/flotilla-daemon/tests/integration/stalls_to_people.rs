@@ -291,3 +291,33 @@ async fn an_unreached_receiver_is_one_message_saying_what_was_not_delivered() {
     end(&fleet, &convoy, End::Abandoned).await;
     inbox_holds(&fleet, 0).await;
 }
+
+// Behaviour: what a convoy's end could not remove outlives it: of two messages about the convoy,
+// its end withdraws the stopped crew's and leaves the one that its vessel could not be released.
+#[tokio::test(start_paused = true)]
+async fn what_an_ended_convoy_could_not_release_still_waits() {
+    let fleet = fleet().await;
+    let convoy = start(&fleet, "unreleased", "reporter ask=Which-way?").await;
+    told(&fleet, "Which way?").await;
+    let about = flotilla_resources::convoy::engine::convoy_reference_address(&convoy, catalog::FLEET_PROJECT).expect("the convoy");
+    let document = json!({
+        "apiVersion": "flotilla.work/v1",
+        "kind": "Message",
+        "metadata": { "name": "unreleased", "namespace": NAMESPACE },
+        "spec": {
+            "sender": "fleet:lab/role:teardown",
+            "inbox": "fleet:lab/role:operator",
+            "relation": "system",
+            "body": "Its environment could not be removed.",
+            "subject": { "address": format!("{about}/vessel:work"), "revision": "1" },
+        },
+    });
+    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "{applied:?}");
+    inbox_holds(&fleet, 2).await;
+    end(&fleet, &convoy, End::Abandoned).await;
+    inbox_holds(&fleet, 1).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let left = inbox_holds(&fleet, 1).await;
+    assert_eq!(left[0].message, "unreleased", "{left:#?}");
+}
