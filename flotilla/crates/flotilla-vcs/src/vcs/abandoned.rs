@@ -408,8 +408,8 @@ pub(super) async fn copy_saved(runner: &dyn CommandRunner, from: &Path, into: &P
 }
 
 /// Deletes the saved work in the clone at `clone` saved more than `retention_days` before `now`,
-/// as its newest reflog entry dates the save (its commit's date when it has none), returning the
-/// refs deleted. Git's own cleanup then drops their objects. A clone not there holds none.
+/// as its newest reflog entry (written with every save) dates the save, returning the refs
+/// deleted. Git's own cleanup then drops their objects. A clone not there holds none.
 pub async fn prune_abandoned_work(
     runner: &dyn CommandRunner,
     clone: &Path,
@@ -422,18 +422,16 @@ pub async fn prune_abandoned_work(
     let backend = GitCliBackend::explicit_checkout(clone, runner);
     let now = now.duration_since(SystemTime::UNIX_EPOCH).map_err(|error| error.to_string())?.as_secs();
     let retention = retention_days.saturating_mul(24 * 60 * 60);
-    let listing = backend.run(&["for-each-ref", "--format=%(refname)%00%(committerdate:unix)", ABANDONED_REFS]).await?;
+    let listing = backend.run(&["for-each-ref", "--format=%(refname)", ABANDONED_REFS]).await?;
     let mut deleted = Vec::new();
-    for line in listing.lines().filter(|line| !line.is_empty()) {
-        let Some((reference, committed)) = line.split_once('\0') else { continue };
-        let logged = backend.run(&["reflog", "show", "--date=unix", "--format=%gd", "-n", "1", reference]).await.unwrap_or_default();
+    for reference in listing.lines().filter(|line| !line.is_empty()) {
+        let logged = backend.run(&["reflog", "show", "--date=unix", "--format=%gd", "-n", "1", reference]).await?;
         let saved_at = logged
             .trim()
             .rsplit_once("@{")
             .and_then(|(_, at)| at.strip_suffix('}'))
             .and_then(|at| at.parse::<u64>().ok())
-            .or_else(|| committed.trim().parse::<u64>().ok());
-        let Some(saved_at) = saved_at else { continue };
+            .ok_or_else(|| format!("saved work {reference} has no reflog entry dating its save"))?;
         if now.saturating_sub(saved_at) > retention {
             backend.delete_ref(reference).await?;
             deleted.push(reference.to_owned());
