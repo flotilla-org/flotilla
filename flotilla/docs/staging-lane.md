@@ -89,7 +89,7 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
 1. tests `staging` if its tip is a commit the lane has not tested yet (a push by
    hand, or a batch whose test did not finish);
 2. otherwise makes a batch: `main`, with every open, non-draft pull request against
-   it whose head's required checks (those `main`'s rulesets require: Format, Clippy
+   it (and the ready layers of each stack, [below](#stacks)) whose head's required checks (those `main`'s rulesets require: Format, Clippy
    and Test; every check run if none are required) are complete and green, merged
    in pull request order. A pull request that conflicts with the batch so far is
    left out and named. When the batch's tree differs from `staging`'s, the driver
@@ -116,6 +116,40 @@ pass tries it again, for as long as publishing keeps failing; a publish outage n
 counts against a pull request. A failed build counts as the batch failing only once a
 second pass on the same commit fails too (a fetch during an outage fails a build too). A check or pull request the driver cannot read is never green
 and never merged.
+
+### Stacks
+
+The driver takes a stack of linked pull requests (`gh stack`) based on `main` as one unit,
+in the place of its lowest number:
+
+- **Which layers.** From the bottom up, as far as the layers are ready: green on the
+  required checks, not a draft, not held, and with a branch that contains the head of the
+  layer below. The first that is not ready is left out, and so is every layer above it,
+  with a reason that names it. One batch tests the layers it takes together.
+- **Skipped checks.** A layer on which CI skipped a required check lands only together
+  with a layer above it that has a full run, or as the top of its stack.
+- **Merging.** The layers land in one operation with GitHub's asynchronous merge
+  (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`), squashed, one commit each, all
+  or none. The call names the top layer's tested head. That pins the lower ones too: GitHub
+  refuses a layer whose head does not descend from the head below it. GitHub then rebases
+  the layers left above and bases the lowest on `main`; they enter a later batch once their
+  checks pass on the new heads.
+- **A failing batch.** Layers stand bottom first in a batch, so its first half never holds
+  a layer without those below it. The half moves to the nearest place where a batch can
+  stop when it would end at a layer that lands only with one above it. A failing batch
+  that is nothing but such layers and the one above them holds that top layer.
+- **A refused stack.** When GitHub refuses the merge for the branches themselves (a layer
+  that must be rebased, or a conflict), the driver comments on the layer GitHub named, or on
+  the top one, and holds it until its head changes. The layers below land in a later batch.
+  The fix is `gh stack rebase`, then `gh stack push`. The usual cause is a merge of `main`
+  into a layer that resolved a conflict; a merge commit without one is accepted.
+
+A pull request based on another branch and not linked into a stack never enters a batch,
+nor does a stack based on a branch other than `main`; each pass logs them.
+`gh stack link` links pull requests.
+
+GitHub refuses the ordinary merge of any pull request in a stack, including the last one
+left. To merge by hand, use `gh stack merge`.
 
 ### Promotion
 
