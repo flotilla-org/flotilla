@@ -14,6 +14,8 @@
 //! Dummy crews spend a configured time per turn, so a run on them measures
 //! flotilla's own work at scale, not harness latency.
 
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// The default forge web root owned by the dummy change-request tracker. The
@@ -167,13 +169,48 @@ pub struct DummyAgentConfig {
     /// The notice a crew's Claude Code shows when its account is at its usage limit (#4906), such
     /// as "You've hit your weekly limit · resets Dec 21, 6pm (UTC)". When set, each crew's first
     /// turn stops on it, as Claude Code's `StopFailure` hook carries it, and the crew then waits at
-    /// the harness's prompt, as Claude Code does, taking no turn.
+    /// the harness's prompt, as Claude Code does, taking no turn. A crew on an account
+    /// [`Self::accounts`] gives a notice of its own stops with that one.
     #[serde(default)]
     pub usage_limit: Option<String>,
     /// What a crew's harness prints before it exits with code 1 at every launch, as Claude Code
     /// does where it refuses to run.
     #[serde(default)]
     pub exits_at_launch: Option<String>,
+    /// The account access the dummy harness declares, as a real one does in its registration,
+    /// such as `claude:subscription` (#5140). Its crews then start only on an account granted to
+    /// them: a placeholder credential will do. Every host that admits or places the fleet's
+    /// convoys sets it. Without it a dummy crew needs no account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account_access: Option<String>,
+    /// How each account behaves, by its credential's name (#5140); any other account has nothing
+    /// to report. A crew knows its account as Claude Code does, by the token it was started with:
+    /// the placeholder token's text is the credential's name.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub accounts: BTreeMap<String, DummyAccountConfig>,
+}
+
+/// What the crews on one account report of it, as Claude Code does.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DummyAccountConfig {
+    /// The notice its crews' first turn stops on, in place of [`DummyAgentConfig::usage_limit`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_limit: Option<String>,
+    /// The usage windows its crews' status line reports at the end of each turn's work, by the
+    /// vendor's name for the window (`five_hour`, `seven_day`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub windows: BTreeMap<String, DummyUsageWindow>,
+}
+
+/// One usage window, as Claude Code's status line gives it.
+#[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DummyUsageWindow {
+    /// How much of the window is used, in percent.
+    pub used_percent: f64,
+    /// When it resets, such as "2031-01-05T18:00:00Z".
+    pub resets_at: chrono::DateTime<chrono::Utc>,
 }
 
 impl Default for DummyAgentConfig {
@@ -190,6 +227,8 @@ impl Default for DummyAgentConfig {
             hooks_per_turn_median: default_hooks_per_turn_median(),
             usage_limit: None,
             exits_at_launch: None,
+            account_access: None,
+            accounts: BTreeMap::new(),
         }
     }
 }

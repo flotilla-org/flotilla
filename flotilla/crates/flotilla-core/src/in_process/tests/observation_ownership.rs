@@ -191,7 +191,7 @@ async fn three_host_forge_observation_has_one_owner_and_replicates_facts() {
     for _ in 0..2 {
         for daemon in &daemons {
             let provider = daemon.issue_provider_for_source(&source).await.unwrap();
-            assert_eq!(provider.dispatch_board(&source).await.unwrap().issues.len(), 400);
+            assert_eq!(provider.dispatch_board(&source).await.unwrap().issues.len(), 3);
         }
     }
     assert_eq!(providers.iter().map(|p| p.calls.load(Ordering::SeqCst)).collect::<Vec<_>>(), vec![1, 1, 1]);

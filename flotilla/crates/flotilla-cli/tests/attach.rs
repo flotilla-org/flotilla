@@ -427,21 +427,32 @@ async fn the_viewer_reaches_its_tender_and_daemon_again() {
 }
 
 // Following a convoy whose work fails stops once it has failed, naming it, rather than waiting
-// for a session that will never run.
+// for a session that will never run. The convoy starts once the viewer waits for it: one that
+// fails at its start also retires, and a viewer that first reads the tables after that never
+// sees it (#5168).
 #[tokio::test(start_paused = true)]
 async fn following_a_convoy_that_fails_stops_and_names_its_failure() {
     let daemon = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let sockets = socket_dir();
     let (reach, _socket) = reached(&daemon, sockets.path(), false);
 
-    let attach = Attach { reference: convoy.clone(), mode: AttachMode::Shared, follow: true, wait: true };
+    let role = "failing-coder";
+    let attach = Attach { reference: format!("{role}@{FLEET_PROJECT}"), mode: AttachMode::Shared, follow: true, wait: true };
     let cleat = Cleat::default();
     let clients: [&dyn flotilla_cli::frontend::attach::TerminalClient; 1] = [&cleat];
-    let mut quiet = |_: flotilla_cli::frontend::attach::Note<'_>| {};
-    let following = view(&attach, &reach, &clients, &mut quiet);
-    let ended = tokio::time::timeout(std::time::Duration::from_secs(600), following).await.expect("the follow ends");
+    let waiting = tokio::sync::Notify::new();
+    let mut noted = |note: Note<'_>| {
+        if matches!(note, Note::Waiting(_)) {
+            waiting.notify_one();
+        }
+    };
+    let starting = async {
+        waiting.notified().await;
+        let started = daemon.execute(catalog::dispatch(role, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).await;
+        assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "dispatch {role}: {started:?}");
+    };
+    let (ended, ()) = tokio::join!(view(&attach, &reach, &clients, &mut noted), starting);
 
     let why = ended.expect_err("a failed convoy ends the follow");
-    assert!(why.starts_with(&format!("convoy {convoy} has ended: Failed")), "{why}");
+    assert!(why.starts_with("convoy convoy-") && why.contains(" has ended: Failed"), "{why}");
 }

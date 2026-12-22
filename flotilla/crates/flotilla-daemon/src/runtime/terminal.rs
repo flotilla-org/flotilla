@@ -452,6 +452,8 @@ impl TerminalControllerRuntime {
                         String::from_utf8(body).map_err(|error| format!("brief artifact is not UTF-8: {error}"))?;
                 }
                 let requirement = AgentRequirement::of_selector(selector)?;
+                let declarations = self.state.daemon.discovery_runtime().account_declarations();
+                let access = declarations.access(&requirement.adapter);
                 let vcs = self.state.daemon.vcs_for_env_ref(&spec.env_ref, cwd.as_path()).await?;
                 let account = AccountLaunch {
                     namespace: &context.namespace,
@@ -469,7 +471,7 @@ impl TerminalControllerRuntime {
                     // updates; a vessel's base layer sets this already.
                     credential_env.retain(|(key, _)| key != "DISABLE_AUTOUPDATER");
                     credential_env.push(("DISABLE_AUTOUPDATER".to_string(), "1".to_string()));
-                    match requirement.account_access() {
+                    match access {
                         Some(access) => deliver_host_account(&self.state, &account, access, &*launch_runner()?).await?,
                         None => AccessDelivered::default(),
                     }
@@ -479,7 +481,7 @@ impl TerminalControllerRuntime {
                         account,
                         vessel_ref: &context.vessel_ref,
                         adapter: &requirement.adapter,
-                        access: requirement.account_access(),
+                        access,
                         // #3909: a place whose discovery found no harness takes the pinned one.
                         carries_harness: vessel.is_none() && registry.agent_adapters.get(&requirement.adapter).is_some(),
                     };

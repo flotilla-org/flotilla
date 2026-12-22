@@ -303,7 +303,7 @@ below 1): an account 23 points spare weighs 123 against an on-pace account's
 left in any window takes no new crews, so running crews are not all cut off
 together, and counts as unusable for the model draw. Its reason (`under the 10%
 reserve: ...`) is recorded like any other exclusion, in the draw's working and
-on the binding. Absent, no reserve is kept.
+in the launch's decision document. Absent, no reserve is kept.
 
 The readings are this host's own crews' (`/metrics`, #5045) and, when
 `daemon.toml` names a query URL, every host's as the metrics server holds them:
@@ -327,6 +327,40 @@ were unavailable. The setting carries no credential.
 The working (`dispatch.draw`'s accounts, per harness) gives each account's pace
 and the readings it was judged from: window, used percent, source, the host that
 received it, its age and its reset.
+
+### Decision documents
+
+Each launch keeps one decision document (#5047) in the host's
+[`[[blob_stores]]`](#blob-stores) stores, beside the session logs, at
+`decisions/<launch>` (the launch's name, percent-encoded, as `convoy-1#2`
+becomes `decisions/convoy-1%232`). It is written once the launch is admitted,
+from the same working the `dispatch.draw` and `dispatch.account` spans log. For
+each role it holds the features and where each came from, the pins and what
+set each, the odds of every model family, harness and version drawn among with
+each one ruled out and why, and the account draw: every candidate, each usable
+one's odds and pace with the readings used (source, host, age and reset), each
+excluded one's reason, and the account drawn. It carries its format version,
+the weights version and the random seed. It names credentials, never an
+account's email, and holds no credential value.
+
+The replicated records stay small: the convoy's cascade keeps each pick with
+its probability and the weights version, and a drawn AccountBinding
+keeps the chance it was drawn with (`selection.chance_ppm`, parts per million;
+`convoy explain` prints it as `drawn with chance 14.3%`). A pinned binding, and
+every binding made before #5047, has none.
+
+A failed or slow write never holds or fails a start: the write runs after the
+launch is admitted, given 30 seconds, and a failure is logged at warn naming the
+launch and each store that refused it; the spans still carry the working. A host
+with no blob store keeps no documents. A standing convoy's re-admission is a new
+launch with its own document; a roll keeps the convoy's name, so its document
+replaces the earlier one.
+
+`convoy explain` reads the document from the first store that holds it and
+prints every option's odds and each exclusion's reason. When the document
+cannot be read it says so, and why, and that which other options there were is
+not known. Other clients read the same document through the daemon's
+`QueryDecisionDocument { launch }` query.
 
 ### At a usage limit
 
@@ -358,6 +392,39 @@ runs a family, and with a `weight` adds one of its names to the family's
 weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
 row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
 `at_limit` with `flotilla resource apply`, which also creates the first record.
+
+### Accounts on a dummy fleet
+
+A `[dummy_fleet]` host can run all of the above with placeholder credentials and
+no vendor account (#5140). The settings are host-local, in `daemon.toml`, and
+absent by default; without them a dummy crew needs no account. Set them on every
+host that admits or places the fleet's convoys, and restart `flotillad`:
+
+```toml
+[dummy_fleet.agent]
+# The dummy harness declares this account access, as Claude Code does. Its crews
+# are then drawn, bound and delivered an account, and moved, as a real harness's.
+account_access = "claude:subscription"
+
+# By CredentialSpec name. An account not listed has nothing to report.
+[dummy_fleet.agent.accounts.claude-a]
+# Its crews' first turn stops on this notice, as Claude Code's does. The reset is
+# read from the notice, so give a future one. `usage_limit` under
+# [dummy_fleet.agent] is the notice for every account without one of its own.
+usage_limit = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)"
+
+[dummy_fleet.agent.accounts.claude-b.windows]
+# What its crews' status line reports, by the vendor's name for the window.
+seven_day = { used_percent = 95.0, resets_at = "2031-01-05T18:00:00Z" }
+```
+
+Each account is a `CredentialSpec` and a `CredentialGrant` like a real one's. Its
+token file holds the credential's own name and nothing else (`claude-a`): a
+crew reads the token it was started with, as Claude Code does, and behaves as
+that name's entry says, so after a rebind it behaves as the new account. The host
+needs the skill supply an installed host has (`FLOTILLA_SKILLS_DIR`, which
+`fleet-install` sets). The daemon refuses to start on an `account_access` that
+nothing supplies. Without `account_access`, `accounts` is not read.
 
 ## Convoy placement admission
 

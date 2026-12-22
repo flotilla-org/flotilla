@@ -29,6 +29,8 @@ mod account_pin_tests;
 #[cfg(test)]
 mod at_limit_tests;
 #[cfg(test)]
+mod decision_tests;
+#[cfg(test)]
 mod draw_tests;
 #[cfg(test)]
 mod pace_tests;

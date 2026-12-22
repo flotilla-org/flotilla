@@ -229,14 +229,6 @@ struct UIShell_SidebarRecord
   U64 generation;
 };
 
-// An entity as last sent to the core: "kind/id", and a hash of what was sent.
-typedef struct UIShell_SidebarPublished UIShell_SidebarPublished;
-struct UIShell_SidebarPublished
-{
-  UIShell_SidebarPublished *next;
-  String8 entry;
-  U64 hash;
-};
 // A section the view declares: its key, the title its Views take (KDL
 // owns them: its first field, else its label), and whether it stands aside
 // while empty (the leftover section, uishell_sidebar_leftover_hidden).
@@ -343,11 +335,14 @@ struct UIShell_SidebarState
   // A group header double-clicked to rename: the release that ends the
   // double click is not another collapse.
   UI_Key header_click_swallow;
-  // A drop or Reset order waits for the end of render, which reads the model.
+  // A drop or Reset order waits for the end of render, which reads the
+  // model (uishell_sidebar_order_commit): the run, and the row placed in it,
+  // beside an anchor or at an index (no row: Reset order).
   B32 order_pending;
   String8 order_loop;
-  WheelhouseEntity *order;
-  U64 order_count;
+  WheelhouseEntity order_row, order_anchor;
+  B32 order_after, order_at;
+  U64 order_index;
   // Renaming a local section or group (uishell_local_groups.c): which, by
   // its handle (uishell_sidebar_local_handle), the edit, and whether the
   // field still needs focus. A delete awaiting confirmation, because
@@ -447,11 +442,6 @@ struct UIShell_SidebarState
   U64 shown_view, shown_count;
   Arena *shown_arena;
   UIShell_SidebarNode *shown;
-  // Local workspaces as last published as host entities (.workspace), and a
-  // hash of what that read (uishell_sidebar_publish_workspaces).
-  Arena *workspaces_arena;
-  UIShell_SidebarPublished *workspaces_published;
-  U64 workspaces_source_hash;
   U64 workdirs_hash;
   U64 workdirs_retry_at;
   U64 managed_cfg_generation;
@@ -741,8 +731,6 @@ uishell_sidebar_release(UIShell_SidebarState *state)
     state->locals = 0;
     if(state->row_drag_arena) { arena_release(state->row_drag_arena); state->row_drag_arena = 0; }
     if(state->reorder_arena) { arena_release(state->reorder_arena); state->reorder_arena = 0; }
-    if(state->workspaces_arena) { arena_release(state->workspaces_arena); state->workspaces_arena = 0; }
-    state->workspaces_published = 0; state->workspaces_source_hash = 0;
     if(state->observed_arena) { arena_release(state->observed_arena); state->observed_arena = 0; }
     if(state->home_arena) { arena_release(state->home_arena); state->home_arena = 0; }
     if(state->group_claim_arena) { arena_release(state->group_claim_arena); state->group_claim_arena = 0; }
@@ -1083,13 +1071,26 @@ uishell_sidebar_siblings(Arena *arena, UIShell_SidebarState *state, String8 loop
   return count;
 }
 
-// An empty order returns the run to data order and forgets the saved list.
+// Sends the pending drop: the row placed in its run (the core's
+// place-row), or, with no row, the run returned to data order. A refusal
+// (the run gone meanwhile) changes nothing and is no error to show.
 internal void
-uishell_sidebar_set_order(UIShell_SidebarState *state, String8 loop, WheelhouseEntity *entities, U64 count)
+uishell_sidebar_order_commit(UIShell_SidebarState *state)
 {
-  if(!state->core || !loop.size) { return; }
+  if(!state->order_pending) { return; }
+  state->order_pending = 0;
+  if(!state->core || !state->order_loop.size) { return; }
   char *error = 0;
-  B32 ok = wheelhouse_set_sibling_order(state->core, uishell_sidebar_text(loop), entities, count, &error);
+  B32 ok = 1;
+  if(!state->order_row.kind.len) { ok = wheelhouse_set_sibling_order(state->core, uishell_sidebar_text(state->order_loop), 0, 0, &error); }
+  else
+  {
+    WheelhouseRowPlace row = {uishell_sidebar_text(state->order_loop), state->order_row, state->order_anchor,
+                              state->order_after != 0, state->order_at != 0, state->order_index};
+    U32 receipt = wheelhouse_place_row(state->core, &row, 0, &error);
+    if(receipt == WHEELHOUSE_INTENT_REFUSED) { wheelhouse_string_free(error); error = 0; }
+    ok = receipt != WHEELHOUSE_INTENT_INVALID;
+  }
   uishell_sidebar_result(state, ok, error);
   uishell_sidebar_refresh(state);
   rd_request_frame();
@@ -1496,13 +1497,17 @@ uishell_sidebar_local_apply(UIShell_SidebarState *state, WheelhouseLocalIntent *
 }
 
 // The sidebar's local groups always include the default one, which hosts
-// New workspace: the core makes it whenever none is (once told, per core).
+// New workspace, and its local workspaces are published as the host's
+// entities: the core does both once told (once per core).
 internal void
 uishell_sidebar_keep_default_group(UIShell_SidebarState *state)
 {
   if(!state || !state->core || state->default_group_core == state->core) { return; }
   char *error = 0;
-  if(uishell_sidebar_result(state, wheelhouse_set_keeps_default_group(state->core, 1, &error), error)) { state->default_group_core = state->core; }
+  B32 ok = uishell_sidebar_result(state, wheelhouse_set_keeps_default_group(state->core, 1, &error), error);
+  error = 0;
+  ok = ok && uishell_sidebar_result(state, wheelhouse_publish_local_workspaces(state->core, uishell_sidebar_text(uishell_sidebar_host_provider), &error), error);
+  if(ok) { state->default_group_core = state->core; uishell_sidebar_refresh(state); rd_request_frame(); }
 }
 
 // A pin's own facts on an intent.
@@ -1530,74 +1535,7 @@ uishell_sidebar_local_add_pin(UIShell_SidebarState *state, UIShell_LocalPin *pin
   uishell_sidebar_local_apply(state, &intent);
 }
 
-// JSON string contents: runs of plain bytes are kept as they are, with only
-// quotes, backslashes and control characters escaped.
-internal String8
-uishell_sidebar_json_text(Arena *arena, String8 text)
-{
-  String8List parts = {0};
-  U64 run = 0;
-  for(U64 i = 0; i < text.size; i++)
-  {
-    U8 c = text.str[i];
-    if(c != '"' && c != '\\' && c >= 0x20) { continue; }
-    if(i > run) { str8_list_push(arena, &parts, str8(text.str+run, i-run)); }
-    if(c < 0x20) { str8_list_pushf(arena, &parts, "\\u%04x", c); }
-    else { str8_list_pushf(arena, &parts, "\\%c", c); }
-    run = i+1;
-  }
-  if(parts.node_count == 0) { return text; }
-  if(text.size > run) { str8_list_push(arena, &parts, str8(text.str+run, text.size-run)); }
-  return str8_list_join(arena, &parts, 0);
-}
-
-internal String8
-uishell_sidebar_json_fact_text(Arena *arena, String8 key, String8 value)
-{
-  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}", key, uishell_sidebar_json_text(arena, value));
-}
-
-// A label and a position: the entity's place among its siblings, which the
-// shipped KDL orders by (`.position`) until a host-owned order replaces it.
-internal String8
-uishell_sidebar_json_label(Arena *arena, String8 value, U64 position)
-{
-  return push_str8f(arena, "%S,\".position\":{\"value\":{\"type\":\"text\",\"value\":\"%I64u\"}}",
-    uishell_sidebar_json_fact_text(arena, str8_lit("display.label"), value), position);
-}
-
-internal String8
-uishell_sidebar_json_fact_ref(Arena *arena, String8 key, String8 kind, String8 id)
-{
-  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"%S\",\"id\":\"%S\"}]}}",
-    key, uishell_sidebar_json_text(arena, kind), uishell_sidebar_json_text(arena, id));
-}
-
-// A reference to one of the core's own local entities (a group), which
-// names their provider.
-internal String8
-uishell_sidebar_json_fact_local_ref(Arena *arena, String8 key, String8 kind, String8 id)
-{
-  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"provider\":\"%S\",\"kind\":\"%S\",\"id\":\"%S\"}]}}",
-    key, uishell_sidebar_local_provider, uishell_sidebar_json_text(arena, kind), uishell_sidebar_json_text(arena, id));
-}
-
-// One patch setting `set` (comma-joined facts) and unsetting `unset` (quoted,
-// comma-joined keys) on a published entity.
-internal String8
-uishell_sidebar_json_entity_patch(Arena *arena, String8 kind, String8 id, String8 set, String8 unset)
-{
-  return push_str8f(arena,
-    "{\"target\":{\"kind\":\"entity\",\"value\":{\"kind\":\"%S\",\"id\":\"%S\"}},\"source_id\":\"wheelhouse.local\",\"set\":{%S},\"unset\":[%S]}",
-    kind, uishell_sidebar_json_text(arena, id), set, unset);
-}
-
-// Every fact a workspace's host entity may have, quoted; unset together to
-// retract it.
-read_only global String8 uishell_sidebar_workspace_keys = str8_lit_comp("\"display.label\",\".position\",\"flotilla.project\",\".group\"");
-
-// Whether "kind/id" is already in `ids`: a corrupt layout repeating an id
-// publishes the first and skips the rest, rather than merging them.
+// Whether `entry` is already in `ids`.
 internal B32
 uishell_sidebar_local_seen(String8List *ids, String8 entry)
 {
@@ -1605,157 +1543,13 @@ uishell_sidebar_local_seen(String8List *ids, String8 entry)
   return 0;
 }
 
-internal U64
-uishell_sidebar_hash_node(U64 hash, CFG_Node *node)
-{
-  for(CFG_Node *n = node->first; n != &cfg_nil_node; n = n->next)
-  {
-    for(U64 i = 0; i < n->string.size; i++) { hash = hash*33 + n->string.str[i]; }
-    hash = hash*33 + '(';
-    hash = uishell_sidebar_hash_node(hash, n);
-    hash = hash*33 + ')';
-  }
-  return hash;
-}
-
-internal U64
-uishell_sidebar_hash_text(U64 hash, String8 text)
-{
-  for(U64 i = 0; i < text.size; i++) { hash = hash*33 + text.str[i]; }
-  return hash*33 + '|';
-}
-
-//- What was last sent to the core, one "kind/id" entry each with a hash of
-// what was sent, so only what changed is sent again and what went is removed.
-
-internal void
-uishell_sidebar_published_clear(Arena **arena, UIShell_SidebarPublished **list)
-{
-  if(!*arena) { *arena = arena_alloc(); }
-  arena_clear(*arena);
-  *list = 0;
-}
-
-internal void
-uishell_sidebar_published_add(Arena *arena, UIShell_SidebarPublished **list, String8 entry, U64 hash)
-{
-  UIShell_SidebarPublished *p = push_array(arena, UIShell_SidebarPublished, 1);
-  p->entry = push_str8_copy(arena, entry);
-  p->hash = hash;
-  p->next = *list;
-  *list = p;
-}
-
-internal UIShell_SidebarPublished *
-uishell_sidebar_published_find(UIShell_SidebarPublished *list, String8 entry)
-{
-  for(UIShell_SidebarPublished *p = list; p; p = p->next) { if(str8_match(p->entry, entry, 0)) { return p; } }
-  return 0;
-}
-
-// Everything publishing workspaces reads, hashed without allocating: the
-// Dashboard's local groups (by its generation), every workspace's home (by
-// the core's generation of their Lives: one call, not one a workspace), and
-// each open workspace's id and name. A config generation can't stand in, as
-// moving a node keeps it.
-internal U64
-uishell_sidebar_workspaces_source_hash(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
-{
-  U64 hash = 5381*33 + uishell_sidebar_locals(state)->generation;
-  hash = hash*33 + wheelhouse_life_generation(state->core, 0);
-  for(UIShell_MaterializedWorkspace *w = split->inventory.first; w; w = w->next)
-  {
-    hash = hash*33 + w->id;
-    for(U64 i = 0; i < sizeof(w->workspace_id.v); i++) { hash = hash*33 + w->workspace_id.v[i]; }
-    hash = uishell_sidebar_hash_text(hash, w->display_name);
-    hash = uishell_sidebar_hash_text(hash, uishell_workspace_cfg_has_subject(w->mount.owner_cfg) ? str8_lit("subject") : str8_lit("local"));
-  }
-  return hash;
-}
-
-// Publishes each local workspace as a host entity (.workspace) with its home,
-// tagging its tab .host.* so its rows are live there; it follows the open
-// workspaces, so the host publishes it rather than the core keeping it. One
-// that closed is retracted. Nothing is built while what it reads is
-// unchanged, and only what changed is sent.
-internal void
-uishell_sidebar_publish_workspaces(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
-{
-  U64 source = uishell_sidebar_workspaces_source_hash(state, split);
-  if(state->workspaces_source_hash && state->workspaces_source_hash == source) { return; }
-  Temp scratch = scratch_begin(0, 0);
-  Arena *arena = scratch.arena;
-  String8 group_kind = str8_lit(".group"), workspace_kind = str8_lit(".workspace");
-  U64 now = wheelhouse_ingress_now_ms(), w_position = 0;
-  B32 ok = 1, changed = 0;
-  String8List ids = {0};
-  UIShell_SidebarPublished *published = 0;
-  for(UIShell_MaterializedWorkspace *w = split->inventory.first; w && ok; w = w->next)
-  {
-    CFG_Node *workspace = w->mount.owner_cfg;
-    if(uishell_workspace_cfg_has_subject(workspace)) { continue; }
-    String8 id = uishell_string_from_workspace_id(arena, w->workspace_id);
-    // One home, the core's: a project, else its group while that exists,
-    // else the default group.
-    UIShell_WorkspaceLife life = uishell_workspace_life(arena, workspace);
-    String8 project = life.home_kind == WHEELHOUSE_HOME_PROJECT ? life.home : str8_zero();
-    String8 group = life.home_kind == WHEELHOUSE_HOME_GROUP ? life.home : uishell_sidebar_default_local_id;
-    // Workspaces keep their tab order within their home.
-    String8 label = uishell_sidebar_json_label(arena, w->display_name, w_position++);
-    String8 set = project.size ? push_str8f(arena, "%S,%S", label, uishell_sidebar_json_fact_text(arena, str8_lit("flotilla.project"), project)) :
-      push_str8f(arena, "%S,%S", label, uishell_sidebar_json_fact_local_ref(arena, str8_lit(".group"), group_kind, group));
-    String8 patch = uishell_sidebar_json_entity_patch(arena, workspace_kind, id, set,
-      project.size ? str8_lit("\".group\"") : str8_lit("\"flotilla.project\""));
-    String8 entry = push_str8f(arena, "%S/%S", workspace_kind, id);
-    U64 hash = u64_hash_from_str8(patch);
-    str8_list_push(arena, &ids, entry);
-    uishell_sidebar_published_add(arena, &published, entry, hash);
-    UIShell_SidebarPublished *sent = uishell_sidebar_published_find(state->workspaces_published, entry);
-    if(sent && sent->hash == hash) { continue; }
-    char *error = 0;
-    ok = uishell_sidebar_result(state, wheelhouse_apply_patch_json(state->core, now, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_text(patch), &error), error);
-    // Its tab names its host entity, whose id is its Workspace ID.
-    WheelhouseFact facts[2] = {0};
-    facts[0].key = uishell_sidebar_text(str8_lit(".host.kind"));
-    facts[0].kind = WHEELHOUSE_FACT_TEXT;
-    facts[0].text = uishell_sidebar_text(workspace_kind);
-    facts[1].key = uishell_sidebar_text(str8_lit(".host.id"));
-    facts[1].kind = WHEELHOUSE_FACT_TEXT;
-    facts[1].text = uishell_sidebar_text(id);
-    error = 0;
-    ok = ok && uishell_sidebar_result(state, wheelhouse_apply_workspace(state->core, now, uishell_sidebar_text(uishell_sidebar_host_provider), uishell_sidebar_workspace(w->workspace_id),
-      uishell_sidebar_text(str8_lit("wheelhouse.local")), facts, ArrayCount(facts), &error), error);
-    changed = 1;
-  }
-  // Retract what is no longer published.
-  for(UIShell_SidebarPublished *p = state->workspaces_published; p && ok; p = p->next)
-  {
-    if(uishell_sidebar_local_seen(&ids, p->entry)) { continue; }
-    String8 id = str8_skip(p->entry, workspace_kind.size+1);
-    char *error = 0;
-    ok = uishell_sidebar_result(state, wheelhouse_apply_patch_json(state->core, now, uishell_sidebar_text(uishell_sidebar_host_provider),
-      uishell_sidebar_text(uishell_sidebar_json_entity_patch(arena, workspace_kind, id, str8_zero(), uishell_sidebar_workspace_keys)), &error), error);
-    changed = 1;
-  }
-  if(ok)
-  {
-    uishell_sidebar_published_clear(&state->workspaces_arena, &state->workspaces_published);
-    for(UIShell_SidebarPublished *p = published; p; p = p->next)
-    { uishell_sidebar_published_add(state->workspaces_arena, &state->workspaces_published, p->entry, p->hash); }
-    state->workspaces_source_hash = source;
-  }
-  if(changed) { uishell_sidebar_refresh(state); rd_request_frame(); }
-  scratch_end(scratch);
-}
-
-// Publishes the window's local workspaces, which live in its groups (the
-// default one made first), and follows the stream again after edits of the
-// local sections, groups and pins.
+// Has the core keep the default group and publish the local workspaces
+// (as the host's .workspace entities, in their homes), and follows the
+// stream again after edits of the local sections, groups and pins.
 internal void
 uishell_sidebar_publish(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
 {
   uishell_sidebar_keep_default_group(state);
-  uishell_sidebar_publish_workspaces(state, split);
   if(state->locals_sent) { state->locals_sent = 0; uishell_sidebar_refresh(state); rd_request_frame(); }
 }
 
@@ -2885,7 +2679,7 @@ uishell_sidebar_order_reset_button(UIShell_SidebarState *state, String8 loop)
   {
     state->order_pending = 1;
     state->order_loop = push_str8_copy(ui_build_arena(), loop);
-    state->order = 0; state->order_count = 0;
+    state->order_row = (WheelhouseEntity){0};
     ui_ctx_menu_close();
   }
 }
@@ -5271,10 +5065,9 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
     if(action.some) { uishell_sidebar_perform(state, split, action); }
     if(state->order_pending)
     {
-      state->order_pending = 0;
       // An order can name a ghost or workspace the drop just made or moved.
       uishell_sidebar_publish(state, split);
-      uishell_sidebar_set_order(state, state->order_loop, state->order, state->order_count);
+      uishell_sidebar_order_commit(state);
     }
     if(prepare || action.some)
     {
