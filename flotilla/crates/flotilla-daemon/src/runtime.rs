@@ -814,6 +814,7 @@ impl StartupRestoration {
             controller_tasks.push(AbortOnDropHandle::new(tender_events::spawn_door_changes(
                 runtime.clone(),
                 self.fleet.clone(),
+                crate::fleet_members::FleetMembers::new(Arc::clone(&state.daemon)),
                 doors,
                 Arc::clone(replication),
             )));
