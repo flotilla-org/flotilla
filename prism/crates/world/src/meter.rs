@@ -174,6 +174,17 @@ impl GpuMeter {
 }
 
 #[test]
+fn meter_requests_only_supported_timestamp_queries() {
+    let other = Features::TEXTURE_COMPRESSION_BC;
+    assert_eq!(features(other), Features::empty());
+    assert_eq!(
+        features(other | Features::TIMESTAMP_QUERY),
+        Features::TIMESTAMP_QUERY
+    );
+}
+
+#[test]
+#[ignore = "requires Metal"]
 fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
     use crate::block_on;
     let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;

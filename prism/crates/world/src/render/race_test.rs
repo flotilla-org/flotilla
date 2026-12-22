@@ -52,8 +52,6 @@ fn run(
     let initial_prepares = renderer.prepare_count();
     let initial_hits = renderer.resolved_reuses();
     let mut captured = Vec::new();
-    renderer.grade = Grade::Stock;
-    renderer.livery = Livery::default();
     let mut world = World::default();
     world.select(&RACE, &[&crate::TOUCH])?;
     let subject = world.mount_behaviour(&RACE, "cars", &COUPES)?;

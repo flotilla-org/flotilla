@@ -25,8 +25,6 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
     let (d, q) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::new(&d, format);
-    renderer.grade = Grade::Stock;
-    renderer.livery = Livery::default();
     let mut mesh = Mesh::default();
     for (x, z) in [(-2., -2.), (-2., 2.), (2., 2.), (2., -2.)] {
         mesh.vertex(

@@ -463,8 +463,8 @@ pub struct Renderer {
     surfels: Option<surfel::Resolver>,
     /// First and second shots, independent of observer submission order.
     pub finishes: [ViewFinish; 2],
-    pub livery: crate::Livery,
-    pub grade: crate::Grade,
+    livery: crate::Livery,
+    grade: crate::Grade,
     pub panels: [Option<crate::Panel>; 2],
     pub grading: Option<[f32; 4]>,
     pub equipment_finish: [f32; 4],
