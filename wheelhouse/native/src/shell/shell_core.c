@@ -7539,7 +7539,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 U32 view_codepoints[ArrayCount(view_cmds)] = {'s', 'd', 'c', 'x', 0};
                 rd_cmd_list_menu_buttons(ArrayCount(view_cmds), view_cmds, view_codepoints);
               }
-              // Every edge but the strip's own.
+              // Every edge but the strip's own, when it has a strip.
+              B32 has_tab_bar = !(chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0);
               String8 edge_cmds[RD_TabEdge_COUNT] = {str8_lit("tab_bar_top"), str8_lit("tab_bar_bottom"), str8_lit("tab_bar_left"), str8_lit("tab_bar_right")};
               U32 edge_codepoints[RD_TabEdge_COUNT] = {'t', 'b', 'l', 'i'};
               String8 panel_cmds[2 + RD_TabEdge_COUNT] = {str8_lit("new_panel_right"), str8_lit("new_panel_down")};
@@ -7547,7 +7548,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               U64 panel_cmd_count = 2;
               for EachIndex(e, RD_TabEdge_COUNT)
               {
-                if(e == panel->tab_edge) { continue; }
+                if(!has_tab_bar || e == panel->tab_edge) { continue; }
                 panel_codepoints[panel_cmd_count] = edge_codepoints[e];
                 panel_cmds[panel_cmd_count++] = edge_cmds[e];
               }

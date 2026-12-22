@@ -25,14 +25,22 @@ struct UIShell_Look
   F32 row_h;
   Vec4F32 background;
   Vec4F32 text;
-  // Text that steps back: a tile's second line, a dimmed row.
+  // Text that steps back, the one secondary colour: a tile's second line,
+  // a note, a placeholder, a menu row's detail and aside, a dimmed row.
   Vec4F32 muted;
   Vec4F32 surface;
   Vec4F32 surface_faint;
+  // Above the page and a card: a menu.
+  Vec4F32 raised;
+  Vec4F32 raised_rule;
   Vec4F32 hover;
   Vec4F32 selection;
   Vec4F32 rule;
+  // A selected tile's ring.
   Vec4F32 accent;
+  // The primary button's fill, and the text and icon on it.
+  Vec4F32 primary;
+  Vec4F32 on_primary;
 };
 
 // A centred reading column with margin on every side, and the area docked

@@ -602,7 +602,7 @@ entry_point(CmdLine *cmd_line)
                                     "--table_diagnostics\nCheck the table View over the canned tables, print TABLE_BENCH frame costs, and exit.\n\n"
                                     "--rich_text_diagnostics\nCheck the Rich Text View over synthetic markdown and a conversation, print RICH_TEXT_BENCH layout costs for the 10k-line document and RICH_TEXT_CONVERSATION_BENCH for the 35 MB transcript, and exit.\n\n"
                                     "--rich_text_queue_diagnostics [--rich_text_screenshot:PATH]\nCheck prompts steering a running turn and queued behind it (#864), write the View to a PPM at PATH, and exit.\n\n"
-                                    "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, the composer with one line and with many, and the completion popup.\n\n"
+                                    "--agent_view_screenshots:DIR\nWrite the Agent View as PPMs into DIR: a conversation, the composer with one line and with many, and the completion popup; then the same in the light theme.\n\n"
                                     "--page_parts_diagnostics [--page_parts_screenshots:DIR]\nCheck the page parts on a sample page, write it light and dark at a narrow and a wide pane into DIR, and exit.\n\n"
                                     "--text_view_diagnostics\nCheck the text view's token lookup, print TEXT_VIEW_BENCH frame costs scrolling a 10k-line file, and exit.\n\n"
                                     "--table:<name> --table_screenshot:PATH [--table_menu:KEY]\nWrite the window to a PPM once the table has painted, and exit (macOS); with --table_menu, the column with that Key has its menu open.\n\n"

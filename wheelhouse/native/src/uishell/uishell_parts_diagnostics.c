@@ -40,7 +40,7 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
     ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "Chart a survey###parts_title");
   }
   y += look.line*1.6f + look.space_s;
-  UI_Parent(root) UI_Rect(r2f32p(x0, y, x0 + w, y + look.line)) UI_TagF("weak") UI_TextPadding(0)
+  UI_Parent(root) UI_Rect(r2f32p(x0, y, x0 + w, y + look.line)) UI_TextColor(look.muted) UI_TextPadding(0)
   {
     ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "Choose what to sound.###parts_lede");
   }
@@ -81,8 +81,8 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
   if(st->menu_open)
   {
     F32 menu_w = Min(w, look.px*20), menu_h = uishell_menu_height(&look, ArrayCount(reaches), 1);
-    F32 mx = x0 + chip_x, my = y + chip_y + look.control_h + look.space_xs;
-    UI_Box *menu = uishell_menu(&look, root, r2f32p(mx, my, mx + menu_w, my + menu_h), str8_lit("parts_reach"));
+    Rng2F32 chip_rect = r2f32p(x0 + chip_x, y + chip_y, x0 + chip_x + reach_w, y + chip_y + look.control_h);
+    UI_Box *menu = uishell_menu(&look, root, uishell_menu_rect(&look, chip_rect, menu_w, menu_h, 0), str8_lit("parts_reach"));
     F32 row_y = look.space_xs;
     for EachElement(i, reaches)
     {
@@ -118,7 +118,7 @@ uishell_parts_sample(UIShell_PartsSample *st, Rng2F32 rect, Arena *scratch)
     Rng2F32 dock = r2f32p(page.dock.x0, page.dock.y0, page.dock.x1, page.dock.y1 - look.space_s);
     UI_Box *bar = uishell_card(&look, root, dock, look.surface, str8_lit("parts_dock"), 0);
     F32 dw = dim_2f32(dock).x, by = floor_f32((dim_2f32(dock).y - look.control_h)/2), bx = dw - look.space_s - start_w;
-    UI_Parent(bar) UI_Rect(r2f32p(look.space_m, 0, dw/2, dim_2f32(dock).y)) UI_TagF("weak") UI_TextPadding(0)
+    UI_Parent(bar) UI_Rect(r2f32p(look.space_m, 0, dw/2, dim_2f32(dock).y)) UI_TextColor(look.muted) UI_TextPadding(0)
     {
       ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "Draft saved###parts_dock_note");
     }
@@ -189,6 +189,22 @@ uishell_parts_diag_box(String8 id)
   return &ui_nil_box;
 }
 
+internal UI_Box *
+uishell_parts_diag_text(String8 text)
+{
+  for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+  {
+    if(str8_match(ui_display_part_from_key_string(b->string), text, 0)) { return b; }
+  }
+  return &ui_nil_box;
+}
+
+internal B32
+uishell_parts_diag_same_color(Vec4F32 a, Vec4F32 b)
+{
+  return abs_f32(a.x - b.x) + abs_f32(a.y - b.y) + abs_f32(a.z - b.z) + abs_f32(a.w - b.w) < 0.001f;
+}
+
 #define PartsCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL page parts: %s (line %d)\n", label, __LINE__); failures++; } \
                                           else { fprintf(stderr, "PASS page parts: %s\n", label); } } while(0)
 
@@ -239,8 +255,7 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
   if(!ui_box_is_nil(dimmed)) { uishell_parts_diag_click(d, center_2f32(dimmed->rect)); }
   PartsCheck(d->sample.reach == 2 && d->sample.menu_clicks == 1, "a dimmed row can still be chosen");
 
-  //- The page, light and dark, narrow and wide.
-  if(uishell_parts_diag_screenshots_dir.size)
+  //- The page, light and dark, narrow and wide, with its menu open.
   {
     struct { char *theme; char *name; } themes[] = {{"Default (Dark)", "dark"}, {"Default (Light)", "light"}};
     F32 widths[] = {420, 960};
@@ -255,8 +270,36 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
       d->sample.tile = 1;
       d->mouse = v2f32(-100, -100);
       uishell_parts_diag_frames(d, 3);
-      String8 path = push_str8f(scratch.arena, "%S/page-parts-%s-%s.ppm", uishell_parts_diag_screenshots_dir, themes[t].name, wi == 0 ? "narrow" : "wide");
-      PartsCheck(uishell_diag_screenshot(d->rect, ui_state->root, path), "the page reads back as a screenshot");
+      if(wi == 0)
+      {
+        UIShell_Look look = {0};
+        UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12) { look = uishell_look(); }
+        char *theme = themes[t].name;
+        B32 one_grey = 1;
+        String8 secondary[] = {str8_lit("Choose what to sound."), str8_lit("A single pass, soundings only"), str8_lit("Draft saved"), str8_lit("4 soundings")};
+        for EachElement(i, secondary) { one_grey &= uishell_parts_diag_same_color(uishell_parts_diag_text(secondary[i])->text_color, look.muted); }
+        Vec4F32 dimmed_label = uishell_parts_diag_text(str8_lit("Harbour mouth"))->text_color;
+        Vec4F32 dimmed_aside = uishell_parts_diag_text(str8_lit("Not charted yet"))->text_color;
+        PartsCheck(one_grey && uishell_parts_diag_same_color(dimmed_label, dimmed_aside) && uishell_look_contrast(look.muted, look.surface) >= 4.5f,
+                   push_str8f(scratch.arena, "%s: secondary text is one grey that reads on a card, and a dimmed row's aside is its label's", theme).str);
+        UI_Box *start = uishell_parts_diag_box(str8_lit("###parts_start_button"));
+        Vec4F32 card = uishell_parts_diag_box(str8_lit("###parts_dock_card"))->background_color;
+        Vec4F32 fill = srgba_from_linear(start->background_color), under = srgba_from_linear(card);
+        PartsCheck(uishell_look_contrast(start->text_color, start->background_color) >= 4.5f &&
+                   length_3f32(v3f32(fill.x - under.x, fill.y - under.y, fill.z - under.z)) >= 0.25f,
+                   push_str8f(scratch.arena, "%s: the primary button stands out from its card, with a label that reads", theme).str);
+        UI_Box *menu = uishell_parts_diag_box(str8_lit("###parts_reach_menu"));
+        Rng2F32 chip = uishell_parts_diag_box(str8_lit("###parts_reach_chip"))->rect;
+        Vec4F32 surface = uishell_parts_diag_box(str8_lit("###parts_brief_card"))->background_color;
+        PartsCheck(uishell_look_contrast(menu->background_color, surface) >= 1.1f && uishell_look_contrast(menu->border_color, menu->background_color) >= 1.5f &&
+                   (menu->flags & UI_BoxFlag_DrawBorder) && menu->rect.y0 - chip.y1 >= look.space_xs,
+                   push_str8f(scratch.arena, "%s: a menu stands apart from a card, edged, a gap from its chip", theme).str);
+      }
+      if(uishell_parts_diag_screenshots_dir.size)
+      {
+        String8 path = push_str8f(scratch.arena, "%S/page-parts-%s-%s.ppm", uishell_parts_diag_screenshots_dir, themes[t].name, wi == 0 ? "narrow" : "wide");
+        PartsCheck(uishell_diag_screenshot(d->rect, ui_state->root, path), "the page reads back as a screenshot");
+      }
       scratch_end(scratch);
     }
     access_close(access);

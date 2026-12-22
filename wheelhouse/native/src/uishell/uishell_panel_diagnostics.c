@@ -187,6 +187,21 @@ uishell_panel_header_diagnostics(RD_WindowState *ws)
   return failures;
 }
 
+// Whether the open menu offers the command `name`.
+internal B32
+uishell_panel_menu_offers(String8 name)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 id = push_str8f(scratch.arena, "###cmd_%S", name);
+  B32 found = 0;
+  for(UI_Box *b = ui_state->root; !found && !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+  {
+    found = !ui_box_is_nil(b->parent) && ui_key_match(b->key, ui_key_from_string(b->parent->key, id));
+  }
+  scratch_end(scratch);
+  return found;
+}
+
 // A panel shows tabs only with a View to switch to, or one dragged over it.
 // With no tab bar, its ⋯ is at its top right and opens by command, and a
 // drop anywhere on it adds the View.
@@ -219,8 +234,9 @@ uishell_panel_bare_diagnostics(RD_WindowState *ws)
     UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
     uishell_panel_header_settle(scratch, ws, window, owner, away);
     B32 open = ui_ctx_menu_is_open(rd_panel_menu_key(left));
-    fprintf(stderr, "%s bare panel: panel_menu opens its menu with no tab bar\n", open ? "PASS" : "FAIL");
-    failures += !open;
+    B32 bare_anchor = uishell_panel_menu_offers(str8_lit("tab_bar_bottom"));
+    fprintf(stderr, "%s bare panel: panel_menu opens its menu with no tab bar, and no tab bar edge in it\n", open && !bare_anchor ? "PASS" : "FAIL");
+    failures += !open || bare_anchor;
     ui_ctx_menu_close();
 
     views[1] = rd_fixture_view(left, str8_lit("text"), str8_zero(), 0);
@@ -228,6 +244,12 @@ uishell_panel_bare_diagnostics(RD_WindowState *ws)
     tabs = uishell_panel_header_tab_edges(left, views, 2, edges);
     fprintf(stderr, "%s bare panel: a second View gives it a tab bar (%u tabs)\n", tabs == 2 ? "PASS" : "FAIL", tabs);
     failures += tabs != 2;
+    UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    B32 anchor = uishell_panel_menu_offers(str8_lit("tab_bar_bottom"));
+    fprintf(stderr, "%s bare panel: with a tab bar its menu offers the strip's other edges\n", anchor ? "PASS" : "FAIL");
+    failures += !anchor;
+    ui_ctx_menu_close();
 
     // The other panel's own View dragged over it, then the second View,
     // which is dropped there.

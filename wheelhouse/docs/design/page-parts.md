@@ -32,7 +32,14 @@ the parts grow with the font.
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
 | `control_h`, `row_h` | A button or chip; a menu row |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
-| `hover`, `selection`, `muted`, `rule`, `accent` | Under the pointer; chosen; text that steps back; a rule; a selected tile's ring |
+| `raised`, `raised_rule` | A menu and its edge, above the page and a card: the theme's selected-tab fill, lifted past a card's in a dark theme |
+| `muted` | All secondary text, one opaque grey: the least step from the page toward the text that reads at 4.5:1 on a card |
+| `primary`, `on_primary` | The primary button: the accent, deepened until its light label reads at 4.5:1 |
+| `hover`, `selection`, `rule`, `accent` | Under the pointer; chosen; a rule; a selected tile's ring |
+
+The theme's colours are linear. `muted` and `raised_rule` are steps as the
+eye sees them, so they look the same distance apart in a light theme and a
+dark one.
 
 ## The parts
 
@@ -45,7 +52,7 @@ the parts grow with the font.
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
 | Tile | `uishell_tile` | A larger button: a title, one line under it, and a selected state |
-| Menu | `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Rounded, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
+| Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
 
 A text box is placed in two steps, because its height depends on the keys
 it takes this frame: `uishell_text_box_keys` takes them and says how tall it

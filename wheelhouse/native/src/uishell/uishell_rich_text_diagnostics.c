@@ -2689,8 +2689,12 @@ uishell_diag_screenshot(Rng2F32 rect, UI_Box *root, String8 path)
   if(ok)
   {
     U64 count = (U64)size.x*size.y;
+    // The pass holds linear colour; a window's framebuffer encodes it as
+    // sRGB on the way out, and so does the file.
+    U8 encode[256];
+    for EachElement(v, encode) { encode[v] = (U8)round_f32(srgb_from_linear(v3f32(v/255.f, 0, 0)).x*255.f); }
     U8 *rgb = push_array_no_zero(scratch.arena, U8, count*3);
-    for(U64 i = 0; i < count; i += 1) { rgb[3*i] = rb.data.str[4*i+2]; rgb[3*i+1] = rb.data.str[4*i+1]; rgb[3*i+2] = rb.data.str[4*i]; }
+    for(U64 i = 0; i < count; i += 1) { rgb[3*i] = encode[rb.data.str[4*i+2]]; rgb[3*i+1] = encode[rb.data.str[4*i+1]]; rgb[3*i+2] = encode[rb.data.str[4*i]]; }
     String8List out = {0};
     str8_list_push(scratch.arena, &out, push_str8f(scratch.arena, "P6\n%i %i\n255\n", size.x, size.y));
     str8_list_push(scratch.arena, &out, str8(rgb, count*3));
@@ -2992,11 +2996,12 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
 
 // --agent_view_screenshots:DIR writes the Agent View as PPMs into DIR, each
 // the same size: a conversation, the composer with one line and with many,
-// and the completion's popup open over it.
+// and the completion's popup open over it; in the window's theme, then
+// light with -light after each name.
 global String8 uishell_rt_diag_screenshots_dir;
 
 internal B32
-uishell_agent_view_screenshots(RD_WindowState *ws)
+uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
 {
   Arena *arena = arena_alloc();
   UIShell_RtDiag diag = {0}, *d = &diag;
@@ -3036,11 +3041,11 @@ uishell_agent_view_screenshots(RD_WindowState *ws)
   if(ok)
   {
     s = uishell_rt_diag_frames(d, 3);
-    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/conversation.ppm", dir));
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/conversation%S.ppm", dir, suffix));
     s = uishell_rt_diag_click(d, v2f32(field->rect.x0 + 40, center_2f32(field->rect).y), 0, 1);
     s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Plot the buoys too.")});
     s = uishell_rt_diag_frames(d, 3);
-    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-one-line.ppm", dir));
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-one-line%S.ppm", dir, suffix));
     s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit(
       " Then check every sounding east of the bar against last year's survey, and where two disagree by more than a metre, "
       "sound that place again before the chart goes out. Keep the old marks on a layer of their own.")});
@@ -3050,7 +3055,7 @@ uishell_agent_view_screenshots(RD_WindowState *ws)
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("And the north reach.")});
     }
     s = uishell_rt_diag_frames(d, 3);
-    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-many-lines.ppm", dir));
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-many-lines%S.ppm", dir, suffix));
     for(U32 i = 0; i < 400; i += 1)
     {
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Edit, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(-1, 0),
@@ -3058,11 +3063,26 @@ uishell_agent_view_screenshots(RD_WindowState *ws)
     }
     s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
     s = uishell_rt_diag_frames(d, 3);
-    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/completion.ppm", dir));
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/completion%S.ppm", dir, suffix));
   }
-  fprintf(stderr, "agent view screenshots %s\n", ok ? "written" : "failed");
   ws->ui = saved_window_ui;
   ui_select_state(saved_ui);
   arena_release(arena);
+  return ok;
+}
+
+internal B32
+uishell_agent_view_screenshots(RD_WindowState *ws)
+{
+  UI_Theme *saved = ws->theme;
+  Arena *arena = arena_alloc();
+  Access *access = access_open();
+  B32 ok = uishell_agent_view_screenshots_in(ws, str8_zero());
+  ws->theme = rd_theme_from_name_and_colors(arena, access, str8_lit("Default (Light)"), (CFG_NodePtrList){0}, 1);
+  ok &= uishell_agent_view_screenshots_in(ws, str8_lit("-light"));
+  ws->theme = saved;
+  access_close(access);
+  arena_release(arena);
+  fprintf(stderr, "agent view screenshots %s\n", ok ? "written" : "failed");
   return ok;
 }

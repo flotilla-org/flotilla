@@ -6100,8 +6100,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
     }
     B32 rule = files_at > 0 && files_at < popup->row_count;
     F32 popup_h = uishell_menu_height(&look, popup->row_count, rule);
-    F32 popup_y1 = card_rect.y0 - look.space_xs;
-    UI_Box *list = uishell_menu(&look, root, r2f32p(column_x, popup_y1 - popup_h, column_x + column_w, popup_y1), str8_lit("rich_text_completion"));
+    UI_Box *list = uishell_menu(&look, root, uishell_menu_rect(&look, card_rect, column_w, popup_h, 1), str8_lit("rich_text_completion"));
     U64 clicked = popup->row_count;
     F32 y = look.space_xs;
     for(U64 i = 0; i < popup->row_count; i += 1)
@@ -6186,7 +6185,7 @@ uishell_rt_composer(UIShell_RichTextState *s, UI_Box *root, F32 bottom, F32 colu
       wheelhouse_rich_text_reveal(s->doc, s->sub, ask_key, 0, &error);
       uishell_rt_error(&error);
     }
-    UI_Parent(row) UI_PrefHeight(ui_px(row_h, 1)) UI_TagF("weak") UI_TextPadding(0)
+    UI_Parent(row) UI_PrefHeight(ui_px(row_h, 1)) UI_TextColor(look.muted) UI_TextPadding(0)
     {
       UI_PrefWidth(ui_pct(1, 0)) ui_label(left);
       if(right.size) { UI_PrefWidth(ui_text_dim(1, 1)) ui_label(right); }

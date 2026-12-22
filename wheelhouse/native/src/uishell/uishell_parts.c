@@ -8,6 +8,38 @@
 ////////////////////////////////
 //~ The look
 
+internal Vec4F32
+uishell_look_theme_color(String8 tag, String8 name)
+{
+  String8 extras[] = {tag, name};
+  String8Array extras_array = {extras, ArrayCount(extras)};
+  Vec4F32 color = ui_color_from_tags_key_extras(ui_top_tags_key(), extras_array);
+  color.w = 1.f;
+  return color;
+}
+
+// Relative luminance, as WCAG measures it: the theme's colours are linear.
+internal F32
+uishell_look_luminance(Vec4F32 c)
+{
+  return 0.2126f*c.x + 0.7152f*c.y + 0.0722f*c.z;
+}
+
+internal F32
+uishell_look_contrast(Vec4F32 a, Vec4F32 b)
+{
+  F32 la = uishell_look_luminance(a), lb = uishell_look_luminance(b);
+  return (Max(la, lb) + 0.05f)/(Min(la, lb) + 0.05f);
+}
+
+// `t` of the way from `a` to `b` as the eye sees it: the theme's colours
+// are linear, where a share of black barely moves a light colour.
+internal Vec4F32
+uishell_look_mix_seen(Vec4F32 a, Vec4F32 b, F32 t)
+{
+  return linear_from_srgba(mix_4f32(srgba_from_linear(a), srgba_from_linear(b), t));
+}
+
 internal UIShell_Look
 uishell_look_from_font(FNT_Tag font, F32 size)
 {
@@ -28,15 +60,31 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.row_h = floor_f32(l.px*1.45f);
   l.background = ui_color_from_name(str8_lit("background"));
   l.text = ui_color_from_name(str8_lit("text"));
-  l.muted = l.text;
-  l.muted.w *= 0.5f;
   l.surface = mix_4f32(l.background, l.text, 0.07f);
+  // One grey on every surface, so opaque (the theme's weak text is near
+  // black in its light theme): the least step from the page toward the
+  // text that still reads on a card.
+  for(F32 share = 0.6f; share <= 0.9f; share += 0.05f)
+  {
+    l.muted = uishell_look_mix_seen(l.background, l.text, share);
+    if(uishell_look_contrast(l.muted, l.surface) >= 4.5f) { break; }
+  }
   l.surface_faint = mix_4f32(l.background, l.text, 0.035f);
+  // The theme's selected tab is its surface raised over the tab bar. A dark
+  // theme's is near a card's fill, so it is lifted past it.
+  l.raised = uishell_look_theme_color(str8_lit("tab"), str8_lit("background"));
+  if(uishell_look_luminance(l.background) < 0.2f) { l.raised = mix_4f32(l.raised, l.text, 0.15f); }
   l.hover = mix_4f32(l.background, l.text, 0.12f);
   l.selection = ui_color_from_name(str8_lit("selection"));
   l.selection.w = Max(l.selection.w*0.5f, 0.3f);
   l.rule = ui_color_from_name(str8_lit("border"));
+  l.raised_rule = uishell_look_mix_seen(l.raised, l.text, 0.3f);
   l.accent = rd_accent_color();
+  // The primary button: a light label on the accent, deepened until the
+  // label reads.
+  l.on_primary = uishell_look_luminance(l.text) > uishell_look_luminance(l.background) ? l.text : l.background;
+  l.primary = l.accent;
+  for(U32 i = 0; i < 10 && uishell_look_contrast(l.on_primary, l.primary) < 4.5f; i += 1) { l.primary = mix_4f32(l.primary, v4f32(0, 0, 0, 1), 0.15f); }
   return l;
 }
 
@@ -415,7 +463,7 @@ uishell_text_box_build(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxFrame
   {
     if(text.size == 0 && !f->active)
     {
-      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TagF("weak")
+      UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->muted)
       {
         UI_Box *placeholder = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_text_placeholder", p->id);
         ui_box_equip_display_string(placeholder, p->placeholder);
@@ -447,7 +495,7 @@ uishell_text_box_build(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxFrame
       {
         F32 x = uishell_text_x(text, lines.v[at], p->hint_at, font, size);
         F32 y = at*line_h - scroll;
-        UI_Rect(r2f32p(x, y, text_w, y + line_h)) UI_TagF("weak")
+        UI_Rect(r2f32p(x, y, text_w, y + line_h)) UI_TextColor(l->muted)
         {
           UI_Box *hint = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_text_hint", p->id);
           ui_box_equip_display_string(hint, p->hint);
@@ -514,7 +562,8 @@ uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id,
                       UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder;
   UI_Box *button = &ui_nil_box;
   flags |= UI_BoxFlag_Floating;
-  UI_Rect(rect) UI_CornerRadius(l->radius_pill) UI_TextAlignment(UI_TextAlign_Center) UI_TagF(muted ? "weak" : "")
+  UI_Rect(rect) UI_CornerRadius(l->radius_pill) UI_TextAlignment(UI_TextAlign_Center)
+    UI_BackgroundColor(muted ? l->hover : l->primary) UI_TextColor(muted ? l->muted : l->on_primary)
   {
     if(label.size == 0) RD_Font(RD_FontSlot_Icons)
     {
@@ -533,7 +582,7 @@ internal B32
 uishell_button_quiet(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id)
 {
   UI_Box *button = &ui_nil_box;
-  UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
+  UI_Rect(rect) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
   {
     button = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
                                        UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "%S###%S_button", label, id);
@@ -562,7 +611,7 @@ uishell_chip(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 open)
   {
     ui_spacer(ui_px(l->px*0.7f, 1));
     UI_PrefWidth(ui_text_dim(0, 1)) ui_label(label);
-    UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
+    UI_PrefWidth(ui_px(l->px*1.2f, 1)) RD_Font(RD_FontSlot_Icons) UI_FontSize(l->size*0.8f) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
       ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_chip_arrow", rd_icon_kind_text_table[RD_IconKind_DownCaret], id);
     }
@@ -609,13 +658,23 @@ uishell_menu_height(UIShell_Look *l, U64 rows, U64 rules)
   return rows*l->row_h + 2*l->space_xs + rules*2*l->space_xs;
 }
 
-// The menu's card at `rect` in `parent`, floating over what is under it.
+// Where a menu `w` by `h` goes for the box or chip at `anchor`: under it,
+// or over it with `above`, a small gap away and level with its start.
+internal Rng2F32
+uishell_menu_rect(UIShell_Look *l, Rng2F32 anchor, F32 w, F32 h, B32 above)
+{
+  F32 y0 = above ? anchor.y0 - l->space_s - h : anchor.y1 + l->space_s;
+  return r2f32p(anchor.x0, y0, anchor.x0 + w, y0 + h);
+}
+
+// The menu's card at `rect` in `parent`, raised over what is under it.
 internal UI_Box *
 uishell_menu(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, String8 id)
 {
   UI_Box *menu = &ui_nil_box;
-  UI_Parent(parent) UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_TagF("floating")
+  UI_Parent(parent) UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_TagF("floating") UI_BackgroundColor(l->raised)
   {
+    ui_set_next_border_color(l->raised_rule);
     menu = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                      UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Clip, "###%S_menu", id);
   }
@@ -649,16 +708,21 @@ uishell_menu_row(UIShell_Look *l, UI_Box *menu, F32 *y, UIShell_MenuRow *row, St
   }
   UI_Parent(item) UI_PrefHeight(ui_px(l->row_h, 1)) UI_TextPadding(floor_f32(l->px*0.3f))
   {
+    ui_spacer(ui_px(l->space_xs, 1));
     if(row->icon)
     {
-      UI_PrefWidth(ui_px(l->px*1.35f, 1)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_TagF("weak")
+      UI_PrefWidth(ui_px(l->px*1.35f, 1)) RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
       {
         ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_row_icon", rd_icon_kind_text_table[row->icon], id);
       }
     }
-    UI_PrefWidth(ui_text_dim(1, 1)) UI_TextColor(row->dimmed ? l->muted : l->text) ui_label(row->label);
-    UI_PrefWidth(ui_pct(1, 0)) UI_TagF("weak") ui_label(row->detail);
-    if(row->aside.size) { UI_PrefWidth(ui_text_dim(1, 1)) UI_TagF("weak") ui_label(row->aside); }
+    // Secondary text is no stronger than the label; on the selection's
+    // wash it is the label's colour.
+    Vec4F32 label = row->dimmed ? l->muted : l->text, secondary = row->selected ? label : l->muted;
+    UI_PrefWidth(ui_text_dim(1, 1)) UI_TextColor(label) ui_label(row->label);
+    UI_PrefWidth(ui_pct(1, 0)) UI_TextColor(secondary) ui_label(row->detail);
+    if(row->aside.size) { UI_PrefWidth(ui_text_dim(1, 1)) UI_TextColor(secondary) ui_label(row->aside); }
+    ui_spacer(ui_px(l->space_xs, 1));
   }
   *y += l->row_h;
   return ui_clicked(ui_signal_from_box(item));
