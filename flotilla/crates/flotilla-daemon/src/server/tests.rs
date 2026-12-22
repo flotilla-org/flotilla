@@ -936,7 +936,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             };
-            let hook_at = daemon.crew_progress().get(&name).hook_at;
+            let hook_at = daemon.crew_progress().get(&launch).hook_at;
             if source == flotilla_resources::TerminalAttentionSource::Hook {
                 assert!(hook_at.is_some(), "an attributed hook is seen");
                 assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");

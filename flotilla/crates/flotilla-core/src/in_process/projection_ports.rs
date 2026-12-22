@@ -332,9 +332,7 @@ mod agent_sessions {
                 let current = home_current(heard, self.clock.now());
                 (current, heard.filter(|_| current).map(home_stale_at))
             };
-            // Progress is kept by session as hooks name it; a launch reads its session's, which an
-            // earlier launch's can only precede.
-            let progress = (home == own).then(|| self.progress.get(flotilla_resources::terminal_records::launched(name)));
+            let progress = (home == own).then(|| self.progress.get(name));
             Ok(reading.map(|reading| AgentActivityView { reading, current, stale_at, progress }))
         }
 

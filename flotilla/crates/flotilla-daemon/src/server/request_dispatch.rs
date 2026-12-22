@@ -740,12 +740,20 @@ async fn agent_hook(
     // A notification that reports no change is not evidence the hooks are wired.
     if let Some(daemon) = daemon.as_ref().filter(|_| event.event_type != AgentEventType::NoChange) {
         let (progress, now) = (daemon.crew_progress(), daemon.clock().now());
-        progress.hook(&terminal.session_name, now);
-        if event.event_type == AgentEventType::ToolActive {
-            progress.tool(&terminal.session_name, now);
-        }
-        if event.hook_event.as_deref() == Some("UserPromptSubmit") {
-            progress.prompt_submit(&terminal.session_name, now);
+        // A hook names its session; what it reports is of the launch running there (#5189).
+        let launch = crate::agent_attention::current_launch(daemon.lifecycle_reads(), &terminal.session_name).await;
+        match launch.as_ref().map(|launch| launch.as_ref().and_then(|launch| launch.crew_id())) {
+            Ok(Some(crew)) => {
+                progress.hook(crew, now);
+                if event.event_type == AgentEventType::ToolActive {
+                    progress.tool(crew, now);
+                }
+                if event.hook_event.as_deref() == Some("UserPromptSubmit") {
+                    progress.prompt_submit(crew, now);
+                }
+            }
+            Ok(None) => debug!(session = %terminal.session_name, "a hook names no crew launch here; its progress is not kept"),
+            Err(error) => tracing::warn!(session = %terminal.session_name, %error, "a hook's launch could not be read; its progress is not kept"),
         }
     }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
