@@ -2,8 +2,8 @@
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
 use flotilla_agent_connector::{
-    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, SessionLog, SessionLogs, SessionShape,
-    ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
+    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, SessionLog, SessionLogs,
+    SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 use serde_json::Value;
 
@@ -155,6 +155,18 @@ impl SessionLog for Transcripts {
             push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
         }
         turns
+    }
+
+    /// Auto memory is a project's (`projects/<project>/memory/`: `MEMORY.md`, loaded at a session's
+    /// start, and the topic files it names; https://code.claude.com/docs/en/memory). A sub-agent
+    /// that declares `memory: user` keeps its own under `agent-memory/<name>/`
+    /// (https://code.claude.com/docs/en/sub-agents).
+    fn memory(&self) -> &'static [MemoryTree] {
+        &[MemoryTree { root: "projects/*/memory", except: &[] }, MemoryTree { root: "agent-memory", except: &[] }]
+    }
+
+    fn project<'a>(&self, path: &'a str) -> Option<&'a str> {
+        path.strip_prefix("projects/")?.split_once('/').map(|(project, _)| project)
     }
 }
 
