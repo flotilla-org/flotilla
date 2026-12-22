@@ -165,8 +165,10 @@ class Runner(unittest.TestCase):
         """
         result = self.run_list(toml, "--os", "macos", fail="two", status=5)
         self.assertEqual(result.returncode, 5)
-        self.assertIn("failed (exit 5)", result.stderr)
-        self.assertIn("--two_diagnostics", result.stderr)
+        for stream in (result.stdout, result.stderr):
+            last = stream.splitlines()[-1]
+            self.assertTrue(last.startswith("run-ui-diagnostics: diagnostic 2 of 3, two, failed (exit 5): "), last)
+            self.assertIn("--two_diagnostics", last)
         self.assertEqual(self.flags(), ["--one_diagnostics", "--two_diagnostics"])
 
     def test_a_failing_command_stops_the_run(self):
@@ -220,7 +222,7 @@ class Runner(unittest.TestCase):
         result = self.run_list(toml, "--os", "macos", "--timeout", "1")
         self.assertLess(time.monotonic() - started, 30)
         self.assertEqual(result.returncode, 1)
-        self.assertIn("run-ui-diagnostics: timed out after 1s: hang", result.stderr)
+        self.assertIn("run-ui-diagnostics: diagnostic 1 of 2, hang, timed out after 1s: hang", result.stderr)
         self.assertEqual(self.flags(), [])
         child = int(pids.read_text())
         for _ in range(50):
