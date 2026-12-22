@@ -96,20 +96,18 @@ async fn a_slice_the_engine_cannot_use_is_refused() {
 // drydock#382: where the engine remaps users, a mounted host path's owner is
 // the one the guest sees, which the engine states of the path itself and not
 // of what is in it. A rootless engine states the guest's ids; one with
-// userns-remap its machine's, of which only the guest's root can be told. An
-// engine that remaps nobody is not asked.
+// userns-remap its machine's, so none is reported, nor by an engine that
+// remaps nobody.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_remapping_engine_says_who_owns_a_mount() {
     let owner = |uid, gid| Some(Owner { uid, gid });
     for (option, stated, seen) in [
         ("name=rootless", (0, 0), owner(0, 0)),
         ("name=rootless", (1000, 65534), owner(1000, 65534)),
-        ("name=userns", (231072, 231073), owner(0, 0)),
-        ("name=userns", (0, 0), None),
-        ("name=userns", (231072, 0), None),
+        ("name=userns", (231072, 231072), None),
         ("name=seccomp", (0, 0), None),
     ] {
-        let info = json!({"SecurityOptions": [option], "CgroupDriver": "systemd", "DockerRootDir": "/var/lib/docker/231072.231073"});
+        let info = json!({"SecurityOptions": [option], "CgroupDriver": "systemd"});
         let engine = Engine { info, owner: stated, ..Default::default() };
         let (drydock, _dir) = over(&engine, "").await;
         let mount = json!({"storage": {"kind": "host_path", "path": "/srv/work"}, "target": "/work", "read_only": false});

@@ -114,14 +114,14 @@ impl Daemon {
         let own = Self::from_inner(self.inner.clone());
         let root = *self.ancestry(provider).last().expect("an instance is in its own ancestry");
         let mine = Name { provider: provider.to_owned(), holder: request.holder() };
+        let turn = self.machines.turn(root);
+        let _turn = turn.lock().await;
         // Set aside unweighed: the machine's other instances still count it.
         if self.config.providers[provider].overcommit {
             let memory = own.machine_memory(provider).await?;
             let bytes = if memory.whole { memory.limit_bytes } else { request.size.memory_bytes };
             return Ok(Some(self.machines.reserve(Provisioning { machine: root.to_owned(), name: mine, bytes })));
         }
-        let turn = self.machines.turn(root);
-        let _turn = turn.lock().await;
         // Read before the lists: a provision that ends meanwhile is in both, never in neither.
         let mut under_way = self.machines.under_way(root);
         let reads = self.members(root, &statuses).into_iter().map(|member| {

@@ -88,8 +88,6 @@ struct Info {
     memory_total: Option<u64>,
     #[serde(rename = "SecurityOptions")]
     security_options: Option<Vec<String>>,
-    #[serde(rename = "DockerRootDir")]
-    root: Option<String>,
     #[serde(rename = "CgroupDriver")]
     cgroup_driver: Option<String>,
 }
@@ -369,19 +367,8 @@ enum Users {
     /// ids it states are the guest's.
     Rootless,
     /// The engine runs as the machine's root (`userns-remap`) and states its
-    /// machine's ids: these are the guest root's, when it says.
-    Remapped(Option<Owner>),
-}
-impl Users {
-    /// `owner` as the engine states it, as the guest sees it. The engine says
-    /// where a remapped range starts and not where it ends, so of those only
-    /// root is known.
-    fn seen(self, owner: Owner) -> Option<Owner> {
-        match self {
-            Self::Same | Self::Rootless => Some(owner),
-            Self::Remapped(root) => (root == Some(owner)).then_some(Owner { uid: 0, gid: 0 }),
-        }
-    }
+    /// machine's ids, without saying which are the guest's.
+    Remapped,
 }
 
 /// An OCI platform from the engine's words, when they make one.
@@ -480,19 +467,14 @@ fn archive_owner(head: &[u8]) -> Option<Owner> {
     Some(Owner { uid: id(entry.header().uid())?, gid: id(entry.header().gid())? })
 }
 /// How the engine says it maps the guest's uids to its machine's. Absent when
-/// its info does not say. A remapping engine keeps its state in a directory it
-/// names by the guest root's ids there, `<uid>.<gid>`.
+/// its info does not say.
 fn users(info: Info) -> Option<Users> {
     let options = info.security_options?;
     let has = |name: &str| options.iter().flat_map(|o| o.split(',')).any(|part| part == name);
     if has("name=rootless") {
         return Some(Users::Rootless);
     }
-    let root = || {
-        let (uid, gid) = info.root.as_deref()?.rsplit('/').next()?.split_once('.')?;
-        Some(Owner { uid: uid.parse().ok()?, gid: gid.parse().ok()? })
-    };
-    Some(if has("name=userns") { Users::Remapped(root()) } else { Users::Same })
+    Some(if has("name=userns") { Users::Remapped } else { Users::Same })
 }
 fn egress_model() -> EgressModel {
     EgressModel {
@@ -593,14 +575,10 @@ impl DockerEngine {
             read.map_err(|error| ProtocolError::unavailable(format!("the archive of {target} ended: {error}"), None))?;
             Ok::<_, ProtocolError>(head)
         };
-        match tokio::time::timeout(HANDSHAKE, read).await {
-            Ok(Ok(head)) => archive_owner(&head),
-            Ok(Err(error)) => {
+        match read.await {
+            Ok(head) => archive_owner(&head),
+            Err(error) => {
                 tracing::warn!(provider = %self.name, environment_id = %id, %target, %error, "a mount's owner could not be read");
-                None
-            }
-            Err(_) => {
-                tracing::warn!(provider = %self.name, environment_id = %id, %target, "a mount's owner was not read in time");
                 None
             }
         }
@@ -638,9 +616,9 @@ impl DockerEngine {
         environment.image_user = image_user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
-        if let Some(users) = self.users().filter(|users| *users != Users::Same) {
+        if self.users() == Some(Users::Rootless) {
             for mounted in environment.mounts.iter_mut().flatten().filter(|m| matches!(m.mount.storage, Storage::HostPath { .. })) {
-                mounted.owner = self.owner(&environment.id, &mounted.mount.target).await.and_then(|owner| users.seen(owner));
+                mounted.owner = self.owner(&environment.id, &mounted.mount.target).await;
             }
         }
         if matches!(&*s.status, "running" | "paused") {
@@ -1125,7 +1103,6 @@ mod tests {
     fn info(memory: Option<bool>, cpu: Option<bool>, warnings: &[&str]) -> Info {
         let warnings = Some(warnings.iter().map(|w| w.to_string()).collect());
         Info {
-            root: None,
             cgroup_driver: None,
             memory_limit: memory,
             swap_limit: None,
@@ -1146,7 +1123,7 @@ mod tests {
             security_options: options.map(|o| o.iter().map(|s| s.to_string()).collect()),
             ..info(None, None, &[])
         };
-        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(Users::Remapped(None)));
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(Users::Remapped));
         assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=rootless,profile=x"]))), Some(Users::Rootless));
         assert_eq!(users(with(Some(&["name=seccomp,profile=builtin"]))), Some(Users::Same));
         assert_eq!(users(with(None)), None);
