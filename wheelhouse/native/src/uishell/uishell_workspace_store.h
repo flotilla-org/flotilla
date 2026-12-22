@@ -144,6 +144,7 @@ struct UIShell_StripViews
 };
 
 internal UIShell_StripViews uishell_store_strip_views(Arena *arena, CFG_Node *owner);
+internal B32 uishell_store_strip_shown(CFG_Node *workspace);
 
 // The tool strip's related workspaces and linked items: what the subject
 // kind's `strip` lists, in order (docs/core/sidebar-design/tool-strip.md),

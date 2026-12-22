@@ -56,6 +56,8 @@ pub const WHEELHOUSE_DOCK_CONTROL_SPLIT_LEVEL: u32 = 9;
 pub const WHEELHOUSE_DOCK_PRESENTATION_TABS: u32 = 0;
 /// A sidebar section's header holds all its panel's Views.
 pub const WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER: u32 = 1;
+/// One View and nothing to switch to: no tab bar.
+pub const WHEELHOUSE_DOCK_PRESENTATION_BARE: u32 = 2;
 
 /// A View kind as the host's Renderers declare it.
 #[repr(C)]
@@ -236,9 +238,10 @@ pub unsafe extern "C" fn wheelhouse_dock_view_level(registration: *const Wheelho
 }
 
 /// How a host of `kind` (WHEELHOUSE_DOCK_HOST_*) shows a panel of
-/// `tab_count` Views: WHEELHOUSE_DOCK_PRESENTATION_*.
+/// `tab_count` Views, with a View dragged over it when
+/// `view_dragged_over` is nonzero: WHEELHOUSE_DOCK_PRESENTATION_*.
 #[no_mangle]
-pub extern "C" fn wheelhouse_dock_presentation(kind: u32, tab_count: usize) -> u32 {
+pub extern "C" fn wheelhouse_dock_presentation(kind: u32, tab_count: usize, view_dragged_over: u32) -> u32 {
     let h = host(&WheelhouseDockHost {
         kind,
         has_workspace_subject: 0,
@@ -247,9 +250,10 @@ pub extern "C" fn wheelhouse_dock_presentation(kind: u32, tab_count: usize) -> u
         level: 0,
         available_width: 0.0,
     });
-    match dock::presentation(h.kind, tab_count) {
+    match dock::presentation(h.kind, tab_count, view_dragged_over != 0) {
         Presentation::Tabs => WHEELHOUSE_DOCK_PRESENTATION_TABS,
         Presentation::SectionHeader => WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER,
+        Presentation::Bare => WHEELHOUSE_DOCK_PRESENTATION_BARE,
     }
 }
 

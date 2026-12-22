@@ -2788,6 +2788,27 @@ uishell_store_strip_entries(Arena *arena, CFG_Node *owner)
   return result;
 }
 
+// Whether `workspace` shows its tool strip, by the core's rule.
+internal B32
+uishell_store_strip_shown(CFG_Node *workspace)
+{
+  UIShell_SidebarState *state = workspace != &cfg_nil_node ? uishell_store_state_from_owner(workspace) : 0;
+  if(!state) { return 0; }
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseEntity subject = uishell_store_subject(scratch.arena, workspace);
+  UIShell_StripViews views = uishell_store_strip_views(scratch.arena, workspace);
+  U64 not_showing = 0;
+  for(U64 i = 0; i < views.count; i++)
+  {
+    CFG_Node *view = views.v[i].view;
+    not_showing += view == &cfg_nil_node || !rd_view_is_selected(rd_view_address_from_cfg(view));
+  }
+  U64 layouts = uishell_store_layouts(scratch.arena, workspace).count;
+  B32 shown = !!UIShell_StoreCall(state, wheelhouse_strip_shown(state->core, subject.kind.len ? &subject : 0, not_showing, layouts, 0));
+  scratch_end(scratch);
+  return shown;
+}
+
 //- Agent state documents (#700)
 //
 // A conversation's View Dock offers the state documents its thread has

@@ -31,12 +31,15 @@ rd_dock_core_rule(U32 verdict, char *error)
 }
 
 internal RD_DockPresentation
-rd_dock_presentation(RD_DockHostKind host, U64 tab_count)
+rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over)
 {
-  // A sidebar section's header holds all its panel's Views (sidebar-headers.md).
   U32 kind = (U32)host < RD_DockHostKind_COUNT ? (U32)host : WHEELHOUSE_DOCK_HOST_NONE;
-  return wheelhouse_dock_presentation(kind, tab_count) == WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER ?
-    RD_DockPresentation_SectionHeader : RD_DockPresentation_Tabs;
+  switch(wheelhouse_dock_presentation(kind, tab_count, view_dragged_over))
+  {
+    case WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER: return RD_DockPresentation_SectionHeader;
+    case WHEELHOUSE_DOCK_PRESENTATION_BARE: return RD_DockPresentation_Bare;
+    default: return RD_DockPresentation_Tabs;
+  }
 }
 
 // One checker for drag feedback, command execution, and layout restore.

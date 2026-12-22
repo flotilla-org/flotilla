@@ -2086,12 +2086,12 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       RichCheck(note && submit && !question->surface[submit].enabled, "Submit waits while the note is unanswered");
       d->now_us += 2000000;
       s = uishell_rt_diag_click(d, uishell_rt_diag_surface_point(key, note, ""), 0, 1);
-      U64 compose = s->compose_size;
+      U64 compose = s->compose.size;
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("keep logs")});
       s = uishell_rt_diag_frames(d, 2);
       question = uishell_rt_node(&s->model, key);
       B32 typed = question && note < question->surface_count && str8_match(question->surface[note].text, str8_lit("keep logs"), 0);
-      RichCheck(typed && s->compose_size == compose, "typing goes to the field, not the composer");
+      RichCheck(typed && s->compose.size == compose, "typing goes to the field, not the composer");
       RichCheck(typed && question->surface[submit].enabled, "Submit is enabled once every field is answered");
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
       RichCheck(s->edit_surface == 0, "Esc stops typing in the field");
@@ -2300,7 +2300,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     UI_Box *field = &ui_nil_box;
     for(UI_Box *b = ui_state->root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
     {
-      if(b->custom_draw == uishell_rt_compose_draw) { field = b; }
+      if(b->custom_draw == uishell_text_box_draw) { field = b; }
     }
     RichCheck(s && s->completion && !ui_box_is_nil(field), "the composer shows for a thread that takes input");
     if(s && s->completion && !ui_box_is_nil(field))
@@ -2321,33 +2321,33 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Navigate, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(0, 1)});
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Tab});
       s = uishell_rt_diag_frames(d, 2);
-      String8 draft = str8(s->compose, s->compose_size);
-      RichCheck(str8_match(draft, str8_lit("/review "), 0) && s->compose_cursor.column == 1 + draft.size, "Down and Tab insert the second command");
+      String8 draft = uishell_text_box_text(&s->compose);
+      RichCheck(str8_match(draft, str8_lit("/review "), 0) && s->compose.cursor.column == 1 + draft.size, "Down and Tab insert the second command");
       RichCheck(uishell_rt_diag_label_with(str8_lit("[instructions]")), "its hint is ghosted after it");
       RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")), "the popup closes on the insert");
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("x")});
       s = uishell_rt_diag_frames(d, 2);
       RichCheck(!uishell_rt_diag_label_with(str8_lit("[instructions]")), "typing clears the hint");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Esc});
       s = uishell_rt_diag_frames(d, 2);
-      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")) && str8_match(str8(s->compose, s->compose_size), str8_lit("/"), 0),
+      RichCheck(!uishell_rt_diag_label_with(str8_lit("Review the changes")) && str8_match(uishell_text_box_text(&s->compose), str8_lit("/"), 0),
                 "Esc closes the popup and keeps the draft");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_frames(d, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
       s = uishell_rt_diag_frames(d, 2);
       UI_Box *second = uishell_rt_diag_named(ui_state->root, str8_lit("Review the changes"))->parent;
       if(!ui_box_is_nil(second)) { s = uishell_rt_diag_click(d, center_2f32(second->rect), 0, 1); }
-      RichCheck(!ui_box_is_nil(second) && str8_match(str8(s->compose, s->compose_size), str8_lit("/review "), 0), "a click chooses its row");
+      RichCheck(!ui_box_is_nil(second) && str8_match(uishell_text_box_text(&s->compose), str8_lit("/review "), 0), "a click chooses its row");
 
-      s->compose_size = 0;
-      s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+      s->compose.size = 0;
+      s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       s = uishell_rt_diag_frames(d, 1);
       s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("@")});
       s = uishell_rt_diag_frames(d, 2);
@@ -2639,18 +2639,19 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
     if(box->flags & UI_BoxFlag_DrawBackground)
     {
       R_Rect2DInst *inst = dr_rect(box->rect, box->background_color, 0, 0, 1.f);
-      MemoryCopyArray(inst->corner_radii, box->corner_radii);
+      for EachIndex(c, Corner_COUNT) { inst->corner_radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
     }
     if(box->flags & UI_BoxFlag_DrawText)
     {
       Vec2F32 at = ui_box_text_position(box);
       FNT_Run ellipses = dr_fnt_run_from_string(box->font, box->font_size, 0, box->tab_size, box->text_raster_flags, str8_lit("..."));
-      dr_truncated_fancy_run_list(at, &box->display_fruns, box->rect.x1 - at.x, ellipses);
+      F32 room = (box->flags & UI_BoxFlag_DisableTextTrunc) ? inf32() : box->rect.x1 - at.x;
+      dr_truncated_fancy_run_list(at, &box->display_fruns, room, ellipses);
     }
     if(box->flags & UI_BoxFlag_DrawBorder)
     {
       R_Rect2DInst *inst = dr_rect(pad_2f32(box->rect, 1.f), box->border_color, 0, 1.f, 1.f);
-      MemoryCopyArray(inst->corner_radii, box->corner_radii);
+      for EachIndex(c, Corner_COUNT) { inst->corner_radii[c] = ui_corner_radius_fit(box->rect, box->corner_radii[c]); }
     }
     if(box->flags & UI_BoxFlag_Clip)
     {
@@ -2671,25 +2672,29 @@ uishell_rt_diag_draw_boxes(UI_Box *root)
   }
 }
 
-// The View as the last frame built it, read back through the renderer.
+// `root` as the last frame built it, read back through the renderer.
 internal B32
-uishell_rt_diag_screenshot(UIShell_RtDiag *d, String8 path)
+uishell_diag_screenshot(Rng2F32 rect, UI_Box *root, String8 path)
 {
-  Temp scratch = scratch_begin(&d->arena, 1);
-  Vec2S32 size = v2s32((S32)dim_2f32(d->rect).x, (S32)dim_2f32(d->rect).y);
+  Temp scratch = scratch_begin(0, 0);
+  Vec2S32 size = v2s32((S32)dim_2f32(rect).x, (S32)dim_2f32(rect).y);
   DR_Bucket *bucket = dr_bucket_make();
   DR_BucketScope(bucket)
   {
-    dr_rect(d->rect, ui_color_from_name(str8_lit("background")), 0, 0, 0);
-    uishell_rt_diag_draw_boxes(ui_state->root);
+    dr_rect(rect, ui_color_from_name(str8_lit("background")), 0, 0, 0);
+    uishell_rt_diag_draw_boxes(root);
   }
   R_Readback rb = r_pass_list_readback(scratch.arena, size, &bucket->passes);
   B32 ok = rb.format == R_Tex2DFormat_BGRA8 && rb.data.size >= (U64)size.x*size.y*4;
   if(ok)
   {
     U64 count = (U64)size.x*size.y;
+    // The pass holds linear colour; a window's framebuffer encodes it as
+    // sRGB on the way out, and so does the file.
+    U8 encode[256];
+    for EachElement(v, encode) { encode[v] = (U8)round_f32(srgb_from_linear(v3f32(v/255.f, 0, 0)).x*255.f); }
     U8 *rgb = push_array_no_zero(scratch.arena, U8, count*3);
-    for(U64 i = 0; i < count; i += 1) { rgb[3*i] = rb.data.str[4*i+2]; rgb[3*i+1] = rb.data.str[4*i+1]; rgb[3*i+2] = rb.data.str[4*i]; }
+    for(U64 i = 0; i < count; i += 1) { rgb[3*i] = encode[rb.data.str[4*i+2]]; rgb[3*i+1] = encode[rb.data.str[4*i+1]]; rgb[3*i+2] = encode[rb.data.str[4*i]]; }
     String8List out = {0};
     str8_list_push(scratch.arena, &out, push_str8f(scratch.arena, "P6\n%i %i\n255\n", size.x, size.y));
     str8_list_push(scratch.arena, &out, str8(rgb, count*3));
@@ -2697,6 +2702,12 @@ uishell_rt_diag_screenshot(UIShell_RtDiag *d, String8 path)
   }
   scratch_end(scratch);
   return ok;
+}
+
+internal B32
+uishell_rt_diag_screenshot(UIShell_RtDiag *d, String8 path)
+{
+  return uishell_diag_screenshot(d->rect, ui_state->root, path);
 }
 
 // A user Turn in the model whose first Block starts with `prefix`, and its
@@ -2883,12 +2894,12 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
         p->how = WHEELHOUSE_RICH_PENDING_QUEUED;
         uishell_rt_diag_pend(s, p->id, "Plot the buoys too.", p->how);
         String8 draft = str8_lit("Next:");
-        MemoryCopy(s->compose, draft.str, draft.size);
-        s->compose_size = draft.size;
+        MemoryCopy(s->compose.text, draft.str, draft.size);
+        s->compose.size = draft.size;
         U64 count = s->pending_count;
         uishell_rt_take_out(s, count - 1);
         s = uishell_rt_diag_frames(d, 2);
-        RichCheck(str8_match(str8(s->compose, s->compose_size), str8_lit("Next:\n\nPlot the buoys too."), 0) &&
+        RichCheck(str8_match(uishell_text_box_text(&s->compose), str8_lit("Next:\n\nPlot the buoys too."), 0) &&
                   s->pending_count == count - 1 && uishell_rt_diag_turn(s, str8_lit("Plot the buoys"), &queued_at) == 0,
                   "a prompt taken out joins the draft after a blank line, and its Turn goes");
 
@@ -2899,15 +2910,15 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
         String8 tail = str8_lit("a\xc3\xa9");
         MemoryCopy(p->text, tail.str, tail.size);
         p->text_size = tail.size;
-        U64 full = sizeof(s->compose) - 2 - 2;
-        MemorySet(s->compose, 'x', full);
-        s->compose_size = full;
+        U64 full = sizeof(s->compose.text) - 2 - 2;
+        MemorySet(s->compose.text, 'x', full);
+        s->compose.size = full;
         uishell_rt_take_out(s, s->pending_count - 1);
-        RichCheck(s->compose_size == full + 3 && str8_match(str8(s->compose + full, 3), str8_lit("\n\na"), 0) &&
+        RichCheck(s->compose.size == full + 3 && str8_match(str8(s->compose.text + full, 3), str8_lit("\n\na"), 0) &&
                   str8_match(str8(s->notice, s->notice_size), str8_lit("The draft is full: part of the prompt taken out is lost"), 0),
                   "a prompt taken out into a nearly full draft stops at a whole character, and says so");
-        s->compose_size = 0;
-        s->compose_cursor = s->compose_mark = txt_pt(1, 1);
+        s->compose.size = 0;
+        s->compose.cursor = s->compose.mark = txt_pt(1, 1);
       }
 
       //- Each arrives as the producer's message, the queued one once the
@@ -2979,3 +2990,99 @@ uishell_rich_text_queue_diagnostics(RD_WindowState *ws)
   return ok;
 }
 #undef RichCheck
+
+////////////////////////////////
+//~ Screenshots of the Agent View
+
+// --agent_view_screenshots:DIR writes the Agent View as PPMs into DIR, each
+// the same size: a conversation, the composer with one line and with many,
+// and the completion's popup open over it; in the window's theme, then
+// light with -light after each name.
+global String8 uishell_rt_diag_screenshots_dir;
+
+internal B32
+uishell_agent_view_screenshots_in(RD_WindowState *ws, String8 suffix)
+{
+  Arena *arena = arena_alloc();
+  UIShell_RtDiag diag = {0}, *d = &diag;
+  d->ws = ws;
+  d->arena = arena;
+  d->rect = r2f32p(0, 0, 720, 560);
+  d->now_us = 1000000;
+  UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui, *test_ui = ui_state_alloc();
+  ws->ui = test_ui;
+  ui_select_state(test_ui);
+  String8 dir = uishell_rt_diag_screenshots_dir;
+  B32 ok = 1;
+  String8 path = push_str8f(arena, "%S/conversation.events.jsonl", dir);
+  write_data_to_file_path(path, str8_lit(
+    "{\"type\":\"Hello\",\"contract\":2,\"threadId\":\"t\",\"capabilities\":{\"input\":true}}\n"
+    "{\"type\":\"StateSnapshot\",\"threadId\":\"t\",\"seq\":1,\"key\":\"commands\",\"mediaType\":\"application/vnd.flotilla.commands+json\",\"snapshot\":["
+    "{\"name\":\"compact\",\"description\":\"Summarise the log\",\"insert\":\"/compact \"},"
+    "{\"name\":\"review\",\"description\":\"Review the changes\",\"hint\":\"[instructions]\",\"insert\":\"/review \",\"group\":\"Built in\"},"
+    "{\"name\":\"charts\",\"description\":\"The chart table\",\"insert\":\"@charts \"}]}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":2,\"messageId\":\"u1\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":3,\"messageId\":\"u1\",\"delta\":\"Chart the eastern shoals before the tide turns.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":4,\"messageId\":\"u1\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":5,\"messageId\":\"a1\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":6,\"messageId\":\"a1\",\"delta\":\"Sounding the channel now. The first pass shows **the bar has moved north** since the last survey.\\n\\n- The buoys are where the chart has them.\\n- The wreck is `40 m` east of its mark.\\n\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":7,\"messageId\":\"a1\"}\n"
+    "{\"type\":\"ToolCallStart\",\"threadId\":\"t\",\"seq\":8,\"toolCallId\":\"c1\",\"toolCallName\":\"Bash\",\"title\":\"plot-soundings --east\",\"kind\":\"shell\"}\n"
+    "{\"type\":\"ToolCallEnd\",\"threadId\":\"t\",\"seq\":9,\"toolCallId\":\"c1\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":10,\"messageId\":\"u2\",\"role\":\"user\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":11,\"messageId\":\"u2\",\"delta\":\"Good. Mark the wreck on the new chart and draft the harbour notice.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":12,\"messageId\":\"u2\"}\n"
+    "{\"type\":\"TextMessageStart\",\"threadId\":\"t\",\"seq\":13,\"messageId\":\"a2\",\"role\":\"assistant\"}\n"
+    "{\"type\":\"TextMessageContent\",\"threadId\":\"t\",\"seq\":14,\"messageId\":\"a2\",\"delta\":\"Done: the notice is in `notices/east.md`.\"}\n"
+    "{\"type\":\"TextMessageEnd\",\"threadId\":\"t\",\"seq\":15,\"messageId\":\"a2\"}\n"));
+  UIShell_RichTextState *s = uishell_rt_diag_open_composer(d, path);
+  UI_Box *field = uishell_rt_diag_box_named(str8_lit("Message the agent"));
+  ok = s && s->doc && !ui_box_is_nil(field);
+  if(ok)
+  {
+    s = uishell_rt_diag_frames(d, 3);
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/conversation%S.ppm", dir, suffix));
+    s = uishell_rt_diag_click(d, v2f32(field->rect.x0 + 40, center_2f32(field->rect).y), 0, 1);
+    s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("Plot the buoys too.")});
+    s = uishell_rt_diag_frames(d, 3);
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-one-line%S.ppm", dir, suffix));
+    s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit(
+      " Then check every sounding east of the bar against last year's survey, and where two disagree by more than a metre, "
+      "sound that place again before the chart goes out. Keep the old marks on a layer of their own.")});
+    for(U32 i = 0; i < 3; i += 1)
+    {
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Press, .key = WM_Key_Return, .modifiers = WM_Modifier_Shift});
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("And the north reach.")});
+    }
+    s = uishell_rt_diag_frames(d, 3);
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/composer-many-lines%S.ppm", dir, suffix));
+    for(U32 i = 0; i < 400; i += 1)
+    {
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Edit, .delta_unit = UI_EventDeltaUnit_Char, .delta_2s32 = v2s32(-1, 0),
+                                              .flags = UI_EventFlag_Delete|UI_EventFlag_ZeroDeltaOnSelect});
+    }
+    s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Text, .string = str8_lit("/")});
+    s = uishell_rt_diag_frames(d, 3);
+    ok &= uishell_rt_diag_screenshot(d, push_str8f(arena, "%S/completion%S.ppm", dir, suffix));
+  }
+  ws->ui = saved_window_ui;
+  ui_select_state(saved_ui);
+  arena_release(arena);
+  return ok;
+}
+
+internal B32
+uishell_agent_view_screenshots(RD_WindowState *ws)
+{
+  UI_Theme *saved = ws->theme;
+  Arena *arena = arena_alloc();
+  Access *access = access_open();
+  B32 ok = uishell_agent_view_screenshots_in(ws, str8_zero());
+  ws->theme = rd_theme_from_name_and_colors(arena, access, str8_lit("Default (Light)"), (CFG_NodePtrList){0}, 1);
+  ok &= uishell_agent_view_screenshots_in(ws, str8_lit("-light"));
+  ws->theme = saved;
+  access_close(access);
+  arena_release(arena);
+  fprintf(stderr, "agent view screenshots %s\n", ok ? "written" : "failed");
+  return ok;
+}

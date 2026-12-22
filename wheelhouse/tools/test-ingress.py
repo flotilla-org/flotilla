@@ -1249,12 +1249,19 @@ class IngressTests(unittest.TestCase):
         for screens in (False, True):
             path, w, window = self.start_filled('drag-%s' % screens, 'automation_terminal_text: "screen"\n' if screens else '')
             tree = self.get(path, '/v1/observed/placement')[1]
-            tabs = self.node(tree['nodes'], w + '/panel/1/tabs')['bounds']
+            panel = self.node(tree['nodes'], w + '/panel/1')['bounds']
+            # A panel of one View has no tab bar: its ⋯, which shows while
+            # the pointer is over the panel, drags the View.
+            _, (_, _, away), _ = self.image(path, '/v1/observed/image?id=' + window)
+            self.hover(panel['x'] + 40, panel['y'] + panel['height'] // 2, focus=True)
+            time.sleep(.5)
             _, (_, _, before), _ = self.image(path, '/v1/observed/image?id=' + window)
-            x, y = tabs['x'] + 40, tabs['y'] + tabs['height'] // 2
+            more = self.changed(away, before)
+            self.assertTrue(more and more['width'] < 100, 'no ⋯ %s' % more)
+            x, y = more['x'] + more['width'] // 2, more['y'] + more['height'] // 2
             with self.pressed(x, y) as move:
                 for step in range(1, 9):
-                    move(x + step * 25, y + step * 30)
+                    move(x - step * 50, y + step * 20)
                 time.sleep(.5)
                 status, (_, _, after), meta = self.image(path, '/v1/observed/image?id=' + window)
             self.assertEqual(status, 200, meta)
@@ -1281,17 +1288,7 @@ class IngressTests(unittest.TestCase):
             x11.XFlush(display)
             time.sleep(.05)
         move(x, y)
-        # No window manager under Xvfb gives the window focus, which a drag
-        # draws its floater only with: the window under the pointer takes it.
-        x11.XDefaultRootWindow.restype = ctypes.c_ulong
-        root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
-        under, child, coords, mask = ctypes.c_ulong(), ctypes.c_ulong(), (ctypes.c_int * 4)(), ctypes.c_uint()
-        x11.XQueryPointer(display, root, ctypes.byref(under), ctypes.byref(child),
-                          *(ctypes.byref(coords, 4 * i) for i in range(4)), ctypes.byref(mask))
-        if child.value:
-            x11.XSetInputFocus(display, child, 2, 0)
-            x11.XFlush(display)
-            time.sleep(.2)
+        IngressTests.focus_under_pointer(x11, display)
         xtst.XTestFakeButtonEvent(display, 1, 1, 0)
         x11.XFlush(display)
         time.sleep(.1)
@@ -1303,9 +1300,26 @@ class IngressTests(unittest.TestCase):
             x11.XCloseDisplay(display)
 
     @staticmethod
-    def hover(x, y):
+    def focus_under_pointer(x11, display):
+        """No window manager under Xvfb gives the window focus, which it
+        tracks the pointer and draws a drag's floater only with: the window
+        under the pointer takes it."""
+        import ctypes
+        x11.XDefaultRootWindow.restype = ctypes.c_ulong
+        root = ctypes.c_ulong(x11.XDefaultRootWindow(display))
+        under, child, coords, mask = ctypes.c_ulong(), ctypes.c_ulong(), (ctypes.c_int * 4)(), ctypes.c_uint()
+        x11.XQueryPointer(display, root, ctypes.byref(under), ctypes.byref(child),
+                          *(ctypes.byref(coords, 4 * i) for i in range(4)), ctypes.byref(mask))
+        if child.value:
+            x11.XSetInputFocus(display, child, 2, 0)
+            x11.XFlush(display)
+            time.sleep(.2)
+
+    @staticmethod
+    def hover(x, y, focus=False):
         """The pointer moved to (x, y) on the X screen, as a person would
-        (the window is at the screen's origin under Xvfb)."""
+        (the window is at the screen's origin under Xvfb); with `focus`, the
+        window under it takes focus first."""
         import ctypes
         x11, xtst = ctypes.CDLL('libX11.so.6'), ctypes.CDLL('libXtst.so.6')
         x11.XOpenDisplay.restype = ctypes.c_void_p
@@ -1314,6 +1328,8 @@ class IngressTests(unittest.TestCase):
             xtst.XTestFakeMotionEvent(display, -1, x + dx, y, 0)
             x11.XFlush(display)
             time.sleep(.1)
+            if focus and dx == 0:
+                IngressTests.focus_under_pointer(x11, display)
         x11.XCloseDisplay(display)
 
     @staticmethod
