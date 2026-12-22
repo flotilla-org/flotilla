@@ -30,17 +30,48 @@ def audit(path, filtered):
     return rows, placements, keys, timings
 
 
-def compare(root, mode):
-    before, after = (root / variant / mode for variant in ('ref', 'filtered'))
-    old, labels, steps, old_time = audit(before, False)
-    new, current, keys, new_time = audit(after, True)
-    if (labels, steps) != (current, keys) or {i: v[0] for i, v in old.items()} != {i: v[0] for i, v in new.items()}:
-        raise ValueError(f'Changed visibility, focus or actions in {mode}')
+def compare_images(before, after, mode):
     for i in range(8):
         name = f'phase-{i}.ppm'
         ref = (before / name).read_bytes()
         if not ref.startswith(b'P6\n') or len(ref) < 100000 or ref != (after / name).read_bytes():
             raise ValueError(f'Image mismatch in {mode} at {name}')
+
+
+def retained_run(path, forced):
+    from preview_probes import samples
+    demand, labels, keys, _ = audit(path, True)
+    draws = {}
+    uploads = total = 0
+    log = (path / 'output.log').read_text()
+    previous = None
+    for row in re.findall(r'^Chart frame=(\d+) revision=(\d+) upload=(\d) bytes=(\d+)$', log, re.M):
+        frame, revision, upload, size = map(int, row)
+        if frame in draws or not revision or upload != (forced or revision != previous):
+            raise ValueError(f'Invalid resident geometry in {path} at {frame}')
+        previous = revision
+        draws[frame] = size
+        uploads += upload
+        total += upload * size
+    if len(draws) < 400 or (not forced and not 1 < uploads < len(draws)):
+        raise ValueError(f'Expected motion and stable poses in {path}')
+    print(path.name, path.parent.name, len(draws), 'draws', uploads, 'uploads', total, 'bytes')
+    return draws, labels, keys, samples(path, demand)
+
+
+def compare(root, mode):
+    if args.reuse:
+        before, after = (root / variant / mode for variant in ('rebuilt', 'retained'))
+        if retained_run(before, True) != retained_run(after, False):
+            raise ValueError('Reuse changed geometry, focus, actions or preview probes')
+        compare_images(before, after, mode)
+        return
+    before, after = (root / variant / mode for variant in ('ref', 'filtered'))
+    old, labels, steps, old_time = audit(before, False)
+    new, current, keys, new_time = audit(after, True)
+    if (labels, steps) != (current, keys) or {i: v[0] for i, v in old.items()} != {i: v[0] for i, v in new.items()}:
+        raise ValueError(f'Changed visibility, focus or actions in {mode}')
+    compare_images(before, after, mode)
     if args.probes:
         from preview_probes import compare_probes
         compare_probes(before, after, old, new, overlap=args.overlap)
@@ -73,19 +104,31 @@ parser.add_argument('root', type=Path)
 parser.add_argument('--audit', action='store_true')
 parser.add_argument('--probes', action='store_true', help='check per-tile visibility against picking instead of timing')
 parser.add_argument('--overlap', action='store_true', help='exercise partial and complete occlusion with synthetic poses')
+parser.add_argument('--reuse', action='store_true', help='compare forced and retained curved Globe geometry')
 args = parser.parse_args()
+if args.reuse:
+    if args.overlap:
+        parser.error('overlap requires planar panels')
+    args.probes = True
 if args.overlap:
     args.probes = True
 if not args.audit:
     subprocess.run(['codesign', '--verify', 'build/wheelhouse'], check=True)
-for mode in ('wall', 'globe'):
+for mode in (('globe',) if args.reuse else ('wall', 'globe')):
     if not args.audit:
         variants = ('ref', 'filtered', 'solo') if args.overlap else ('ref', 'filtered')
+        if args.reuse:
+            variants = ('rebuilt', 'retained')
         for variant in variants:
             env = dict(os.environ, WH_BENCH_PREVIEWS='1', WH_BENCH_PLACEMENT='1', WH_SPATIAL_INPUT=EVENTS)
             env.pop('WH_BENCH_ALL_PREVIEWS', None)
             env.pop('WH_BENCH_PANEL_OVERLAP', None)
             env.pop('WH_BENCH_PANEL_SOLO', None)
+            env.pop('WH_BENCH_CHART_REBUILD', None)
+            if args.reuse:
+                env.update(WH_GLOBE_MAPPING='surface', WH_BENCH_CHART_TRACE='1')
+                if variant == 'rebuilt':
+                    env['WH_BENCH_CHART_REBUILD'] = '1'
             if variant == 'solo':
                 env['WH_BENCH_PANEL_SOLO'] = '1'
             if args.overlap:

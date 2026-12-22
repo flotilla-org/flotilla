@@ -132,7 +132,10 @@ template "vessel/line" {{
                 time.sleep(.03)
 
         if held:
-            fd = os.open(pointer, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                fd = os.open(pointer, os.O_WRONLY | os.O_NONBLOCK)
+            except OSError as exc:
+                self.fail(f'Pointer replay unavailable ({exc}). Check that the signed client was built with ingress_replay.')
             self.addCleanup(os.close, fd)
             time.sleep(.5)
             observed({'alpha': 1, 'N/A': 1})

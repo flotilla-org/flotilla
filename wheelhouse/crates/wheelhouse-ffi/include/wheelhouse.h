@@ -2127,6 +2127,7 @@ typedef struct {
 
 #if defined(WH_PRISM)
 typedef struct {
+  uint64_t revision;
   const float *vertices;
   size_t vertex_count;
   const uint32_t *indices;

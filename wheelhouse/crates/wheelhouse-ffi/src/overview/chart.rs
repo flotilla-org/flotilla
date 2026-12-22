@@ -1,11 +1,14 @@
 //! A reusable surface owned by one native window. Buffers are borrowed until
 //! the next preparation. The host uploads them before queuing the draw.
 use super::*;
-use prism_overview::surface::chart::Chart;
+use prism_overview::surface::chart::RetainedChart;
 use std::ffi::c_void;
+
+type Chart = RetainedChart<[f32; 16]>;
 
 #[repr(C)]
 pub struct WheelhouseChartMesh {
+    pub revision: u64,
     pub vertices: *const f32,
     pub vertex_count: usize,
     pub indices: *const u32,
@@ -38,13 +41,18 @@ pub unsafe extern "C" fn wheelhouse_chart_prepare(
             *slot = Box::into_raw(Box::<Chart>::default()).cast();
         }
         let chart = &mut *slot.cast::<Chart>();
-        chart.clear();
         let b = frame.bounds;
         let atlas = [b.x0 as f32, b.y0 as f32, b.x1 as f32, b.y1 as f32];
-        for p in std::slice::from_raw_parts_mut(panels, proj.count) {
-            p.visible = chart.globe(proj.sphere, proj.count, p.bounds, atlas) as u32;
+        let panels = std::slice::from_raw_parts_mut(panels, proj.count);
+        let revision = chart.prepare(proj.sphere, atlas, panels.iter().map(|p| p.bounds), |surface, pose, count, page, atlas| {
+            surface.globe(*pose, count, page, atlas);
+        });
+        for (p, visible) in panels.iter_mut().zip(chart.visibility()) {
+            p.visible = visible as u32;
         }
+        let chart = chart.chart();
         *mesh = WheelhouseChartMesh {
+            revision,
             vertices: chart.vertices.as_ptr().cast(),
             vertex_count: chart.vertices.len(),
             indices: chart.indices.as_ptr(),
@@ -60,7 +68,7 @@ pub unsafe extern "C" fn wheelhouse_chart_pick(chart: *const c_void, x: f32, y: 
     if out.is_null() {
         return NONE;
     }
-    let Some((i, at)) = chart.cast::<Chart>().as_ref().and_then(|c| c.pick([x, y])) else { return NONE };
+    let Some((i, at)) = chart.cast::<Chart>().as_ref().and_then(|c| c.chart().pick([x, y])) else { return NONE };
     out.cast::<[f32; 2]>().write(at);
     i
 }
@@ -70,7 +78,7 @@ pub unsafe extern "C" fn wheelhouse_chart_project(chart: *const c_void, index: u
     if out.is_null() {
         return 0;
     }
-    let Some(at) = chart.cast::<Chart>().as_ref().and_then(|c| c.project(index, [x, y])) else { return 0 };
+    let Some(at) = chart.cast::<Chart>().as_ref().and_then(|c| c.chart().project(index, [x, y])) else { return 0 };
     out.cast::<[f32; 2]>().write(at);
     1
 }
@@ -90,6 +98,7 @@ pub unsafe extern "C" fn wheelhouse_chart_regions(
         else {
             return Ok(0);
         };
+        let chart = chart.chart();
         let (tiles, _, _, clusters) = &owned.keep;
         if capacity < tiles.len() {
             return Ok(0);

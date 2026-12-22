@@ -17,6 +17,15 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 | [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
 | [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Host adapter, per-window navigation and safe clicks |
 
+On main `d598317`, the three heads `714a1b7`, `75b90f2` and `5784c1a`
+each merged cleanly in memory. GitHub reported all three mergeable, no
+pending or failed checks, and zero blocking findings on each latest
+automated review. Combining the navigation head with main in a separate
+checkout passed 827 tests with six ignored. Reproduce with
+`cargo test --locked -p binnacle-group -p wheelhouse-core -p wheelhouse-ffi -p wheelhouse-tables`.
+The optional signed Globe runs below used the integration branch based on
+`8d5be7c`. They are separate from this portable merge test.
+
 Main changed the review workflow after the navigation push, invalidating
 the review run on `c2220ef`. We merged main `8d5be7c` through the drafts in
 order (`714a1b7`, `75b90f2`, `c152228`). The refreshed navigation head
@@ -1874,9 +1883,30 @@ visible sets and single trials prevent a performance conclusion.
 | 390–439 | 9771 / 12611 | 9480.5 / 12376 |
 | 475–549 | 9775 / 11304 | 9657 / 11665 |
 
-The current experiment rebuilds geometry and uploads two stream buffers
-per visible draw. The CPU vectors are reused per window. Cache unchanged
-poses before making this a default. The atlas still caps text resolution.
+The signed build `7a3a26a22311` retains the last mesh and pair of buffers
+per window. The transform, atlas bounds and ordered page rectangles have
+to match exactly. Content can change inside the existing atlas. Demand
+and drawing can prepare different revisions during one input step, so
+the draw compares against the revision actually uploaded. Leaving Globe
+or closing the overview releases the retained resources.
+
+Run `python3 -B tools/prism-overview/verify-preview-demand.py OUT --reuse`
+from wheelhouse. Across 421 visible draws in the scripted 720-frame
+flight, forced rebuilding submitted 7,168,856 bytes in 421 mesh uploads.
+Reuse submitted 128,208 bytes in nine uploads. These counts cover vertex
+and index payload only. The forced arm also frees CPU storage, so this
+comparison cannot establish a frame time improvement. A repeated forced
+arm in place of reuse failed at frame 91.
+
+All eight phase images matched both the forced arm and the previous
+`ab8192f2501b` client. Visibility, keyboard actions and tile probes agreed.
+Rotation and magnification to 1.4333 picked 4401390151288563727 again.
+The full tangent/surface rerun preserved Wall and changed Globe phases
+1, 4, 5 and 7 with either preview policy. The FFI allocation tests
+recreated panel visibility on 1,000 warm preparations without allocating
+in Rust for both top-level and nested views.
+
+The atlas still caps text resolution.
 The sampled surface can facet at the silhouette. Overlap of two nonplanar
 sheets has a Rust fixture only. Demand stays conservative where another
 page covers a triangle. Independent local camera frames, nested 3D content,
@@ -1995,7 +2025,7 @@ WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhous
 python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release/deps --held
 ```
 
-Build `d8b6db383513` passed both cases. A private FIFO feeds the test
+Builds `d8b6db383513` and `4d1dfe03d95d` passed both cases. A private FIFO feeds the test
 window's local event list. No desktop pointer injection or benchmark
 clock is involved. The press hit alpha before the metadata changed.
 Releasing on the restored alpha opened nothing, even though the mark ID

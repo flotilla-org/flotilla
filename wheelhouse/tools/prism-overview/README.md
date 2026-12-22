@@ -149,6 +149,8 @@ as a negative control.
 ```sh
 WH_GLOBE_MAPPING=surface python3 -B tools/prism-overview/fleet.py "$(mktemp -d)" globe --interactive
 python3 -B tools/prism-overview/verify-chart.py "$(mktemp -d)"
+# Compare identical input with forced rebuilds and retained Globe buffers.
+python3 -B tools/prism-overview/verify-preview-demand.py "$(mktemp -d)" --reuse
 ```
 
 Omit the variable for the existing tangent panels. See the

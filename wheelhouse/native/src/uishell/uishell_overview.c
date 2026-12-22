@@ -183,6 +183,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   WheelhouseWorkspaceId id = {0};
   if(current != &cfg_nil_node) { id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(current)); }
 #if WH_PRISM
+  if(state->chart && (!ws->workspace_zoom_open || state->lens_mode!=2)) {wh_chart_close(state);}
   if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && state->prism_requested)
   {
     state->adjust_init=1;

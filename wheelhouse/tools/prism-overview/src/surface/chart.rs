@@ -12,6 +12,52 @@ pub struct Chart {
     patches: Vec<Patch>,
 }
 
+/// One retained surface per observer. The embedding key must cover every
+/// input to the map except the atlas and ordered rectangles, checked here.
+/// Content inside those rectangles can change without changing the mesh.
+#[derive(Default)]
+pub struct RetainedChart<K> {
+    key: Option<(K, [f32; 4])>,
+    chart: Chart,
+    revision: u64,
+}
+
+impl<K: PartialEq> RetainedChart<K> {
+    pub fn prepare(
+        &mut self,
+        key: K,
+        atlas: [f32; 4],
+        pages: impl ExactSizeIterator<Item = [f32; 4]> + Clone,
+        mut embed: impl FnMut(&mut Chart, &K, usize, [f32; 4], [f32; 4]),
+    ) -> u64 {
+        let count = pages.len();
+        if self.key.as_ref().is_some_and(|(k, a)| *k == key && *a == atlas)
+            && self.chart.patches.len() == count
+            && self.chart.patches.iter().map(|p| p.page).eq(pages.clone())
+        {
+            return self.revision;
+        }
+        self.key = None;
+        self.chart.clear();
+        for page in pages {
+            embed(&mut self.chart, &key, count, page, atlas);
+        }
+        self.key = Some((key, atlas));
+        // Zero denotes a host with no resident buffers. The host may skip
+        // intermediate preparations (e.g. demand before a drag is dispatched).
+        self.revision = self.revision.wrapping_add(1).max(1);
+        self.revision
+    }
+
+    pub fn chart(&self) -> &Chart {
+        &self.chart
+    }
+
+    pub fn visibility(&self) -> impl Iterator<Item = bool> + '_ {
+        self.chart.patches.iter().map(|p| !p.faces.is_empty())
+    }
+}
+
 struct Patch {
     page: [f32; 4],
     faces: Range<usize>,
@@ -244,6 +290,36 @@ impl Chart {
 mod tests {
     use super::*;
     use crate::surface::{Lens, Surface};
+
+    #[test]
+    fn reuse_requires_the_same_projection_and_ordered_pages() {
+        let mut retained = RetainedChart::default();
+        let a = [0., 0., 80., 120.];
+        let b = [80., 0., 160., 120.];
+        let atlas = [0., 0., 160., 120.];
+        let wider = [0., 0., 180., 120.];
+        let mut run = |yaw, bounds, pages: &[[f32; 4]], revision| {
+            let pose = Lens { surface: Surface::Globe, aspect: 1.6, yaw, pitch: 0.16, zoom: 1. }.globe_transform().to_cols_array();
+            let actual = retained.prepare(pose, bounds, pages.iter().copied(), |mesh, transform, count, page, atlas| {
+                mesh.globe(*transform, count, page, atlas);
+            });
+            assert_eq!(actual, revision);
+            let mut fresh = Chart::default();
+            let visible = pages.iter().map(|p| fresh.globe(pose, pages.len(), *p, bounds));
+            assert!(retained.visibility().eq(visible));
+            assert_eq!(retained.chart().vertices, fresh.vertices);
+            assert_eq!(retained.chart().indices, fresh.indices);
+        };
+        run(0., atlas, &[a, b], 1);
+        run(0., atlas, &[a, b], 1);
+        run(0.3, atlas, &[a, b], 2);
+        run(0.3, wider, &[a, b], 3);
+        run(0.3, wider, &[b, a], 4);
+        run(0.3, wider, &[b], 5);
+        run(0.3, wider, &[], 6);
+        run(0.3, wider, &[], 6);
+        run(0.3, wider, &[a], 7);
+    }
 
     #[test]
     fn curved_page_round_trips_visible_descendants_in_oblique_views() {

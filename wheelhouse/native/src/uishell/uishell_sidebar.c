@@ -383,6 +383,8 @@ struct UIShell_SidebarState
 #if WH_PRISM
   void *prism;
   void *chart;
+  U64 chart_revision;
+  R_Handle chart_vertices,chart_indices;
   R_Handle prism_image, lens_atlas;
   U32 lens_mode, world_image_mode;
   WheelhouseSpatialPose world_pose;
@@ -734,13 +736,32 @@ uishell_sidebar_store_frame_end(RD_WindowState *ws)
 internal void uishell_sidebar_catalog_follow(UIShell_SidebarState *state);
 internal void uishell_sidebar_catalog_clear(UIShell_SidebarState *state);
 
+#if WH_PRISM
+internal void
+wh_chart_retire(UIShell_SidebarState *s)
+{
+  if(!r_handle_match(s->chart_vertices,r_handle_zero())) {r_buffer_release(s->chart_vertices);}
+  if(!r_handle_match(s->chart_indices,r_handle_zero())) {r_buffer_release(s->chart_indices);}
+  s->chart_vertices=s->chart_indices=r_handle_zero();
+  s->chart_revision=0;
+}
+
+internal void
+wh_chart_close(UIShell_SidebarState *s)
+{
+  wh_chart_retire(s);
+  wheelhouse_chart_free(s->chart);
+  s->chart=0;
+}
+#endif
+
 internal void
 uishell_sidebar_release(UIShell_SidebarState *state)
 {
   if(state != 0)
   {
 #if WH_PRISM
-    wheelhouse_chart_free(state->chart);
+    wh_chart_close(state);
     if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
     if(state->prism)
     {

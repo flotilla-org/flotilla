@@ -88,6 +88,7 @@ wh_project_panels(UIShell_Overview *o)
   char *mapping=getenv("WH_GLOBE_MAPPING");
   if(s->lens_mode==2 && mapping && !strcmp(mapping,"surface") && !(replay && getenv("WH_BENCH_PANEL_OVERLAP")))
   {
+    if(replay && getenv("WH_BENCH_CHART_REBUILD")) {wh_chart_close(s);}
     if(!wheelhouse_chart_prepare(&s->chart,f,&o->projection,o->panels,&o->chart_mesh)) {o->projection.count=0;return 0;}
     o->chart=s->chart;
   }
@@ -380,16 +381,30 @@ wh_spatial_ui(RD_WindowState *ws, UIShell_Overview *o, UI_Box *scene, UIShell_Ov
   d->count=o->projection.count;
   d->patches=o->panels;
   d->chart=o->chart;
-  if(d->chart && o->chart_mesh.index_count)
+  if(d->chart)
   {
     WheelhouseChartMesh m=o->chart_mesh;
-    d->chart_vertices=r_buffer_alloc(R_ResourceKind_Stream,m.vertex_count*11*sizeof(F32),(void *)m.vertices);
-    d->chart_indices=r_buffer_alloc(R_ResourceKind_Stream,m.index_count*sizeof(U32),(void *)m.indices);
-    // Metal retires handles after queued frame consumption.
-    r_buffer_release(d->chart_vertices);
-    r_buffer_release(d->chart_indices);
-    if(s->prism_trace && uishell_overview_benchmark.frame%90==0)
+    B32 upload=s->chart_revision!=m.revision;
+    if(upload)
+    {
+      // A queued draw retains its own handles until Metal retires the frame.
+      wh_chart_retire(s);
+      if(m.index_count)
+      {
+        s->chart_vertices=r_buffer_alloc(R_ResourceKind_Stream,m.vertex_count*11*sizeof(F32),(void *)m.vertices);
+        s->chart_indices=r_buffer_alloc(R_ResourceKind_Stream,m.index_count*sizeof(U32),(void *)m.indices);
+      }
+      s->chart_revision=m.revision;
+    }
+    d->chart_vertices=s->chart_vertices;
+    d->chart_indices=s->chart_indices;
+    if(s->prism_trace && m.index_count && uishell_overview_benchmark.frame%90==0)
     {fprintf(stderr,"Chart vertices=%llu indices=%llu\n",(unsigned long long)m.vertex_count,(unsigned long long)m.index_count);}
+    if(s->prism_trace && uishell_overview_benchmark.enabled && getenv("WH_BENCH_CHART_TRACE"))
+    {
+      fprintf(stderr,"Chart frame=%u revision=%llu upload=%d bytes=%llu\n",uishell_overview_benchmark.frame,
+              (unsigned long long)m.revision,upload,(unsigned long long)(m.vertex_count*11*sizeof(F32)+m.index_count*sizeof(U32)));
+    }
   }
   U64 captions=single ? 0 : wheelhouse_presentation_caption(s->core,0,0);
   d->cells=push_array(arena,WH_Cell,f->tile_count+f->cluster_count+f->group_count+captions);

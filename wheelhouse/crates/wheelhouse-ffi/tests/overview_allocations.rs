@@ -259,6 +259,43 @@ fn measure_projection(nested: bool) {
             assert!(visible > 0);
             assert_eq!(count, 0);
         }
+        use wheelhouse_ffi::overview::chart::*;
+        let mut chart = ptr::null_mut();
+        let mut mesh = MaybeUninit::uninit();
+        assert_eq!(
+            wheelhouse_project_panels(
+                frame,
+                u32::from(nested),
+                2,
+                1.6,
+                0.,
+                0.,
+                1.,
+                panels.as_mut_ptr(),
+                panels.len(),
+                projection.as_mut_ptr()
+            ),
+            1
+        );
+        assert_eq!(wheelhouse_chart_prepare(&mut chart, frame, projection.as_ptr(), panels.as_mut_ptr(), mesh.as_mut_ptr()), 1);
+        let revision = mesh.assume_init_ref().revision;
+        let visibility: Vec<_> = panels.iter().map(|panel| panel.visible).collect();
+        let count = projection.assume_init_ref().count;
+        assert!(count > 0);
+        assert_eq!(
+            allocations(|| {
+                for _ in 0..1000 {
+                    for panel in &mut panels[..count] {
+                        panel.visible = 2;
+                    }
+                    assert_eq!(wheelhouse_chart_prepare(&mut chart, frame, projection.as_ptr(), panels.as_mut_ptr(), mesh.as_mut_ptr()), 1);
+                    assert_eq!(mesh.assume_init_ref().revision, revision);
+                    assert!(panels.iter().map(|panel| panel.visible).eq(visibility.iter().copied()));
+                }
+            }),
+            0
+        );
+        wheelhouse_chart_free(chart);
         wheelhouse_overview_frame_free(frame);
         wheelhouse_destroy(h);
     }
