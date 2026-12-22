@@ -340,3 +340,42 @@ fn nothing_left(capability: &str, working: &Working) -> String {
     }
     refusal
 }
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Mutex;
+
+    use super::*;
+
+    /// A random source that answers `answers` in turn and counts what it was asked.
+    struct Scripted {
+        answers: Mutex<Vec<u32>>,
+        asked: Mutex<u32>,
+    }
+
+    impl RandomSource for Scripted {
+        fn below(&self, bound: u32) -> u32 {
+            *self.asked.lock().unwrap() += 1;
+            self.answers.lock().unwrap().pop().unwrap_or(0) % bound
+        }
+
+        fn seed(&self) -> u64 {
+            0
+        }
+    }
+
+    // Compatibility (#5044): with each family one name, as every #4783 document has, the draw asks
+    // the random source exactly what it asked before, once for the family and once for the harness,
+    // so a seeded start draws its agent and then its account as it did.
+    #[test]
+    fn a_document_of_single_names_asks_for_the_family_and_harness_only() {
+        let weights = DispatchWeightsSpec::builtin();
+        let shapes = |_: &str| vec![TUI_SHAPE.to_owned()];
+        for capability in ["code", "review", "governor"] {
+            let random = Scripted { answers: Mutex::new(vec![7, 3]), asked: Mutex::new(0) };
+            let (_, drawn) = draw(&weights, capability, &[], DispatchSurface::Cli, &Pins::default(), &shapes, &BTreeMap::new(), &random);
+            let drawn = drawn.expect("drawn");
+            assert_eq!((*random.asked.lock().unwrap(), drawn.version_p), (2, 1.0), "{capability}");
+        }
+    }
+}
