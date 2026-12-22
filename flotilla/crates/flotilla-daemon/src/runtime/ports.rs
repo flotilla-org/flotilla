@@ -442,9 +442,8 @@ impl RoutingCheckoutRuntime {
         };
         // An environment's reference clone is mounted read-only; its host clone keeps the work.
         let keeping = self.reference_keeper(env_ref);
-        let keeper = keeping
-            .as_ref()
-            .map(|(runner, clone)| flotilla_vcs::vcs::SavedWorkKeeper { runner: runner.as_ref(), clone: clone.as_path() });
+        let keeper =
+            keeping.as_ref().map(|(runner, clone)| flotilla_vcs::vcs::SavedWorkKeeper { runner: runner.as_ref(), clone: clone.as_path() });
         runtime.remove_checkout_keeping(removal, owner, keeper).await
     }
 
