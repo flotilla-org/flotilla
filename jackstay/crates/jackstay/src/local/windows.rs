@@ -1302,7 +1302,7 @@ mod tests {
         let local = render(&endpoint).unwrap();
         let remote = local.replacen(r"\\.\", r"\\127.0.0.1\", 1);
         let policy = ServerPolicy::current(Scope::User).unwrap();
-        let accepting = thread::spawn(move || listener.accept().map(|connection| connection.peer().pid));
+        let accepting = thread::spawn(move || listener.accept());
         let refused = connect_name(&remote, &policy);
         // Control: the same protected DACL without PIPE_REJECT_REMOTE_CLIENTS.
         // Where the loopback SMB path works at all (it needs the Server
@@ -1357,8 +1357,10 @@ mod tests {
             other => panic!("remote client was not refused: {other:?}"),
         }
         // The local path still reaches the same listener.
+        // The accepted end stays open until the client has checked its server.
         let _held = connect_name(&local, &policy).unwrap();
-        assert_eq!(accepting.join().unwrap().unwrap(), std::process::id());
+        let accepted = accepting.join().unwrap().unwrap();
+        assert_eq!(accepted.peer().pid, std::process::id());
     }
 
     #[test]
