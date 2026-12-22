@@ -390,7 +390,7 @@ crew reads the token it was started with, as Claude Code does, and behaves as
 that name's entry says, so after a rebind it behaves as the new account. The host
 needs the skill supply an installed host has (`FLOTILLA_SKILLS_DIR`, which
 `fleet-install` sets). The daemon refuses to start on an `account_access` that
-nothing supplies, or on accounts without `account_access`.
+nothing supplies. Without `account_access`, `accounts` is not read.
 
 ## Convoy placement admission
 

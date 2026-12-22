@@ -74,13 +74,8 @@ impl DummyFleet {
     /// The fleet whose state file is in `state_dir`: it holds what the fleet there held when
     /// its process ended, and records its changes there. Its crews resume once it is attached.
     pub fn open(config: DummyFleetConfig, state_dir: &Path) -> Result<Arc<Self>, String> {
-        if account_access(&config.agent).is_none() {
-            if let Some(access) = &config.agent.account_access {
-                return Err(format!("[dummy_fleet.agent] account_access: no provisioner supplies `{access}`"));
-            }
-            if !config.agent.accounts.is_empty() {
-                return Err("[dummy_fleet.agent.accounts] needs account_access: without it no dummy crew has an account".into());
-            }
+        if let Some(access) = config.agent.account_access.as_ref().filter(|_| account_access(&config.agent).is_none()) {
+            return Err(format!("[dummy_fleet.agent] account_access: no provisioner supplies `{access}`"));
         }
         let fleet = Self::new(config);
         std::fs::create_dir_all(state_dir).map_err(|error| format!("create {}: {error}", state_dir.display()))?;
@@ -525,22 +520,17 @@ impl DummyVendor {
 mod tests {
     use super::*;
 
-    // Behaviour (#5140): account settings that no crew could ever act on refuse the fleet: an access
-    // no provisioner supplies, and accounts on a harness that declares none.
+    // Behaviour (#5140): an account access no provisioner supplies refuses the fleet, whose crews
+    // could never be given an account.
     #[test]
-    fn account_settings_no_crew_could_act_on_refuse_the_fleet() {
-        let opens = |access: Option<&str>, account: Option<&str>| {
-            let agent = DummyAgentConfig {
-                account_access: access.map(str::to_owned),
-                accounts: account.map(|name| (name.to_owned(), Default::default())).into_iter().collect(),
-                ..Default::default()
-            };
+    fn an_account_access_nothing_supplies_refuses_the_fleet() {
+        let opens = |access: Option<&str>| {
+            let agent = DummyAgentConfig { account_access: access.map(str::to_owned), ..Default::default() };
             let state = tempfile::tempdir().expect("state");
             DummyFleet::open(DummyFleetConfig { agent, ..Default::default() }, state.path()).is_ok()
         };
-        assert!(opens(None, None));
-        assert!(opens(Some("claude:subscription"), Some("claude-a")));
-        assert!(!opens(Some("claude:subscripton"), None));
-        assert!(!opens(None, Some("claude-a")));
+        assert!(opens(None));
+        assert!(opens(Some("claude:subscription")));
+        assert!(!opens(Some("claude:subscripton")));
     }
 }
