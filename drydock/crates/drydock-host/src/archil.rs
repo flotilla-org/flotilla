@@ -358,6 +358,7 @@ impl Archil {
             _ => v.finished_at,
         };
         Environment {
+            resources: None,
             id: v.sandbox_id.into(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).and_then(|l| kit::labels::decode(l)),
             caller: Caller::tagged(v.labels.as_ref()),

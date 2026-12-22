@@ -5,12 +5,15 @@ use semantics::Settles;
 use std::{sync::Weak, time::Duration};
 
 /// How often to list: the installation's `poll_seconds`, else every
-/// [`relay::GAP_POLL_SECONDS`] beside a relay, else the module's interval.
+/// [`relay::GAP_POLL_SECONDS`] beside a relay or a feed, else the module's
+/// interval. A module that declares both a feed and polling has its interval:
+/// its list is the feed's repair.
 pub(super) fn listing_interval(ways_in: &[WayIn], events: Option<&EventsConfiguration>, relayed: bool) -> Result<Duration> {
     if let Some(seconds) = events.and_then(|e| e.poll_seconds) {
         return Ok(Duration::from_secs(seconds));
     }
-    if relayed {
+    let repairs = ways_in.iter().any(|w| matches!(w, WayIn::Feed { .. })) && ways_in.iter().any(|w| matches!(w, WayIn::Poll { .. }));
+    if relayed && !repairs {
         return Ok(Duration::from_secs(relay::GAP_POLL_SECONDS));
     }
     ways_in

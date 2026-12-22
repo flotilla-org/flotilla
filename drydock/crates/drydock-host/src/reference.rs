@@ -364,6 +364,7 @@ impl Provider for Reference {
             self.mountable(&state, &id, mount)?;
         }
         let s = Environment {
+            resources: None,
             id,
             label: Some(r.label),
             caller: r.caller,

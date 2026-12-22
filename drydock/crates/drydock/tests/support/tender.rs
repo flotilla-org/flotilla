@@ -1,5 +1,6 @@
 //! Real Tender instances in the test's process, for drydockd to be published
 //! by and called through.
+#![allow(dead_code)]
 use drydock::{client::Client, daemon::ProviderApi};
 use rigging_http_client::{ChannelLabel, HttpClient, ReqwestHttpClient};
 use std::time::Duration;

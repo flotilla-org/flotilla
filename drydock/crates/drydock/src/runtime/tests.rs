@@ -361,6 +361,7 @@ mod operation_tests {
         let owner = instance("list").await;
         let i = &*owner;
         let mut row = Environment {
+            resources: None,
             caller: None,
             platform: None,
             id: "e".into(),
@@ -414,6 +415,7 @@ mod operation_tests {
         let owner = instance("list").await;
         let i = &*owner;
         let row = Environment {
+            resources: None,
             caller: None,
             platform: None,
             id: "e".into(),

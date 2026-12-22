@@ -65,6 +65,7 @@ async fn reference_binary_passes_conformance() {
     host.client.destroy("a", &tools_environment.id).await.unwrap();
     // Tiny sizes exercise the reference module; these are not Daytona resource requests.
     let options = Options {
+        resources: Default::default(), storage_owner: None,
         request: ProvisionRequest {
             caller: None,
             label: "conformance".into(),
@@ -189,6 +190,7 @@ async fn python_report_selection(
         client.credential(provider, Secret::new("fixture-token")).await.unwrap();
     }
     let mut options = Options {
+        resources: Default::default(), storage_owner: None,
         request: ProvisionRequest {
             caller: None,
             label: "conformance".into(),

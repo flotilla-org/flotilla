@@ -40,6 +40,7 @@ fn occurred(frame: &Value) -> Timestamp {
 /// The recorded sandbox as a list shows it once it is made: pending.
 fn listed(provider: &str) -> Environment {
     Environment {
+        resources: None,
         caller: None,
         id: recorded_id(),
         label: Some("vessel".into()),

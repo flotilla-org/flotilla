@@ -739,6 +739,7 @@ async fn poll_uses_matching_inspect_timestamp() {
     let time = "2026-01-01T00:00:00Z".parse::<chrono::DateTime<chrono::Utc>>().unwrap();
     *control.timestamp.lock().unwrap() = Some(time);
     control.vendor.lock().unwrap().row = Some(Environment {
+        resources: None,
         caller: None,
         platform: None,
         id: "external".into(),
@@ -994,6 +995,7 @@ async fn progress_retains_billing_baseline_and_inventory() {
     let mut events = h.stream(None).await;
     events.next().await;
     let environment = Environment {
+        resources: None,
         caller: None,
         platform: None,
         id: "progress".into(),
@@ -1044,6 +1046,7 @@ async fn an_unsized_row_becoming_running_emits_running_without_a_size() {
     let mut events = h.stream(None).await;
     events.next().await;
     control.vendor.lock().unwrap().row = Some(Environment {
+        resources: None,
         caller: None,
         platform: None,
         id: "unsized".into(),
@@ -1121,6 +1124,7 @@ async fn running_row(granted_size: Option<Size>) -> (Harness, std::sync::Arc<Con
     let mut events = h.stream(None).await;
     events.next().await;
     control.vendor.lock().unwrap().row = Some(Environment {
+        resources: None,
         caller: None,
         platform: None,
         id: "sized".into(),
@@ -1154,6 +1158,7 @@ async fn cheap_inventory_carries_measured_egress() {
     h.configure(vec![provider("a", json!({}))]).await;
     h.credential("a", "ready").await;
     let env = Environment {
+        resources: None,
         caller: None,
         platform: None,
         id: "measured".into(),

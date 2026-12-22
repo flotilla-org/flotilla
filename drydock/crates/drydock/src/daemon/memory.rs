@@ -100,7 +100,7 @@ impl Daemon {
     }
     /// Sets aside the memory `request` asks for on the machine `provider`'s
     /// environments run on, or refuses it when that does not fit beside all
-    /// drydockd provisioned there. None where there is nothing to set aside:
+    /// drydockd provisioned there and the instance does not overcommit. None where there is nothing to set aside:
     /// the instance has no machine of the user's own, its machine is an
     /// environment counted already (a carried one), or the environment the
     /// request names is there and has its memory.
@@ -110,13 +110,20 @@ impl Daemon {
             return Ok(None);
         }
         let Some(machine) = self.machine_of(provider, &statuses) else { return Ok(None) };
+        // drydockd reads the machine as itself, whoever asks.
+        let own = Self::from_inner(self.inner.clone());
         let root = *self.ancestry(provider).last().expect("an instance is in its own ancestry");
+        let mine = Name { provider: provider.to_owned(), holder: request.holder() };
+        // Set aside unweighed: the machine's other instances still count it.
+        if self.config.providers[provider].overcommit {
+            let memory = own.machine_memory(provider).await?;
+            let bytes = if memory.whole { memory.limit_bytes } else { request.size.memory_bytes };
+            return Ok(Some(self.machines.reserve(Provisioning { machine: root.to_owned(), name: mine, bytes })));
+        }
         let turn = self.machines.turn(root);
         let _turn = turn.lock().await;
         // Read before the lists: a provision that ends meanwhile is in both, never in neither.
         let mut under_way = self.machines.under_way(root);
-        // drydockd reads the machine as itself, whoever asks.
-        let own = Self::from_inner(self.inner.clone());
         let reads = self.members(root, &statuses).into_iter().map(|member| {
             let own = &own;
             async move {
@@ -128,7 +135,6 @@ impl Daemon {
             tokio::join!(futures::future::join_all(reads), own.machine_memory(machine), own.machine_memory(provider));
         let (limit, whole) = (memory?.limit_bytes, own_memory?.whole);
 
-        let mine = Name { provider: provider.to_owned(), holder: request.holder() };
         // One already being made for the same label ends as one environment.
         under_way.remove(&mine);
         let mut taken = under_way.values().fold(0u64, |sum, bytes| sum.saturating_add(*bytes));

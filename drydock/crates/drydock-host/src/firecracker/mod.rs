@@ -214,6 +214,7 @@ async fn api_bound(socket: &Path) -> bool {
 /// A VM whose state could not be read.
 fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> Environment {
     Environment {
+        resources: None,
         id: id.to_owned(),
         provider: provider.to_owned(),
         label: Some(record.label),
@@ -365,6 +366,7 @@ impl Firecracker {
         };
         let (vendor_state, state) = self.vms.observed(id, vendor_state, state);
         Ok(Environment {
+            resources: None,
             id: id.to_owned(),
             provider: self.name.clone(),
             label: Some(record.label),
