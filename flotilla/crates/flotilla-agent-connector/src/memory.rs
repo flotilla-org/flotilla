@@ -48,7 +48,7 @@ fn matches<'a>(pattern: impl Iterator<Item = &'a str>, path: impl Iterator<Item 
 /// listing returns a file's versions in order. Only this type knows the layout.
 ///
 /// A character outside `[A-Za-z0-9._-]` is written `%XX` for each of its UTF-8 bytes, so a convoy
-/// id's `#` and a file name's space are safe in any store's keys and URLs.
+/// id's `/` and `#` and a file name's space are safe in any store's keys and URLs.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct MemoryKey {
     harness: String,
@@ -63,7 +63,7 @@ impl MemoryKey {
             return Err(format!("`{harness}` is not a harness name for a memory key"));
         }
         for part in [convoy, role] {
-            if !is_name(part) {
+            if matches!(part, "" | "." | "..") {
                 return Err(format!("`{part}` is not a convoy id or role for a memory key"));
             }
         }

@@ -1,6 +1,8 @@
 //! The Claude Code connector: a session in its TUI (the default), or a conversation through the
 //! Claude Agent SDK fed to Fearnought (`sdk`), on the account's OAuth credentials.
 
+use std::collections::BTreeMap;
+
 use flotilla_agent_connector::{
     push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, SessionLog, SessionLogs,
     SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
@@ -50,6 +52,22 @@ impl Launcher for ClaudeCode {
     }
 }
 
+/// The longest project directory name Claude Code takes from [`PROJECT_DIR_NAME`]; it ignores a
+/// value longer than this, or with any character outside `[A-Za-z0-9_-]`.
+const PROJECT_DIR_NAME_MAX: usize = 64;
+const PROJECT_DIR_NAME: &str = "CLAUDE_CODE_PROJECT_DIR_NAME";
+
+/// The request's environment, naming the project directory it asks for where Claude Code takes it.
+pub fn environment(request: &LaunchRequest) -> BTreeMap<String, String> {
+    let mut env = request.env.clone();
+    let taken =
+        |name: &&String| name.len() <= PROJECT_DIR_NAME_MAX && name.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'));
+    if let Some(project) = request.project.as_ref().filter(taken) {
+        env.insert(PROJECT_DIR_NAME.to_owned(), project.clone());
+    }
+    env
+}
+
 fn tui(request: &LaunchRequest, thread: String) -> LaunchPlan {
     let mut args = Vec::new();
     if request.autonomous {
@@ -64,7 +82,7 @@ fn tui(request: &LaunchRequest, thread: String) -> LaunchPlan {
     }
     args.extend(request.args.iter().cloned());
     args.extend(request.prompt.iter().cloned());
-    LaunchPlan { program: PROGRAM.to_owned(), args, env: request.env.clone(), thread: Some(thread) }
+    LaunchPlan { program: PROGRAM.to_owned(), args, env: environment(request), thread: Some(thread) }
 }
 
 fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: String) -> LaunchPlan {
@@ -77,7 +95,7 @@ fn feeder(mut args: Vec<String>, request: &LaunchRequest, thread: String) -> Lau
     }
     args.extend(request.args.iter().cloned());
     // The Claude Code the SDK runs never updates itself.
-    let mut env = request.env.clone();
+    let mut env = environment(request);
     env.insert("DISABLE_AUTOUPDATER".to_owned(), "1".to_owned());
     LaunchPlan { program: SDK_FEEDER.to_owned(), args, env, thread: Some(thread) }
 }

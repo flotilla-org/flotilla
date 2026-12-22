@@ -7,12 +7,17 @@ fn name() -> hegel::generators::RegexGenerator {
     gs::from_regex("[a-zA-Z0-9 #%@:+?&=é漢._~-]{1,12}").fullmatch(true)
 }
 
+/// A convoy id or role: a name, with the `/` a standing convoy's id has.
+fn id() -> hegel::generators::RegexGenerator {
+    gs::from_regex("[a-zA-Z0-9 #%@:+?&=é漢._~/-]{1,12}").fullmatch(true)
+}
+
 // A conversation's keys parse back to the file and version they were made for, hold only
 // characters every store takes as they are, list a file's versions in order, and are never
 // another conversation's: another harness, convoy or role.
 #[hegel::test]
 fn memory_keys_parse_back_and_stay_their_conversations(tc: hegel::TestCase) {
-    let (convoy, role): (String, String) = (tc.draw(name()), tc.draw(name()));
+    let (convoy, role): (String, String) = (tc.draw(id()), tc.draw(id()));
     let segments: Vec<String> = tc.draw(gs::vecs(name()).min_size(1).max_size(4));
     let mut versions: Vec<u64> = tc.draw(gs::vecs(gs::integers::<u64>()).max_size(6));
     let dots = |name: &str| matches!(name, "." | "..");
