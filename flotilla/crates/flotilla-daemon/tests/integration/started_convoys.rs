@@ -11,7 +11,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
-use flotilla_resources::{Convoy, ConvoyPhase, Project, ResourceObject, SupervisionTarget};
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 use serde_json::{json, Value};
 
 /// A daemon whose main socket an operator's verbs are sent through, and that socket.
@@ -252,33 +252,6 @@ async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it()
     assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
     let waiting = fleet.person_inbox().await;
     assert!(waiting.iter().all(|item| format!("{}/message:{}", item.inbox, item.message) != message), "answered, it waits no more");
-}
-
-// Behaviour (#5152): a question the project's supervision escalates to a person waits in the crew's
-// own message to them, not the stall-judge's; answered, no wait shows it from then on either.
-#[tokio::test(start_paused = true)]
-async fn an_answered_escalation_is_no_longer_shown() {
-    let fleet = fleet().await;
-    let mut project = fleet.fleet.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
-    project.supervision = Some(vec![SupervisionTarget::Address { address: "principal:operator".into() }]);
-    fleet.fleet.apply::<Project>(catalog::FLEET_PROJECT, project).await;
-    let asking = fleet.start("asking", "reporter ask=Which-file?").await;
-    let mut asked = Value::Null;
-    for _ in 0..40 {
-        asked = fleet.wait(&asking, 30).await;
-        if asked["question"]["message"].is_string() {
-            break;
-        }
-    }
-    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message: {asked}")).to_owned();
-    let waiting = fleet.person_inbox().await;
-    let told = waiting.iter().find(|item| format!("{}/message:{}", item.inbox, item.message) == message);
-    assert!(told.is_some_and(|told| told.sender.ends_with("/role:worker")), "the crew's escalation: {waiting:?}");
-
-    let (status, answered) = invoke_verb(&fleet.socket, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
-    assert_eq!((status, &answered["outcomes"][0]["status"]), (200, &json!("done")), "message.answer: {answered}");
-    let answer = fleet.wait_answered(&asking).await;
-    assert!(answer["report"]["text"].as_str().unwrap_or_default().contains("Look in main.rs."), "it heard the answer: {answer}");
 }
 
 /// Two fleets on two homes, `there` started first.

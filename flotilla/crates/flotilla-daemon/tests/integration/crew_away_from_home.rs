@@ -21,7 +21,8 @@ use flotilla_protocol::{
     CommandAction, CommandValue,
 };
 use flotilla_resources::{
-    Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource,
+    Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget, TerminalSession,
+    TerminalSessionSource,
 };
 use serde_json::{json, Value};
 
@@ -277,6 +278,50 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     supervisor.done("convoy.explain", &convoy_address(&asker), json!({})).await;
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     assert_eq!(away.there.counts().sessions_launched, 0, "every crew ran on here");
+}
+
+// Behaviour (#5152): a question escalated to a supervising crew waits in that crew's inbox, at the
+// message `convoy.wait` names. Once the supervisor answers it there with `message.answer`, no wait
+// shows it, and the crew that asked reports the answer.
+#[tokio::test(start_paused = true)]
+async fn a_question_its_supervisor_answered_is_no_longer_shown() {
+    let away = away().await;
+    let mut project = away.there.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
+    let supervisor = SupervisionTarget::ProjectCrew { convoy_role: "own".into(), vessel: String::new(), role: "worker".into() };
+    project.supervision = Some(vec![supervisor]);
+    away.there.apply::<Project>(catalog::FLEET_PROJECT, project).await;
+    // It takes its turns without acting on them, so the test answers as it.
+    let own = away.start("own", "coder await-turns=100").await;
+    let crew = away.crew(&own, "worker").await;
+    let asking = convoy_address(&away.start("asking", "reporter ask=Which-file?").await);
+    let (socket, asking) = (&away.socket, &asking);
+    let wait = |timeout: &'static str| async move {
+        let (status, waited) = invoke_verb(socket, "convoy.wait", asking, json!({ "timeout": timeout })).await;
+        assert_eq!(status, 200, "convoy.wait: {waited}");
+        waited["outcomes"][0]["result"]["convoys"][0].clone()
+    };
+    let mut asked = Value::Null;
+    for _ in 0..40 {
+        asked = wait("30").await;
+        if asked["question"]["message"].is_string() {
+            break;
+        }
+    }
+    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message: {asked}"));
+    assert!(message.contains("/role:worker/message:"), "in the supervising crew's inbox: {asked}");
+
+    // The answer is written where the supervisor runs, and known at the convoy's home once held there.
+    let reply = crew.done("message.answer", message, json!({ "text": "Look in main.rs." })).await["reply"].clone();
+    away.there.wait_row("the answer at the convoy's home", "message", "", |row| row.get("address") == Some(&reply)).await;
+    let mut answer = wait("0").await;
+    for _ in 0..40 {
+        assert!(answer["error"].is_null() && answer["question"].is_null(), "answered, it asks nothing: {answer}");
+        if answer["phase"] == json!("Landed") {
+            break;
+        }
+        answer = wait("30").await;
+    }
+    assert!(answer["report"]["text"].as_str().unwrap_or_default().contains("Look in main.rs."), "it heard the answer: {answer}");
 }
 
 // Behaviour (#5116): a crew on a host away from its convoy's home reads its capability card. The
