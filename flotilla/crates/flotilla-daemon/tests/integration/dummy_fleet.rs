@@ -1654,6 +1654,16 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
     let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
     assert_eq!(explained.launches.len(), 3, "the hold holds until a person acknowledges it");
 
+    // The standing role hears no replies: an answer is refused with why, and the hold still waits
+    // (#5060).
+    let answered = fleet
+        .execute(CommandAction::PersonAnswer { namespace: Some(NAMESPACE.into()), message: item.message.clone(), body: "ok".into() })
+        .await;
+    let CommandValue::Error { message: refused } = answered else { panic!("an answer to the standing role is refused: {answered:?}") };
+    assert!(refused.contains("the fleet's `standing` role, which hears no replies"), "{refused}");
+    let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
+    assert!(listing.items.iter().any(|left| left.message == item.message), "a refused answer leaves the hold waiting");
+
     fleet.vendor().refuse_provisioning(false);
     let acknowledged =
         fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() }).await;

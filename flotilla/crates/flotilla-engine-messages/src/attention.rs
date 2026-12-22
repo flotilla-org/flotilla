@@ -2,7 +2,7 @@
 //! that role to the person's role in the record's context, about that record as its one subject,
 //! expecting nothing; it is open while Pending, and is known by its sender and subject.
 
-use flotilla_address::Address;
+use flotilla_address::{Address, Kind};
 use flotilla_state_machines::machines::message::{MessageBody, MessageReference, MessageSpec, Relation};
 
 use super::{
@@ -102,6 +102,24 @@ impl Attention {
     }
 }
 
+/// Where an answer to the message `spec` goes (#5060): back to its sender, unless the sender is
+/// one of `roles`, which hears no replies. A stall the stall-judge told a person of is the stalled
+/// seat's question, so the answer goes to that seat, the convoy role it is about. Any other fleet
+/// role's message, or a stall about no seat, is refused, saying why.
+pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address, String> {
+    let Some(role) = roles.role_of(&spec.sender) else { return Ok(spec.sender.clone()) };
+    if role != STALL_JUDGE.name {
+        return Err(format!(
+            "it is from the fleet's `{role}` role, which hears no replies; acknowledge it instead, or send to the crew it is about"
+        ));
+    }
+    spec.subject()
+        .map(|subject| &subject.address)
+        .filter(|seat| seat.kind() == Kind::Role && seat.parent().is_some_and(|convoy| convoy.kind() == Kind::Convoy))
+        .cloned()
+        .ok_or_else(|| "it is a stall about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use flotilla_state_machines::machines::message::Expectation;
@@ -158,6 +176,54 @@ mod tests {
             let others: Vec<_> = spec.references.iter().filter(|reference| !reference.subject).map(|r| r.address.as_str()).collect();
             let expected: &[&str] = if matches!(cause, Cause::Drift { .. }) { &["project:flotilla/convoy:standing-gui"] } else { &[] };
             assert_eq!(others, expected, "{cause:?}");
+        }
+    }
+
+    // Behaviour (#5060): an answer goes back to its sender, except that a fleet role hears no
+    // replies: the stall-judge's message is the stalled seat's question, so its answer goes to that
+    // seat, and every other fleet role's message, or a stall about no seat, is refused with why.
+    #[test]
+    fn an_answer_goes_to_its_sender_or_to_the_seat_a_stall_is_about() {
+        let roles = FleetRoles::declared("lab").expect("roles");
+        let inbox: Address = "fleet:lab/role:operator".parse().expect("inbox");
+        let seat = "project:flotilla/convoy:demo/role:coder";
+        let told = |cause: Cause| Attention { cause, reason: "why".into() }.spec(&roles, inbox.clone()).expect("spec");
+        let stalled = told(Cause::Stalled { role: read(seat) });
+        assert_eq!(answer_receiver(&roles, &stalled).expect("the seat").as_str(), seat);
+
+        let escalated = MessageSpec::new(
+            seat.parse().expect("seat"),
+            inbox.clone(),
+            Relation::Supervisor,
+            MessageBody::text("Escalated from coder@work".to_owned()).expect("body"),
+        );
+        assert_eq!(answer_receiver(&roles, &escalated).expect("the sender").as_str(), seat, "a seat's escalation goes back to it");
+
+        let about_no_seat = MessageSpec {
+            references: vec![MessageReference {
+                address: "project:flotilla/convoy:demo".parse().expect("convoy"),
+                revision: "7".into(),
+                subject: true,
+            }],
+            ..MessageSpec::new(
+                roles.address("stall-judge").expect("declared"),
+                inbox.clone(),
+                Relation::Supervisor,
+                MessageBody::text("Escalated from project:flotilla/convoy:demo".to_owned()).expect("body"),
+            )
+        };
+        let refused = answer_receiver(&roles, &about_no_seat).expect_err("no seat");
+        assert!(refused.contains("about no seat"), "{refused}");
+
+        let convoy = read("project:flotilla/convoy:standing-gui");
+        for (cause, role) in [
+            (Cause::Hold { convoy: convoy.clone() }, "standing"),
+            (Cause::ReclaimRefused { subject: convoy.clone() }, "teardown"),
+            (Cause::CredentialRefresh { vessel: read("project:flotilla/convoy:demo/vessel:work") }, "capabilities"),
+            (Cause::DeliveryHeld { role: read(seat) }, "turn-rules"),
+        ] {
+            let refused = answer_receiver(&roles, &told(cause)).expect_err("a fleet role hears no replies");
+            assert!(refused.contains(&format!("`{role}` role, which hears no replies")), "{refused}");
         }
     }
 

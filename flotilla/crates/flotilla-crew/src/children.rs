@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_resources::{
     promises::{artifact_reference_name, PromiseKind, PromiseState},
-    Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource,
+    Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource, StallSupervisor,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use serde::Serialize;
@@ -78,9 +78,35 @@ pub struct ChildQuestion {
     pub text: String,
     #[serde(skip)]
     pub began_at: DateTime<Utc>,
-    /// The supervision message the question was escalated as, which `message.answer` answers;
-    /// none until it is escalated.
+    /// The message the question waits in, which `message.answer` answers. Its record name as the
+    /// stall recorded the escalation, none for a stall told to a person by the stall-judge;
+    /// `convoy.wait` answers it as the message's address (#5060).
     pub message: Option<String>,
+    /// The asking seat's role.
+    #[serde(skip)]
+    pub role: String,
+    /// The supervising seat the question was escalated to, when it reached one.
+    #[serde(skip)]
+    pub supervisor: Option<StallSupervisor>,
+}
+
+/// Where a started convoy's question waits to be answered (#5060): the message a person or a
+/// supervising seat answers with `message.answer`.
+#[async_trait]
+pub trait QuestionMessages: Send + Sync {
+    /// The address of the message `question` of `convoy` waits in: the escalation the stall
+    /// recorded, or the stall-judge's message about the asking seat. None while no such message
+    /// is in this home's replica.
+    async fn address(
+        &self,
+        namespace: &str,
+        convoy: &ResourceObject<Convoy>,
+        question: &ChildQuestion,
+    ) -> Result<Option<flotilla_address::Address>, String>;
+
+    /// A signal when such a message may have come or gone without its convoy changing; none when
+    /// the convoy's own changes say so.
+    fn changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>>;
 }
 
 /// A kept `report` promise: the artifact the seat put.
@@ -119,7 +145,14 @@ impl ChildState {
                     let (work, role) = stall.seat()?;
                     let text = stall.report(status).map_or_else(|| stall.evidence.clone(), str::to_owned);
                     let message = stall.supervision_message.as_ref().map(|message| message.name.clone());
-                    Some(ChildQuestion { seat: format!("{work}/{role}"), text, began_at: stall.began_at, message })
+                    Some(ChildQuestion {
+                        seat: format!("{work}/{role}"),
+                        text,
+                        began_at: stall.began_at,
+                        message,
+                        role: role.to_owned(),
+                        supervisor: stall.supervisor.clone(),
+                    })
                 })
                 .min_by_key(|question| question.began_at)
         });
