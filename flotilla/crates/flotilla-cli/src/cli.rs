@@ -1561,6 +1561,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness restarts on the new account and continues its conversation")
         }
         CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
+        CommandValue::ConvoyPreviewed { preview } => serde_json::to_string_pretty(preview).unwrap_or_default(),
         CommandValue::ConvoyStarted { name, warnings, .. } => {
             let mut output = format!("convoy started: {name}");
             for warning in warnings {

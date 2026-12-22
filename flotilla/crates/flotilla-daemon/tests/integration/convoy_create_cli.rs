@@ -223,8 +223,8 @@ async fn convoy_create_command_creates_convoy_resource() {
     );
 }
 
-// Admission freezes the placement before it admits the launch; a launch refused after that
-// releases what was frozen for it, since no convoy's teardown will.
+// A launch refused at admission leaves no placement snapshot behind: no convoy's teardown would
+// release one.
 #[tokio::test(start_paused = true)]
 async fn a_refused_launch_releases_its_placement_snapshot() {
     let (daemon, backend, _config, _runtime, _tmp) = start_daemon().await;
@@ -246,10 +246,7 @@ async fn a_refused_launch_releases_its_placement_snapshot() {
         )
         .await
         .expect("execute");
-    assert_eq!(
-        await_command_result(&mut rx, id).await,
-        CommandValue::Error { message: "workflow `scratch` input `topic` has no value".into() }
-    );
+    assert_eq!(await_command_result(&mut rx, id).await, CommandValue::Error { message: "input `topic`: this workflow needs it".into() });
 
     let snapshots: Vec<String> = backend
         .listed::<FulfilmentKind>()

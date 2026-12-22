@@ -898,12 +898,20 @@ mod tests {
         assert_eq!(
             intent.agent_overrides,
             vec![
-                AgentOverride { capability: "code".into(), adapter: "claude-code".into(), model: Some("opus".into()), shape: None },
-                AgentOverride { capability: "review".into(), adapter: "codex".into(), model: None, shape: None },
+                AgentOverride { capability: "code".into(), adapter: Some("claude-code".into()), model: Some("opus".into()), shape: None },
+                AgentOverride { capability: "review".into(), adapter: Some("codex".into()), model: None, shape: None },
             ]
         );
 
-        for malformed in ["", ":opus", "code=", "claude-code:", "claude-code:opus; rm -rf ~", "cl$(whoami):opus", "claude code"] {
+        let model_alone =
+            ConvoyNoun::try_parse_from(["convoy", "start", "--project", "flotilla", "--agent", "review=:opus"]).expect("a model alone");
+        let super::ConvoyVerb::Start(args) = model_alone.verb else { panic!("start") };
+        assert_eq!(
+            args.agent_overrides,
+            [AgentOverride { capability: "review".into(), adapter: None, model: Some("opus".into()), shape: None }]
+        );
+
+        for malformed in ["", ":", "code=", "claude-code:", "claude-code:opus; rm -rf ~", "cl$(whoami):opus", "claude code"] {
             ConvoyNoun::try_parse_from(["convoy", "start", "--project", "flotilla", "--agent", malformed])
                 .expect_err("malformed agent override must fail");
         }

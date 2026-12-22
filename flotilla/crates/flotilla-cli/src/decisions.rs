@@ -178,6 +178,7 @@ mod tests {
             dropped_models: Vec::new(),
             models: BTreeMap::from([("strong".into(), 0.75), ("fast".into(), 0.25)]),
             harnesses: BTreeMap::from([("claude-code".into(), 1.0)]),
+            harness_odds: BTreeMap::new(),
             versions: BTreeMap::from([("opus".into(), 1.0)]),
             drawn: Some(Drawn {
                 harness: "claude-code".into(),

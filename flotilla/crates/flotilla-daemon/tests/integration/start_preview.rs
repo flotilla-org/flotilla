@@ -1,9 +1,20 @@
 //! What a start would use, and what it would refuse: workflows describe themselves and their
-//! inputs, and a start is refused for an input its workflow does not take. Every test drives a
-//! real daemon as an operator through the verb route, on virtual time.
+//! inputs, a start is refused for an input its workflow does not take, and a preview tells what
+//! the same start would use, from where, and what it would refuse. Every test drives a real daemon
+//! as an operator through the verb route, on virtual time.
 use flotilla_daemon_testkit::{daemon::TestDaemon, front_door::invoke_verb};
-use flotilla_dummy_fleet::catalog::{self, DUMMY_FULFILMENT_KIND};
-use flotilla_resources::{Convoy, InputDefinition, InputType, WorkflowStart, WorkflowTemplate};
+use flotilla_dummy_fleet::{
+    catalog::{self, DUMMY_FULFILMENT_KIND},
+    DUMMY_AGENT_ADAPTER,
+};
+use flotilla_protocol::{commands::CommandValue, CommandAction, ConvoyPreview, SourceKind};
+use flotilla_resources::{
+    definition_provenance::{
+        MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
+    },
+    dispatch_weights::FLEET_WEIGHTS,
+    Convoy, DispatchWeights, InputDefinition, InputType, Vessel, WorkflowStart, TASK_WORKFLOW,
+};
 use serde_json::{json, Value};
 
 /// A daemon whose main socket an operator's verbs are sent through.
@@ -31,8 +42,37 @@ impl Fleet {
         answer["outcomes"][0].clone()
     }
 
-    /// Gives the fleet's project its own `build` workflow: offered as "Build it", with a required
-    /// choice of target platform.
+    /// The preview of a start in the fleet's project with `params`.
+    async fn preview(&self, params: Value) -> ConvoyPreview {
+        let outcome = self.on_project("convoy.preview", params).await;
+        assert_eq!(outcome["status"], json!("done"), "{outcome}");
+        serde_json::from_value(outcome["result"].clone()).expect("a preview")
+    }
+
+    /// Weights the fleet's draw for `code` over three families: `fam-a` run by the dummy harness and
+    /// claude-code, `fam-b` by the dummy harness and `other`, and `fam-c` by codex alone.
+    async fn with_weights(&self) {
+        self.weigh(json!({
+            DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a", "fam-b": "b" } },
+            "other": { "weight": 1.0, "models": { "fam-b": "b" } },
+            "claude-code": { "weight": 1.0, "models": { "fam-a": "opus" } },
+            "codex": { "weight": 1.0, "models": { "fam-c": "" } },
+        }))
+        .await;
+    }
+
+    /// Weights the fleet's draw for `code` over `fam-a`, `fam-b` and `fam-c`, run by `harnesses`.
+    async fn weigh(&self, harnesses: Value) {
+        let weights = serde_json::from_value(json!({
+            "models": { "code": { "fam-a": 1.0, "fam-b": 1.0, "fam-c": 1.0 } },
+            "harnesses": harnesses,
+        }))
+        .expect("weights");
+        self.fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, weights).await;
+    }
+
+    /// Gives the fleet's project its own `build` workflow, as its operational entries do: offered as
+    /// "Build it", with a required choice of target platform.
     async fn with_build_workflow(&self) {
         let mut workflow = flotilla_resources::single_agent_workflow_spec();
         workflow.start = Some(WorkflowStart {
@@ -48,7 +88,23 @@ impl Fleet {
             options: vec!["macos".into(), "linux".into()],
             ..Default::default()
         }];
-        self.fleet.apply::<WorkflowTemplate>(&format!("{}--build", catalog::FLEET_PROJECT), workflow).await;
+        let document = json!({
+            "apiVersion": "flotilla.work/v1",
+            "kind": "WorkflowTemplate",
+            "metadata": {
+                "name": format!("{}--build", catalog::FLEET_PROJECT),
+                "namespace": "flotilla",
+                "annotations": {
+                    MATERIALIZED_PROJECT_ANNOTATION: catalog::FLEET_PROJECT,
+                    SOURCE_REPOSITORY_ANNOTATION: catalog::DUMMY_REPOSITORY,
+                    SOURCE_COMMIT_ANNOTATION: "0000000000000000000000000000000000000000",
+                    SOURCE_ENTRY_PATH_ANNOTATION: ".flotilla/workflows/build.yaml",
+                },
+            },
+            "spec": workflow,
+        });
+        let applied = self.fleet.execute(CommandAction::ResourceApply { namespace: "flotilla".into(), document }).await;
+        assert!(matches!(applied, CommandValue::ResourceObject(_)), "the project's workflow: {applied:?}");
     }
 }
 
@@ -89,4 +145,146 @@ async fn a_start_is_refused_for_an_input_its_workflow_does_not_take() {
         convoy.spec.inputs.get("target").map(|value| format!("{value:?}")),
         Some(format!("{:?}", flotilla_resources::InputValue::String("linux".into())))
     );
+}
+
+fn field<'a>(preview: &'a ConvoyPreview, name: &str) -> &'a flotilla_protocol::PreviewField {
+    preview.fields.iter().find(|field| field.name == name).unwrap_or_else(|| panic!("no field {name}: {preview:?}"))
+}
+
+fn task(agent: Option<&str>) -> Value {
+    let mut params = json!({ "brief": "Find where X is decided.", "workflow": TASK_WORKFLOW, "placement": DUMMY_FULFILMENT_KIND });
+    if let Some(agent) = agent {
+        params["agent"] = json!(agent);
+    }
+    params
+}
+
+// Behaviour: a preview and the start that follows it agree on the workflow, the placement and that
+// nothing is refused, and the model and harness the start draws are among the odds the preview
+// gave.
+#[tokio::test(start_paused = true)]
+async fn a_preview_and_the_start_after_it_agree() {
+    let fleet = fleet().await;
+    // Only the dummy harness runs here, so every family the start may draw it can place.
+    fleet.weigh(json!({ DUMMY_AGENT_ADAPTER: { "weight": 1.0, "models": { "fam-a": "a", "fam-b": "b" } } })).await;
+    let preview = fleet.preview(task(None)).await;
+    assert!(preview.ready, "{preview:?}");
+
+    let outcome = fleet.on_project("convoy.start", task(None)).await;
+    assert_eq!(outcome["status"], json!("done"), "{outcome}");
+    let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
+    assert_eq!(field(&preview, "workflow").value, json!(convoy.spec.workflow_ref));
+    assert_eq!(field(&preview, "placement").value, json!(convoy.spec.placement_policy.clone().expect("placement")));
+    let cascade = convoy.status.expect("status").workflow_snapshot.expect("workflow").cascade.expect("cascade");
+    for (name, setting) in [("model", "roles.worker.model"), ("harness", "roles.worker.agent")] {
+        let drawn = &cascade.settings.get(setting).expect(setting).value;
+        let odds = &field(&preview, name).odds;
+        assert!(odds.iter().any(|odds| &odds.value == drawn), "{name} {drawn} is among {odds:?}");
+    }
+}
+
+// Behaviour: a preview reads no forge and writes nothing: one continuing a pull request the forge
+// does not hold answers, saying it did not read it, where the start is refused.
+#[tokio::test(start_paused = true)]
+async fn a_preview_writes_nothing_and_reads_no_forge() {
+    let fleet = fleet().await;
+    let mut params = task(Some(DUMMY_AGENT_ADAPTER));
+    params["intent"] = json!({ "change_request": "999" });
+    let before = fleet.fleet.counts();
+
+    let preview = fleet.preview(params.clone()).await;
+    assert!(preview.ready, "{preview:?}");
+    assert!(preview.unchecked.iter().any(|unchecked| unchecked.contains("pull request")), "{:?}", preview.unchecked);
+    assert!(fleet.fleet.list::<Convoy>().await.is_empty() && fleet.fleet.list::<Vessel>().await.is_empty());
+    assert_eq!(format!("{:?}", fleet.fleet.counts()), format!("{before:?}"));
+
+    let outcome = fleet.on_project("convoy.start", params).await;
+    assert_eq!(outcome["status"], json!("refused"), "the start reads the forge: {outcome}");
+}
+
+// Behaviour: with claude-code chosen, a family only codex runs is still offered, with the reason it
+// clashes; with nothing chosen, no option clashes.
+#[tokio::test(start_paused = true)]
+async fn a_clash_is_judged_against_what_the_request_chose() {
+    let fleet = fleet().await;
+    fleet.with_weights().await;
+
+    let chosen = fleet.preview(task(Some("claude-code"))).await;
+    let codex_only = field(&chosen, "model").options.iter().find(|option| option.value == "fam-c").expect("fam-c is offered");
+    assert_eq!(codex_only.clashes.iter().map(|clash| clash.reason.as_str()).collect::<Vec<_>>(), ["claude-code does not run fam-c"]);
+
+    let open = fleet.preview(task(None)).await;
+    let clashes: Vec<_> = open.fields.iter().flat_map(|field| &field.options).flat_map(|option| &option.clashes).collect();
+    assert!(clashes.is_empty(), "{clashes:?}");
+}
+
+// Behaviour: a model chosen alone leaves the harness drawn among the harnesses that run it.
+#[tokio::test(start_paused = true)]
+async fn a_model_chosen_alone_narrows_the_harness_draw() {
+    let fleet = fleet().await;
+    fleet.with_weights().await;
+    let preview = fleet.preview(task(Some(":fam-a"))).await;
+    assert!(preview.ready, "{preview:?}");
+    let model = field(&preview, "model");
+    assert_eq!((&model.value, model.source.kind), (&json!("fam-a"), SourceKind::Request));
+    let harness = field(&preview, "harness");
+    assert_eq!(harness.source.kind, SourceKind::Draw);
+    let drawn: Vec<&str> = harness.odds.iter().map(|odds| odds.value.as_str()).collect();
+    assert!(!drawn.is_empty() && drawn.iter().all(|name| ["claude-code", DUMMY_AGENT_ADAPTER].contains(name)), "{harness:?}");
+}
+
+// Behaviour: a project's workflow with a start block and a choice input is offered with its label
+// and help, and its input with its label and options; the preview of a start that leaves the input
+// out refuses it, naming the input.
+#[tokio::test(start_paused = true)]
+async fn a_project_workflow_describes_itself_and_its_inputs() {
+    let fleet = fleet().await;
+    fleet.with_build_workflow().await;
+    let preview = fleet.preview(start_params(None)).await;
+
+    let build = field(&preview, "workflow").options.iter().find(|option| option.value == "build").expect("build is offered");
+    assert_eq!((build.label.as_deref(), build.help.as_deref()), (Some("Build it"), Some("One agent builds the target")));
+    let target = field(&preview, "inputs.target");
+    let options: Vec<&str> = target.options.iter().map(|option| option.value.as_str()).collect();
+    assert_eq!((target.label.as_str(), options, target.required), ("Target platform", vec!["macos", "linux"], Some(true)));
+    assert!(!preview.ready);
+    assert_eq!(
+        preview.refusals.iter().map(|refusal| (refusal.field.as_deref(), refusal.reason.as_str())).collect::<Vec<_>>(),
+        [(Some("inputs.target"), "input `target`: this workflow needs it")]
+    );
+}
+
+// Behaviour: a start that names no workflow takes the project's default, and its preview says the
+// project chose it.
+#[tokio::test(start_paused = true)]
+async fn a_start_naming_no_workflow_takes_the_projects_default() {
+    let fleet = fleet().await;
+    let params = json!({ "brief": "Find where X is decided.", "placement": DUMMY_FULFILMENT_KIND });
+    let preview = fleet.preview(params.clone()).await;
+    let workflow = field(&preview, "workflow");
+    let default = catalog::CrewMix::Coder.workflow_name();
+    assert_eq!((&workflow.value, workflow.source.kind), (&json!(default), SourceKind::Project), "{workflow:?}");
+
+    let outcome = fleet.on_project("convoy.start", params).await;
+    assert_eq!(outcome["status"], json!("done"), "{outcome}");
+    let [convoy] = fleet.fleet.list::<Convoy>().await.try_into().expect("one convoy");
+    assert_eq!(convoy.spec.workflow_ref, default);
+}
+
+// Behaviour: a harness chosen with a model it does not run refuses the start, and the preview
+// refuses it for the same reason.
+#[tokio::test(start_paused = true)]
+async fn a_harness_and_a_model_that_clash_refuse_the_start() {
+    let fleet = fleet().await;
+    fleet.with_weights().await;
+    let params = task(Some(&format!("{DUMMY_AGENT_ADAPTER}:fam-c")));
+    let preview = fleet.preview(params.clone()).await;
+    let reasons: Vec<&str> = preview.refusals.iter().map(|refusal| refusal.reason.as_str()).collect();
+    let expected = format!("role `worker`: {DUMMY_AGENT_ADAPTER} does not run fam-c");
+    assert_eq!(reasons, [expected.as_str()]);
+
+    let outcome = fleet.on_project("convoy.start", params).await;
+    assert_eq!(outcome["status"], json!("refused"), "{outcome}");
+    assert!(outcome["reason"].as_str().unwrap_or_default().contains(&expected), "{outcome}");
+    assert!(fleet.fleet.list::<Convoy>().await.is_empty());
 }

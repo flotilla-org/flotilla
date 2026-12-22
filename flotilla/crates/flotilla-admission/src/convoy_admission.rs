@@ -172,6 +172,35 @@ struct AdmissionReadContext<'a> {
     /// Vessels this admission has already placed on each capped host: a
     /// convoy's vessels are placed one at a time and must fit together.
     placed_here: std::sync::Mutex<BTreeMap<String, u32>>,
+    /// What the start asked for that changes nothing, which its answer says.
+    notes: std::sync::Mutex<Vec<String>>,
+    /// Present while this resolution is a preview: it draws nothing, waits for nothing, reads no
+    /// forge and asks no model, and keeps what it worked out here.
+    preview: Option<std::sync::Mutex<crate::preview::PreviewLog>>,
+}
+
+impl AdmissionReadContext<'_> {
+    fn previewing(&self) -> bool {
+        self.preview.is_some()
+    }
+
+    /// Records, in a preview, what it does not check.
+    fn unchecked(&self, what: &str) {
+        self.with_preview(|log| log.unchecked(what));
+    }
+
+    fn with_preview(&self, record: impl FnOnce(&mut crate::preview::PreviewLog)) {
+        if let Some(log) = &self.preview {
+            record(&mut log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()));
+        }
+    }
+
+    fn note(&self, note: String) {
+        let mut notes = self.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
 }
 
 /// External observations and actions available during planning. No admission
@@ -248,6 +277,8 @@ impl ConvoyAdmission {
             kinds,
             occupancy: BTreeMap::new(),
             placed_here: Default::default(),
+            notes: Default::default(),
+            preview: None,
             runtime: AdmissionRuntime {
                 lifecycle_reads: &self.lifecycle_reads,
                 config: &self.config,
@@ -666,8 +697,46 @@ impl ConvoyAdmission {
         dispatching_principal_ref: &PrincipalRef,
         repositories: Option<&[RepositoryKey]>,
     ) -> Result<PreparedConvoyAdmission, String> {
-        let reads = AdmissionReadContext::load(self, namespace, intent, repositories).await?;
+        let reads = AdmissionReadContext::load(self, namespace, intent, repositories, false).await?;
         reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, repositories).await
+    }
+
+    /// What a start of `intent` would use now, where each value comes from, and what it would
+    /// refuse, worked out by the start's own resolution stopped before anything is reserved,
+    /// drawn or written. It reads no forge, asks no model and waits for nothing; what that leaves
+    /// unchecked it lists.
+    pub async fn preview_convoy_start(
+        &self,
+        namespace: &str,
+        intent: &flotilla_protocol::ConvoyStartIntent,
+        dispatching_principal_ref: &PrincipalRef,
+    ) -> flotilla_protocol::ConvoyPreview {
+        let reads = match AdmissionReadContext::load(self, namespace, intent, None, true).await {
+            Ok(reads) => reads,
+            Err(reason) => return crate::preview::refused(reason),
+        };
+        reads.with_preview(|log| log.stage(crate::preview::Stage::Workflow));
+        let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
+        let accounts = match &prepared {
+            Ok(admission) => {
+                reads.with_preview(|log| log.stage(crate::preview::Stage::Account));
+                Some(self.preview_accounts(namespace, intent, admission).await)
+            }
+            Err(_) => None,
+        };
+        let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+        let log =
+            reads.preview.expect("a preview's resolution keeps its log").into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+        crate::preview::document(crate::preview::Resolved {
+            intent,
+            log,
+            notes,
+            prepared: prepared.as_ref(),
+            accounts,
+            templates: &*self.kinds.workflow_templates,
+            namespace,
+        })
+        .await
     }
 
     pub async fn admit_convoy_start(
@@ -736,7 +805,7 @@ impl ConvoyAdmission {
         .await?;
         self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         let address = convoy_address(&admission.spec.role, &admission.spec.project_ref);
-        let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
+        let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).chain(admission.notes).collect();
         Ok((admission.name, address, admission.naming, warnings))
     }
 
@@ -1615,6 +1684,33 @@ impl ConvoyAdmission {
         });
     }
 
+    /// The accounts a start of `admission` would draw among at its placements, as the start's own
+    /// account step judges them, and the start's account pins.
+    async fn preview_accounts(
+        &self,
+        namespace: &str,
+        intent: &flotilla_protocol::ConvoyStartIntent,
+        admission: &PreparedConvoyAdmission,
+    ) -> Result<crate::preview::AccountAlternatives, String> {
+        let weights = self.fleet_weights(namespace).await?;
+        let readings = self.usage_readings();
+        let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
+        let (alternatives, judged) = crate::account_access::account_alternatives(
+            &self.kinds.account_access(),
+            &*self.accounts,
+            namespace,
+            Some(&admission.spec.project_ref),
+            &admission.spec.repositories,
+            &admission.workflow,
+            &admission.vessel_placements,
+            admission.placement_kind.as_ref().zip(admission.placement_decision.as_ref()),
+            usage,
+            flotilla_schema::Timestamp::from_datetime(&self.clock.now()),
+        )
+        .await?;
+        Ok(crate::preview::AccountAlternatives { alternatives, judged, pins: account_pins(&intent.account_pins)? })
+    }
+
     fn usage_readings(&self) -> Arc<dyn flotilla_resources::account_usage::UsageReadings> {
         Arc::clone(&self.usage_readings.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
     }
@@ -2119,6 +2215,7 @@ impl AdmissionReadContext<'_> {
         namespace: &str,
         intent: &flotilla_protocol::ConvoyStartIntent,
         selected: Option<&[RepositoryKey]>,
+        preview: bool,
     ) -> Result<AdmissionReadContext<'a>, String> {
         use flotilla_resources::{CrewDefaults, FleetDesignation, ImageLayer};
         use flotilla_store::StoreQuery;
@@ -2197,7 +2294,7 @@ impl AdmissionReadContext<'_> {
         // An explicit new branch is looked up on its forges here, before the hosts are read: a
         // forge may be slow to answer, and placement judges the hosts' heartbeats by the time it
         // places (#4840).
-        if let (Some(branch), None, None) = (intent.branch.as_deref(), &intent.continuation, &intent.change_request) {
+        if let (Some(branch), None, None, false) = (intent.branch.as_deref(), &intent.continuation, &intent.change_request, preview) {
             let branch = required_admission_value(branch, "branch")?;
             validate_convoy_branch(branch)?;
             let keys = project
@@ -2270,6 +2367,7 @@ impl AdmissionReadContext<'_> {
         snapshot.insert::<ResourceHost>(ReadResourceList { items: hosts })?;
         let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish()));
         reads.occupancy = occupancy;
+        reads.preview = preview.then(Default::default);
         Ok(reads)
     }
 
@@ -2685,9 +2783,49 @@ impl AdmissionReadContext<'_> {
             flotilla_schema::Timestamp::from_datetime(&self.runtime.clock.now()),
         )
         .await?;
+        for feature in &intent.features {
+            if !weights.features.contains_key(feature) {
+                self.note(format!("feature `{feature}` has no row in the dispatch weights, so it changes no odds"));
+            }
+        }
+        let weights_layer = if version == "builtin" { "builtin" } else { "fleet:DispatchWeights" };
         let random = Arc::clone(&self.runtime.random);
-        let draw = AgentDraw { weights: &weights, version, features: &features, surface, accounts: &accounts, random: &*random };
+        let pick = match self.previewing() {
+            true => crate::agent_draw::Pick::Likeliest,
+            false => crate::agent_draw::Pick::Random(&*random),
+        };
+        let draw = AgentDraw {
+            weights: &weights,
+            version,
+            features: &features,
+            surface,
+            surface_requested: intent.surface.is_some(),
+            accounts: &accounts,
+            pick,
+        };
+        self.with_preview(|log| {
+            log.drawing(crate::preview::Drawing {
+                workflow: workflow.spec.clone(),
+                cascade: cascade.clone(),
+                weights: weights.clone(),
+                surface: surface.unwrap_or(weights.surface_default),
+                surface_layer: match (intent.surface.is_some(), workflow.spec.surface.is_some()) {
+                    (true, _) => override_layer.to_owned(),
+                    (false, true) => "convoy:workflow".to_owned(),
+                    (false, false) => weights_layer.to_owned(),
+                },
+                features: features.clone(),
+                accounts: accounts.clone(),
+            });
+            log.stage(crate::preview::Stage::Agents);
+        });
         let decisions = choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
+        for note in &decisions.notes {
+            self.note(note.clone());
+        }
+        self.with_preview(|log| {
+            log.workings(decisions.roles.iter().filter_map(|(role, decision)| Some((role.clone(), decision.agent.clone()?))).collect())
+        });
         *self.runtime.agent_decisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(decisions);
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
@@ -2773,7 +2911,7 @@ impl AdmissionReadContext<'_> {
         needs: &BTreeSet<CapabilityNeed>,
     ) -> Result<(PlacementResolution, Vec<String>), String> {
         use futures::StreamExt;
-        if context.purpose != PlacementPurpose::Admission {
+        if context.purpose != PlacementPurpose::Admission || self.previewing() {
             return self.decide_capability_placement_once(context, workflow, needs).await;
         }
         let namespace = context.namespace;
@@ -3431,6 +3569,10 @@ impl AdmissionReadContext<'_> {
             services.extend(bindings.into_iter().map(|binding| binding.source.service));
         }
         let overrides = self.runtime.config.load_daemon_config()?.forge_overrides;
+        if self.previewing() && !services.is_empty() {
+            self.unchecked("the forge credentials are checked at start");
+            services.clear();
+        }
         for service in services {
             if !overrides.contains_key(service.trim_end_matches('/'))
                 && flotilla_discovery::observation_credentials::ObservationCredentials::github_service(&service, &forges)
@@ -3444,11 +3586,16 @@ impl AdmissionReadContext<'_> {
             if intent.branch.is_some() || intent.change_request.is_some() {
                 return Err("continuation cannot be combined with --branch or --pr".into());
             }
-            let (repository, branch, request) = self.resolve_continuation(&repositories_snapshot, continuation).await?;
-            normalized_intent.branch = request.is_none().then_some(branch);
-            normalized_intent.change_request = request.as_ref().map(|request| request.binding.id.clone());
-            continued_request = request;
-            Some(repository)
+            if self.previewing() {
+                self.unchecked("the branch or pull request continued is read from the forge at start");
+                None
+            } else {
+                let (repository, branch, request) = self.resolve_continuation(&repositories_snapshot, continuation).await?;
+                normalized_intent.branch = request.is_none().then_some(branch);
+                normalized_intent.change_request = request.as_ref().map(|request| request.binding.id.clone());
+                continued_request = request;
+                Some(repository)
+            }
         } else {
             None
         };
@@ -3460,6 +3607,10 @@ impl AdmissionReadContext<'_> {
             return Err("change request adoption is PR-first; do not also provide issues".to_string());
         }
         let change_request = match intent.change_request.as_deref() {
+            Some(_) if self.previewing() => {
+                self.unchecked("the pull request is read from the forge at start");
+                None
+            }
             Some(id) => {
                 let id = required_admission_value(id, "change request")?;
                 let resolved = match continued_request.take() {
@@ -3484,7 +3635,10 @@ impl AdmissionReadContext<'_> {
         };
         let mut seen_issue_selectors = HashSet::new();
         let mut issues = Vec::with_capacity(intent.issues.len());
-        for selector in &intent.issues {
+        if self.previewing() && !intent.issues.is_empty() {
+            self.unchecked("the issue is read from the forge at start, with the features its labels add");
+        }
+        for selector in intent.issues.iter().filter(|_| !self.previewing()) {
             if seen_issue_selectors.insert(selector.clone()) {
                 issues.push(self.resolve_convoy_issue(namespace, &project, selector).await?);
             }
@@ -3492,7 +3646,14 @@ impl AdmissionReadContext<'_> {
         let labels = issue_labels(&issues);
         let (workflow_ref, mut workflow) =
             self.resolve_workflow(namespace, project_ref, &project.spec, &repositories_snapshot, intent, &labels).await?;
-        let inputs = admitted_inputs(&workflow, &intent.inputs)?;
+        let inputs = match &self.preview {
+            Some(log) => {
+                let (values, refusals) = flotilla_resources::resolve_inputs(&workflow, &intent.inputs);
+                log.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).inputs(refusals);
+                values.into_iter().map(|(name, value)| (name, InputValue::String(value))).collect()
+            }
+            None => admitted_inputs(&workflow, &intent.inputs)?,
+        };
         let exclusions = intent
             .promise_exclusions
             .iter()
@@ -3531,7 +3692,9 @@ impl AdmissionReadContext<'_> {
                 Some(name) => convoy_fallback_slug(name, "").trim_end_matches('-').to_string(),
                 None => convoy_issues_fallback_slug(&issues, &project.spec.display_name, project_ref),
             });
-        let generated = if change_request.is_none() && (intent.name.is_none() || intent.branch.is_none()) {
+        let generated = if self.previewing() {
+            Some(Err("a preview asks no model for names".to_owned()))
+        } else if change_request.is_none() && (intent.name.is_none() || intent.branch.is_none()) {
             let issue_context = (!issues.is_empty()).then(|| issues.iter().map(convoy_issue_name_context).collect::<Vec<_>>().join("\n\n"));
             let context = [
                 Some(format!("Project: {}", project.spec.display_name)),
@@ -3578,6 +3741,10 @@ impl AdmissionReadContext<'_> {
             (None, Some(branch)) if continuation.is_some() => required_admission_value(branch, "branch")?.to_string(),
             // Its forges were asked before this request's snapshot was read; an open convoy's hold
             // on it is refused, naming the convoy, as the convoy is created.
+            (None, Some(branch)) if self.previewing() => {
+                self.unchecked("whether the branch is free is checked at start");
+                required_admission_value(branch, "branch")?.to_string()
+            }
             (None, Some(branch)) => {
                 let branch = required_admission_value(branch, "branch")?.to_string();
                 if let Some(holder) = self.local_branch_holder(namespace, project_ref, &repositories_snapshot, &branch, false).await? {
@@ -3585,6 +3752,7 @@ impl AdmissionReadContext<'_> {
                 }
                 branch
             }
+            (None, None) if self.previewing() => required_admission_value(&generated.branch, "generated branch")?.to_string(),
             (None, None) => {
                 let guess = required_admission_value(&generated.branch, "generated branch")?.to_string();
                 validate_convoy_branch(&guess)?;
@@ -3592,6 +3760,7 @@ impl AdmissionReadContext<'_> {
             }
         };
         validate_convoy_branch(&branch)?;
+        self.with_preview(|log| log.stage(crate::preview::Stage::Placement));
         let (placement, minimal_alternatives, vessel_placements, image_builds) = self
             .decide_vessel_placements(
                 &PlacementContext {
@@ -3665,6 +3834,7 @@ impl AdmissionReadContext<'_> {
             .vessel_placements(vessel_placements)
             .image_builds(image_builds)
             .maybe_agent_decisions(self.runtime.agent_decisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take())
+            .notes(self.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone())
             .build())
     }
 }
@@ -3695,6 +3865,9 @@ pub struct PreparedConvoyAdmission {
     pub image_builds: Vec<crate::image_build::PlannedImageBuild>,
     /// What the agent draw decided, for the launch's decision document (#5047).
     pub agent_decisions: Option<AgentDecisions>,
+    /// What the start asked for that changes nothing.
+    #[builder(default)]
+    pub notes: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -4804,19 +4977,22 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
         if !seen.insert(choice.capability.as_str()) {
             return Err(format!("duplicate --agent override for capability `{}`", choice.capability));
         }
-        if !valid_token(&choice.adapter) {
-            return Err(format!("agent adapter `{}` may only contain alphanumerics, `.`, `_`, and `-`", choice.adapter));
+        if let Some(adapter) = choice.adapter.as_ref().filter(|adapter| !valid_token(adapter)) {
+            return Err(format!("agent adapter `{adapter}` may only contain alphanumerics, `.`, `_`, and `-`"));
         }
         if let Some(model) = &choice.model {
             if !valid_token(model) {
                 return Err(format!("agent model `{model}` may only contain alphanumerics, `.`, `_`, and `-`"));
             }
         }
+        if choice.adapter.is_none() && choice.model.is_none() {
+            return Err(format!("--agent override for capability `{}` names neither a harness nor a model", choice.capability));
+        }
         let mut matched = false;
         for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
             if let CrewSource::Agent { selector, .. } = &mut crew.source {
                 if selector.capability == choice.capability {
-                    selector.adapter = Some(choice.adapter.clone());
+                    selector.adapter = choice.adapter.clone();
                     selector.model = choice.model.clone();
                     selector.shape = choice.shape.clone();
                     matched = true;
@@ -4850,24 +5026,26 @@ pub fn apply_agent_overrides(workflow: &mut WorkflowTemplateSpec, overrides: &[f
 }
 
 /// What admission draws each role's agent with (#4783): the fleet's dispatch weights, the
-/// convoy's features, the surface pin, the accounts usable for this start (#5044) and the random
-/// source.
+/// convoy's features, the surface, the accounts usable for this start (#5044) and how each choice
+/// is settled.
 pub struct AgentDraw<'a> {
     pub weights: &'a flotilla_resources::DispatchWeightsSpec,
     /// The weights' version: `<record>@<revision>`, or `builtin` when the fleet holds none.
     pub version: String,
     pub features: &'a [flotilla_resources::ConvoyFeature],
-    /// `--surface`; none takes the weights' default.
+    /// The start's or the workflow's surface; none takes the weights' default.
     pub surface: Option<flotilla_resources::DispatchSurface>,
+    /// Whether the surface is the start's own choice, which a harness the start pins must fit.
+    pub surface_requested: bool,
     /// Per role, the accounts each harness that declares account access could use for this start
     /// ([`crate::account_access::usable_accounts`]). A harness a role's map leaves out is never
     /// dropped for want of an account.
     pub accounts: &'a BTreeMap<String, BTreeMap<String, crate::agent_draw::AccountsFor>>,
-    pub random: &'a dyn crate::random::RandomSource,
+    pub pick: crate::agent_draw::Pick<'a>,
 }
 
 /// The shapes `harness`'s connector declares, its default first; none for a harness without one.
-fn declared_shapes(harness: &str) -> Vec<String> {
+pub fn declared_shapes(harness: &str) -> Vec<String> {
     use flotilla_agent_connector::{SegmentKind, SegmentValues};
     let segments = segments_of(harness);
     let Some(declaration) = segments.declarations().iter().find(|declaration| declaration.kind == SegmentKind::Shape) else {
@@ -4882,11 +5060,13 @@ fn declared_shapes(harness: &str) -> Vec<String> {
     shapes
 }
 
-/// Each agent role's choice, by precedence: a convoy-start override replaces the whole choice of
-/// its capability; otherwise the workflow's selector, each field it leaves out taken from the
-/// role's definition, and what neither fixes drawn from the dispatch weights (#4783). A role
-/// drawn once keeps its draw wherever it appears in the workflow. Records where each setting
-/// came from in `cascade`: a drawn one as `sampled`, with its probability and the weights' version.
+/// Each agent role's choice, by precedence: a convoy-start override replaces the capability's
+/// harness, model and shape; otherwise the workflow's selector, each field it leaves out taken from
+/// the role's definition. What neither fixes is drawn from the dispatch weights among what the
+/// fixed fields allow (#4783). A harness and a model the start pins, or a harness and the surface
+/// it pins, that the weights say do not go together refuse the start. A role drawn once keeps its
+/// draw wherever it appears in the workflow. Records where each setting came from in `cascade`: a
+/// drawn one as `sampled`, with its probability and the weights' version.
 /// Returns each agent role's decisions for the launch's decision document (#5047): the features,
 /// the pins with where each came from, and the draw's working, the one its span logs.
 pub fn choose_agents(
@@ -4897,17 +5077,23 @@ pub fn choose_agents(
     draw: &AgentDraw<'_>,
 ) -> Result<AgentDecisions, String> {
     use flotilla_protocol::decisions::{DecidedFeature, DecidedPin, RoleDecision};
+    apply_agent_overrides(workflow, overrides)?;
     let features: Vec<String> = draw.features.iter().map(|feature| feature.name.clone()).collect();
     let decided_features: Vec<DecidedFeature> = draw
         .features
         .iter()
         .map(|feature| DecidedFeature { name: feature.name.clone(), source: feature_source(feature.source).to_owned() })
         .collect();
-    let mut decisions = AgentDecisions { weights_version: draw.version.clone(), seed: draw.random.seed(), roles: BTreeMap::new() };
+    let seed = match draw.pick {
+        crate::agent_draw::Pick::Random(random) => random.seed(),
+        crate::agent_draw::Pick::Likeliest => 0,
+    };
+    let mut decisions = AgentDecisions { weights_version: draw.version.clone(), seed, ..AgentDecisions::default() };
     let surface = draw.surface.unwrap_or(draw.weights.surface_default);
     let mut drawn: BTreeMap<String, Option<crate::agent_draw::Drawn>> = BTreeMap::new();
     for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
         if let CrewSource::Agent { selector, brief_template, .. } = &mut crew.source {
+            let overridden = overrides.iter().any(|choice| choice.capability == selector.capability);
             let definition = cascade.roles.get(&crew.role).cloned().unwrap_or_default();
             let mut pinned = BTreeMap::new();
             for (field, target, default) in [
@@ -4915,13 +5101,22 @@ pub fn choose_agents(
                 ("model", &mut selector.model, &definition.model),
                 ("shape", &mut selector.shape, &definition.shape),
             ] {
-                if let Some(value) = target.as_ref() {
-                    cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
-                    pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "workflow".to_owned() });
-                } else {
-                    *target = default.as_deref().map(String::from);
-                    if let Some(value) = target.as_ref() {
-                        pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "role definition".to_owned() });
+                let key = format!("roles.{}.{field}", crew.role);
+                match (overridden, target.as_ref()) {
+                    (true, Some(value)) => {
+                        cascade.set(&key, value, override_layer);
+                        pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: override_layer.to_owned() });
+                    }
+                    (true, None) => drop(cascade.settings.remove(&key)),
+                    (false, Some(value)) => {
+                        cascade.set(&key, value, "convoy:workflow");
+                        pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "workflow".to_owned() });
+                    }
+                    (false, None) => {
+                        *target = default.as_deref().map(String::from);
+                        if let Some(value) = target.as_ref() {
+                            pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "role definition".to_owned() });
+                        }
                     }
                 }
             }
@@ -4934,29 +5129,32 @@ pub fn choose_agents(
                 cascade.set(&format!("roles.{}.brief_template", crew.role), template, "convoy:workflow");
                 cascade.roles.entry(crew.role.clone()).or_default().brief_template = None;
             }
-            // `--agent` pins the capability exactly as it always has: nothing is drawn for it.
-            if let Some(choice) = overrides.iter().find(|choice| choice.capability == selector.capability) {
-                decision.pins.insert("agent".to_owned(), DecidedPin { value: choice.adapter.clone(), from: override_layer.to_owned() });
-                continue;
+            if let (true, Some(harness)) = (overridden, &selector.adapter) {
+                let requested = draw.surface_requested.then_some(surface);
+                if let Some(reason) =
+                    crate::agent_draw::clash(draw.weights, harness, selector.model.as_deref(), requested, &declared_shapes)
+                {
+                    return Err(format!("role `{}`: {reason}", crew.role));
+                }
             }
             // A model the weights don't name rides on whichever harness is drawn, as a model
             // without a harness always reskinned the capability's harness.
-            let known = |model: &String| {
-                draw.weights.harnesses.values().any(|harness| {
-                    harness.models.contains_key(model)
-                        || harness.models.values().any(|names| names.weighted().iter().any(|(name, _)| name == model))
-                })
-            };
             let pins = crate::agent_draw::Pins {
                 harness: selector.adapter.clone(),
-                model: selector.model.clone().filter(known),
+                model: selector.model.clone().filter(|model| crate::agent_draw::known_model(draw.weights, model)),
                 shape: selector.shape.clone(),
             };
             // A harness the weights don't name keeps its configured choice whole. Every other role
             // draws, even one pinning harness, model and shape: the draw is then certain, and it
             // spells the pinned model for the harness.
-            let unweighted = pins.harness.as_ref().is_some_and(|harness| !draw.weights.harnesses.contains_key(harness));
-            if unweighted {
+            if let Some(harness) = pins.harness.as_ref().filter(|harness| !draw.weights.harnesses.contains_key(*harness)) {
+                if overridden && draw.surface_requested {
+                    let note =
+                        format!("role `{}`: the dispatch weights do not name {harness}, so the surface does not narrow it", crew.role);
+                    if !decisions.notes.contains(&note) {
+                        decisions.notes.push(note);
+                    }
+                }
                 continue;
             }
             let choice = match drawn.get(&crew.role) {
@@ -4971,14 +5169,16 @@ pub fn choose_agents(
                         &pins,
                         &declared_shapes,
                         draw.accounts.get(&crew.role).unwrap_or(&none),
-                        draw.random,
+                        draw.pick,
                     );
-                    log_draw(&crew.role, &draw.version, draw.random.seed(), &working, result.as_ref().err());
+                    if let crate::agent_draw::Pick::Random(_) = draw.pick {
+                        log_draw(&crew.role, &draw.version, decisions.seed, &working, result.as_ref().err());
+                    }
                     decision.agent = Some(working);
                     let choice = match result {
                         Ok(choice) => Some(choice),
-                        // A role whose harness is configured keeps that choice when the weights
-                        // offer it nothing: the connector's defaults reach the rest, as before.
+                        // A role whose harness is fixed keeps that choice when the weights offer
+                        // it nothing: the connector's defaults reach the rest, as before.
                         Err(_) if pins.harness.is_some() => None,
                         Err(reason) => return Err(format!("role `{}`: {reason}", crew.role)),
                     };
@@ -5033,22 +5233,6 @@ pub fn choose_agents(
             }
         }
     }
-    apply_agent_overrides(workflow, overrides)?;
-    for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
-        if let CrewSource::Agent { selector, .. } = &crew.source {
-            if overrides.iter().any(|choice| choice.capability == selector.capability) {
-                if let Some(agent) = &selector.adapter {
-                    cascade.set(&format!("roles.{}.agent", crew.role), agent, override_layer);
-                }
-                for (field, value) in [("model", &selector.model), ("shape", &selector.shape)] {
-                    match value {
-                        Some(value) => cascade.set(&format!("roles.{}.{field}", crew.role), value, override_layer),
-                        None => drop(cascade.settings.remove(&format!("roles.{}.{field}", crew.role))),
-                    }
-                }
-            }
-        }
-    }
     validate_agent_choices(workflow)?;
     Ok(decisions)
 }
@@ -5060,6 +5244,8 @@ pub struct AgentDecisions {
     pub weights_version: String,
     pub seed: u64,
     pub roles: BTreeMap<String, flotilla_protocol::decisions::RoleDecision>,
+    /// What the start asked for that changes nothing.
+    pub notes: Vec<String>,
 }
 
 /// How long a launch's decision document is given to be written before the write is reported as

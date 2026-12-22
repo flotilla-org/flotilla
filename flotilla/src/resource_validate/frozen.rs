@@ -263,7 +263,7 @@ pub(super) async fn check(
         let snapshot = convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref());
         if let Some(snapshot) = snapshot {
             let spec = WorkflowTemplateSpec::builder()
-                .inputs(convoy.spec.inputs.keys().map(|name| InputDefinition { name: name.clone(), description: None }).collect())
+                .inputs(convoy.spec.inputs.keys().map(|name| InputDefinition { name: name.clone(), ..Default::default() }).collect())
                 .vessels(snapshot.vessels.clone())
                 .turn_delivery(snapshot.turn_delivery.clone())
                 .stall_nudges(snapshot.stall_nudges.clone())

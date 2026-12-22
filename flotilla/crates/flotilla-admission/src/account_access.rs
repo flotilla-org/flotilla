@@ -694,26 +694,14 @@ fn choose(
     judged: &Judged,
     random: &dyn RandomSource,
 ) -> Result<(CredentialName, Selection, BTreeMap<String, f64>), String> {
-    let requester = &alternatives.requester;
-    if let Some((pin, pinned_by)) = pin {
-        let credential = CredentialName(pin.to_string().into());
-        if !alternatives.candidates.contains_key(&credential) {
-            return Err(format!(
-                "account pin `{pin}` for role `{}` is refused: no CredentialGrant authorizes it for `{}`",
-                requester.role, requester.access
-            ));
+    let (usable, weights) = match account_choice(alternatives, pin.map(|(pin, _)| pin), judged)? {
+        AccountChoice::Pinned(credential) => {
+            let pinned_by = pin.map_or_else(String::new, |(_, pinned_by)| pinned_by.to_owned());
+            let odds = BTreeMap::from([(credential.0.to_string(), 1.0)]);
+            return Ok((credential, Selection::Pin { pinned_by: pinned_by.into() }, odds));
         }
-        if let Some(reason) = alternatives.exclusions.get(&credential) {
-            return Err(format!("account pin `{pin}` for role `{}` is refused: {reason}", requester.role));
-        }
-        let odds = BTreeMap::from([(pin.to_owned(), 1.0)]);
-        return Ok((credential, Selection::Pin { pinned_by: pinned_by.to_string().into() }, odds));
-    }
-    let usable = alternatives.usable();
-    if usable.is_empty() {
-        return Err(format!("role `{}` has no usable credential for `{}`", requester.role, requester.access));
-    }
-    let weights = judged.weights(&usable);
+        AccountChoice::Draw { usable, weights } => (usable, weights),
+    };
     let index = if weights.iter().all(|weight| *weight == weights[0]) {
         random.below(u32::try_from(usable.len()).map_err(|_| "too many candidates for a draw".to_string())?) as usize
     } else {
@@ -725,6 +713,39 @@ fn choose(
     let credential = usable[index].clone();
     let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
     Ok((credential, Selection::Draw { index, chance_ppm }, odds))
+}
+
+/// What a requester's account is chosen from: its pin, or the usable candidates drawn among by
+/// their weights.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AccountChoice {
+    Pinned(CredentialName),
+    Draw { usable: Vec<CredentialName>, weights: Vec<f64> },
+}
+
+/// The choice open to `alternatives` under `pin`, each usable candidate weighed by its pace in
+/// `judged`; a pin it cannot use, or no usable candidate, refuses it.
+pub fn account_choice(alternatives: &RequesterAlternatives, pin: Option<&str>, judged: &Judged) -> Result<AccountChoice, String> {
+    let requester = &alternatives.requester;
+    if let Some(pin) = pin {
+        let credential = CredentialName(pin.to_string().into());
+        if !alternatives.candidates.contains_key(&credential) {
+            return Err(format!(
+                "account pin `{pin}` for role `{}` is refused: no CredentialGrant authorizes it for `{}`",
+                requester.role, requester.access
+            ));
+        }
+        if let Some(reason) = alternatives.exclusions.get(&credential) {
+            return Err(format!("account pin `{pin}` for role `{}` is refused: {reason}", requester.role));
+        }
+        return Ok(AccountChoice::Pinned(credential));
+    }
+    let usable: Vec<CredentialName> = alternatives.usable().into_iter().cloned().collect();
+    if usable.is_empty() {
+        return Err(format!("role `{}` has no usable credential for `{}`", requester.role, requester.access));
+    }
+    let weights = judged.weights(&usable.iter().collect::<Vec<_>>());
+    Ok(AccountChoice::Draw { usable, weights })
 }
 
 /// Build the record for a selection.
@@ -775,19 +796,15 @@ pub async fn choose_bindings(
     random: &dyn RandomSource,
     now: Timestamp,
 ) -> Result<ChosenBindings, String> {
-    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
-    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
+    let (alternatives, judged) =
+        account_alternatives(reads, accounts, namespace, project_ref, repositories, workflow, placements, fallback, usage, now).await?;
     let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
     if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
         return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
     }
     let mut pending = Vec::new();
     let mut workings = Vec::new();
-    for alternative in &mut alternatives {
-        let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
-        if let Some((spec, decision)) = placement {
-            check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
-        }
+    for alternative in &alternatives {
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
         let selected = select(alternative, pin, &judged, random)?;
         let mut working = selected.working.clone();
@@ -805,6 +822,33 @@ pub async fn choose_bindings(
 pub struct ChosenBindings {
     pub pending: Vec<PendingBinding>,
     pub workings: Vec<(String, AccountWorking)>,
+}
+
+/// Each account requester of `workflow`, with the credentials granted for it and why each is not
+/// usable: at a usage limit, under the reserve, or not held where its vessel is placed; and their
+/// usage, which the draw weighs them by.
+#[allow(clippy::too_many_arguments)]
+pub async fn account_alternatives(
+    reads: &AccountAccessReads,
+    accounts: &dyn AccountRecords,
+    namespace: &str,
+    project_ref: Option<&str>,
+    repositories: &[ConvoyRepositorySpec],
+    workflow: &WorkflowTemplateSpec,
+    placements: &BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
+    fallback: Option<(&FulfilmentKindSpec, &PlacementDecision)>,
+    usage: Usage<'_>,
+    now: Timestamp,
+) -> Result<(Vec<RequesterAlternatives>, Judged), String> {
+    let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
+    let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
+    for alternative in &mut alternatives {
+        let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
+        if let Some((spec, decision)) = placement {
+            check_at_host(reads, namespace, std::slice::from_mut(alternative), spec, &decision.target_host, &decision.kind).await?;
+        }
+    }
+    Ok((alternatives, judged))
 }
 
 /// The reason a withdrawn authorization records (#3882).

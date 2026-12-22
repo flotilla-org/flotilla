@@ -501,11 +501,14 @@ pub fn resolve_inputs(spec: &WorkflowTemplateSpec, given: &[(String, String)]) -
             Some(value) => {
                 values.insert(input.name.clone(), value);
             }
-            None => {
+            None if input.is_required() => {
                 values.remove(&input.name);
-                if input.is_required() {
-                    refusals.push(refuse(&input.name, "this workflow needs it".into()));
-                }
+                refusals.push(refuse(&input.name, "this workflow needs it".into()));
+            }
+            // An optional input left out is empty, or false for a flag.
+            None => {
+                let empty = if input.input_type == InputType::Flag { "false" } else { "" };
+                values.insert(input.name.clone(), empty.to_owned());
             }
         }
     }

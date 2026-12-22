@@ -664,6 +664,7 @@ async fn a_start_with_only_a_brief_lands_its_task_on_the_report() {
     // start draws from the dispatch weights.
     let params = serde_json::json!({
         "brief": format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} reporter"),
+        "workflow": flotilla_resources::TASK_WORKFLOW,
         "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
         "placement": DUMMY_FULFILMENT_KIND,
     });
@@ -696,6 +697,7 @@ async fn a_start_needing_what_no_candidate_offers_is_refused_with_its_reason() {
     let project = format!("project:{}", catalog::FLEET_PROJECT);
     let params = serde_json::json!({
         "brief": "Train the model.",
+        "workflow": flotilla_resources::TASK_WORKFLOW,
         "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
         "needs": "hardware:gpu",
     });
