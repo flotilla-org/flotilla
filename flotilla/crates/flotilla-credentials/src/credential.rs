@@ -7,6 +7,7 @@ use std::{
 
 use async_trait::async_trait;
 use chrono::{DateTime, Duration, Utc};
+use flotilla_config::RelayConfig;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::runner::{CredentialDeliveryPaths, HARNESS_AUTH_FILES};
 use flotilla_environment::environment::{
@@ -117,28 +118,16 @@ struct GithubAppToken {
     expires_at: DateTime<Utc>,
 }
 
-/// This host's relay install, from `[relay]` in `daemon.toml`: where a `flotilla-work` source's
-/// tokens are minted. The consumer token file is read on every request, so a rotation takes effect
-/// at once; it is never staged to a vessel.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct FlotillaWorkRelay {
-    pub endpoint: String,
-    pub install_id: String,
-    pub consumer_token_file: PathBuf,
-}
-
 /// Who signs for a GitHub App token: this host's App key, or flotilla.work for this host's relay
-/// install.
+/// install (`[relay]` in `daemon.toml`), whose consumer token file is read on every request.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum GithubAppSigner {
     LocalKey { app_id_path: String, private_key_path: String },
-    FlotillaWork(FlotillaWorkRelay),
+    FlotillaWork(RelayConfig),
 }
 
 /// How long a request to flotilla.work may take before it counts as a failed refresh.
 const FLOTILLA_WORK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-/// The most of a refusal's text an error carries.
-const FLOTILLA_WORK_REFUSAL_CHARS: usize = 300;
 
 #[derive(Clone, Debug)]
 struct GithubAppMintRequest {
@@ -268,38 +257,13 @@ impl GithubAppTokenMinter for RealGithubAppTokenMinter {
 }
 
 /// The base of this host's install on flotilla.work: `<endpoint>/i/<install>`.
-fn flotilla_work_install_url(relay: &FlotillaWorkRelay) -> String {
+fn flotilla_work_install_url(relay: &RelayConfig) -> String {
     format!("{}/i/{}", relay.endpoint.trim_end_matches('/'), relay.install_id)
-}
-
-/// A refusal's text, bounded: the relay's refusals name what was refused and carry no token.
-fn flotilla_work_refusal(body: &[u8]) -> String {
-    let text = String::from_utf8_lossy(body);
-    let text = text.trim();
-    match text.char_indices().nth(FLOTILLA_WORK_REFUSAL_CHARS) {
-        Some((end, _)) => format!("{}…", &text[..end]),
-        None => text.to_string(),
-    }
 }
 
 impl RealGithubAppTokenMinter {
     /// The install's consumer token, read on every request so a rotation takes effect at once.
-    async fn flotilla_work_token(relay: &FlotillaWorkRelay) -> Result<String, String> {
-        let token = tokio::fs::read_to_string(&relay.consumer_token_file)
-            .await
-            .map_err(|error| format!("read relay consumer token file `{}`: {error}", relay.consumer_token_file.display()))?;
-        let token = token.trim();
-        if token.is_empty() {
-            return Err(format!("relay consumer token file `{}` is empty", relay.consumer_token_file.display()));
-        }
-        Ok(token.to_string())
-    }
-
-    async fn flotilla_work_send(
-        &self,
-        relay: &FlotillaWorkRelay,
-        request: reqwest::Request,
-    ) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
+    async fn flotilla_work_send(&self, relay: &RelayConfig, request: reqwest::Request) -> Result<(reqwest::StatusCode, Vec<u8>), String> {
         let label = ChannelLabel::http_from_url(request.url().as_str());
         let response = self
             .http
@@ -311,8 +275,8 @@ impl RealGithubAppTokenMinter {
 
     /// The installation the relay install is bound to for `repository`'s owner; the relay answers
     /// from its operator's bindings, without the App key.
-    async fn flotilla_work_installation(&self, relay: &FlotillaWorkRelay, repository: &str) -> Result<u64, String> {
-        let token = Self::flotilla_work_token(relay).await?;
+    async fn flotilla_work_installation(&self, relay: &RelayConfig, repository: &str) -> Result<u64, String> {
+        let token = relay.consumer_token().await?;
         let mut url = Url::parse(&format!("{}/github/installation", flotilla_work_install_url(relay)))
             .map_err(|error| format!("invalid relay endpoint `{}`: {error}", relay.endpoint))?;
         url.query_pairs_mut().append_pair("repository", repository);
@@ -327,7 +291,7 @@ impl RealGithubAppTokenMinter {
             return Err(format!(
                 "flotilla.work at {} found no installation for repository `{repository}` (HTTP {status}): {}",
                 relay.endpoint,
-                flotilla_work_refusal(&body)
+                String::from_utf8_lossy(&body)
             ));
         }
         serde_json::from_slice::<rigging_relay_protocol::github::Installation>(&body)
@@ -337,12 +301,8 @@ impl RealGithubAppTokenMinter {
 
     /// An installation token minted by flotilla.work, narrowed to the request's repositories and
     /// permissions, passed through unchanged.
-    async fn flotilla_work_mint(
-        &self,
-        relay: &FlotillaWorkRelay,
-        request: &GithubAppMintRequest,
-    ) -> Result<GithubAppToken, GithubAppMintError> {
-        let token = Self::flotilla_work_token(relay).await.map_err(GithubAppMintError::Other)?;
+    async fn flotilla_work_mint(&self, relay: &RelayConfig, request: &GithubAppMintRequest) -> Result<GithubAppToken, GithubAppMintError> {
+        let token = relay.consumer_token().await.map_err(GithubAppMintError::Other)?;
         let body = rigging_relay_protocol::github::TokenRequest {
             installation_id: request.installation_id,
             repositories: request.repositories.clone(),
@@ -361,7 +321,7 @@ impl RealGithubAppTokenMinter {
                 "flotilla.work at {} refused a token for installation {} (HTTP {status}): {}",
                 relay.endpoint,
                 request.installation_id,
-                flotilla_work_refusal(&body)
+                String::from_utf8_lossy(&body)
             )
         };
         if status == reqwest::StatusCode::NOT_FOUND {
@@ -456,7 +416,7 @@ pub struct CredentialStore {
     /// The proxy captured vessels' credentials are put to, once the daemon has one.
     captured_egress: std::sync::OnceLock<Arc<dyn CapturedEgress>>,
     /// This host's relay install, from `[relay]`: where `flotilla-work` sources mint their tokens.
-    flotilla_work: std::sync::OnceLock<FlotillaWorkRelay>,
+    flotilla_work: std::sync::OnceLock<RelayConfig>,
 }
 
 #[derive(Clone)]
@@ -1018,7 +978,7 @@ impl CredentialStore {
 
     /// This host's relay install (`[relay]` in `daemon.toml`), where `flotilla-work` sources mint
     /// their tokens. Without it, such a source is not available on this host.
-    pub fn set_flotilla_work(&self, relay: FlotillaWorkRelay) {
+    pub fn set_flotilla_work(&self, relay: RelayConfig) {
         let _ = self.flotilla_work.set(relay);
     }
 
@@ -2350,9 +2310,7 @@ impl CredentialStore {
             }
             // Only where this host has `[relay]` and its consumer token file holds a token.
             CredentialSource::FlotillaWork => match self.flotilla_work.get() {
-                Some(relay) => {
-                    tokio::fs::metadata(&relay.consumer_token_file).await.is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
-                }
+                Some(relay) => relay.consumer_token().await.is_ok(),
                 None => false,
             },
         }
@@ -4810,7 +4768,7 @@ interactions:
         let session = Session::replaying_from_str(fixture, Masks::new());
         let runner = Arc::new(RecordingRunner::default());
         let store = flotilla_work_store(&engine, state.path(), &session, runner.clone());
-        store.set_flotilla_work(FlotillaWorkRelay {
+        store.set_flotilla_work(RelayConfig {
             endpoint: "https://relay.example/".into(),
             install_id: "lab".into(),
             consumer_token_file: token_file.clone(),
@@ -4852,7 +4810,7 @@ interactions:
         let session = Session::replaying_from_str(fixture, Masks::new());
         let runner = Arc::new(RecordingRunner::default());
         let store = flotilla_work_store(&engine, state.path(), &session, runner.clone());
-        store.set_flotilla_work(FlotillaWorkRelay {
+        store.set_flotilla_work(RelayConfig {
             endpoint: "https://relay.example".into(),
             install_id: "lab".into(),
             consumer_token_file: token_file,
@@ -4883,7 +4841,7 @@ interactions:
         let token_file = state.path().join("relay-consumer-token");
         tokio::fs::write(&token_file, "").await.expect("write empty consumer token");
         let empty = flotilla_work_store(&engine, state.path(), &session, runner);
-        empty.set_flotilla_work(FlotillaWorkRelay {
+        empty.set_flotilla_work(RelayConfig {
             endpoint: "https://relay.example".into(),
             install_id: "lab".into(),
             consumer_token_file: token_file,

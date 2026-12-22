@@ -38,7 +38,7 @@ pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STAB
 
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore, FlotillaWorkRelay};
+use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
 use flotilla_discovery::registry::ProviderRegistry;
@@ -307,11 +307,7 @@ impl DaemonRuntime {
         ));
         // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
         if let Some(relay) = &relay {
-            credential_store.set_flotilla_work(FlotillaWorkRelay {
-                endpoint: relay.endpoint.clone(),
-                install_id: relay.install_id.clone(),
-                consumer_token_file: relay.consumer_token_file.clone(),
-            });
+            credential_store.set_flotilla_work(relay.clone());
         }
         // Cleanup must precede admitting commands that can mint new staging files.
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {

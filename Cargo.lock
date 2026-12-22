@@ -3314,6 +3314,7 @@ dependencies = [
  "flotilla-build-features-tracing",
  "flotilla-build-features-types",
  "flotilla-capability-contract",
+ "flotilla-config",
  "flotilla-credentials-testkit",
  "flotilla-discovery-api",
  "flotilla-discovery-testkit",

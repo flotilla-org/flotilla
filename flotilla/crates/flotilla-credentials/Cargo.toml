@@ -12,6 +12,7 @@ skip-no-sandbox-tests = ["flotilla-store/skip-no-sandbox-tests"]
 [dependencies]
 flotilla-environment = {workspace = true}
 flotilla-vcs = {workspace = true}
+flotilla-config = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 rigging-tls = {workspace = true}
