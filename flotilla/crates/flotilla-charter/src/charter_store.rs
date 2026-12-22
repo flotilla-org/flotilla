@@ -3,7 +3,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
     io::Read,
     path::{Component, Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -211,17 +211,19 @@ impl RevisionedTree for GitRevisionedTree<'_> {
     }
 }
 
-/// Share exclusion across timer, explicit refresh and candidate reads. Weak
-/// entries keep transient source identities from retaining locks indefinitely.
-pub fn reconciliation_lock(identity: &str) -> Arc<tokio::sync::Mutex<()>> {
-    static LOCKS: OnceLock<flotilla_provider_runtime::weak_registry::WeakRegistry<String, tokio::sync::Mutex<()>>> = OnceLock::new();
-    LOCKS.get_or_init(Default::default).get(identity)
-}
+/// The exclusion one daemon's charter authors share, one lock per namespace: the fleet's manifest
+/// reconciliation and project registration and refresh write the same definitions, so each takes
+/// its namespace's lock first. A clone shares the locks; each daemon holds its own, so two daemons
+/// in one process (a shared test binary) never wait on each other's store (#4807). Weak entries
+/// keep a namespace no author holds from retaining its lock.
+#[derive(Clone, Default)]
+pub struct AuthoringLocks(Arc<flotilla_provider_runtime::weak_registry::WeakRegistry<String, tokio::sync::Mutex<()>>>);
 
-/// Fleet and legacy project writers share one exclusion during pointer cut-over.
-/// Release this guard before entering another charter-authoring operation.
-pub fn authoring_lock(namespace: &str) -> Arc<tokio::sync::Mutex<()>> {
-    reconciliation_lock(&format!("charter-authoring:{namespace}"))
+impl AuthoringLocks {
+    /// `namespace`'s lock. Release its guard before entering another charter-authoring operation.
+    pub fn namespace(&self, namespace: &str) -> Arc<tokio::sync::Mutex<()>> {
+        self.0.get(namespace)
+    }
 }
 
 /// The cache holds Git objects only. No checkout, reset, or fast-forward step
@@ -926,12 +928,28 @@ mod tests {
     // than block unrelated Projects indefinitely.
     #[tokio::test(start_paused = true)]
     async fn source_read_deadline_releases_authoring_lock() {
-        let lock = super::authoring_lock("deadline-test");
+        let lock = super::AuthoringLocks::default().namespace("deadline-test");
         let guard = lock.lock().await;
         let error = super::source_read(std::future::pending::<Result<(), String>>()).await.expect_err("deadline");
         assert!(error.contains("30 seconds"));
         drop(guard);
         assert!(lock.try_lock().is_ok());
+    }
+
+    // Behaviour (#4807): a namespace's authoring lock excludes the authors of one daemon, which
+    // share its locks, and never another daemon's, whose locks are its own however its namespace
+    // is named.
+    #[test]
+    fn a_daemons_authoring_locks_exclude_its_own_authors_only() {
+        let daemon = super::AuthoringLocks::default();
+        let reconciler = daemon.clone();
+        let other = super::AuthoringLocks::default();
+
+        let held = daemon.namespace("flotilla");
+        let _guard = held.try_lock().expect("an unheld namespace");
+        assert!(reconciler.namespace("flotilla").try_lock().is_err(), "the same daemon's author waits");
+        assert!(reconciler.namespace("other").try_lock().is_ok(), "another namespace of the daemon proceeds");
+        assert!(other.namespace("flotilla").try_lock().is_ok(), "another daemon's author of the namespace proceeds");
     }
     use hegel::generators as gs;
 
