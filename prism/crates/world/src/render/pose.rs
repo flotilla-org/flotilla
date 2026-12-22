@@ -17,7 +17,12 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn upload(d: &Device, mesh: &Articulation, trace: bool) -> Self {
+    pub(super) fn upload(
+        d: &Device,
+        mesh: &Articulation,
+        trace: bool,
+        single_device_models: bool,
+    ) -> Self {
         let init = |label, usage, contents: &[u8]| {
             d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some(label),
@@ -34,7 +39,11 @@ impl Controls {
         let (raw, bind, scale, origin) = if let Some(s) = source {
             assert_eq!(mesh.source_vertices.len(), mesh.vertices.len());
             (
-                s.geometry.buffer_traced(d, trace),
+                if single_device_models {
+                    s.geometry.buffer_traced(d, trace)
+                } else {
+                    s.geometry.upload_traced(d, trace)
+                },
                 s.bind.as_slice(),
                 s.scale,
                 s.origin,
@@ -292,7 +301,7 @@ fn controls_follow_palette_without_accumulating_motion() -> Result<(), Box<dyn s
         joint_count: 2,
         ..Default::default()
     };
-    let controls = Controls::upload(&device, &mesh, false);
+    let controls = Controls::upload(&device, &mesh, false, false);
     let read = buffer(&device, controls.vertices.size(), BufferUsages::MAP_READ);
     let rest = JointPose {
         transform: Mat4::IDENTITY.to_cols_array_2d(),
@@ -349,5 +358,48 @@ fn controls_follow_palette_without_accumulating_motion() -> Result<(), Box<dyn s
         }
         read.unmap();
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn independent_renderer_can_use_a_model_already_resident_elsewhere(
+) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::{block_on, PartSource, RendererOptions, Vertex};
+    use bytemuck::Zeroable;
+    let make_device = || -> Result<_, Box<dyn std::error::Error>> {
+        let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+        Ok(block_on(adapter.request_device(&Default::default()))?)
+    };
+    let (a, _qa) = make_device()?;
+    let (b, _qb) = make_device()?;
+    // Buffer IDs can coincide in independent instances. Seed the other
+    // device with a different allocation order as well.
+    let _padding = buffer(&a, 256, BufferUsages::VERTEX);
+    let mut geometry = prism_core::resident::Geometry::default();
+    geometry.resize(3, prism_core::resident::Vertex::zeroed());
+    let shared = geometry.buffer(&a);
+    let mesh = Articulation {
+        source: Some(PartSource {
+            geometry,
+            bind: vec![Mat4::IDENTITY],
+            scale: Vec3::ONE,
+            origin: Vec3::ZERO,
+        }),
+        source_vertices: vec![0, 1, 2],
+        vertices: vec![Vertex::zeroed(); 3],
+        indices: vec![0, 1, 2],
+        joints: vec![0; 3],
+        joint_count: 1,
+    };
+    let own = Controls::upload(
+        &b,
+        &mesh,
+        false,
+        RendererOptions::default().single_device_models,
+    );
+    assert_eq!(own.raw.size(), shared.size());
+    let same = Controls::upload(&a, &mesh, false, true);
+    assert_eq!(same.raw, shared);
     Ok(())
 }
