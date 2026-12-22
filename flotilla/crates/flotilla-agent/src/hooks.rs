@@ -234,7 +234,7 @@ impl HarnessHookParser for ClaudeCodeParser {
             }
             "stop-failure" => {
                 // Claude Code fires StopFailure in place of Stop when a turn ends on an API error
-                // (CLAUDE_CODE_VERIFIED 2.1.337): the turn has stopped, so the agent is idle, and
+                // (CLAUDE_CODE_VERIFIED 2.1.354, as at 2.1.337): the turn has stopped, so the agent is idle, and
                 // `last_assistant_message` is the notice the harness showed, such as a usage
                 // limit's "You've hit your weekly limit · resets Dec 20, 6pm (UTC)".
                 let parsed: ClaudeStopFailurePayload =
@@ -627,7 +627,7 @@ pub fn hook_event_name(harness: &AgentHarness, event: &str) -> Option<&'static s
 
 /// When the limit a harness's stop notice names resets, as the notice states it (#4906): Claude
 /// Code's usage-limit notice ends `resets <time>`, with `<time>` written as its client formats a
-/// reset (CLAUDE_CODE_VERIFIED 2.1.337): `6pm (UTC)` or `6:30pm (UTC)` within a day of `now`,
+/// reset (CLAUDE_CODE_VERIFIED 2.1.354, as at 2.1.337): `6pm (UTC)` or `6:30pm (UTC)` within a day of `now`,
 /// otherwise `Dec 20, 6pm (UTC)`, with the year only when it is not `now`'s.
 ///
 /// Read from the notice, never derived: a notice with no reset time, or one stated in a zone other
@@ -1072,26 +1072,50 @@ mod tests {
         assert_eq!(decoded, event);
     }
 
-    /// StopFailure payloads recorded from Claude Code 2.1.337 against a stand-in Messages API that
-    /// refused each request with a usage limit (`429`, `anthropic-ratelimit-unified-status:
-    /// rejected`), with the hook's stdin saved as it arrived; only the local paths are masked. The
-    /// subscription ones were recorded at 2026-12-19 13:1x UTC with the limit resetting on
-    /// 2026-12-21 at 18:00 UTC (`weekly`) and that day at 18:30 UTC (`today`); `apikey` is an API-key
-    /// session's refusal, which states no reset.
+    /// StopFailure payloads recorded from Claude Code against a stand-in Messages API that refused
+    /// each request with a usage limit (`429`, `anthropic-ratelimit-unified-status: rejected`), with
+    /// the hook's stdin saved as it arrived; only the local paths are masked
+    /// (`tests/fixtures/record-stop-failure.py`). Each subscription limit resets more than a day
+    /// after the recording at 18:00 UTC (`weekly`) or later that day (`today`); `apikey` is an
+    /// API-key session's refusal, which states no reset. Each row is the recording's time, its
+    /// payload, the notice and the reset it states.
     const RECORDED_AT: &str = "2026-12-19T13:12:00Z";
-    const STOP_FAILURES: [(&str, &str, Option<&str>); 3] = [
+    const STOP_FAILURES: [(&str, &str, &str, Option<&str>); 6] = [
+        // 2.1.337, recorded at 2026-12-19 13:1x UTC.
         (
+            RECORDED_AT,
             include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json"),
             "You've hit your weekly limit \u{b7} resets Dec 21, 6pm (UTC)",
             Some("2026-12-21T18:00:00Z"),
         ),
         (
+            RECORDED_AT,
             include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-today.json"),
             "You've hit your weekly limit \u{b7} resets 6:30pm (UTC)",
             Some("2026-12-19T18:30:00Z"),
         ),
         (
+            RECORDED_AT,
             include_str!("../tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json"),
+            "API Error: Request rejected (429) \u{b7} This request would exceed your account's rate limit. Please try again later.",
+            None,
+        ),
+        // 2.1.354 (CLAUDE_CODE_VERIFIED), recorded at 2026-12-21 21:52 UTC.
+        (
+            "2026-12-21T21:52:27Z",
+            include_str!("../tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json"),
+            "You've hit your weekly limit \u{b7} resets Dec 23, 6pm (UTC)",
+            Some("2026-12-23T18:00:00Z"),
+        ),
+        (
+            "2026-12-21T21:52:27Z",
+            include_str!("../tests/fixtures/claude-code-2.1.354/stop-failure-today.json"),
+            "You've hit your weekly limit \u{b7} resets 11:30pm (UTC)",
+            Some("2026-12-21T23:30:00Z"),
+        ),
+        (
+            "2026-12-21T21:52:27Z",
+            include_str!("../tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json"),
             "API Error: Request rejected (429) \u{b7} This request would exceed your account's rate limit. Please try again later.",
             None,
         ),
@@ -1106,13 +1130,13 @@ mod tests {
     // notice states, and a notice that states none resets at no known time.
     #[test]
     fn a_recorded_stop_failure_reports_the_harness_notice_and_its_reset() {
-        for (payload, notice, resets) in STOP_FAILURES {
+        for (recorded_at, payload, notice, resets) in STOP_FAILURES {
             let parsed = ClaudeCodeParser.parse_event("stop-failure", payload.as_bytes()).expect("parse");
             assert_eq!(parsed.event_type, AgentEventType::Idle);
             assert_eq!(parsed.cwd.as_deref(), Some("/work"));
             assert!(parsed.session_id.is_some());
             assert_eq!(parsed.stop_notice.as_deref(), Some(notice));
-            assert_eq!(stop_notice_resets_at(notice, at(RECORDED_AT)), resets.map(at), "{notice}");
+            assert_eq!(stop_notice_resets_at(notice, at(recorded_at)), resets.map(at), "{notice}");
 
             let event = hook_event("claude-code", "stop-failure", payload.as_bytes(), None, Some("explicit")).expect("event");
             assert_eq!(event.hook_event.as_deref(), Some("StopFailure"));
@@ -1134,7 +1158,7 @@ mod tests {
         assert_eq!(parse(r#"{}"#).as_deref(), Some("the harness stopped its turn on an error"));
     }
 
-    /// A reset time as Claude Code 2.1.337 writes it in UTC (its `tj` formatter): the clock alone
+    /// A reset time as Claude Code 2.1.337 writes it, and 2.1.354 as recorded, in UTC (its `tj` formatter): the clock alone
     /// within a day, otherwise the month and day, with the year when it is not `now`'s; minutes only
     /// when not on the hour.
     fn claude_reset(reset: chrono::DateTime<chrono::Utc>, now: chrono::DateTime<chrono::Utc>) -> String {
