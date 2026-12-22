@@ -264,8 +264,10 @@ async fn an_earlier_builds_backlog_shrinks_to_what_still_stands() {
 // one's receiver, sender and first line, and why it was dropped. The convoy's end withdraws it.
 #[tokio::test(start_paused = true)]
 async fn an_unreached_receiver_is_one_message_saying_what_was_not_delivered() {
-    let fleet = TestDaemon::builder().resync(Duration::from_secs(7 * 24 * 60 * 60)).start().await;
-    fleet.vendor().refuse_provisioning(true);
+    // Its environment takes longer to come than a message waits for a session.
+    let environment = format!("realise_delay_ms = {}", 48 * 60 * 60 * 1000);
+    let resync = Duration::from_secs(7 * 24 * 60 * 60);
+    let fleet = TestDaemon::builder().environment(&environment).resync(resync).start().await;
     let convoy = fleet.dispatch(catalog::CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
     let seat = flotilla_resources::convoy::engine::seat_address(&project, &convoy, "coder").expect("the seat").to_string();
