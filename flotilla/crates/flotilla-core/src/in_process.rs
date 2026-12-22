@@ -5755,7 +5755,9 @@ impl InProcessDaemon {
             }
             CommandAction::QueryMessageContacts { context, title } => {
                 let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title.as_deref()).await;
-                let contacts = book.and_then(|book| Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?)));
+                let contacts = book.and_then(|book| {
+                    Ok((flotilla_agent::prompts::address_book(&book), serde_json::to_value(book).map_err(|error| error.to_string())?))
+                });
                 answer(contacts, |(text, book)| CommandValue::MessageContacts { text, book })
             }
             CommandAction::QueryCrewList { context } => {

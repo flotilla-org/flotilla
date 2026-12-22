@@ -332,8 +332,7 @@ async fn unknown_project_contact_query_reports_configuration_error() {
     let book =
         crew_address_book(&receivers(&view), &cascade(&view), "flotilla", "missing/task/work/coder").await.expect("diagnostic projection");
     assert_eq!(book.routing_issue.as_deref(), Some("unknown Project `missing`"));
-    assert!(book.render().contains("unknown Project `missing`"));
-    assert!(!book.render().contains("No current subscriber"));
+    assert!(book.supervision.is_empty(), "the routing issue stands in for an unoccupied supervision path");
 }
 
 /// A convoy named `name` in `project`, titled `title`, started by the session of `starter`'s
@@ -413,5 +412,4 @@ fn a_callers_children_come_before_its_project() {
     let second = titled("child#2", "p", Some("review"), Some(("lead#1", "governor")));
     let both = resolve_title([&mine, &elsewhere, &second], &caller, "Review");
     assert_eq!((both.level, resolved_names(&both)), (Some(TitleLevel::StartedByYou), vec!["child#1", "child#2"]));
-    assert!(both.render().contains("2 convoys started by you have this title"), "{}", both.render());
 }
