@@ -1568,18 +1568,14 @@ impl Vcs for FlotillaVcs {
             }
             if unsaved.any() {
                 // The clone goes with the checkout: its saved work must be held by one that stays,
-                // the keeper the daemon names or else the reference clone it borrows from.
+                // the keeper the daemon names (an environment's reference mount is read-only).
                 let reference = abandoned::abandoned_ref(context);
-                match (context.keeper, &self.strategy) {
-                    (Some(keeper), _) => {
+                match context.keeper {
+                    Some(keeper) => {
                         let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
                         abandoned::carry_saved(&*self.runner, path, &keeper, &reference, &commit).await?;
                     }
-                    (None, GitCheckoutStrategy::ReferenceClone(reference_clone)) => {
-                        let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
-                        abandoned::copy_saved(&*self.runner, path, reference_clone.reference_dir(), &reference, &commit).await?;
-                    }
-                    (None, _) => {
+                    None => {
                         return Err(format!(
                             "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
                         ))
@@ -3824,7 +3820,9 @@ mod tests {
         let strategy =
             GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(Arc::clone(&runner), ExecutionEnvironmentPath::new(&keeper)));
         let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(&root), Arc::clone(&runner), strategy);
-        let CheckoutRemoval::SavedAndRemoved { reference } = vcs.remove_clone(target.to_str().unwrap(), &TEARDOWN).await.expect("removal")
+        let host = flotilla_provider_runtime::ProcessCommandRunner;
+        let keeping = RemovalContext { keeper: Some(SavedWorkKeeper { runner: &host, clone: &keeper }), ..TEARDOWN };
+        let CheckoutRemoval::SavedAndRemoved { reference } = vcs.remove_clone(target.to_str().unwrap(), &keeping).await.expect("removal")
         else {
             panic!("unpublished work is saved")
         };
@@ -4580,8 +4578,11 @@ mod tests {
         assert_eq!(materialised.provenance, CheckoutBranchProvenance::CreatedForConvoy);
         let dirty_file = Path::new(target).join("untracked.txt");
         std::fs::write(&dirty_file, "keep me\n").expect("dirty file");
+        let host = flotilla_provider_runtime::ProcessCommandRunner;
+        let reference_dir = source.join(".git");
+        let keeping = RemovalContext { keeper: Some(SavedWorkKeeper { runner: &host, clone: &reference_dir }), ..TEARDOWN };
         let CheckoutRemoval::SavedAndRemoved { reference } =
-            vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect("save dirty clone")
+            vcs.remove_materialised_checkout("feature/new", target, &keeping).await.expect("save dirty clone")
         else {
             panic!("a dirty clone's work is saved")
         };
@@ -4593,7 +4594,7 @@ mod tests {
 
     // An environment mounts its reference clone read-only (#5098): a reference clone's work is
     // carried out of the environment into the host clone behind that mount, which keeps it, and
-    // the checkout goes.
+    // the checkout goes, however many environments of the repository are removed at once.
     #[tokio::test]
     async fn a_reference_clones_work_is_kept_by_the_host_clone_behind_a_read_only_mount() {
         // Process boundary fake: the environment's runner, which cannot write the reference.
@@ -4656,30 +4657,43 @@ mod tests {
             ExecutionEnvironmentPath::new(&reference_dir),
         ));
         let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(&source), Arc::clone(&environment), strategy);
-        let target = dir.path().join("environment-clone");
-        let target = target.to_str().expect("target path");
-        vcs.materialise_checkout("feature/new", Some("main"), target, "flotilla-managed: convoy/new").await.expect("reference clone");
-        std::fs::write(Path::new(target).join("unpushed.txt"), "an unpushed commit\n").expect("unpushed file");
-        git(Path::new(target), &["add", "unpushed.txt"]);
-        commit(Path::new(target), "unpushed");
-        std::fs::write(Path::new(target).join("untracked.txt"), "keep me\n").expect("dirty file");
+        // Two crews of one repository, each in its own environment over the same reference.
+        let crews = ["work", "aide"].map(|crew| {
+            let target = dir.path().join(format!("environment-{crew}"));
+            (crew, format!("feature/{crew}"), target.to_str().expect("target path").to_owned())
+        });
+        for (crew, branch, target) in &crews {
+            vcs.materialise_checkout(branch, Some("main"), target, "flotilla-managed: convoy").await.expect("reference clone");
+            let target = Path::new(target);
+            std::fs::write(target.join("unpushed.txt"), format!("{crew}'s unpushed commit\n")).expect("unpushed file");
+            git(target, &["add", "unpushed.txt"]);
+            commit(target, "unpushed");
+            std::fs::write(target.join("untracked.txt"), format!("{crew}'s work\n")).expect("dirty file");
+        }
         let objects_before = objects(&source);
 
         // Without a keeper the work has nowhere to go, and the clone stays.
-        let refused = vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect_err("nowhere to keep it");
-        assert!(refused.contains("Read-only file system"), "{refused}");
+        let (_, branch, target) = &crews[0];
+        let refused = vcs.remove_materialised_checkout(branch, target, &TEARDOWN).await.expect_err("nowhere to keep it");
+        assert!(refused.contains("no clone outlives it"), "{refused}");
         assert!(Path::new(target).exists());
 
+        // Both are removed at once, into the one host clone that keeps both.
         let host = flotilla_provider_runtime::ProcessCommandRunner;
-        let keeping = RemovalContext { keeper: Some(SavedWorkKeeper { runner: &host, clone: &reference_dir }), ..TEARDOWN };
-        let CheckoutRemoval::SavedAndRemoved { reference } =
-            vcs.remove_materialised_checkout("feature/new", target, &keeping).await.expect("kept by the host clone")
-        else {
-            panic!("the clone's work is saved")
-        };
-        assert!(!Path::new(target).exists());
-        assert_eq!(git_text(&source, &["show", &format!("{reference}:untracked.txt")]), "keep me");
-        assert_eq!(git_text(&source, &["show", &format!("{reference}:unpushed.txt")]), "an unpushed commit");
+        let keeper = Some(SavedWorkKeeper { runner: &host, clone: &reference_dir });
+        let contexts = crews.each_ref().map(|(crew, _, _)| RemovalContext { checkout: crew, keeper, ..TEARDOWN });
+        let (first, second) = tokio::join!(
+            vcs.remove_materialised_checkout(&crews[0].1, &crews[0].2, &contexts[0]),
+            vcs.remove_materialised_checkout(&crews[1].1, &crews[1].2, &contexts[1]),
+        );
+        for ((crew, _, target), removed) in crews.iter().zip([first, second]) {
+            let CheckoutRemoval::SavedAndRemoved { reference } = removed.expect("kept by the host clone") else {
+                panic!("{crew}'s work is saved")
+            };
+            assert!(!Path::new(target).exists());
+            assert_eq!(git_text(&source, &["show", &format!("{reference}:untracked.txt")]), format!("{crew}'s work"));
+            assert_eq!(git_text(&source, &["show", &format!("{reference}:unpushed.txt")]), format!("{crew}'s unpushed commit"));
+        }
         assert!(
             objects(&source).is_superset(&objects_before) && objects(&source).len() > objects_before.len(),
             "the commits the host clone lacked were carried into it"
@@ -4689,7 +4703,7 @@ mod tests {
             .filter_map(Result::ok)
             .filter(|entry| entry.file_name().to_string_lossy().contains("flotilla-removal"))
             .count();
-        assert_eq!(leftovers, 0, "the carried bundle is removed");
+        assert_eq!(leftovers, 0, "the carried bundles are removed");
     }
 
     // Builds and tests leave directories without an owner write bit inside a checkout; releasing
