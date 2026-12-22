@@ -133,7 +133,7 @@ pub async fn local_checkouts_with_lifecycle_reads(
     for name in held.keys() {
         checkouts.remove(name);
     }
-    let ready = held.into_values().filter(|record| record.is_ready()).collect::<Vec<_>>();
+    let ready = held.into_values().filter(|record| record.reading.is_ready()).collect::<Vec<_>>();
     // The environments those checkouts stand on that run directly on this host.
     let mut local_environments = BTreeSet::new();
     let standing_on = ready.iter().filter_map(|record| record.spec.env_ref()).collect::<BTreeSet<_>>();

@@ -77,7 +77,7 @@ impl RepositoryObserver {
             .await
             .map_err(|error| ResourceError::other(format!("engine read: {error}")))?
             .map_err(ResourceError::other)?;
-        let engine = latest_launches(engine).into_values().filter(|record| !record.ended()).map(|record| {
+        let engine = latest_launches(engine).into_values().filter(|record| !record.reading.ended()).map(|record| {
             let authority =
                 if matches!(record.spec, CheckoutSpec::Observed(_)) { LifecycleAuthority::Adopted } else { LifecycleAuthority::Managed };
             (record.checkout_name().to_owned(), record.spec, authority)

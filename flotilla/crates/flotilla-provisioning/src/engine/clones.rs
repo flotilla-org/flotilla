@@ -8,7 +8,8 @@
 use std::sync::Arc;
 
 use flotilla_resources::{
-    clone_records::{clone_name, launched, CloneChange, CloneRecord, CloneRecords, CloneRenewal},
+    clone_records::{clone_name, launched, CloneRecord, CloneRecords, CloneRenewal},
+    lifecycle_reads::RecordChange,
     CloneSpec, RepositoryKey, RepositorySpec,
 };
 use flotilla_schema::{Kind, Ref, Timestamp};
@@ -17,6 +18,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
 use crate::stored::clone::{Clone, CloneFacts, CloneKind, CloneRequest};
@@ -64,18 +66,8 @@ pub struct EngineClones {
     lifecycles: Arc<dyn Lifecycles<CloneKind>>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<CloneChange>,
+    feed: RecordFeed,
 }
-
-fn clone_change(followed: flotilla_engine_store::follow::Followed) -> CloneChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => CloneChange::Changed(identity.name),
-        flotilla_engine_store::follow::Followed::Rescan(_) => CloneChange::Rescanned,
-    }
-}
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 /// How often a request that loses a race to another requester of the same clone reads again.
 const REQUEST_ATTEMPTS: usize = 3;
@@ -87,7 +79,12 @@ impl EngineClones {
         store: Arc<StoreHandle>,
         homes: impl Fn() -> Vec<String> + Send + Sync + 'static,
     ) -> Self {
-        Self { lifecycles, reads: StoreReads::new(store), homes: Arc::new(homes), changes: tokio::sync::broadcast::channel(CHANGES).0 }
+        Self {
+            lifecycles,
+            reads: StoreReads::new(store),
+            homes: Arc::new(homes),
+            feed: RecordFeed::new([<Resource<Clone> as Kind>::CODE, CloneFacts::CODE]),
+        }
     }
 
     /// The port over `service`'s store and homes.
@@ -106,16 +103,7 @@ impl EngineClones {
     /// Follows the clones' records in `service`'s log, at every home, telling
     /// [`CloneRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Clone> as Kind>::CODE, CloneFacts::CODE])
-            .map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(clone_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn home(&self) -> &str {
@@ -128,40 +116,30 @@ impl EngineClones {
 
     /// One try at the launch that serves `request` for `clone`.
     fn serve(&self, clone: &str, request: &CloneRequest) -> Result<String, EngineError> {
-        match self.lifecycles.newest_launch(clone)? {
-            Some(held) if held.spec().repository != request.repository || held.spec().environment != request.environment => {
-                Err(EngineError::Failed(format!(
-                    "clone {clone} is held for repository {} in environment {}",
-                    held.spec().repository,
-                    held.spec().environment.name
-                )))
-            }
-            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
-            Some(held) if held.state().releasing() => Err(super::releasing("clone", clone, held.name())),
-            Some(held) => self.lifecycles.replace_launch(clone, held.name(), request.clone(), Self::now()),
-            None => self.lifecycles.request(clone, request.clone(), Self::now()).map(|created| created.name().to_owned()),
-        }
+        super::serve_launch(
+            &*self.lifecycles,
+            clone,
+            request,
+            |held| {
+                (held.repository != request.repository || held.environment != request.environment)
+                    .then(|| format!("clone {clone} is held for repository {} in environment {}", held.repository, held.environment.name))
+            },
+            "clone",
+        )
     }
 }
 
 impl CloneRecords for EngineClones {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Clone> as Kind>::CODE, CloneFacts::CODE]
+        self.feed.codes()
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<CloneChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<CloneChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(&self.reads, self.codes(), clone_change);
-        match cursor {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<CloneRecord>, String> {

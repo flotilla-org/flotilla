@@ -11,10 +11,10 @@ use flotilla_protocol::{IssueSource, ReferenceContext, Relationship, SubjectKind
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::{
     address::{stored_spelling_names, subject_address},
-    checkout_records::{CheckoutChange, CheckoutHolder, Launches},
-    convoy_records::ConvoyChange,
+    checkout_records::{CheckoutHolder, Launches},
     convoy_subject_rows,
     lifecycle_reads::LifecycleReads,
+    lifecycle_reads::RecordChange,
     merge_change_request_history, select_change_requests, ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec,
     ChangeRequestStatus, Clock, Convoy, ConvoyPhase, ForgeSpec, InputMeta, ObservedChangeRequestState, ObservedChecks, ResourceError,
     ResourceObject, ResourceProvenance, SystemClock,
@@ -117,7 +117,7 @@ enum DemandEvent {
     /// Convoy launch `name`, or a record about it, was written: it alone is read again.
     Convoy(String),
     /// A checkout changed: an ended convoy may have had its last checkout released.
-    Checkout(CheckoutChange),
+    Checkout(RecordChange),
 }
 
 struct ActiveRefresh {
@@ -315,7 +315,7 @@ impl ChangeRequestRefresher {
                 // are read again, and every convoy is listed.
                 let mut convoys_changed = true;
                 let mut changed = BTreeSet::new();
-                let mut checkout_changes = vec![CheckoutChange::Rescanned];
+                let mut checkout_changes = vec![RecordChange::Rescanned];
                 'reconcile: loop {
                     // A convoy whose last checkout was released wants its change requests no more.
                     if !checkout_changes.is_empty() && self.recheck_holding(&mut demands, &checkout_changes).await {
@@ -374,7 +374,7 @@ impl ChangeRequestRefresher {
     }
 
     /// The checkouts' changes from now on, where the engine's checkouts are read.
-    fn checkout_changes(&self) -> Option<tokio::sync::broadcast::Receiver<CheckoutChange>> {
+    fn checkout_changes(&self) -> Option<tokio::sync::broadcast::Receiver<RecordChange>> {
         self.inner.lifecycle.get().and_then(|reads| reads.checkouts().ok()).map(|checkouts| checkouts.changes())
     }
 
@@ -388,7 +388,7 @@ impl ChangeRequestRefresher {
                 .checkouts()?
                 .launches(Launches::Held(&holder))?
                 .into_iter()
-                .filter(|launch| !launch.ended())
+                .filter(|launch| !launch.reading.ended())
                 .map(|launch| launch.name)
                 .collect())
         }))
@@ -398,13 +398,13 @@ impl ChangeRequestRefresher {
 
     /// Reads again the checkouts of each holding convoy that `changes` may concern. True when one
     /// of them now holds none to be released, so wants its change requests no more.
-    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[CheckoutChange]) -> bool {
-        let rescanned = changes.iter().any(|change| matches!(change, CheckoutChange::Rescanned));
+    async fn recheck_holding(&self, demands: &mut ConvoyDemands, changes: &[RecordChange]) -> bool {
+        let rescanned = changes.iter().any(|change| matches!(change, RecordChange::Rescanned));
         let changed: HashSet<&str> = changes
             .iter()
             .filter_map(|change| match change {
-                CheckoutChange::Changed { name, .. } => Some(name.as_str()),
-                CheckoutChange::Rescanned => None,
+                RecordChange::Changed { name, .. } => Some(name.as_str()),
+                RecordChange::Rescanned => None,
             })
             .collect();
         let concerned = demands
@@ -1224,7 +1224,7 @@ fn absorb(
     demands: &ConvoyDemands,
     convoys_changed: &mut bool,
     changed: &mut BTreeSet<String>,
-    checkout_changes: &mut Vec<CheckoutChange>,
+    checkout_changes: &mut Vec<RecordChange>,
 ) {
     match event {
         DemandEvent::Convoys => *convoys_changed = true,
@@ -1242,12 +1242,12 @@ fn absorb(
 /// The checkouts' changes as demand events: a lagged receiver may have missed any, so it reads as a
 /// rescan. A closed channel follows no checkouts and ends.
 fn checkout_events(
-    changes: tokio::sync::broadcast::Receiver<CheckoutChange>,
+    changes: tokio::sync::broadcast::Receiver<RecordChange>,
 ) -> futures::stream::BoxStream<'static, Result<DemandEvent, ResourceError>> {
     futures::stream::unfold(changes, |mut changes| async move {
         let change = match changes.recv().await {
             Ok(change) => change,
-            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => CheckoutChange::Rescanned,
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => RecordChange::Rescanned,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
         };
         Some((Ok(DemandEvent::Checkout(change)), changes))
@@ -1258,12 +1258,12 @@ fn checkout_events(
 /// The convoys' changes as demand events: a launch's by its name, a rescan or a follower that
 /// fell behind as every convoy's.
 fn convoy_events(
-    changes: tokio::sync::broadcast::Receiver<ConvoyChange>,
+    changes: tokio::sync::broadcast::Receiver<RecordChange>,
 ) -> futures::stream::BoxStream<'static, Result<DemandEvent, ResourceError>> {
     futures::stream::unfold(changes, |mut changes| async move {
         let event = match changes.recv().await {
-            Ok(ConvoyChange::Changed { name, .. }) => DemandEvent::Convoy(name),
-            Ok(ConvoyChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => DemandEvent::Convoys,
+            Ok(RecordChange::Changed { name, .. }) => DemandEvent::Convoy(name),
+            Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => DemandEvent::Convoys,
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
         };
         Some((Ok(event), changes))
@@ -1523,7 +1523,7 @@ mod tests {
     /// Checkout launches held for convoys, read by holder, with their changes.
     struct HeldCheckouts {
         launches: std::sync::Mutex<Vec<flotilla_resources::checkout_records::CheckoutLaunch>>,
-        changes: tokio::sync::broadcast::Sender<CheckoutChange>,
+        changes: tokio::sync::broadcast::Sender<RecordChange>,
         reads: AtomicUsize,
     }
 
@@ -1603,7 +1603,7 @@ mod tests {
         fn inspection_failed(&self, _: &str) -> Result<(), String> {
             unreachable!("the observer writes no checkouts")
         }
-        fn changes(&self) -> tokio::sync::broadcast::Receiver<CheckoutChange> {
+        fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
             self.changes.subscribe()
         }
     }
@@ -1684,7 +1684,7 @@ mod tests {
         assert_eq!(reads.0.reads(), 1, "its checkouts are read once");
 
         // Another checkout's change reads nothing; this one's, still live, keeps it.
-        let changed = |name: &str| [CheckoutChange::Changed { name: name.into(), home: "node".into() }];
+        let changed = |name: &str| [RecordChange::Changed { name: name.into(), home: "node".into() }];
         assert!(!refresher.recheck_holding(&mut demands, &changed("other#1")).await);
         assert_eq!(reads.0.reads(), 1);
         assert!(!refresher.recheck_holding(&mut demands, &changed("co#1")).await);

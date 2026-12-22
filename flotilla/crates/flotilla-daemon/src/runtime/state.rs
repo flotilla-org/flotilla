@@ -610,7 +610,7 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
             let mut held = Vec::new();
             for vessel in vessels.iter().filter(|vessel| works.contains(vessel.work())).map(|vessel| &vessel.name) {
                 launched = true;
-                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.ended()));
+                held.extend(environments.held(vessel)?.into_iter().filter(|environment| !environment.reading.ended()));
             }
             Ok::<_, String>((launched, held))
         }))

@@ -32,12 +32,12 @@ use std::{
 };
 
 use chrono::DateTime;
-use flotilla_engine_store::follow::Followed;
 use flotilla_resources::{
     attentions::Reclaiming,
     checkout_records::CheckoutHolder,
     convoy::admission::AdmissionDocument,
-    vessel_records::{LeaseRealisation, VesselChange, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
+    lifecycle_reads::RecordChange,
+    vessel_records::{LeaseRealisation, VesselLaunchRequest, VesselRecord, VesselRecords, VesselStep},
 };
 use flotilla_schema::{Identity, Kind, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreHandle};
@@ -56,6 +56,7 @@ use super::{
     evidence,
     leasing::{self, realisation, Caps, Leasing},
     reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     viewed_read, EngineError, Gather, Lifecycles, ReleaseEvidence, Step,
 };
 use crate::stored::checkout::{CheckoutKind, CheckoutRequest};
@@ -195,15 +196,12 @@ pub struct EngineVessels {
     store: Arc<StoreHandle>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<VesselChange>,
+    feed: RecordFeed,
     /// Launches read into records by listing, index and scan reads, the cost of those reads.
     launches_read: AtomicU64,
     /// Convoy records [`VesselRecords::of_convoy`] reads by name, for its works.
     convoys_read: AtomicU64,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 impl EngineVessels {
     /// The port over `store`, whose homes `homes` names.
@@ -218,7 +216,7 @@ impl EngineVessels {
             store: Arc::clone(&store),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            feed: RecordFeed::new([<Resource<Vessel> as Kind>::CODE]),
             launches_read: AtomicU64::new(0),
             convoys_read: AtomicU64::new(0),
         }
@@ -249,15 +247,7 @@ impl EngineVessels {
     /// Follows the vessels' records in `service`'s log, at every home, telling
     /// [`VesselRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Vessel> as Kind>::CODE]).map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(vessel_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn now() -> Timestamp {
@@ -286,26 +276,19 @@ impl EngineVessels {
 
 impl VesselRecords for EngineVessels {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Vessel> as Kind>::CODE]
+        self.feed.codes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<VesselChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(&self.reads, [<Resource<Vessel> as Kind>::CODE], vessel_change);
-        match cursor {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn home(&self) -> &str {
         self.lifecycles.home()
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<VesselRecord>, String> {
@@ -425,7 +408,7 @@ impl VesselRecords for EngineVessels {
     fn request(&self, request: &VesselLaunchRequest) -> Result<Option<String>, String> {
         let launch_of = request.launch_of();
         let held = self.newest(&request.convoy, &request.convoy_home, &launch_of, None)?;
-        if let Some(held) = held.filter(|held| !held.ended()) {
+        if let Some(held) = held.filter(|held| !held.reading.ended()) {
             return Ok(Some(held.name));
         }
         let spec = VesselSpec {
@@ -550,13 +533,5 @@ fn record(view: View<VesselKind>) -> VesselRecord {
         realisation: request.realisation.map(super::leasing::leased),
         name: view.name,
         home: view.home,
-    }
-}
-
-/// What a followed write of the kinds tells readers.
-fn vessel_change(followed: Followed) -> VesselChange {
-    match followed {
-        Followed::Changed(identity) => VesselChange::Changed { name: identity.name, home: identity.home },
-        Followed::Rescan(_) => VesselChange::Rescanned,
     }
 }

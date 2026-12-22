@@ -4,6 +4,7 @@
 //! governor. Once linked they keep one, and a registration at one host while the role is rolled
 //! at the other leaves one too. Every name the daemon prints of a generation names it back.
 
+use flotilla_resources::launch_name::LaunchName;
 use std::{
     path::{Path, PathBuf},
     sync::Arc,
@@ -259,7 +260,7 @@ async fn a_standing_role_registered_and_rolled_from_two_hosts_keeps_one_open_con
     // Each name printed of the generation names it back: its record, as a lookup refusal lists
     // it, and its canonical address, `governor%23<n>` under the project.
     let (generation, (held, _)) = (held.clone(), held);
-    let (_, n) = held.rsplit_once('#').expect("a launch is numbered");
+    let n = LaunchName::parse(&held).expect("a launch is numbered").number;
     let address = format!("project:wheelhouse/convoy:governor%23{n}");
     for typed in [held.as_str(), address.as_str()] {
         let name = convoy_reference(typed).expect("a convoy reference");

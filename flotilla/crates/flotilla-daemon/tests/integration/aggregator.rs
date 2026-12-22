@@ -372,7 +372,7 @@ async fn runtime_start_republishes_engine_adopted_checkouts_before_query_bootstr
     let rows = result_set.rows.as_checkouts().expect("checkout rows");
     assert!(matches!(rows, [row] if row.authority == LifecycleAuthority::Adopted && row.branch == "feature/restart"));
     let held = engine.record(&launch);
-    assert!(held.is_ready(), "the engine's adopted checkout should remain ready: {held:?}");
+    assert!(held.reading.is_ready(), "the engine's adopted checkout should remain ready: {held:?}");
     assert_eq!(held.ready_path(), Some("/work/widgets"));
 }
 
