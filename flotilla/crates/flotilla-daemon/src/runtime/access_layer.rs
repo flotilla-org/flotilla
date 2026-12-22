@@ -192,9 +192,8 @@ async fn deliver_crew(
         // it landed, and the next launch delivers it again.
         let key = requester_material(Path::new(""), convoy, role, harness.name);
         let dir = agent.writable_base().await.map_err(failed_at(ACCOUNT))?.join(&key).display().to_string();
-        let commands = agent.commands();
-        if !bound.landed(state, &launch.account, &dir, &*commands).await.map_err(failed_at(ACCOUNT))? {
-            forget_landed(&dir, &*commands).await.map_err(failed_at(ACCOUNT))?;
+        if !bound.recorded(state, &launch.account, &dir).await.map_err(failed_at(ACCOUNT))? {
+            forget_landed(&dir, &*agent.commands()).await.map_err(failed_at(ACCOUNT))?;
         }
         needs.push(home(SECRETS, key, HomeBase::Runtime)?);
         tree(

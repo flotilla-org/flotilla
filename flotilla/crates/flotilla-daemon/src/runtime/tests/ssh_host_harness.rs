@@ -17,7 +17,7 @@ use flotilla_provider_runtime::host_environment::{HostEnvironment, HostSupply};
 #[cfg(target_os = "linux")]
 use flotilla_provider_runtime::ssh_runner::SshCommandRunner;
 
-use super::super::account_access::{recapture_accounts, reconcile_changed_binding, reconcile_place_provisions};
+use super::super::account_access::{recapture_accounts, reconcile_changed_binding, reconcile_place_provisions, run_provision_controller};
 use super::super::purser::{self, testing::start_purser, Purser};
 use super::ssh_host_vessels::{VesselKey, VesselPaths};
 #[cfg(target_os = "linux")]
@@ -47,8 +47,6 @@ struct FakeHost {
     writes: StdMutex<Vec<PathBuf>>,
     /// Paths whose protected writes the host refuses, as a full disk would.
     refused: StdMutex<BTreeSet<PathBuf>>,
-    /// Paths whose protected writes land empty, though the host answers that they succeeded.
-    emptied: StdMutex<BTreeSet<PathBuf>>,
     /// Whether the host refuses to remove requester state.
     keeps_requester_state: std::sync::atomic::AtomicBool,
 }
@@ -148,10 +146,6 @@ impl CommandRunner for FakeHost {
             ("sh", ["-c", "command -v claude"]) => {
                 Ok(CommandOutput { stdout: "/tools/claude\n".into(), stderr: String::new(), exit_code: Some(0) })
             }
-            ("test", ["-s", path]) => {
-                let held = matches!(self.entry(path), Some(HostEntry::File(content)) if !content.is_empty());
-                Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(i32::from(!held)) })
-            }
             ("pwd", ["-P"]) => Ok(CommandOutput { stdout: format!("{}\n", cwd.display()), stderr: String::new(), exit_code: Some(0) }),
             // The checkout is a plain directory in this model, as a
             // multi-repository workspace root is.
@@ -200,7 +194,6 @@ impl CommandRunner for FakeHost {
         if self.refused.lock().expect("refused").contains(path) {
             return Err(format!("write {}: No space left on device", path.display()));
         }
-        let content = if self.emptied.lock().expect("emptied").contains(path) { "" } else { content };
         self.put(path, content);
         Ok(())
     }
@@ -1353,26 +1346,32 @@ async fn a_rebind_stops_a_session_with_no_recorded_delivery_and_spares_its_succe
     assert_eq!(provision(&runtime.daemon).await.expect("one provision").binding.name, current.name, "the old provision is removed");
 }
 
-// Behaviour (#5169): a launch never starts without its login. One whose file went missing or was
-// emptied is delivered it again; one whose login still does not land is refused, saying so.
+// Behaviour (#5169): a rebind while the crew's session is still launching stops it once it runs,
+// however long the launch takes: the session may have started on the closed binding's login.
 #[tokio::test(start_paused = true)]
-async fn a_launch_whose_login_is_gone_delivers_it_again_or_is_refused() {
+async fn a_rebind_during_a_slow_launch_stops_the_session_once_it_runs() {
     let tokens = TempDir::new().expect("token dir");
     let token = tokens.path().join("box-a");
     fs::write(&token, "box-a-token").expect("token");
     let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
-    let file = PathBuf::from(format!("{}/.flotilla-oauth-token", bound_material(&runtime.convoy)));
-    host.files.lock().expect("files").remove(&file);
-    runtime.launch().await.expect("a missing login is delivered again");
-    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())));
-    host.put(&file, "");
-    runtime.launch().await.expect("an empty login is delivered again");
-    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())));
+    let engine = engine(&runtime.daemon);
+    let reads = runtime.daemon.lifecycle_reads();
+    let running = reads.terminals().expect("terminals").get("terminal-demo-work-coder", None).expect("read").expect("running");
+    engine.terminals.exited(&running.name, "the crew restarts");
+    let launch = request_session(&runtime.daemon, "terminal-demo-work-coder", &runtime.spec);
+    let state = Arc::clone(&runtime.state);
+    let controller = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(run_provision_controller(state, NAMESPACE.into())));
+    settle().await;
 
-    host.files.lock().expect("files").remove(&file);
-    host.emptied.lock().expect("emptied").insert(file);
-    let refused = runtime.launch().await.expect_err("a login that does not land");
-    assert!(refused.contains("login file of crew `coder` is missing or empty"), "{refused}");
+    rebind(&runtime.daemon, &runtime.convoy).await;
+    tokio::time::sleep(std::time::Duration::from_secs(20 * 60)).await;
+    assert!(runtime.pool.killed.lock().await.is_empty(), "nothing runs to be stopped yet");
+    engine.terminals.ready(&launch, "terminal-demo-work-coder", &Default::default());
+    settle().await;
+
+    assert_eq!(*runtime.pool.killed.lock().await, ["terminal-demo-work-coder"], "the session is stopped once it runs");
+    assert_eq!(login(&runtime, &host), None, "and its copy withdrawn");
+    drop(controller);
 }
 
 // Acceptance (#3907 sticky): a harness restart re-reads the same binding and redelivers the

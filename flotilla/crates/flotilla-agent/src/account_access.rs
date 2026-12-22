@@ -122,9 +122,6 @@ pub trait AccountProvisioner: Send + Sync {
     fn environment(&self, home: &str, dir: &str) -> Vec<(String, String)>;
     /// Write the material into the requester's material directory at a place.
     async fn deliver(&self, dir: &str, material: &str, runner: &dyn CommandRunner) -> Result<(), String>;
-    /// Whether the requester's material directory at a place holds a delivered login that is not
-    /// empty.
-    async fn delivered(&self, dir: &str, runner: &dyn CommandRunner) -> Result<bool, String>;
     /// Delete the delivered copy from the requester's material directory at a place.
     async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String>;
 }
@@ -239,16 +236,6 @@ impl AccountProvisioner for ClaudeDirect {
         runner.run("sh", &["-c", &script, "flotilla-requester-home", dir], Path::new("/"), &ChannelLabel::Default).await?;
         let token_file = Path::new(dir).join(CLAUDE_OAUTH_TOKEN_FILE);
         runner.write_file_with_mode(&token_file, material, 0o600).await
-    }
-
-    async fn delivered(&self, dir: &str, runner: &dyn CommandRunner) -> Result<bool, String> {
-        let token_file = Path::new(dir).join(CLAUDE_OAUTH_TOKEN_FILE).display().to_string();
-        let tested = runner.run_output("test", &["-s", &token_file], Path::new("/"), &ChannelLabel::Default).await?;
-        match tested.exit_code {
-            Some(0) => Ok(true),
-            Some(1) => Ok(false),
-            code => Err(format!("test -s {token_file} ended with {code:?}: {}", tested.stderr.trim())),
-        }
     }
 
     async fn remove(&self, dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
