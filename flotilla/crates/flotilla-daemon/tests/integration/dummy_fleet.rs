@@ -972,7 +972,7 @@ async fn create_through_admission(fleet: &TestDaemon, role: &str, workflow: &str
 }
 
 /// The record name of the convoy whose role is `role`.
-async fn convoy_named(fleet: &TestDaemon, role: &str) -> String {
+pub(crate) async fn convoy_named(fleet: &TestDaemon, role: &str) -> String {
     fleet
         .every::<Convoy>()
         .await
