@@ -17,11 +17,19 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 | [#5051](https://github.com/flotilla-org/flotilla/pull/5051) | #5043 | Documents and nested grouping |
 | [#5053](https://github.com/flotilla-org/flotilla/pull/5053) | #5051 | Host adapter, per-window navigation and safe clicks |
 
+Main changed the review workflow after the navigation push, invalidating
+the review run on `c2220ef`. We merged main `8d5be7c` through the drafts in
+order (`714a1b7`, `75b90f2`, `c152228`). The refreshed navigation head
+passed 812 local tests with six ignored across binnacle-group, wheelhouse-core,
+wheelhouse-ffi and wheelhouse-tables using `cargo test --locked`. Replacement
+CI and reviews were pending at this checkpoint. Combined trial `92c1e50`
+and independent reassembly `1250513` have identical trees.
+
 Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `5f72d3f` the generator exercises Binnacle category order with repeated and missing ranks. All 67 grouping tests and Clippy passed. The profile draft now runs the HTML placement reference in ordinary Rust tests. At `5fba27e` core passed 575 tests with six skipped. After moving spatial bindings to the navigation draft, `5cc26e6` passed all 55 overview tests, four allocation tests, Clippy and 186 browser comparisons. Profile load and open measured 3,859 allocations and 1,000 steady scene reads measured zero. These are local checks. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
 Navigation `c2220ef` includes the [portable adapter](#portable-navigation-adapter). The previous cut at `c682cb4` passed 62 overview tests and five allocation tests. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. The [fallback inspector](#fallback-inspector) now keeps its detail limits separate. Its native controls still need the facet and detail APIs. Preserve those and the remaining private and ancestry-based presentation formats when porting the host. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
-The combined branch includes main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+The previous combined checkpoint included main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
 
 ### Portable navigation adapter
 
