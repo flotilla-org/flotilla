@@ -39,11 +39,52 @@ fn compare(two_cameras: bool) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(frames.len(), reference.len());
         }
     }
-    let mut deferred = Renderer::with_deferred_effects(&d, format, Default::default());
-    let frames = run(&mut deferred, &d, &q, format, two_cameras)?;
-    assert_eq!(frames.len(), reference.len());
-    for (index, (actual, expected)) in frames.iter().zip(&reference).enumerate() {
-        assert!(actual == expected, "deferred race image {index} changed");
+    // Learn demand on a first visit, then prepare only those effects for
+    // an identical visit with a new renderer. No hardcoded race pass list.
+    use crate::{Effect, PipelineWarmup};
+    let effects = [
+        Effect::Facing,
+        Effect::Glass,
+        Effect::Water,
+        Effect::ReflectedGlass,
+        Effect::Guide,
+        Effect::Study,
+    ];
+    let mut observed = Vec::new();
+    for prepare in [false, true] {
+        let mut deferred = Renderer::with_deferred_effects(&d, format, Default::default());
+        let pending = |r: &Renderer| effects.map(|effect| r.pending_pipelines(effect).count());
+        let initial = pending(&deferred);
+        if prepare {
+            let jobs: Vec<_> = observed
+                .iter()
+                .flat_map(|&effect| deferred.pending_pipelines(effect))
+                .collect();
+            assert!(!jobs.is_empty());
+            let start = Instant::now();
+            let worker = std::thread::spawn(move || jobs.into_iter().all(PipelineWarmup::prepare));
+            assert!(worker.join().unwrap());
+            eprintln!(
+                "prepared {observed:?} in {} us",
+                start.elapsed().as_micros()
+            );
+        }
+        let before = pending(&deferred);
+        let frames = run(&mut deferred, &d, &q, format, two_cameras)?;
+        let after = pending(&deferred);
+        if prepare {
+            assert_eq!(before, after, "draw needed an unprepared pass");
+        } else {
+            for (i, effect) in effects.into_iter().enumerate() {
+                if after[i] < initial[i] {
+                    observed.push(effect);
+                }
+            }
+        }
+        assert_eq!(frames.len(), reference.len());
+        for (index, (actual, expected)) in frames.iter().zip(&reference).enumerate() {
+            assert!(actual == expected, "deferred race image {index} changed");
+        }
     }
     Ok(())
 }
@@ -178,6 +219,9 @@ fn run(
         q.submit([e.finish()]);
         d.poll(PollType::wait_indefinitely())?;
         let micros = start.elapsed().as_micros();
+        if tick == 0 {
+            eprintln!("first encode+submit+wait {micros} us");
+        }
         if (8..64).contains(&tick) {
             costs.push(micros);
         }
@@ -190,7 +234,7 @@ fn run(
             2
         };
         assert_eq!(renderer.resolved_reuses() - before, expected, "tick {tick}");
-        if [12, 41, 69].contains(&tick) {
+        if [0, 12, 41, 69].contains(&tick) {
             for (name, tex) in [("program", &program), ("master", &master)] {
                 let mut e = d.create_command_encoder(&Default::default());
                 e.copy_texture_to_buffer(
@@ -218,6 +262,11 @@ fn run(
             let [program, master] = shots.as_slice() else {
                 unreachable!()
             };
+            if tick == 0 {
+                // No reveal interior on the very first frame.
+                captured.append(&mut shots);
+                continue;
+            }
             // Compare away from the derivative feather on the reveal boundary.
             let (mut inside, mut outside) = (0, 0);
             for y in (0..720).step_by(7) {

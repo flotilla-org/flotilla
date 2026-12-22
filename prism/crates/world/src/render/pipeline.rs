@@ -1,9 +1,10 @@
 //! A single pass description for immediate and first-use compilation.
 use super::*;
+use std::sync::{Arc, Weak};
 
 pub(super) enum Pipeline {
     Ready(RenderPipeline),
-    Deferred(Box<Deferred>),
+    Deferred(Arc<Deferred>),
 }
 
 pub(super) struct Deferred {
@@ -13,18 +14,76 @@ pub(super) struct Deferred {
     compiled: std::sync::OnceLock<RenderPipeline>,
 }
 
+impl Deferred {
+    fn get(&self) -> &RenderPipeline {
+        self.compiled.get_or_init(|| {
+            self.recipe
+                .compile(&self.device, Some(&self.layout), &[], false)
+                .0
+        })
+    }
+}
+
 impl std::ops::Deref for Pipeline {
     type Target = RenderPipeline;
 
     fn deref(&self) -> &RenderPipeline {
         match self {
             Self::Ready(pipeline) => pipeline,
-            Self::Deferred(job) => job.compiled.get_or_init(|| {
-                job.recipe
-                    .compile(&job.device, Some(&job.layout), &[], false)
-                    .0
-            }),
+            Self::Deferred(job) => job.get(),
         }
+    }
+}
+
+/// Select the passes needed by a future scene. Reflected glass is
+/// separate so a dry scene never schedules its water passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Water,
+    Glass,
+    ReflectedGlass,
+    Facing,
+    Guide,
+    Study,
+}
+
+/// One device-local compilation. Queued work does not keep a renderer
+/// alive. Dropping a ticket leaves synchronous first use available.
+pub struct PipelineWarmup(Weak<Deferred>);
+
+impl PipelineWarmup {
+    /// May block. Returns false if the owner retired before this call.
+    /// Concurrent callers and a first draw share the same compilation.
+    pub fn prepare(self) -> bool {
+        let Some(job) = self.0.upgrade() else {
+            return false;
+        };
+        job.get();
+        true
+    }
+}
+
+impl Renderer {
+    /// Snapshot outstanding work for a host-owned queue. No compilation,
+    /// allocation or thread creation happens while enumerating tickets.
+    pub fn pending_pipelines(&self, effect: Effect) -> impl Iterator<Item = PipelineWarmup> {
+        let passes = match effect {
+            Effect::Water => [Some(&self.mirror), Some(&self.bed)],
+            Effect::Glass => self.panes.each_ref().map(Some),
+            Effect::ReflectedGlass => self.reflected_panes.each_ref().map(Some),
+            Effect::Facing => [Some(&self.facing), None],
+            Effect::Guide => [Some(&self.guide), None],
+            Effect::Study => [Some(&self.study), None],
+        };
+        passes
+            .map(|pass| match &pass?.pipeline {
+                Pipeline::Deferred(job) if job.compiled.get().is_none() => {
+                    Some(PipelineWarmup(Arc::downgrade(job)))
+                }
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
     }
 }
 
@@ -236,7 +295,7 @@ impl Factory<'_> {
                 layout,
                 compiled: Default::default(),
             };
-            (Pipeline::Deferred(Box::new(job)), None, lighting)
+            (Pipeline::Deferred(Arc::new(job)), None, lighting)
         } else {
             let (pipeline, reverse) = recipe.compile(device, None, entries, paired);
             let layout = pipeline.get_bind_group_layout(0);
@@ -288,5 +347,30 @@ fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
         assert!(std::ptr::eq(pipeline, pass.lens(false)));
         assert!(job.compiled.get().is_some());
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer =
+        Renderer::with_deferred_effects(&device, TextureFormat::Rgba8UnormSrgb, Default::default());
+    let tickets: Vec<_> = renderer.pending_pipelines(Effect::Glass).collect();
+    assert_eq!(tickets.len(), 2);
+    let duplicate = renderer.pending_pipelines(Effect::Glass).next().unwrap();
+    let worker = std::thread::spawn(move || tickets.into_iter().all(PipelineWarmup::prepare));
+    renderer.refresh_sampling(&device);
+    assert!(duplicate.prepare());
+    assert!(worker.join().unwrap());
+    assert_eq!(renderer.pending_pipelines(Effect::Glass).count(), 0);
+    assert_eq!(
+        renderer.pending_pipelines(Effect::ReflectedGlass).count(),
+        2
+    );
+    let retired = renderer.pending_pipelines(Effect::Water).next().unwrap();
+    drop(renderer);
+    assert!(!retired.prepare());
     Ok(())
 }

@@ -96,6 +96,7 @@ mod depth;
 mod pipeline;
 use crate::RendererOptions;
 pub use depth::Policy as DepthPolicy;
+pub use pipeline::{Effect, PipelineWarmup};
 use shadows::bindings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

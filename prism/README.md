@@ -84,3 +84,49 @@ On Metal, run the first-use and race image comparisons with
 ```sh
 cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
 ```
+
+### Preparing a later scene
+
+A host that knows the next scene can take individual jobs from a
+deferred renderer. For example, an upcoming glass object above water
+can request the following work.
+
+```rust
+use prism_world::Effect;
+
+let upcoming = [Effect::Water, Effect::Glass, Effect::ReflectedGlass];
+let jobs: Vec<_> = upcoming.into_iter()
+    .flat_map(|effect| renderer.pending_pipelines(effect))
+    .collect();
+```
+
+Schedule each job's `prepare()` on the host's existing worker, outside
+render and audio callbacks. Each is one pipeline. This lets the host
+budget work and discard a speculative branch by dropping its remaining
+jobs. Queued jobs hold weak references. A job whose owner disappeared
+returns false. A running job can finish after retirement. Duplicate
+requests share compilation with each other and with drawing. A draw
+that arrives before completion can still wait. Readiness covers the
+pipeline only, excluding textures, uploads and GPU execution.
+
+The Metal race test records which groups were first used during a
+visit, then requests those groups on a fresh renderer before replaying
+the same camera schedule. The host controls ordering and prediction.
+Wheelhouse's ordinary overview schedules no speculative work.
+
+In a local debug Metal run at 1280×720, both camera schedules observed
+facing surfaces, glass, water and reflected glass. Seven pipelines were
+prepared, leaving guide and study untouched. First-frame wall time
+included encoding, submission and waiting for GPU completion.
+
+| Schedule | First use during draw | Worker before draw | First draw after preparation |
+| --- | ---: | ---: | ---: |
+| Single camera | 133.373 ms | 111.045 ms | 21.691 ms |
+| Interleaved cameras | 146.832 ms | 110.978 ms | 33.074 ms |
+
+The host joined the worker before the cut. These isolated timings
+show where the work ran. They do not measure concurrent playback,
+production latency or display intervals. Program and master captures
+on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
+in both modes. Add `--nocapture` to the Metal command above to see
+the first-frame and worker times.
