@@ -29,6 +29,10 @@ jobs:
             file: luchs/crates/luchs/tests/input_executor.rs
             runs: 300
           - os: ubuntu-latest
+            target: //luchs:luchs-test-cli
+            file: luchs/crates/luchs/tests/cli.rs luchs/crates/luchs/tests/common/mod.rs
+            runs: 300
+          - os: ubuntu-latest
             target: //luchs:luchs-test-input_executor
             file: luchs/crates/luchs/tests/input_executor.rs
             runs: 300
