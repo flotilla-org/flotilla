@@ -103,6 +103,66 @@ impl DockerEnvironmentProvider {
     }
 }
 
+/// The container a launch runs in is named after its environment.
+fn container_name(id: &EnvironmentId) -> String {
+    format!("flotilla-env-{id}")
+}
+
+/// One line per container: `<id> <name>`, then the environment, source image and
+/// provisioned mounts labels, tab-separated.
+const LIST_FORMAT: &str = r#"{{.ID}} {{.Names}}\t{{.Label "flotilla.environment"}}\t{{if .Label "flotilla.source_image"}}{{.Label "flotilla.source_image"}}{{else}}{{.Image}}{{end}}\t{{.Label "flotilla.provisioned_mounts"}}"#;
+
+#[cfg(unix)]
+impl DockerEnvironmentProvider {
+    /// A launch the daemon's restart interrupted leaves its container under the
+    /// launch's name, half set up, so `docker run` refuses the relaunch (#5116).
+    /// That container is the launch's own when it carries this environment's label
+    /// and this launch's agent directory: it is replaced, since its setup never
+    /// finished and its environment holds the interrupted attempt's tokens. A
+    /// container under the name that any other launch made (another environment,
+    /// or another daemon's agent directory) is left alone, and the launch fails.
+    async fn replace_interrupted_launch(&self, id: &EnvironmentId, mounts: &[ProvisionedMount]) -> Result<(), String> {
+        let name = container_name(id);
+        let filter = format!("name=^/{name}$");
+        let output = self
+            .inner
+            .runner
+            .run("docker", &["ps", "-a", "--no-trunc", "--filter", &filter, "--format", LIST_FORMAT], Path::new("/"), &ChannelLabel::Default)
+            .await
+            .map_err(|error| format!("look for an interrupted launch's container {name}: {error}"))?;
+        let agent = |mounts: &[ProvisionedMount]| {
+            mounts.iter().find(|mount| mount.environment_path.as_path() == Path::new("/run/drydock")).map(|mount| mount.host_path.clone())
+        };
+        for line in output.lines() {
+            let parts: Vec<&str> = line.splitn(4, '\t').collect();
+            let Some((backing, found)) = parts[0].split_once(' ') else { continue };
+            // Docker's name filter is a pattern; only the exact name is this launch's.
+            if found != name {
+                continue;
+            }
+            let labelled = parts.get(1).is_some_and(|environment| *environment == id.as_str());
+            let theirs = parts.get(3).and_then(|metadata| serde_json::from_str::<Vec<ProvisionedMount>>(metadata.trim()).ok());
+            let own = labelled && theirs.is_some_and(|theirs| agent(&theirs).is_some() && agent(&theirs) == agent(mounts));
+            if !own {
+                return Err(format!("container {name} already exists and belongs to another launch; it is left in place"));
+            }
+            tracing::info!(environment = %id, container = %backing, "replacing the container of an interrupted launch");
+            self.inner
+                .runner
+                .run("docker", &["rm", "-f", backing], Path::new("/"), &ChannelLabel::Default)
+                .await
+                .map_err(|error| format!("remove interrupted launch's container {name}: {error}"))?;
+            // Its agent directory is this launch's, and stays for the relaunch.
+            if let Some(cell) = self.inner.agents.lock().await.remove(backing) {
+                if let Some(lease) = cell.get() {
+                    lease.supervisor.abort();
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// A crew never runs unbounded: Docker vessels need the slice that bounds their memory.
 const NO_DOCKER_VESSELS: &str = "[docker_vessels] is not set in daemon.toml, so nothing bounds a Docker vessel's memory";
 
@@ -288,6 +348,7 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
                 }
             }
             mounts.push(ProvisionedMount::new(directory.join("guest"), "/run/drydock", ProvisionedMountMode::Rw));
+            self.replace_interrupted_launch(&id, &mounts).await?;
             let handle = self
                 .create_with_image(
                     id.clone(),
@@ -330,13 +391,12 @@ impl EnvironmentProvider for DockerEnvironmentProvider {
     }
 
     async fn list(&self) -> Result<Vec<EnvironmentHandle>, String> {
-        let format = r#"{{.ID}} {{.Names}}\t{{.Label "flotilla.environment"}}\t{{if .Label "flotilla.source_image"}}{{.Label "flotilla.source_image"}}{{else}}{{.Image}}{{end}}\t{{.Label "flotilla.provisioned_mounts"}}"#;
         let output = self
             .inner
             .runner
             .run(
                 "docker",
-                &["ps", "-a", "--no-trunc", "--filter", "label=flotilla.environment", "--format", format],
+                &["ps", "-a", "--no-trunc", "--filter", "label=flotilla.environment", "--format", LIST_FORMAT],
                 Path::new("/"),
                 &ChannelLabel::Default,
             )
@@ -1003,7 +1063,7 @@ impl DockerEnvironmentProvider {
         }
         vessels.verify(self.inner.runner.as_ref(), &info.cgroup_driver, info.mem_total).await?;
         let (memory, slice) = (vessels.memory_ceiling_bytes().to_string(), vessels.slice());
-        let container_name = format!("flotilla-env-{}", id);
+        let container_name = container_name(&id);
 
         let requested_mounts = opts.provisioned_mounts;
         let mut provisioned_mounts = Vec::new();
@@ -1817,6 +1877,42 @@ mod agent_contract_tests {
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
         let opts = ProvisionOpts { tools, provisioned_mounts: engine.requested.clone(), ..Default::default() };
         provider.provision(EnvironmentId::new("test"), &prepared, opts).await.map_err(|error| error.to_string())
+    }
+
+    // #5116: a daemon restart mid-launch leaves the launch's container behind
+    // under its name. The relaunch replaces that container rather than failing
+    // on Docker's name conflict.
+    #[tokio::test]
+    async fn a_relaunch_replaces_its_interrupted_launchs_container() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::default());
+        provision_with(&engine, root.path(), Vec::new()).await.unwrap();
+        engine.calls.lock().unwrap().clear();
+        // A new daemon, on the same runtime root and Docker, launches the environment again.
+        provision_with(&engine, root.path(), Vec::new()).await.expect("relaunch over the interrupted launch's container");
+        let calls = engine.calls.lock().unwrap();
+        let position = |verb: &str| calls.iter().position(|call| call.first().is_some_and(|first| first == verb));
+        let removed = calls.iter().position(|call| call == &["rm", "-f", BACKING]).expect("the interrupted container is removed");
+        assert!(removed < position("run").expect("the relaunch runs a container"), "removed before the relaunch runs: {calls:?}");
+    }
+
+    // #5116: a container under the launch's name that another daemon's launch
+    // made (its agent directory lies outside this provider's runtime root) is
+    // never touched; the launch fails naming it.
+    #[tokio::test]
+    async fn a_launch_never_touches_another_launchs_container() {
+        let root = tempfile::tempdir().unwrap();
+        let other = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine {
+            created: AtomicBool::new(true),
+            mounts: Mutex::new(vec![ProvisionedMount::new(other.path().join("guest"), "/run/drydock", ProvisionedMountMode::Rw)]),
+            ..Default::default()
+        });
+        let error = provision_with(&engine, root.path(), Vec::new()).await.err().expect("another launch's container blocks this one");
+        assert!(error.contains("flotilla-env-test") && error.contains("another launch"), "{error}");
+        let calls = engine.calls.lock().unwrap();
+        assert!(!calls.iter().any(|call| matches!(call.first().map(String::as_str), Some("rm" | "run"))), "{calls:?}");
+        assert!(engine.created.load(Ordering::SeqCst));
     }
 
     fn overlaps(a: &Path, b: &Path) -> bool {
