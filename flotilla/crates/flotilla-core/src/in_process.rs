@@ -3646,25 +3646,6 @@ impl InProcessDaemon {
         }
         Ok(())
     }
-
-    async fn convoy_reference_context(
-        &self,
-        namespace: &str,
-        convoy: &ResourceObject<ResourceConvoy>,
-    ) -> Result<flotilla_protocol::ReferenceContext, String> {
-        let forges = self.namespace_forges(namespace).await?;
-        let project = self.keyed::<Project>().get_read(namespace, &convoy.spec.project_ref).await.ok().map(|project| project.object);
-        let repositories = self.listed::<Repository>().listed(namespace).await.map_err(|error| error.to_string())?;
-        let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
-        Ok(flotilla_resources::convoy_reference_context(
-            &convoy.spec.repositories,
-            Some(&convoy.spec.project_ref),
-            project.as_ref().map(|project| &project.spec),
-            &forges,
-            |key| repository_specs.get(key).copied(),
-        ))
-    }
-
     /// Links each of `subjects` to `convoy` on the engine, as `source` found them for `principal`.
     async fn link_convoy_subjects(
         &self,
@@ -3681,33 +3662,15 @@ impl InProcessDaemon {
         Ok(())
     }
 
-    /// Links the subject `reference` names to convoy `convoy_name`, as an operator. How it relates
-    /// to the convoy follows from its kind: an issue is worked on, anything else produced.
-    pub async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
-        let context = self.convoy_reference_context(namespace, &convoy).await?;
-        let subject = context.parse(reference)?;
-        // Produced and adopted PRs participate in settlement. Reject a
-        // mistyped repository instead of adding an unobservable terminal leaf.
-        if subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
-            && !context.repositories.iter().any(|repository| repository.source == subject.source)
-        {
-            return Err(format!("change request `{reference}` is outside this convoy's repositories"));
+    /// An operator's subject and title edits of this home's convoys.
+    pub fn convoy_subjects(&self) -> crew_actions::ConvoySubjects {
+        crew_actions::ConvoySubjects {
+            convoys: self.keyed(),
+            forges: self.listed(),
+            projects: self.keyed(),
+            repositories: self.listed(),
+            engine: Arc::clone(&self.convoy_engine_path),
         }
-        self.link_convoy_subjects(&convoy, [subject], flotilla_resources::SubjectDiscoverySource::Operator, "operator").await
-    }
-
-    /// Unlinks the subject `reference` names from convoy `convoy_name`, as an operator.
-    pub async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
-        let subject = self.convoy_reference_context(namespace, &convoy).await?.parse(reference)?;
-        if convoy.spec.subjects.iter().any(|entry| entry.subject == subject) {
-            return Err("declared convoy subjects cannot be unlinked; change the convoy spec".to_string());
-        }
-        flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
-            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .unlink(&convoy, &subject, "operator")
-            .await
     }
 
     /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
@@ -3759,17 +3722,6 @@ impl InProcessDaemon {
             }
         }
     }
-
-    /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
-    /// removes its title. Renaming to the title it has changes nothing.
-    pub async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
-        let convoy = self.keyed::<ResourceConvoy>().get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
-        flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, &convoy)
-            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
-            .rename(&convoy, title, principal)
-            .await
-    }
-
     /// Resolve the first change request whose head matches a convoy branch
     /// across the convoy's snapshotted repositories.
     pub async fn resolve_convoy_change_request(
@@ -5918,7 +5870,7 @@ impl InProcessDaemon {
     ) -> Result<u64, String> {
         let crew = crew_actions::CrewActions {
             crew: &self.crew,
-            port: self,
+            subjects: self.convoy_subjects(),
             convoys: &*self.resource_reads.queried::<ResourceConvoy>(),
             catalog: &crew_catalog(&self.resource_reads),
             clock: &self.clock,
@@ -6382,21 +6334,6 @@ impl InProcessDaemon {
     }
 }
 mod person_inbox;
-
-#[async_trait]
-impl crew_actions::CrewActionPort for InProcessDaemon {
-    async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        InProcessDaemon::link_convoy_subject(self, namespace, convoy_name, reference).await
-    }
-
-    async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
-        InProcessDaemon::unlink_convoy_subject(self, namespace, convoy_name, reference).await
-    }
-
-    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
-        InProcessDaemon::rename_convoy(self, namespace, convoy_name, title, principal).await
-    }
-}
 
 #[async_trait]
 impl projections_actions::ProjectionsActionPort for InProcessDaemon {

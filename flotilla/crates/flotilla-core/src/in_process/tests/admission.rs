@@ -187,12 +187,14 @@ async fn convoy_change_request_resolution_uses_forge_aware_factory_and_credentia
     let leaves = flotilla_resources::expected_change_request_leaves(&with_followup, &[]).expect("subject leaves");
     assert_eq!(leaves.len(), 6, "all three produced change requests require terminal observations");
     assert!(daemon
-        .link_convoy_subject("flotilla", &multi_repo, "wheelhouze/cleat!12")
+        .convoy_subjects()
+        .link("flotilla", &multi_repo, "wheelhouze/cleat!12")
         .await
         .expect_err("unknown GitHub repository must be rejected")
         .contains("outside this convoy's repositories"));
     assert!(daemon
-        .link_convoy_subject("flotilla", &multi_repo, "https://forgejo.lab.flotilla.work/robert/foreign/pulls/12",)
+        .convoy_subjects()
+        .link("flotilla", &multi_repo, "https://forgejo.lab.flotilla.work/robert/foreign/pulls/12",)
         .await
         .expect_err("foreign Forgejo repository must be rejected")
         .contains("outside this convoy's repositories"));
