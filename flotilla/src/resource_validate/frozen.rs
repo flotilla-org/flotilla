@@ -3,6 +3,11 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
 };
 
 use color_eyre::{eyre::eyre, Result};
@@ -10,10 +15,12 @@ use flotilla_environment::environment::LocalImageCache;
 #[cfg(test)]
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
+#[cfg(test)]
+use flotilla_provider_runtime::ProcessCommandRunner;
 use flotilla_provisioning::stored::environment::{CloudSandboxRecipe, DockerImage, DockerRecipe, HostDirectRecipe};
 use flotilla_resources::{
-    pinned_workflow_ref, Convoy, ConvoyPhase, CredentialSpec, CredentialSpecSpec, InputDefinition, K8sResourceObject, Resource,
-    ResourceObject, SkillCatalogEntry, Vessel, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
+    pinned_workflow_ref, Convoy, ConvoyPhase, CredentialSpec, CredentialSpecSpec, InputDefinition, K8sResourceObject, PlacedImageIdentity,
+    Resource, ResourceObject, SkillCatalogEntry, Vessel, WorkflowTemplateSpec, IMAGE_DIGESTS_CAPABILITY,
 };
 use serde::Serialize;
 use serde_json::Value;
@@ -66,11 +73,85 @@ pub(super) trait Probes {
     async fn held_on_this_host(&self, image_id: &str) -> bool;
 }
 
+/// How long this host's container engine has to answer an image inspection.
+const ENGINE_ANSWER_LIMIT: Duration = Duration::from_secs(15);
+
+/// How long a registry has to answer for one manifest.
+const REGISTRY_ANSWER_LIMIT: Duration = Duration::from_secs(60);
+
+/// One validation run's probes: what one convoy's check learns, the next reuses.
 pub(super) struct CandidateProbes<'a> {
-    pub options: &'a super::ValidationOptions,
-    pub inventory: &'a [Value],
-    pub runner: std::sync::Arc<dyn CommandRunner>,
-    pub images: &'a dyn LocalImageCache,
+    options: &'a super::ValidationOptions,
+    inventory: &'a [Value],
+    runner: Arc<dyn CommandRunner>,
+    images: &'a dyn LocalImageCache,
+    skills: tokio::sync::OnceCell<SkillSupply>,
+    /// Set once the engine lets an inspection run out its limit: it is not asked again, so a
+    /// stopped engine costs the run one limit rather than one per image.
+    engine_silent: AtomicBool,
+}
+
+/// The run's fetched skill sources, and the directory that holds them until the run ends.
+struct SkillSupply {
+    trees: flotilla_daemon::SkillTrees,
+    _cache: tempfile::TempDir,
+}
+
+impl<'a> CandidateProbes<'a> {
+    pub(super) fn new(
+        options: &'a super::ValidationOptions,
+        inventory: &'a [Value],
+        runner: Arc<dyn CommandRunner>,
+        images: &'a dyn LocalImageCache,
+    ) -> Self {
+        Self { options, inventory, runner, images, skills: tokio::sync::OnceCell::new(), engine_silent: AtomicBool::new(false) }
+    }
+
+    async fn skill_trees(&self) -> Result<&flotilla_daemon::SkillTrees, String> {
+        let supply = self
+            .skills
+            .get_or_try_init(|| async {
+                // A fresh private directory per run (0700, removed on drop): a fixed name under the
+                // shared temporary directory could be pre-created by another user, whose Git config
+                // there would then run as the operator.
+                let cache = tempfile::Builder::new()
+                    .prefix("flotilla-skill-probe-")
+                    .tempdir()
+                    .map_err(|error| format!("create the skill probe's object cache: {error}"))?;
+                let trees = flotilla_daemon::SkillTrees::new(
+                    Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(Arc::clone(&self.runner))),
+                    cache.path().join("objects"),
+                );
+                Ok::<_, String>(SkillSupply { trees, _cache: cache })
+            })
+            .await?;
+        Ok(&supply.trees)
+    }
+
+    /// The image this host's engine holds under `reference`. An engine that refuses, or does not
+    /// answer, holds nothing known here.
+    async fn inspect_here(&self, reference: &str) -> Option<PlacedImageIdentity> {
+        if self.engine_silent.load(Ordering::Relaxed) {
+            return None;
+        }
+        match tokio::time::timeout(ENGINE_ANSWER_LIMIT, self.images.inspect_reference(reference)).await {
+            Ok(inspected) => inspected.ok().flatten(),
+            Err(_) => {
+                self.engine_silent.store(true, Ordering::Relaxed);
+                eprintln!(
+                    "notice: this host's container engine did not answer within {}s; its images are treated as not known here",
+                    ENGINE_ANSWER_LIMIT.as_secs()
+                );
+                None
+            }
+        }
+    }
+
+    async fn registry_available(&self, reference: &str) -> Result<(), String> {
+        tokio::time::timeout(REGISTRY_ANSWER_LIMIT, self.images.registry_available(reference))
+            .await
+            .unwrap_or_else(|_| Err(format!("no answer within {}s", REGISTRY_ANSWER_LIMIT.as_secs())))
+    }
 }
 
 impl Probes for CandidateProbes<'_> {
@@ -86,22 +167,12 @@ impl Probes for CandidateProbes<'_> {
             return Ok(Vec::new());
         }
         let source = self.options.sources.as_deref().ok_or("frozen skills require --skill-sources (candidate supply directory)")?;
-        // A fresh private directory per run (0700, removed on drop): a fixed name under the
-        // shared temporary directory could be pre-created by another user, whose Git config
-        // there would then run as the operator.
-        let cache = tempfile::Builder::new()
-            .prefix("flotilla-skill-probe-")
-            .tempdir()
-            .map_err(|error| format!("create the skill probe's object cache: {error}"))?;
-        let trees = flotilla_daemon::SkillTrees::new(
-            std::sync::Arc::new(flotilla_vcs::vcs::FlotillaVcs::object_cache(std::sync::Arc::clone(&self.runner))),
-            cache.path().join("objects"),
-        );
-        flotilla_daemon::validate_frozen_vessel_skills(&trees, source, selected, credentials, &self.options.credential_tokens).await
+        let trees = self.skill_trees().await?;
+        flotilla_daemon::validate_frozen_vessel_skills(trees, source, selected, credentials, &self.options.credential_tokens).await
     }
 
     async fn held_on_this_host(&self, image_id: &str) -> bool {
-        self.images.inspect_reference(image_id).await.is_ok_and(|image| image.is_some_and(|image| image.local_image_id == image_id))
+        self.inspect_here(image_id).await.is_some_and(|image| image.local_image_id == image_id)
     }
 
     async fn image(&self, reference: &str) -> Result<(), String> {
@@ -131,7 +202,7 @@ impl Probes for CandidateProbes<'_> {
         for registry in registries {
             // A location alone is not evidence. Probe with the operator host's
             // configured Docker registry credentials, without building/pulling.
-            match self.images.registry_available(&registry).await {
+            match self.registry_available(&registry).await {
                 Ok(_) => return Ok(()),
                 Err(error) => errors.push(format!("registry manifest {registry}: {error}")),
             }
@@ -143,11 +214,10 @@ impl Probes for CandidateProbes<'_> {
             return Err(format!("image {reference} absent from host digest inventories; {}", errors.join("; ")));
         }
         if !flotilla_resources::is_image_digest(reference) && !reference.contains('@') {
-            let cache = self.images;
-            if cache.inspect_reference(reference).await.is_ok_and(|image| image.is_some()) {
+            if self.inspect_here(reference).await.is_some() {
                 return Ok(());
             }
-            return cache
+            return self
                 .registry_available(reference)
                 .await
                 .map_err(|error| format!("image {reference} unavailable locally and in the registry: {error}"));
@@ -980,7 +1050,7 @@ mod tests {
                 calls: std::sync::Mutex::new(0),
             });
             let images = flotilla_environment::environment::command_image_cache(runner.clone());
-            let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), images: images.as_ref() };
+            let probes = CandidateProbes::new(&options, &inventory, runner.clone(), images.as_ref());
             assert_eq!(check_identity(&probes, &local, Some(&registry)).await.is_ok(), cached || published);
             assert_eq!(*runner.calls.lock().expect("calls"), usize::from(!cached));
             if !cached && !published {
@@ -1005,10 +1075,211 @@ mod tests {
             });
             let images = flotilla_environment::environment::command_image_cache(runner.clone());
             let options = super::super::ValidationOptions::default();
-            let probes = CandidateProbes { options: &options, inventory: &[], runner: runner.clone(), images: images.as_ref() };
+            let probes = CandidateProbes::new(&options, &[], runner.clone(), images.as_ref());
             assert_eq!(probes.held_on_this_host(&local).await, held);
             assert!(check_identity(&probes, &local, None).await.is_err(), "the fleet-wide probe still needs published evidence");
         }
+    }
+
+    /// How a stand-in answers a request: at once, as a refusal, or never.
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Answer {
+        Yes,
+        No,
+        Never,
+    }
+
+    impl Answer {
+        async fn given(self) -> bool {
+            match self {
+                Self::Yes => true,
+                Self::No => false,
+                Self::Never => std::future::pending().await,
+            }
+        }
+    }
+
+    // Stands in for the docker CLI process: `engine` is how the engine's socket answers an image
+    // inspection, `registry` how the registry answers for a manifest, which needs no engine.
+    struct DockerCli {
+        engine: Answer,
+        registry: Answer,
+    }
+
+    #[async_trait::async_trait]
+    impl CommandRunner for DockerCli {
+        async fn run(&self, _command: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
+            assert_eq!(args[..2], ["manifest", "inspect"]);
+            self.registry.given().await.then(|| "manifest".into()).ok_or_else(|| "manifest unknown".into())
+        }
+        async fn run_output(
+            &self,
+            _command: &str,
+            args: &[&str],
+            _cwd: &Path,
+            _label: &ChannelLabel,
+        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+            assert_eq!(args[..2], ["image", "inspect"]);
+            let held = self.engine.given().await;
+            Ok(flotilla_provider_runtime::CommandOutput {
+                stdout: serde_json::json!([{"Id": args[2]}]).to_string(),
+                stderr: "Cannot connect to the Docker daemon".into(),
+                exit_code: Some(i32::from(!held)),
+            })
+        }
+        async fn exists(&self, _command: &str, _args: &[&str]) -> bool {
+            false
+        }
+    }
+
+    // #5136: with an engine that accepts requests and never answers, the check finishes with the
+    // report it gives with no engine at all, and waits for that engine once however many vessels
+    // it checks. A registry that never answers is a refusal, not a hang. Generates none to four
+    // vessels of this host, each naming its image by local ID, by local ID and registry digest, by
+    // registry digest, or by its environment's tag, and every way a registry answers.
+    #[hegel::test]
+    fn an_engine_that_never_answers_reads_as_no_engine(tc: hegel::TestCase) {
+        use hegel::generators as gs;
+        let vessels = (0..tc.draw(gs::integers::<usize>().min_value(0).max_value(4)))
+            .map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(3)))
+            .collect::<Vec<_>>();
+        let registry = [Answer::Yes, Answer::No, Answer::Never][tc.draw(gs::integers::<usize>().min_value(0).max_value(2))];
+        let mut inventory = placed_image_inventory();
+        let vessel = inventory.pop().expect("the vessel");
+        // The crew's skills are another check's, with Git behind it.
+        inventory[0]["status"]["workflow_snapshot"]["vessels"][0]["crew"][0]["skills"]["selected"] = serde_json::json!([]);
+        for (index, naming) in vessels.iter().enumerate() {
+            let mut vessel = vessel.clone();
+            vessel["metadata"]["name"] = serde_json::json!(format!("vessel-{index}"));
+            if [0, 1].contains(naming) {
+                vessel["status"]["local_image_id"] = serde_json::json!(format!("sha256:{}", "a".repeat(64)));
+            }
+            if [1, 2].contains(naming) {
+                vessel["status"]["registry_digest"] = serde_json::json!(format!("registry.example/crew@sha256:{}", "b".repeat(64)));
+            }
+            inventory.push(vessel);
+        }
+        let environments = vec![docker_environment("environment", DockerImage::Pinned { reference: "crew:tag".into() })];
+        let checked = |engine: Answer| {
+            let (inventory, environments) = (&inventory, &environments);
+            async move {
+                let runner = Arc::new(DockerCli { engine, registry });
+                let images = flotilla_environment::environment::command_image_cache(runner.clone());
+                let options = super::super::ValidationOptions::default();
+                let probes = CandidateProbes::new(&options, inventory, runner, images.as_ref());
+                let started = tokio::time::Instant::now();
+                let report = check(inventory, environments, &BTreeSet::new(), &probes).await.expect("check");
+                (serde_json::to_value(&report).expect("report"), started.elapsed())
+            }
+        };
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
+        runtime.block_on(async {
+            let (without, took_without) = checked(Answer::No).await;
+            let (silent, took_silent) = checked(Answer::Never).await;
+            assert_eq!(silent, without);
+            assert_eq!(silent["images"]["checked"], vessels.len());
+            assert!(took_silent <= took_without + ENGINE_ANSWER_LIMIT + Duration::from_secs(1), "{took_silent:?} against {took_without:?}");
+        });
+    }
+
+    /// The operator's Git, counting the fetches it makes.
+    #[derive(Default)]
+    struct CountingGit {
+        fetches: std::sync::Mutex<usize>,
+    }
+
+    impl CountingGit {
+        fn count(&self, args: &[&str]) {
+            *self.fetches.lock().expect("fetches") += usize::from(args.contains(&"fetch"));
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl CommandRunner for CountingGit {
+        async fn run(&self, command: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+            self.count(args);
+            ProcessCommandRunner.run(command, args, cwd, label).await
+        }
+        async fn run_with_timeout(
+            &self,
+            command: &str,
+            args: &[&str],
+            cwd: &Path,
+            label: &ChannelLabel,
+            timeout: Duration,
+        ) -> Result<String, String> {
+            self.count(args);
+            ProcessCommandRunner.run_with_timeout(command, args, cwd, label, timeout).await
+        }
+        async fn run_output(
+            &self,
+            command: &str,
+            args: &[&str],
+            cwd: &Path,
+            label: &ChannelLabel,
+        ) -> Result<flotilla_provider_runtime::CommandOutput, String> {
+            self.count(args);
+            ProcessCommandRunner.run_output(command, args, cwd, label).await
+        }
+        async fn run_to_file(&self, command: &str, args: &[&str], cwd: &Path, output: &Path) -> Result<(), String> {
+            self.count(args);
+            ProcessCommandRunner.run_to_file(command, args, cwd, output).await
+        }
+        async fn exists(&self, command: &str, args: &[&str]) -> bool {
+            ProcessCommandRunner.exists(command, args).await
+        }
+    }
+
+    // #5136: convoys that pin the same source commit cost one fetch of it. One example, since each
+    // case runs Git: five convoys over the tips of two branches of one repository.
+    #[tokio::test(start_paused = true)]
+    async fn convoys_pinning_one_source_commit_fetch_it_once() {
+        let root = tempfile::tempdir().expect("root");
+        let source = root.path().join("source");
+        std::fs::create_dir_all(source.join("skills/research")).expect("source directory");
+        let git = |args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .args(["-c", "user.name=Test", "-c", "user.email=test@example.com"])
+                .args(args)
+                .current_dir(&source)
+                .output()
+                .expect("spawn git");
+            assert!(output.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&output.stderr));
+            String::from_utf8(output.stdout).expect("utf-8").trim().to_owned()
+        };
+        git(&["init", "-q", "-b", "main"]);
+        let pins = ["main", "next"].map(|branch| {
+            git(&["checkout", "-q", "-B", branch]);
+            std::fs::write(source.join("skills/research/SKILL.md"), format!("---\nname: research\n---\n{branch}\n")).expect("skill");
+            git(&["add", "-A"]);
+            git(&["commit", "-q", "-m", branch]);
+            git(&["rev-parse", "HEAD"])
+        });
+        let repository = source.to_str().expect("utf-8 path");
+        let supply = root.path().join("supply");
+        std::fs::create_dir_all(&supply).expect("supply");
+        let manifest =
+            serde_json::json!({"schema_version": 5, "sources": [{"name": "sdlc", "repository": repository, "revision": pins[0]}]});
+        std::fs::write(supply.join(".flotilla-sources.json"), manifest.to_string()).expect("manifest");
+
+        let inventory = (0..5)
+            .map(|index| {
+                let mut convoy = frozen_store().remove(0);
+                convoy["metadata"]["name"] = serde_json::json!(format!("convoy-{index}"));
+                let selected = &mut convoy["status"]["workflow_snapshot"]["vessels"][0]["crew"][0]["skills"]["selected"][0];
+                selected["repository"] = serde_json::json!(repository);
+                selected["revision"] = serde_json::json!(pins[index % 2]);
+                convoy
+            })
+            .collect::<Vec<_>>();
+        let options = super::super::ValidationOptions { sources: Some(supply), ..Default::default() };
+        let runner = Arc::new(CountingGit::default());
+        let images = flotilla_environment::environment::command_image_cache(runner.clone());
+        let probes = CandidateProbes::new(&options, &inventory, runner.clone(), images.as_ref());
+        let report = check(&inventory, &[], &BTreeSet::new(), &probes).await.expect("check");
+        assert!(report.failures.is_empty(), "{:?}", report.failures);
+        assert_eq!(report.skills.checked, 5);
+        assert_eq!(*runner.fetches.lock().expect("fetches"), 2, "one fetch of each commit");
     }
 
     // Mutable baseline validation reads the owning provider cache first, then
@@ -1026,7 +1297,7 @@ mod tests {
         });
         let images = flotilla_environment::environment::command_image_cache(runner.clone());
         let options = super::super::ValidationOptions::default();
-        let probes = CandidateProbes { options: &options, inventory: &[], runner: runner.clone(), images: images.as_ref() };
+        let probes = CandidateProbes::new(&options, &[], runner.clone(), images.as_ref());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
             assert_eq!(probes.image("crew:test").await.is_ok(), local || registry);
@@ -1053,7 +1324,7 @@ mod tests {
             calls: std::sync::Mutex::new(0),
         });
         let images = flotilla_environment::environment::command_image_cache(runner.clone());
-        let probes = CandidateProbes { options: &options, inventory: &inventory, runner: runner.clone(), images: images.as_ref() };
+        let probes = CandidateProbes::new(&options, &inventory, runner.clone(), images.as_ref());
         assert!(probes.image(&local).await.is_err(), "an uncached local ID is not available");
         assert_eq!(*runner.calls.lock().expect("calls"), 0);
 

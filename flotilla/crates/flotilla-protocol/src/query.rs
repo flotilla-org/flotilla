@@ -16,6 +16,27 @@ pub type ProviderHealthMap = HashMap<String, HashMap<String, bool>>;
 pub struct DispatchQueueResponse {
     pub observed_at: DateTime<Utc>,
     pub entries: Vec<DispatchQueueRow>,
+    /// The readiness that could not be read. `entries` holds none of its issues.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unavailable: Vec<DispatchReadinessGap>,
+}
+
+/// Dispatch readiness that could not be read, and why.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DispatchReadinessGap {
+    /// The Project whose readiness is missing; none when no Project's could be read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project: Option<String>,
+    pub reason: String,
+}
+
+impl std::fmt::Display for DispatchReadinessGap {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.project {
+            Some(project) => write!(formatter, "dispatch readiness unavailable for {project}: {}", self.reason),
+            None => write!(formatter, "dispatch readiness unavailable: {}", self.reason),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]

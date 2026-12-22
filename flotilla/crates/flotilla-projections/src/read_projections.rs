@@ -24,13 +24,13 @@ use flotilla_manifest::{
 };
 use flotilla_protocol::{
     commands::{ExplainedDischarge, ExplainedEndedVessel, ExplainedSubjectFact, ExplainedSubjectObservation},
-    ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, DispatchQueueResponse, DispatchQueueRow, EnvironmentId,
-    ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery, ExplainedDecisionLedger,
-    ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork, ExplainedUnmetExpectation,
-    FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetReplicaStatus, FleetStaleness,
-    FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListResponse, HostName, HostProvidersResponse,
-    HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository, ProjectListResponse, ResourceRef, Subject,
-    SubjectKind, ViewAddress,
+    ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap,
+    EnvironmentId, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery,
+    ExplainedDecisionLedger, ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork,
+    ExplainedUnmetExpectation, FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetReplicaStatus,
+    FleetStaleness, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListResponse, HostName,
+    HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository, ProjectListResponse,
+    ResourceRef, Subject, SubjectKind, ViewAddress,
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
@@ -452,7 +452,23 @@ impl ReadProjections<'_> {
         Ok(self.host_registry.list_hosts(counts).await)
     }
 
+    /// The issues ready to dispatch, refused when any selected Project's readiness is unavailable.
     pub async fn dispatch_queue(
+        projects: &dyn KindListed<Project>,
+        namespace: &str,
+        project_filter: Option<&str>,
+        observed_at: DateTime<Utc>,
+    ) -> Result<DispatchQueueResponse, String> {
+        let queue = Self::readable_dispatch_queue(projects, namespace, project_filter, observed_at).await?;
+        match queue.unavailable.first() {
+            Some(gap) => Err(gap.to_string()),
+            None => Ok(queue),
+        }
+    }
+
+    /// The issues ready to dispatch in every selected Project whose readiness can be read, and
+    /// the reason for each whose readiness cannot.
+    async fn readable_dispatch_queue(
         projects: &dyn KindListed<Project>,
         namespace: &str,
         project_filter: Option<&str>,
@@ -464,13 +480,15 @@ impl ReadProjections<'_> {
             None => project_ops::read_definition_catalog::<Project>(projects, namespace).await?,
         };
         let mut entries = Vec::new();
+        let mut unavailable = Vec::new();
         for project in projects {
             if project_filter.is_some_and(|filter| filter != project.metadata.name) {
                 continue;
             }
             let Some(status) = project.status else { continue };
-            if let Some(error) = &status.dispatch_queue_error {
-                return Err(format!("dispatch readiness unavailable for {}: {error}", project.metadata.name));
+            if let Some(reason) = status.dispatch_queue_error {
+                unavailable.push(DispatchReadinessGap { project: Some(project.metadata.name), reason });
+                continue;
             }
             let attention = status.dispatch_queue_attention.is_some();
             for entry in status.dispatch_queue {
@@ -490,7 +508,7 @@ impl ReadProjections<'_> {
             }
         }
         entries.sort_by(flotilla_protocol::compare_dispatch_rows);
-        Ok(DispatchQueueResponse { observed_at, entries })
+        Ok(DispatchQueueResponse { observed_at, entries, unavailable })
     }
 
     pub async fn fulfilment_list(&self, namespace: &str) -> Result<FulfilmentListResponse, String> {
@@ -786,7 +804,16 @@ impl ReadProjections<'_> {
             rows
         };
         rows.sort_by(|left, right| right.is_local.cmp(&left.is_local).then_with(|| left.host.cmp(&right.host)));
-        let dispatch_queue = Self::dispatch_queue(&*self.reads.projects, namespace, None, flotilla_resources::clock::now()).await?;
+        // The hosts are listed whatever happened to readiness.
+        let observed_at = flotilla_resources::clock::now();
+        let dispatch_queue =
+            Self::readable_dispatch_queue(&*self.reads.projects, namespace, None, observed_at).await.unwrap_or_else(|reason| {
+                DispatchQueueResponse {
+                    observed_at,
+                    entries: Vec::new(),
+                    unavailable: vec![DispatchReadinessGap { project: None, reason }],
+                }
+            });
         Ok(FleetHealthResponse { hosts: rows, dispatch_queue, forge_budgets: Vec::new() })
     }
 

@@ -2625,6 +2625,7 @@ mod tests {
                 .attention(true)
                 .provenance("dispatch-reconciler".to_string())
                 .build()],
+            unavailable: Vec::new(),
         }));
 
         assert_eq!(
