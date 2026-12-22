@@ -753,7 +753,9 @@ async fn agent_hook(
                 }
             }
             Ok(None) => debug!(session = %terminal.session_name, "a hook names no crew launch here; its progress is not kept"),
-            Err(error) => tracing::warn!(session = %terminal.session_name, %error, "a hook's launch could not be read; its progress is not kept"),
+            Err(error) => {
+                tracing::warn!(session = %terminal.session_name, %error, "a hook's launch could not be read; its progress is not kept")
+            }
         }
     }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).

@@ -1059,7 +1059,8 @@ impl MessageDelivery {
     /// not be read or its receipt not written: that is tried again before the session ends. Whether
     /// it freed any.
     pub(super) async fn settle_held(&mut self, launch: &str) -> bool {
-        let (typed, others): (Vec<_>, Vec<_>) = std::mem::take(&mut self.held_turns).into_iter().partition(|turn| turn.consumer.id == launch);
+        let (typed, others): (Vec<_>, Vec<_>) =
+            std::mem::take(&mut self.held_turns).into_iter().partition(|turn| turn.consumer.id == launch);
         self.held_turns = others;
         let mut freed = false;
         for mut turn in typed {

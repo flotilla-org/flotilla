@@ -427,14 +427,7 @@ async fn a_pass_woken_by_a_commit_it_needs_nothing_from_reads_nothing() {
 async fn holders_follow_changes_to_the_sessions() {
     /// Sends `name` to the crew of `convoy`, whose agent runs as launch `launch`, and
     /// passes until its turn is typed, the agent takes it up and it is received.
-    async fn received(
-        crew: &EngineCrew,
-        delivery: &mut MessageDelivery,
-        pool: &DeliveryProbePool,
-        convoy: &str,
-        launch: &str,
-        name: &str,
-    ) {
+    async fn received(crew: &EngineCrew, delivery: &mut MessageDelivery, pool: &DeliveryProbePool, convoy: &str, launch: &str, name: &str) {
         let typed = pool.inputs.lock().expect("typed inputs").len();
         crew.send_to(convoy, name, "system:turn-rules", MessageRelation::System, name).await;
         for _ in 0..40 {
