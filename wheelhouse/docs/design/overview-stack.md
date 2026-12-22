@@ -34,6 +34,14 @@ The previous combined checkpoint included main `c5d7dc8` at `f853075`. The indep
 The reviews of `714a1b7`, `75b90f2` and `5784c1a` each reported zero
 blocking findings. Hosted tests were still running when checked.
 
+After Wheelhouse #5061 and #5063 landed, all three drafts merged cleanly
+in memory with main `9ee00e6`. Local merge `2fe1326` combines that main
+with navigation `5784c1a` including its two prerequisites. Running
+`cargo test --locked -p binnacle-group -p wheelhouse-core -p wheelhouse-ffi`
+there passed 721 tests with six ignored. This portable check leaves the
+review heads unchanged. The signed membership evidence below uses the
+combined trial on the previous main `8d5be7c`.
+
 ### Caption lookup
 
 The inspector and projected branch labels share the Rust document lookup.
