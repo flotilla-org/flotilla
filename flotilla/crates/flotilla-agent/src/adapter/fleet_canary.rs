@@ -5,7 +5,7 @@ use super::*;
 pub(super) struct FleetCanaryAdapter;
 
 /// The probe is a checkout script run by `bash`, which the image must carry.
-pub(super) const HARNESS: Harness = Harness { adapter: "fleet-canary", binary: "bash" };
+pub(super) const HARNESS: Harness = Harness { adapter: "fleet-canary", binary: "bash", account_access: None };
 
 #[async_trait]
 impl AgentAdapter for FleetCanaryAdapter {

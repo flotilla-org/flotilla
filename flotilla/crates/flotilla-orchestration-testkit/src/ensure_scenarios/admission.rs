@@ -195,7 +195,7 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
     changed.repositories.push(RepositoryKey("missing-repository".into()));
     changed.agent_overrides = vec![flotilla_protocol::AgentOverride {
         capability: "governor".into(),
-        adapter: "codex".into(),
+        adapter: Some("codex".into()),
         model: Some("new-model".into()),
         shape: None,
     }];
@@ -218,8 +218,8 @@ pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_sn
         &daemon,
         vec![flotilla_protocol::AgentOverride {
             capability: "governor".to_string(),
-            adapter: "codex".to_string(),
-            model: Some("fable".to_string()),
+            adapter: Some("codex".to_string()),
+            model: Some("gpt-strong".to_string()),
             shape: None,
         }],
     )
@@ -228,7 +228,7 @@ pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_sn
     let workflow = admitted_standing_workflow(&daemon).await;
     let CrewSource::Agent { selector, .. } = &workflow.vessels[0].crew[0].source else { panic!("governor must remain an agent") };
     assert_eq!(selector.adapter.as_deref(), Some("codex"));
-    assert_eq!(selector.model.as_deref(), Some("fable"));
+    assert_eq!(selector.model.as_deref(), Some("gpt-strong"));
 }
 
 pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_selector() {

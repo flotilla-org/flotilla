@@ -152,8 +152,9 @@ flotilla convoy start --project flotilla --issue 1234 \
     --agent claude-code:sonnet --agent review=codex --no-attach
 ```
 
-The flag is `--agent [capability=]adapter[:segment]...` and is repeatable, once
-per capability. Each segment after the harness is one its connector declares,
+The flag is `--agent [capability=]adapter[:segment]...`, or
+`--agent [capability=]:model` for a model alone, and is repeatable, once per
+capability. Each segment after the harness is one its connector declares,
 recognised by its value: a model, or a session shape. `claude-code` runs `tui`
 (the default) or `sdk`, and `codex` runs `tui` or `app-server`; so
 `claude-code:opus:sdk` and `claude-code:sdk:opus` choose the same thing, and a
@@ -179,11 +180,14 @@ Semantics worth knowing:
   carried alongside it. Placement validation, the vessel reconciler, and
   terminal launch all read the same effective requirement from the snapshot's
   selector; the template itself stays capability-only.
-- An adapter override does not inherit a drawn model. The built-in weights
-  pair `review` with `claude-code` on `opus`, but
-  `--agent review=codex` launches codex with no model, because a model name
-  only means something against the harness it was chosen for. Name the model
-  explicitly when you want one.
+- An override narrows the draw rather than replacing it. A harness alone is
+  drawn a model among the families it runs, `--agent :claude-fable` draws the
+  harness among those that run that family, and `--surface` narrows the same
+  draw. A harness the dispatch weights do not name keeps whatever model the
+  override gives, or none.
+- A harness and a model that clash refuse the start, naming both:
+  "role `worker`: codex does not run claude-opus". So do a harness and a
+  surface it has no shape for.
 - Placement admission checks the *effective* adapter. Dispatching to a host
   that does not have it is refused, and the refusal names the adapter:
   "workflow requires agent adapter `claude-code`, which is not available in
@@ -191,6 +195,10 @@ Semantics worth knowing:
 - Overriding a capability that no agent crew in the workflow selects is
   refused, and the refusal lists the capabilities the workflow does carry.
 - Adapter and model tokens are restricted to alphanumerics, `.`, `_`, and `-`.
+
+`flotilla convoy preview` takes the same flags and prints what the start would
+use, where each value comes from and what it would refuse, without starting
+anything; a draw is shown as its odds.
 
 Reach for it when coding work should run on a different harness than the
 default — most often when one subscription's weekly budget is spent and the
@@ -393,6 +401,39 @@ weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
 row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
 `at_limit` with `flotilla resource apply`, which also creates the first record.
 
+### Accounts on a dummy fleet
+
+A `[dummy_fleet]` host can run all of the above with placeholder credentials and
+no vendor account (#5140). The settings are host-local, in `daemon.toml`, and
+absent by default; without them a dummy crew needs no account. Set them on every
+host that admits or places the fleet's convoys, and restart `flotillad`:
+
+```toml
+[dummy_fleet.agent]
+# The dummy harness declares this account access, as Claude Code does. Its crews
+# are then drawn, bound and delivered an account, and moved, as a real harness's.
+account_access = "claude:subscription"
+
+# By CredentialSpec name. An account not listed has nothing to report.
+[dummy_fleet.agent.accounts.claude-a]
+# Its crews' first turn stops on this notice, as Claude Code's does. The reset is
+# read from the notice, so give a future one. `usage_limit` under
+# [dummy_fleet.agent] is the notice for every account without one of its own.
+usage_limit = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)"
+
+[dummy_fleet.agent.accounts.claude-b.windows]
+# What its crews' status line reports, by the vendor's name for the window.
+seven_day = { used_percent = 95.0, resets_at = "2031-01-05T18:00:00Z" }
+```
+
+Each account is a `CredentialSpec` and a `CredentialGrant` like a real one's. Its
+token file holds the credential's own name and nothing else (`claude-a`): a
+crew reads the token it was started with, as Claude Code does, and behaves as
+that name's entry says, so after a rebind it behaves as the new account. The host
+needs the skill supply an installed host has (`FLOTILLA_SKILLS_DIR`, which
+`fleet-install` sets). The daemon refuses to start on an `account_access` that
+nothing supplies. Without `account_access`, `accounts` is not read.
+
 ## Convoy placement admission
 
 ### Drydock kinds
@@ -439,6 +480,13 @@ registered is not served, under `Drydockd/InstanceNames`. Neither blocks the
 host's readiness. An instance a drydockd adds on reload is served from
 flotillad's next start; the instances it already serves follow drydockd's
 readiness as it changes.
+
+A drydock vessel's crew never runs as root. It runs as the user who owns the
+host checkouts mounted in the vessel, where that is not root, and otherwise as
+the user the vessel's image declares (`USER` in its Dockerfile, which the
+composed crew images set). An image that declares none, or root, fails the
+environment, and `convoy explain` names the image. So does a provider whose
+drydock module does not report the declared user; `docker_engine` does.
 
 Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
@@ -740,26 +788,39 @@ measurement from silently disabling the floor.
 Set the floor to `0` only when an external system provides an equivalent
 capacity guard.
 
-## Checkout archives
+## Saved checkout work
 
-A checkout's release removes it. When its working tree is clean and every commit
-it holds is reachable from a remote-tracking ref, nothing is kept; which branch
-it is on does not matter. Otherwise its work is archived first: a Git bundle and
-patch under `.flotilla-archives/` beside the base clone, or beside a clone of its
-own. A `worktree.tar.gz` is written only when the checkout has
-modified or untracked files that Git does not ignore. The
-`excluded-ignored.txt` manifest lists excluded ignored paths, one per line.
-The daemon log records the archive path in a `CheckoutArchived` warning under the
+A checkout's release removes it. It keeps only source edits that exist nowhere
+else; a crew's outputs, such as build directories, are not kept.
+
+- **Commits** count when they are on no remote and not in the head of a change
+  request flotilla observed as merged, so a squash-merged branch whose remote
+  branch was deleted is not saved. Commits made after that head are.
+- **Files** count when they are a change to a tracked file, or a new file Git
+  does not ignore of at most 1 MB. Generated briefs, anything under a directory
+  holding a valid `CACHEDIR.TAG` (checked by its signature), and new files over
+  1 MB are never read into Git.
+
+When nothing would be lost, the checkout is removed with nothing saved. When
+something would, its files become one commit on top of its HEAD, made through a
+scratch index, and `refs/flotilla/abandoned/<convoy>/<checkout>` points at it in
+the clone that outlives the checkout (with commits but no files, at HEAD). The
+commit message names the new files over 1 MB it left out, with their sizes. A
+checkout whose work cannot be saved stays. Recover the work with
+`git checkout refs/flotilla/abandoned/<convoy>/<checkout>` in that clone. The
+daemon log records the ref in a `CheckoutWorkSaved` warning under the
 `flotilla::checkout` target.
 
-The hourly retention sweep removes archives older than 14 days by default.
-Set the age in each host's `~/.config/flotilla/daemon.toml`:
+The hourly retention sweep deletes saved-work refs older than 14 days by
+default, by when the work was saved; Git's own cleanup then drops their objects.
+It also deletes `.flotilla-archives/` folders that removals wrote before work
+was saved as refs. Set the age in each host's `~/.config/flotilla/daemon.toml`:
 
 ```toml
 checkout_archive_retention_days = 30
 ```
 
-Each remote archive root has a five-minute sweep deadline. The remote
+Each remote archive folder root has a five-minute sweep deadline. The remote
 environment must provide GNU `timeout`; it supervises `find` and `rm` together
 and kills remaining children after a five-second grace period. The client
 deadline is ten seconds longer. A failed or timed-out root logs a warning and
@@ -771,9 +832,8 @@ asks the operator to install coreutils; no unbounded fallback sweep starts.
 
 Checkout teardown shares a daemon-wide queue across namespaces and execution
 environments. At most two removals run concurrently by default; a slot covers
-archive creation and all deletions belonging to that checkout. Other removals
-wait for capacity, and errors release their slot. Background archive task
-admission uses the same configured limit.
+saving its work and all deletions belonging to that checkout. Other removals
+wait for capacity, and errors release their slot.
 
 Set a positive limit in each host's `~/.config/flotilla/daemon.toml`, then restart
 the daemon:

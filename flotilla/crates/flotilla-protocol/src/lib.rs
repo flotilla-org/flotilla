@@ -4,6 +4,7 @@ pub mod agent_choice;
 pub mod arg;
 pub mod call;
 pub mod commands;
+pub mod convoy_preview;
 pub mod decisions;
 pub mod delta;
 pub mod environment;
@@ -230,6 +231,9 @@ pub use commands::{
     ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing,
     SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
 };
+pub use convoy_preview::{
+    ConvoyPreview, PreviewClash, PreviewField, PreviewOdds, PreviewOption, PreviewRefusal, PreviewSource, SourceKind,
+};
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{
     Agent, AgentContext, AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AgentStatus, AheadBehind, AttachableId,
@@ -241,12 +245,12 @@ pub use query::{
     BlobSyncStatus, ChangeStreamStatus, CredentialAttention, CredentialAttentionSeverity, CrewAttention, CrewCommandContext,
     CrewListMember, CrewListResponse, CrewProject, CrewProjectRepository, CrewStallRow, CrewStallsResponse, DeclarationAttentionKind,
     DeclarationAttentionRow, DiscoveryEntry, DispatchBoardDependency, DispatchBoardIssue, DispatchBoardPullRequest,
-    DispatchBoardRepository, DispatchBoardResponse, DispatchQueueResponse, DispatchQueueRow, DispatchReadyKey, FleetHealthResponse,
-    FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetObservationAgreement, FleetReplicaStatus, FleetStaleness,
-    FleetSurfaceCounts, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListEntry, HostListResponse,
-    HostProvidersResponse, HostStatusResponse, PersonInboxItem, PersonInboxResponse, ProjectListEntry, ProjectListRepository,
-    ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap, ProviderInfo, RepoProvidersResponse, RepoSummary, SleepInhibitionHealth,
-    StallRung, StatusResponse, UnmetRequirementInfo,
+    DispatchBoardRepository, DispatchBoardResponse, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap, DispatchReadyKey,
+    FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetObservationAgreement, FleetReplicaStatus,
+    FleetStaleness, FleetSurfaceCounts, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListEntry,
+    HostListResponse, HostProvidersResponse, HostStatusResponse, PersonInboxItem, PersonInboxResponse, ProjectListEntry,
+    ProjectListRepository, ProjectListResponse, ProjectRepositoryRole, ProviderHealthMap, ProviderInfo, RepoProvidersResponse, RepoSummary,
+    SleepInhibitionHealth, StallRung, StatusResponse, UnmetRequirementInfo,
 };
 pub use repository::{RepositoryRelation, RepositoryUpstream};
 pub use resource_ref::ResourceRef;

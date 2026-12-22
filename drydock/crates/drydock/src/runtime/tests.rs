@@ -373,6 +373,7 @@ mod operation_tests {
             timestamp: None,
             vendor: None,
             mounts: None,
+            image_user: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);
@@ -424,6 +425,7 @@ mod operation_tests {
             egress_policy: Some("policy-a".into()),
             vendor: None,
             mounts: None,
+            image_user: None,
         };
         let generation = *i.observation_generation.recover();
         cache_observation(i, &row, generation);

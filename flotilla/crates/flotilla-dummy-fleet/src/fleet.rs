@@ -10,7 +10,8 @@ use std::{
     time::Duration,
 };
 
-use flotilla_config::dummy_fleet::DummyFleetConfig;
+use flotilla_agent::account_access::AccountProvisioners;
+use flotilla_config::dummy_fleet::{DummyAgentConfig, DummyFleetConfig};
 use flotilla_environment::{
     environment::dummy::{
         DummyEnvironmentBehaviour, DummyEnvironmentCleanup, DummyEnvironmentCounts, DummyVendorJournal, DUMMY_CLOUD_ENVIRONMENT_INSTANCE,
@@ -55,6 +56,13 @@ pub struct DummyFleet {
     pub(crate) hosts: Mutex<BTreeSet<String>>,
 }
 
+/// The account access `config` has the dummy harness declare, as the provisioner that supplies it
+/// names it; none when none does.
+pub(crate) fn account_access(config: &DummyAgentConfig) -> Option<&'static str> {
+    let access = flotilla_resources::account_access::AccessName(config.account_access.clone()?.into());
+    AccountProvisioners::seeded().for_access(&access).map(|provisioner| provisioner.access())
+}
+
 impl DummyFleet {
     /// A fleet whose shared forge, if configured, is reached over HTTPS. Nothing it holds
     /// outlives it.
@@ -66,6 +74,9 @@ impl DummyFleet {
     /// The fleet whose state file is in `state_dir`: it holds what the fleet there held when
     /// its process ended, and records its changes there. Its crews resume once it is attached.
     pub fn open(config: DummyFleetConfig, state_dir: &Path) -> Result<Arc<Self>, String> {
+        if let Some(access) = config.agent.account_access.as_ref().filter(|_| account_access(&config.agent).is_none()) {
+            return Err(format!("[dummy_fleet.agent] account_access: no provisioner supplies `{access}`"));
+        }
         let fleet = Self::new(config);
         std::fs::create_dir_all(state_dir).map_err(|error| format!("create {}: {error}", state_dir.display()))?;
         let path = state_dir.join(state::STATE_FILE);
@@ -337,7 +348,7 @@ impl DummyFleet {
     /// End the process of `role`'s crew in convoy `convoy`, as a harness that exits or crashes
     /// does: its session is gone from the pool. False when no such crew runs.
     pub fn end_crew(&self, convoy: &str, role: &str) -> bool {
-        let Some(name) = self.sessions.end_crew(convoy, role) else { return false };
+        let Some(name) = self.sessions.end_crew(self, convoy, role) else { return false };
         self.record(&Event::Killed { session: name });
         true
     }
@@ -377,7 +388,7 @@ impl DummyFleet {
             command_errors: read(Counter::CommandErrors),
             submissions_refused: read(Counter::SubmissionsRefused),
             hook_failures: read(Counter::HookFailures),
-            checkouts_archived: read(Counter::CheckoutsArchived),
+            checkouts_saved: read(Counter::CheckoutsSaved),
             live_sessions: self.sessions.len() as u64,
         }
     }
@@ -395,7 +406,10 @@ pub(crate) enum Counter {
     CommandErrors,
     SubmissionsRefused,
     HookFailures,
-    CheckoutsArchived,
+    // The state file keeps the name older builds wrote and read, so a newer build opens their file
+    // and an older one, after a rollback, opens the newer build's.
+    #[serde(rename = "checkouts_archived")]
+    CheckoutsSaved,
 }
 
 impl Counter {
@@ -409,7 +423,7 @@ impl Counter {
         Self::CommandErrors,
         Self::SubmissionsRefused,
         Self::HookFailures,
-        Self::CheckoutsArchived,
+        Self::CheckoutsSaved,
     ];
 }
 
@@ -436,8 +450,8 @@ pub struct DummyFleetSnapshot {
     pub submissions_refused: u64,
     /// Claude Code hook events that did not reach the daemon.
     pub hook_failures: u64,
-    /// Checkouts whose work was archived before their removal.
-    pub checkouts_archived: u64,
+    /// Checkouts whose work was saved before their removal.
+    pub checkouts_saved: u64,
     pub live_sessions: u64,
     /// Backings the environment vendors realised.
     pub environments_provisioned: u64,
@@ -502,5 +516,24 @@ impl DummyVendor {
             vanished: sum.vanished + counts.vanished,
             live: sum.live + counts.live,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Behaviour (#5140): an account access no provisioner supplies refuses the fleet, whose crews
+    // could never be given an account.
+    #[test]
+    fn an_account_access_nothing_supplies_refuses_the_fleet() {
+        let opens = |access: Option<&str>| {
+            let agent = DummyAgentConfig { account_access: access.map(str::to_owned), ..Default::default() };
+            let state = tempfile::tempdir().expect("state");
+            DummyFleet::open(DummyFleetConfig { agent, ..Default::default() }, state.path()).is_ok()
+        };
+        assert!(opens(None));
+        assert!(opens(Some("claude:subscription")));
+        assert!(!opens(Some("claude:subscripton")));
     }
 }

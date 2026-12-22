@@ -2,6 +2,7 @@
 pub mod archive;
 pub mod artifact;
 pub mod attach;
+pub mod complete;
 pub mod connection;
 pub mod daemon_http;
 pub mod hooks;

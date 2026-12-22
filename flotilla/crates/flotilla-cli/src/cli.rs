@@ -350,8 +350,9 @@ fn format_dispatch_score(score: &flotilla_protocol::DispatchScore) -> String {
 }
 
 fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueResponse) -> String {
+    let gaps = response.unavailable.iter().map(|gap| format!("⚠ {gap}\n")).collect::<String>();
     if response.entries.is_empty() {
-        return "No dispatchable issues.\n".to_string();
+        return if gaps.is_empty() { "No dispatchable issues.\n".to_string() } else { gaps };
     }
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
@@ -367,7 +368,7 @@ fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueRespon
             Cell::new(&entry.title),
         ]);
     }
-    format!("{table}\n")
+    format!("{table}\n{gaps}")
 }
 
 fn format_project_list_human(response: &ProjectListResponse) -> String {
@@ -1353,6 +1354,61 @@ fn format_person_inbox_human(inbox: &flotilla_protocol::PersonInboxResponse) -> 
     blocks.join("\n\n")
 }
 
+/// A start's preview: each value with where it comes from, a draw's odds, the notes on it, then
+/// what the start would refuse and what the preview did not check.
+fn format_convoy_preview(preview: &flotilla_protocol::ConvoyPreview) -> String {
+    use flotilla_protocol::SourceKind;
+    use std::fmt::Write as _;
+    let mut output = String::new();
+    for field in &preview.fields {
+        let name = match &field.role {
+            Some(role) => format!("{} ({role})", field.name),
+            None => field.name.clone(),
+        };
+        let value = match &field.value {
+            serde_json::Value::Null if !field.odds.is_empty() => {
+                field.odds.iter().map(|odds| format!("{} {:.0}%", odds.value, odds.chance * 100.0)).collect::<Vec<_>>().join(", ")
+            }
+            serde_json::Value::Null => "-".to_owned(),
+            serde_json::Value::String(value) => value.clone(),
+            serde_json::Value::Array(values) if values.is_empty() => "-".to_owned(),
+            other => other.to_string(),
+        };
+        let source = &field.source;
+        let mut from = match source.kind {
+            SourceKind::Request => "request",
+            SourceKind::Project => "project",
+            SourceKind::Fleet => "fleet",
+            SourceKind::Workflow => "workflow",
+            SourceKind::Builtin => "builtin",
+            SourceKind::Computed => "computed",
+            SourceKind::Draw => "draw",
+            SourceKind::Unset => "unset",
+        }
+        .to_owned();
+        for detail in [&source.name, &source.reason].into_iter().flatten() {
+            let _ = write!(from, ": {detail}");
+        }
+        let _ = writeln!(output, "{name}: {value}  [{from}]");
+        for note in &field.notes {
+            let _ = writeln!(output, "    {note}");
+        }
+    }
+    for refusal in &preview.refusals {
+        let at = match (&refusal.field, &refusal.role) {
+            (Some(field), Some(role)) => format!(" {field} ({role})"),
+            (Some(field), None) => format!(" {field}"),
+            _ => String::new(),
+        };
+        let _ = writeln!(output, "refused{at}: {}", refusal.reason);
+    }
+    for unchecked in &preview.unchecked {
+        let _ = writeln!(output, "not checked: {unchecked}");
+    }
+    let _ = writeln!(output, "{}", if preview.ready { "ready" } else { "not ready" });
+    output
+}
+
 /// Format a `CommandValue` as a short human-readable string.
 pub(crate) fn format_command_result(result: &flotilla_protocol::commands::CommandValue) -> String {
     use crate::frontend::session_log;
@@ -1561,6 +1617,10 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
             format!("account rebound: {convoy} {role} -> {credential}{account}, {selection}; its harness restarts on the new account and continues its conversation")
         }
         CommandValue::ConvoyAbandoned { name } => format!("convoy abandoned: {name}"),
+        CommandValue::ConvoyPreviewed { preview } => match serde_json::from_value(preview.clone()) {
+            Ok(preview) => format_convoy_preview(&preview),
+            Err(_) => serde_json::to_string_pretty(preview).unwrap_or_default(),
+        },
         CommandValue::ConvoyStarted { name, warnings, .. } => {
             let mut output = format!("convoy started: {name}");
             for warning in warnings {
@@ -1855,6 +1915,13 @@ pub async fn run_command(daemon: &dyn DaemonHandle, command: Command, format: Ou
     }
     flotilla_client::wait_for_command(daemon, command, |progress| match (progress, format) {
         (flotilla_client::CommandProgress::Event(event), OutputFormat::Human) => println!("{}", format_event_human(event)),
+        // A preview's JSON is its document.
+        (
+            flotilla_client::CommandProgress::Event(DaemonEvent::CommandFinished {
+                result: CommandValue::ConvoyPreviewed { preview }, ..
+            }),
+            OutputFormat::Json,
+        ) => println!("{}", flotilla_protocol::output::json_pretty(preview)),
         (flotilla_client::CommandProgress::Event(DaemonEvent::CommandFinished { result, .. }), OutputFormat::Json) => {
             println!("{}", flotilla_protocol::output::json_pretty(result))
         }

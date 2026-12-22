@@ -32,6 +32,30 @@ the runner.
 
 load("@prelude//python_bootstrap:toolchain.bzl", "PythonBootstrapToolchainInfo")
 
+def _test_slots_impl(ctx: AnalysisContext) -> list[Provider]:
+    slots = ctx.actions.write_json("slots.json", {"resources": [{"slot": str(slot)} for slot in range(ctx.attrs.count)]})
+    python = ctx.attrs._python_bootstrap[PythonBootstrapToolchainInfo].interpreter
+    return [
+        DefaultInfo(),
+        LocalResourceInfo(
+            setup = cmd_args(python, "-c", "import sys; print(open(sys.argv[1]).read())", slots),
+            resource_env_vars = {"BUCK_TEST_SLOT": "slot"},
+        ),
+    ]
+
+# `count` slots shared by the tests that name this target as their `slots`: at
+# most `count` of them run at once, beside whatever else runs. For tests that
+# each take much of the machine's memory, which Buck does not weigh: it starts
+# a test per core. A test waiting for a slot holds no core, and its timeout
+# starts when it runs.
+test_slots = rule(
+    impl = _test_slots_impl,
+    attrs = {
+        "count": attrs.int(default = 1),
+        "_python_bootstrap": attrs.default_only(attrs.toolchain_dep(default = "toolchains//:python_bootstrap", providers = [PythonBootstrapToolchainInfo])),
+    },
+)
+
 def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
     python = ctx.attrs._python_bootstrap[PythonBootstrapToolchainInfo].interpreter
     cwd = ctx.attrs.cwd if ctx.attrs.cwd != None else ctx.label.package
@@ -55,6 +79,8 @@ def _script_test_impl(ctx: AnalysisContext) -> list[Provider]:
             contacts = [],
             run_from_project_root = True,
             use_project_relative_paths = True,
+            local_resources = {"slots": ctx.attrs.slots.label} if ctx.attrs.slots else {},
+            required_local_resources = [RequiredTestLocalResource("slots")] if ctx.attrs.slots else [],
         ),
     ]
 
@@ -66,6 +92,7 @@ script_test = rule(
         "deps": attrs.list(attrs.dep(), default = [], doc = "Targets built before the test runs, beyond those `cmd` and `env` name."),
         "env": attrs.dict(attrs.string(), attrs.arg(), default = {}),
         "path": attrs.list(attrs.arg(), default = [], doc = "Directories put first on PATH, such as a pinned tool's bin (`$(location toolchains//node:node)/bin`)."),
+        "slots": attrs.option(attrs.dep(providers = [LocalResourceInfo]), default = None, doc = "The `test_slots` the test takes one of while it runs."),
         "srcs": attrs.list(attrs.source(), default = [], doc = "Tree files the command reads."),
         "_python_bootstrap": attrs.default_only(attrs.toolchain_dep(default = "toolchains//:python_bootstrap", providers = [PythonBootstrapToolchainInfo])),
         "_runner": attrs.default_only(attrs.source(default = "//buck2/script_test:run.py")),

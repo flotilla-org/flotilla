@@ -114,6 +114,7 @@ impl Away {
 fn task(name: &str, script: &str) -> Value {
     json!({
         "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
+        "workflow": flotilla_resources::TASK_WORKFLOW,
         "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
         "placement": ON_HERE,
         "name": name,

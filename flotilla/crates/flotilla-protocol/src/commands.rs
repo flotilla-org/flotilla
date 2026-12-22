@@ -914,13 +914,15 @@ pub struct ConvoyStartIntent {
     pub started_by: Option<crate::StartedBy>,
 }
 
-/// One dispatch-time agent choice: which harness, and optionally which of the segments its
-/// connector declares (model, shape), the named capability resolves to for this convoy only.
-/// A segment left out stays empty, so the connector's default reaches it at launch.
+/// One dispatch-time agent choice for the named capability, for this convoy only: a harness, a
+/// model, or both, with a shape its connector declares. What it leaves out is drawn from the
+/// dispatch weights among what it allows.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentOverride {
     pub capability: String,
-    pub adapter: String,
+    /// None draws the harness among those that run the model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -937,30 +939,44 @@ impl std::str::FromStr for AgentOverride {
     type Err = String;
 
     /// `[capability=]harness[:segment]...`, each segment recognised by its value against the
-    /// harness's connector; a bare harness selects `code`.
+    /// harness's connector, or `[capability=]:model` for a model alone; a bare harness selects
+    /// `code`.
     fn from_str(raw: &str) -> Result<Self, Self::Err> {
-        let syntax = |why: String| format!("agent override must be [capability=]harness[:segment]...: {raw}: {why}");
+        let syntax = |why: String| format!("agent override must be [capability=]harness[:segment]... or [capability=]:model: {raw}: {why}");
         let (capability, choice) = raw.split_once('=').unwrap_or(("code", raw));
+        let not_a_name = |token: &str| syntax(format!("`{token}` is not a name: names are alphanumerics, `.`, `_` and `-`"));
+        if !valid_token(capability) {
+            return Err(not_a_name(capability));
+        }
+        if let Some(model) = choice.strip_prefix(':') {
+            if !valid_token(model) {
+                return Err(not_a_name(model));
+            }
+            return Ok(Self { capability: capability.to_string(), adapter: None, model: Some(model.to_string()), shape: None });
+        }
         let mut written = choice.split(':');
         let adapter = written.next().unwrap_or_default();
-        for token in [capability, adapter] {
-            if !valid_token(token) {
-                return Err(syntax(format!("`{token}` is not a name: names are alphanumerics, `.`, `_` and `-`")));
-            }
+        if !valid_token(adapter) {
+            return Err(not_a_name(adapter));
         }
         let ChosenSegments { model, shape } = ChosenSegments::parse(written, &segments_of(adapter)).map_err(syntax)?;
-        Ok(Self { capability: capability.to_string(), adapter: adapter.to_string(), model, shape })
+        Ok(Self { capability: capability.to_string(), adapter: Some(adapter.to_string()), model, shape })
     }
 }
 
 impl std::fmt::Display for AgentOverride {
-    /// The harness, then its chosen segments in the connector's order.
+    /// The harness, then its chosen segments in the connector's order; a model alone after `:`.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}={}", self.capability, self.adapter)?;
-        for segment in self.segments().render(&segments_of(&self.adapter)) {
-            write!(f, ":{segment}")?;
+        match &self.adapter {
+            Some(adapter) => {
+                write!(f, "{}={adapter}", self.capability)?;
+                for segment in self.segments().render(&segments_of(adapter)) {
+                    write!(f, ":{segment}")?;
+                }
+                Ok(())
+            }
+            None => write!(f, "{}=:{}", self.capability, self.model.as_deref().unwrap_or_default()),
         }
-        Ok(())
     }
 }
 
@@ -1260,6 +1276,10 @@ pub enum CommandAction {
         adopted_checkout: Option<Box<PathBuf>>,
     },
     ConvoyStart {
+        intent: Box<ConvoyStartIntent>,
+    },
+    /// What a start of `intent` would use and refuse, admitting nothing.
+    ConvoyPreview {
         intent: Box<ConvoyStartIntent>,
     },
     WorkflowTemplateApply {
@@ -1606,6 +1626,7 @@ impl Command {
             CommandAction::CrewSupervise { .. } => "Supervising crew work...",
             CommandAction::ConvoyCreate { .. } => "Creating convoy...",
             CommandAction::ConvoyStart { .. } => "Starting convoy...",
+            CommandAction::ConvoyPreview { .. } => "Previewing convoy start...",
             CommandAction::WorkflowTemplateApply { .. } => "Applying workflow template...",
             CommandAction::ProjectAdd { .. } => "Adding project...",
             CommandAction::ProjectApply { .. } => "Applying project...",
@@ -1837,6 +1858,10 @@ pub enum CommandValue {
         warnings: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         naming: Option<ConvoyNaming>,
+    },
+    /// A [`crate::ConvoyPreview`], as JSON.
+    ConvoyPreviewed {
+        preview: serde_json::Value,
     },
     WorkflowTemplateApplied {
         name: String,
@@ -2651,6 +2676,7 @@ mod tests {
                 .attention(true)
                 .provenance("dispatch-reconciler".to_string())
                 .build()],
+            unavailable: Vec::new(),
         }));
 
         assert_eq!(

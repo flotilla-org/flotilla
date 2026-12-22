@@ -344,6 +344,7 @@ impl DockerSandboxes {
                 tags: core.labels,
             }),
             mounts: None,
+            image_user: None,
         }
     }
 }

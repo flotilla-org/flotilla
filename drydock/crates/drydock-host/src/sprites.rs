@@ -489,6 +489,7 @@ impl Sprites {
             timestamp: v.updated_at_ms.and_then(chrono::DateTime::from_timestamp_millis).map(Into::into),
             vendor: Some(VendorState { state: v.status.into(), reason: words, tags }),
             mounts: None,
+            image_user: None,
         })
     }
     /// The Sprite and its network rules, as Sprites states them.

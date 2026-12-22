@@ -67,7 +67,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         NAMESPACE,
         ControllerSupervision::default(),
         RuntimeHealth::default(),
-        None,
+        Vec::new(),
     );
 
     surface
@@ -488,7 +488,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         NAMESPACE,
         ControllerSupervision::default(),
         RuntimeHealth::default(),
-        None,
+        Vec::new(),
     );
     wait_until(|| {
         let terminals = terminals.clone();

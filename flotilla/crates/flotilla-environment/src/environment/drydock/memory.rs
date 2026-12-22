@@ -23,6 +23,8 @@ pub(crate) struct MemoryApi {
     pub prepares: Mutex<Vec<PrepareRequest>>,
     pub provisions: Mutex<Vec<ProvisionRequest>>,
     pub agent_socket: std::path::PathBuf,
+    /// The user it reports its environments' images declare.
+    pub image_user: Mutex<Option<String>>,
     next: Mutex<u64>,
 }
 
@@ -57,6 +59,7 @@ impl MemoryApi {
             prepares: Default::default(),
             provisions: Default::default(),
             agent_socket,
+            image_user: Mutex::new(Some("1234:1234".into())),
             next: Default::default(),
         };
         (Arc::new(api), streams)
@@ -127,6 +130,7 @@ impl ProviderApi for MemoryApi {
             state: Observation::Running,
             platform: Some(request.prepared.platform.clone()),
             mounts: None,
+            image_user: self.image_user.lock().expect("image user").clone(),
         };
         environments.insert(environment.id.clone(), environment.clone());
         Ok(Provisioned::Created(environment))

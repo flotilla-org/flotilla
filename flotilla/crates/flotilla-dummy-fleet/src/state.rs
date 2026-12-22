@@ -120,6 +120,9 @@ pub(crate) struct LaunchedCrew {
     /// The daemon socket its launch names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) daemon_socket: Option<String>,
+    /// The configured account whose token its launch was started with, by name.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) account: Option<String>,
 }
 
 /// What a crew's command came to, as the crew saw it.
@@ -278,5 +281,32 @@ mod tests {
         journal.record(&killed(1000));
 
         assert_eq!(load(&path).expect("load"), (1..1000).map(killed).collect::<Vec<_>>(), "nothing before opening or after closing");
+    }
+
+    // Builds on either side of a roll or a rollback open each other's state file: the saved-checkout
+    // counter keeps the name older builds wrote, `checkouts_archived`, both when read and when written.
+    #[test]
+    fn a_state_file_an_older_build_wrote_opens_and_the_counter_keeps_its_name() {
+        let directory = tempfile::tempdir().expect("state directory");
+        let path = directory.path().join(STATE_FILE);
+        let older = concat!(
+            r#"{"event":"counts","counts":{"hook_failures":1,"checkouts_archived":3}}"#,
+            "\n",
+            r#"{"event":"counted","counter":"checkouts_archived"}"#,
+            "\n",
+        );
+        std::fs::write(&path, older).expect("write older state file");
+
+        let events = load(&path).expect("an older build's state file opens");
+        let counted = Event::Counted { counter: Counter::CheckoutsSaved };
+        assert_eq!(
+            events,
+            vec![Event::Counts { counts: BTreeMap::from([(Counter::CheckoutsSaved, 3), (Counter::HookFailures, 1)]) }, counted.clone()]
+        );
+
+        let journal = Journal::default();
+        journal.open(&path, &events).expect("open");
+        journal.close();
+        assert_eq!(std::fs::read_to_string(&path).expect("read state file"), older, "written as an older build writes it");
     }
 }

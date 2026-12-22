@@ -36,9 +36,13 @@ use futures::stream::BoxStream;
 
 use super::reads::{logged_since, written_since, StoreReads};
 use super::watch::EngineWatch;
-use crate::stored::account::{
-    AccountBinding, BindingEdge, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant,
-    Revoke,
+use crate::stored::{
+    account::{
+        AccountBinding, BindingEdge, BindingRefusal, BindingSpec, BindingState, Close, ObserveEpoch, ObserveLimit, ProvisionSpec, Regrant,
+        Revoke,
+    },
+    process::{Process, ProcessRequest},
+    terminal_session::{TerminalSession, TerminalSessionRequest},
 };
 
 /// The writer recorded on this home's account writes.
@@ -384,6 +388,31 @@ fn provision_record(provision: &Provision) -> ProvisionRecord {
     }
 }
 
+/// Whether AgentSession `session`'s launch ran on `binding`'s credential (#5139): the credential was
+/// delivered to the place it was launched in, and it is still running, or was requested once the
+/// binding was open. A place is given a binding's credential only as the requester's next launch
+/// starts, which its last must have ended for; so while a launch of an earlier binding still runs,
+/// this one's credential is not delivered there, and once it is, that launch has ended.
+fn ran_on(read: &ViewRead, session: &Found<Resource<AgentSession>>, binding: &BindingRecord) -> Result<bool, String> {
+    let of = Ref::new(session.name.clone(), session.home.to_string());
+    let terminals = read.query::<_, Resource<TerminalSession>>(&TerminalSessionRequest::by_agent_session(&of)).map_err(store_error)?;
+    let processes = read.query::<_, Resource<Process>>(&ProcessRequest::by_agent_session(&of)).map_err(store_error)?;
+    let launches = terminals
+        .iter()
+        .map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at))
+        .chain(processes.iter().map(|launch| (launch.value.spec().environment.clone(), launch.value.state().live(), launch.created_at)));
+    let delivered: Vec<Provision> = provisions_in(read)
+        .into_iter()
+        .filter(|provision| provision.value.binding.name == binding.name && provision.value.binding.home == binding.home)
+        .filter(|provision| provision.value.delivered.is_some())
+        .collect();
+    let opened_at = binding.spec.opened_at.to_datetime();
+    Ok(launches.into_iter().any(|(environment, live, requested_at)| {
+        let placed = delivered.iter().any(|provision| provision.value.place == environment.name && *provision.home == *environment.home);
+        placed && (live || opened_at.is_some_and(|opened_at| requested_at.to_datetime() >= opened_at))
+    }))
+}
+
 fn convoy_of(binding: &Resource<AccountBinding>) -> Option<String> {
     requester_parts(&binding.spec().requester).map(|(convoy, _)| convoy)
 }
@@ -468,24 +497,27 @@ impl AccountRecords for EngineAccounts {
         self.apply(binding, ObserveEpoch { epoch: epoch.epoch.into(), observed_at: epoch.observed_at }, epoch.observed_at)
     }
 
-    /// Each role's latest stop notice that states a reset, among the convoy's AgentSessions at
-    /// every home: the session a requester's harness runs in reports it, wherever it is homed.
-    async fn reported_limits(&self, _namespace: &str, convoy: &str) -> Result<BTreeMap<String, UsageLimitEntry>, String> {
+    /// The latest stop notice that states a reset, among the requester's AgentSessions at every
+    /// home that ran on `binding`: the session its harness runs in reports it, wherever it is homed.
+    async fn reported_limit(&self, _namespace: &str, binding: &BindingRecord) -> Result<Option<UsageLimitEntry>, String> {
+        let Some((convoy, role)) = requester_parts(&binding.spec.requester) else { return Ok(None) };
         let read = self.reads.viewed()?;
-        let convoy = Ref::new(convoy.to_owned(), self.home.clone());
+        let convoy = Ref::new(convoy, self.home.clone());
         let sessions = read.query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(&convoy)).map_err(store_error)?;
-        let mut limits = BTreeMap::<String, UsageLimitEntry>::new();
+        let mut latest: Option<UsageLimitEntry> = None;
         for session in sessions {
-            let Some(role) = session.value.spec().role.as_ref().map(|role| role.to_string()) else { continue };
+            if session.value.spec().role.as_deref() != Some(role.as_str()) {
+                continue;
+            }
             let Some(observation) = session.value.state().observation() else { continue };
             let Some(stop) = observation.stop else { continue };
             let Some(resets_at) = stop.resets_at else { continue };
-            let limit = UsageLimitEntry { notice: stop.text, resets_at, observed_at: observation.activity_since };
-            if limits.get(&role).is_none_or(|held| held.observed_at < limit.observed_at) {
-                limits.insert(role, limit);
+            if latest.as_ref().is_some_and(|held| held.observed_at >= observation.activity_since) || !ran_on(&read, &session, binding)? {
+                continue;
             }
+            latest = Some(UsageLimitEntry { notice: stop.text, resets_at, observed_at: observation.activity_since });
         }
-        Ok(limits)
+        Ok(latest)
     }
 
     async fn observe_limit(&self, _namespace: &str, binding: &BindingRecord, limit: UsageLimitEntry) -> Result<bool, String> {

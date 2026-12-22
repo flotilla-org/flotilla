@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -12,13 +13,14 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV;
 use flotilla_discovery_api::{
     provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderCategory, ProviderDescriptor, UnmetRequirement,
 };
 use flotilla_environment::environment::dummy::{dummy_draw, DUMMY_FLEET_ENV};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
 };
@@ -127,6 +129,14 @@ impl DummySession {
 
     pub(crate) fn working(&self) -> bool {
         self.working.load(Ordering::Acquire)
+    }
+
+    /// The receipt the shell that ran its harness leaves in `fleet`'s environment once the harness
+    /// exited with `code`.
+    fn leave_exit_receipt(&self, fleet: &DummyFleet, code: i32) {
+        let Some(launched) = &self.launched else { return };
+        let receipt = self.cwd.as_path().join(flotilla_agent::process::exit_receipt(&launched.crew_id));
+        fleet.vendor.append(&self.environment, &receipt, &format!("{code}\n"));
     }
 
     fn screen(&self) -> String {
@@ -278,8 +288,8 @@ impl DummySessions {
     }
 
     /// End and remove the session of `role`'s crew in convoy `convoy`, a convoy's record name or
-    /// one of its launches, returning its name.
-    pub(crate) fn end_crew(&self, convoy: &str, role: &str) -> Option<String> {
+    /// one of its launches, returning it.
+    fn take_crew(&self, convoy: &str, role: &str) -> Option<Arc<DummySession>> {
         let mut sessions = self.lock();
         let name = sessions
             .iter()
@@ -288,14 +298,23 @@ impl DummySessions {
                     && session.convoy.as_deref().is_some_and(|crew| crew == convoy || flotilla_resources::convoy::launch_of(crew) == convoy)
             })
             .map(|(name, _)| name.clone())?;
-        sessions.remove(&name)?.stop();
-        Some(name)
+        let session = sessions.remove(&name)?;
+        session.stop();
+        Some(session)
+    }
+
+    /// End the process of `role`'s crew in convoy `convoy`, which leaves its exit receipt,
+    /// returning its session's name.
+    pub(crate) fn end_crew(&self, fleet: &DummyFleet, convoy: &str, role: &str) -> Option<String> {
+        let session = self.take_crew(convoy, role)?;
+        session.leave_exit_receipt(fleet, 1);
+        Some(session.name.clone())
     }
 
     /// Lose the session of `role`'s crew in convoy `convoy` from its pool, as a cleat daemon that
     /// no longer has it does, returning its name.
     pub(crate) fn lose_crew(&self, convoy: &str, role: &str) -> Option<String> {
-        let name = self.end_crew(convoy, role)?;
+        let name = self.take_crew(convoy, role)?.name.clone();
         self.lost.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(name.clone());
         Some(name)
     }
@@ -322,14 +341,47 @@ impl DummyTerminalPool {
         self.fleet.sessions.get(name).filter(|session| session.environment == self.environment)
     }
 
-    fn launch(&self, name: &str, command: &str, cwd: &ExecutionEnvironmentPath, environment: &TerminalEnvVars) -> Result<(), String> {
+    /// The configured account session `name` starts on: the one its delivered token names. The
+    /// token is read as the harness starts, as Claude Code's launch reads it, and only the name of
+    /// a configured account is kept.
+    async fn account(&self, name: &str, environment: &TerminalEnvVars) -> Option<String> {
+        let (_, file) = environment.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV)?;
+        let read = if self.fleet.on_host(&self.environment) {
+            tokio::fs::read_to_string(file).await.map_err(|error| error.to_string())
+        } else {
+            match self.fleet.vendor.runner(&self.environment) {
+                Some(runner) => runner.run("cat", &["--", file], Path::new("/"), &ChannelLabel::Default).await,
+                None => Err(format!("environment {} is gone", self.environment)),
+            }
+        };
+        match read {
+            Ok(token) if self.fleet.config.agent.accounts.contains_key(token.trim()) => Some(token.trim().to_owned()),
+            Ok(_) => {
+                tracing::info!(session = name, "the dummy crew's token names no account in [dummy_fleet.agent.accounts]");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(session = name, %error, "the dummy crew's token file was not read");
+                None
+            }
+        }
+    }
+
+    fn launch(
+        &self,
+        name: &str,
+        command: &str,
+        cwd: &ExecutionEnvironmentPath,
+        environment: &TerminalEnvVars,
+        account: Option<String>,
+    ) -> Result<(), String> {
         if self.fleet.sessions.is_destroyed(&self.environment) {
             return Err(format!("session {name} cannot start: environment {} is gone", self.environment));
         }
         let environment: TerminalEnvVars =
             self.home.iter().map(|home| ("HOME".to_owned(), home.clone())).chain(environment.iter().cloned()).collect();
         let environment = &environment;
-        let identity = CrewIdentity::from_environment(environment);
+        let identity = CrewIdentity::from_environment(environment).map(|identity| CrewIdentity { account, ..identity });
         let script = environment.iter().rev().find(|(key, _)| key == DUMMY_SCRIPT_ENV).map(|(_, script)| script.as_str());
         let launched = match (identity, script) {
             (Some(identity), Some(script)) => {
@@ -350,7 +402,11 @@ impl DummyTerminalPool {
         });
         let session = Arc::new(DummySession::new(name, &self.environment, command.into(), cwd.clone(), launched));
         self.fleet.sessions.lock().insert(name.into(), Arc::clone(&session));
-        session.run_crew(&self.fleet)?;
+        if self.fleet.config.agent.exits_at_launch.is_some() {
+            session.leave_exit_receipt(&self.fleet, 1);
+        } else {
+            session.run_crew(&self.fleet)?;
+        }
         self.fleet.count(Counter::SessionsLaunched);
         Ok(())
     }
@@ -413,7 +469,8 @@ impl TerminalPool for DummyTerminalPool {
         if self.own(session_name).is_some() {
             return Ok(());
         }
-        self.launch(session_name, command, cwd, env_vars)
+        let account = self.account(session_name, env_vars).await;
+        self.launch(session_name, command, cwd, env_vars, account)
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
@@ -432,7 +489,8 @@ impl TerminalPool for DummyTerminalPool {
     }
 
     async fn capture_screen(&self, session_name: &str) -> Result<Option<String>, String> {
-        Ok(self.own(session_name).map(|session| session.screen()))
+        let refusal = self.fleet.config.agent.exits_at_launch.clone();
+        Ok(self.own(session_name).map(|session| refusal.unwrap_or_else(|| session.screen())))
     }
 
     /// An unkeyed send: cleat's pool answers its refusal as an error.
@@ -595,8 +653,8 @@ mod tests {
         let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into(), home: None };
         let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
-        one.launch("one-session", "shell", &path, &vec![]).expect("one");
-        two.launch("two-session", "shell", &path, &vec![]).expect("two");
+        one.launch("one-session", "shell", &path, &vec![], None).expect("one");
+        two.launch("two-session", "shell", &path, &vec![], None).expect("two");
         assert_eq!(fleet.snapshot().live_sessions, 2);
         fleet.sessions.destroy_environment(&fleet, "one");
         fleet.sessions.destroy_environment(&fleet, "one");

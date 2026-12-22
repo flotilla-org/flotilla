@@ -1,0 +1,122 @@
+//! What a convoy start would use, where each value comes from, and what it would refuse: the
+//! answer to `convoy.preview`, worked out by the start's own resolution.
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ConvoyPreview {
+    /// Whether a start of the same request would be admitted now, as far as the preview checks.
+    pub ready: bool,
+    pub fields: Vec<PreviewField>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub refusals: Vec<PreviewRefusal>,
+    /// What a start checks that the preview does not.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unchecked: Vec<String>,
+}
+
+impl ConvoyPreview {
+    pub fn field(&self, name: &str, role: Option<&str>) -> Option<&PreviewField> {
+        self.fields.iter().find(|field| field.name == name && field.role.as_deref() == role)
+    }
+}
+
+/// One thing a start settles: its value, where the value comes from, and what else it could be.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviewField {
+    /// `workflow`, `harness`, `model`, `shape`, `placement`, `account`, `surface`, `needs`,
+    /// `promises`, `features`, or `inputs.<name>` for each workflow input.
+    pub name: String,
+    /// The crew role a per-role field is for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub label: String,
+    /// An input's type: `text`, `choice` or `flag`.
+    #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
+    pub input_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The value a start would use: null while a draw leaves more than one option, or while
+    /// nothing sets it.
+    pub value: serde_json::Value,
+    pub source: PreviewSource,
+    /// A draw's options and the chance of each.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub odds: Vec<PreviewOdds>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub options: Vec<PreviewOption>,
+    /// What the request sent for this field that changes nothing, or what is not known of it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+/// Where a field's value comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewSource {
+    pub kind: SourceKind,
+    /// The layer it comes from, where it has a name: a project, a CrewDefaults record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Why a computed value is what it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SourceKind {
+    /// The request chose it.
+    Request,
+    Project,
+    Fleet,
+    Workflow,
+    Builtin,
+    Computed,
+    /// The start draws it; the field's odds say from what.
+    Draw,
+    #[default]
+    Unset,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PreviewOdds {
+    pub value: String,
+    pub chance: f64,
+}
+
+/// A value a field could take.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct PreviewOption {
+    pub value: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub help: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prompt: Option<String>,
+    /// For a workflow: whether it is offered to a person starting a convoy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offered: Option<bool>,
+    /// Each choice of the request this option does not go with.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub clashes: Vec<PreviewClash>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewClash {
+    pub field: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub reason: String,
+}
+
+/// What a start would refuse now, in the start's own words, tied to its field where it has one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PreviewRefusal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub field: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub role: Option<String>,
+    pub reason: String,
+}
