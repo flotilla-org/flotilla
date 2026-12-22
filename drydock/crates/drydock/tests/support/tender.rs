@@ -80,3 +80,11 @@ impl Tender {
         client
     }
 }
+impl Drop for Tender {
+    /// Shut down before its directory goes, or it writes its files again.
+    fn drop(&mut self) {
+        if let Some(daemon) = self.daemon.take() {
+            tokio::task::block_in_place(|| tokio::runtime::Handle::current().block_on(daemon.shutdown()));
+        }
+    }
+}
