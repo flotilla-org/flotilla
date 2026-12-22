@@ -6,6 +6,7 @@ pub const IDLE_INTERVAL: Duration = Duration::from_millis(500);
 
 pub struct CapturePolicy {
     interval: Duration,
+    idle_interval: Duration,
     active: Instant,
     next: Instant,
     // While a capture is in flight, not_before <= next; a native wake cannot
@@ -19,12 +20,17 @@ impl CapturePolicy {
     pub fn new(fps: u32, now: Instant) -> Self {
         Self {
             interval: Duration::from_secs_f64(1.0 / fps as f64),
+            idle_interval: IDLE_INTERVAL,
             active: now,
             next: now,
             not_before: now,
             visible: true,
             scale: 1.0,
         }
+    }
+    pub fn with_idle_interval(mut self, interval: Duration) -> Self {
+        self.idle_interval = interval;
+        self
     }
     pub fn wake(&mut self, now: Instant) {
         self.active = now;
@@ -51,7 +57,7 @@ impl CapturePolicy {
         if self.visible {
             self.next.saturating_duration_since(now)
         } else {
-            IDLE_INTERVAL
+            self.idle_interval
         }
     }
     pub fn completed(&mut self, published: bool, now: Instant) {
@@ -59,7 +65,7 @@ impl CapturePolicy {
             self.active = now;
         }
         if now.duration_since(self.active) >= IDLE_AFTER {
-            self.next = now + IDLE_INTERVAL;
+            self.next = now + self.idle_interval;
         } else if now > self.next {
             self.next = now;
         }

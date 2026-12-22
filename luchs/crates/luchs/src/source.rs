@@ -103,15 +103,23 @@ impl Source {
         height: u32,
         page_path: Option<&std::path::Path>,
     ) -> Result<(Self, String)> {
-        Self::bind_page_with_budget(name, width, height, page_path, 1024 * 1024 * 1024)
+        Self::bind_page_with(
+            name,
+            width,
+            height,
+            page_path,
+            1024 * 1024 * 1024,
+            jackstay::handshake::TIMEOUT,
+        )
     }
 
-    fn bind_page_with_budget(
+    fn bind_page_with(
         name: &str,
         width: u32,
         height: u32,
         page_path: Option<&std::path::Path>,
         memory_budget: u64,
+        handshake_timeout: Duration,
     ) -> Result<(Self, String)> {
         let load_policy = LoadPolicy::new(page_path)?;
         let page = PageState::default();
@@ -155,6 +163,7 @@ impl Source {
             },
         )
         .max_connections(16)
+        .handshake_timeout(handshake_timeout)
         .start()?;
         restrict_endpoint(&path)?;
         Ok((
@@ -460,7 +469,9 @@ pub fn run(cli: Cli, stop: Arc<AtomicBool>) -> Result<()> {
     source.attach_input(&helper);
     source.setup_writer(&helper)?;
     *source.wake.lock().unwrap() = Some(helper.wake_handle());
-    let mut policy = CapturePolicy::new(cli.fps, Instant::now());
+    let mut policy = CapturePolicy::new(cli.fps, Instant::now())
+        .with_idle_interval(Duration::from_millis(cli.idle_interval));
+    let poll_interval = Duration::from_millis(cli.poll_interval);
     let mut viewport = Viewport {
         logical: (cli.size.0, cli.size.1),
         pixels: (cli.size.0, cli.size.1),
@@ -479,8 +490,8 @@ pub fn run(cli: Cli, stop: Arc<AtomicBool>) -> Result<()> {
     let mut pending_verb: Option<crate::helper::PendingCommand> = None;
     while !stop.load(Ordering::Relaxed) {
         // Acks, page activity and presentation callbacks interrupt this wait.
-        // The 250 ms ceiling services file-watch and signal flags even hidden.
-        let watch_wait = Duration::from_millis(250).saturating_sub(last_poll.elapsed());
+        // The poll interval services file-watch and signal flags even hidden.
+        let watch_wait = poll_interval.saturating_sub(last_poll.elapsed());
         let timeout = if let Some(command) = pending_capture.as_ref() {
             command.remaining().min(watch_wait)
         } else if command_socket_closed {
@@ -631,7 +642,7 @@ pub fn run(cli: Cli, stop: Arc<AtomicBool>) -> Result<()> {
                 Err(error) => return Err(error),
             }
         }
-        if last_poll.elapsed() >= Duration::from_millis(250) {
+        if last_poll.elapsed() >= poll_interval {
             if let Some(path) = &watched {
                 let now = modification_time(path);
                 // Keep the last known time across an atomic-save disappearance.

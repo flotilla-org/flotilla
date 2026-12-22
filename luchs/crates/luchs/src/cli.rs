@@ -45,6 +45,13 @@ pub struct Cli {
     /// Report snapshot, publication and unchanged-frame counters at exit.
     #[arg(long)]
     pub stats: bool,
+    /// Milliseconds between captures of an idle page. Tests lengthen it, to see that a capture
+    /// came of an event.
+    #[arg(long, hide = true, default_value_t = crate::capture::IDLE_INTERVAL.as_millis() as u64)]
+    pub idle_interval: u64,
+    /// Milliseconds between looks at the watched file and at signals. Tests lengthen it too.
+    #[arg(long, hide = true, default_value_t = 250)]
+    pub poll_interval: u64,
 }
 
 impl Cli {

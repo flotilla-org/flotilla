@@ -64,7 +64,7 @@ fn receive(stream: &mut Stream, timeout: Duration) -> Result<Option<Vec<u8>>, Er
         Err(error) if error.kind() == io::ErrorKind::TimedOut => Ok(None),
         started => {
             started?;
-            Ok(Some(Handshake::new(stream)?.read_body(&first)?))
+            Ok(Some(Handshake::new(stream, TIMEOUT)?.read_body(&first)?))
         }
     }
 }
@@ -86,7 +86,7 @@ pub struct Notices {
 
 impl Notices {
     fn send(&mut self, notice: &Notice) -> Result<(), Error> {
-        Handshake::new(&mut self.stream)?.write(notice)
+        Handshake::new(&mut self.stream, TIMEOUT)?.write(notice)
     }
 
     fn find(&self, id: u64) -> Result<usize, Error> {
@@ -148,7 +148,7 @@ impl Notices {
         // the incarnation, as every channel error does.
         let position = self.positions;
         self.positions += 1;
-        let mut handshake = Handshake::new(&mut self.stream)?;
+        let mut handshake = Handshake::new(&mut self.stream, TIMEOUT)?;
         handshake.write(&Admitted {
             tracks: vec![Admission { id, refusal }],
         })?;
@@ -216,7 +216,7 @@ impl Tracks {
     /// audio track's ring is mapped now. The host must be serving.
     /// Notices that arrive first stay queued for [`Tracks::next`].
     pub fn select(&mut self, selected: Selected) -> Result<Late, Error> {
-        Handshake::new(&mut self.stream)?.write(&Selection { tracks: vec![selected] })?;
+        Handshake::new(&mut self.stream, TIMEOUT)?.write(&Selection { tracks: vec![selected] })?;
         let position = self.positions;
         self.positions += 1;
         let admitted: Admitted = loop {
@@ -238,7 +238,7 @@ impl Tracks {
             doorbell,
             mut playback,
             mut recording,
-        } = receive_rings(&mut Handshake::new(&mut self.stream)?, self.doorbell, false, &tracks)?;
+        } = receive_rings(&mut Handshake::new(&mut self.stream, TIMEOUT)?, self.doorbell, false, &tracks)?;
         self.doorbell |= doorbell.is_some();
         Ok(Late {
             admission,

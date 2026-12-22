@@ -223,27 +223,17 @@ mod tests {
     #[test]
     fn partial_operations_share_one_deadline() {
         let (mut near, mut far) = pair();
-        let started = Instant::now();
-        // Again if the machine stalled for a whole deadline before the second read.
-        let mut received = 0;
-        while received < 2 {
-            let mut exchange = Bounded::new(&mut near, Duration::from_millis(300)).unwrap();
-            received = 0;
-            let error = loop {
-                // Each read finds its byte waiting, so a timeout of its own would never pass: only
-                // a deadline they share ends this.
-                far.write_all(b"x").unwrap();
-                match exchange.read_some(&mut [0]) {
-                    Ok(1) => received += 1,
-                    Ok(_) => panic!("unexpected end of stream"),
-                    Err(error) => break error,
-                }
-                assert!(started.elapsed() < Duration::from_secs(60), "the reads share no deadline");
-                thread::sleep(Duration::from_millis(1));
-            };
-            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-            exchange.finish().unwrap();
+        far.write_all(b"abc").unwrap();
+        let mut exchange = Bounded::new(&mut near, Duration::from_secs(60)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(exchange.read_some(&mut [0]).unwrap(), 1);
         }
+        // The deadline passes, by being moved. Bytes are still waiting, so an operation that took
+        // time of its own from its start, or from the last one's progress, would go on.
+        exchange.deadline = Instant::now();
+        assert_eq!(exchange.read_some(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(exchange.write_some(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
+        exchange.finish().unwrap();
     }
 
     #[test]

@@ -629,6 +629,8 @@ fn a_host_exchange_runs_before_setup_on_the_same_connection() {
         let mut listener = ptr::null_mut();
         assert_eq!(ft_local_listener_create(&endpoint, &mut listener), FT_STATUS_OK);
         let address = Raw(listener as usize);
+        let (deadline_passed, passed) = std::sync::mpsc::channel();
+        let (sent_tx, sent) = std::sync::mpsc::channel();
         let host = thread::spawn(move || {
             let accept = || {
                 let mut connection = ptr::null_mut();
@@ -649,11 +651,17 @@ fn a_host_exchange_runs_before_setup_on_the_same_connection() {
             let mut silent = accept();
             assert_eq!(read_line(silent, 8, 5000).0, FT_STATUS_CLOSED, "the client gave up and closed");
             ft_local_connection_destroy(&mut silent);
-            // A host that trickles one byte every 50 ms, never the delimiter, until the client goes.
+            // A host that trickles one byte every 50 ms, and the delimiter only once the client's
+            // deadline has passed.
             let mut trickle = accept();
-            while write(trickle, b"x") == FT_STATUS_OK {
+            let mut sent = 0;
+            while passed.try_recv().is_err() {
+                assert_eq!(write(trickle, b"x"), FT_STATUS_OK);
+                sent += 1;
                 thread::sleep(Duration::from_millis(50));
             }
+            assert_eq!(write(trickle, b"\n"), FT_STATUS_OK);
+            sent_tx.send(sent).unwrap();
             ft_local_connection_destroy(&mut trickle);
             ft_local_connection_destroy(&mut long);
             Raw(authorized as usize)
@@ -683,16 +691,15 @@ fn a_host_exchange_runs_before_setup_on_the_same_connection() {
         // until the bytes filled its capacity.
         let mut trickle = ptr::null_mut();
         assert_eq!(ft_local_connect(&endpoint, &mut trickle), FT_STATUS_OK);
-        let started = Instant::now();
-        loop {
-            let (status, partial) = read_line(trickle, 64, 300);
-            assert_eq!(status, FT_STATUS_TIMEOUT);
-            // On a stalled machine a whole deadline can pass before the first byte.
-            if !partial.is_empty() {
-                break;
-            }
-            assert!(started.elapsed() < Duration::from_secs(60), "no bytes arrived before the deadline");
-        }
+        let (status, mut bytes_read) = read_line(trickle, 64, 300);
+        assert_eq!(status, FT_STATUS_TIMEOUT);
+        deadline_passed.send(()).unwrap();
+        // It reported the bytes it took: with the rest of the line they are all the host sent.
+        let (status, rest) = read_line(trickle, 1 << 16, 60_000);
+        assert_eq!(status, FT_STATUS_OK);
+        bytes_read.extend(rest);
+        assert_eq!(bytes_read.pop(), Some(b'\n'));
+        assert_eq!(bytes_read, vec![b'x'; sent.recv().unwrap()]);
         ft_local_connection_destroy(&mut trickle);
 
         let mut served = host.join().unwrap().0 as *mut FtLocalConnection;

@@ -131,34 +131,6 @@ fn private_bootstrap_source_publishes_bgra_and_reconfigures() {
     assert!(common::endpoint_gone(&path));
 }
 
-// An idle handshake cannot block media publication or ordered shutdown.
-#[test]
-fn stalled_bootstrap_does_not_block_frames_or_shutdown() {
-    // A frame or a shutdown that waited for the idle peer would last until its handshake timed
-    // out, 5 s after it connected, every time. One that does not is only ever that late on a
-    // stalled machine.
-    let began = Instant::now();
-    loop {
-        let (mut source, path) = source();
-        let connected = Instant::now();
-        let stalled = common::connect(&path);
-        let (setup, consumer) = connect(&path);
-        source.publish(pixels(1)).unwrap();
-        assert_eq!(acquire(&consumer).bytes(), [42; 4]);
-        drop((setup, consumer));
-        drop(source);
-        let elapsed = connected.elapsed();
-        drop(stalled);
-        if elapsed < Duration::from_secs(5) {
-            break;
-        }
-        assert!(
-            began.elapsed() < HANG,
-            "each shutdown waited for the handshake to time out"
-        );
-    }
-}
-
 #[test]
 #[ignore = "spawned by consumer_process_death_releases_reservation"]
 fn child_consumer() {

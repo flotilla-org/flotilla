@@ -194,23 +194,20 @@ fn consumer_child() {
 // Worker bounds include silent handshake peers; stop interrupts their reads.
 #[test]
 fn silent_handshake_peer_does_not_block_stop() {
-    // A stop that waited for the peer would last until its handshake timed out, 5 s after it
-    // connected, every time. One that does not is only ever that late on a stalled machine.
-    let began = Instant::now();
-    loop {
-        let ep = endpoint("silent");
-        let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
-            .max_connections(1)
-            .start()
-            .unwrap();
-        let connected = Instant::now();
-        let _peer = local::connect(&ep).unwrap();
-        source.stop().unwrap();
-        if connected.elapsed() < Duration::from_secs(5) {
-            break;
-        }
-        assert!(began.elapsed() < HANG, "each stop waited for the handshake to time out");
-    }
+    let ep = endpoint("silent");
+    // The handshake outlasts the test, so a stop that waited for it would never return.
+    let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
+        .max_connections(1)
+        .handshake_timeout(Duration::from_secs(24 * 60 * 60))
+        .start()
+        .unwrap();
+    let mut peer = local::connect(&ep).unwrap().into_stream();
+    // The offer has begun to arrive, so the worker is in the handshake.
+    peer.set_read_timeout(Some(HANG)).unwrap();
+    std::io::Read::read_exact(&mut peer, &mut [0]).unwrap();
+    let (stopped, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || stopped.send(source.stop()));
+    ended.recv_timeout(HANG).expect("stop waited for the handshake").unwrap();
 }
 // Media EOF does not close input or affordances; trigger another accept to
 // exercise connection reaping, then verify both independent channels progress.

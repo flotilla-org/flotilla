@@ -233,12 +233,13 @@ fn helper_death_and_death_after_ack_never_commit() {
 fn paused_resize_releases_writer_and_retries_pending_configuration() {
     // Both allocations have 128 KiB of pixels, so only one fits the 192 KiB
     // budget on macOS or Linux. The consumer deliberately pins the old mapping.
-    let (mut source, path) = Source::bind_page_with_budget(
+    let (mut source, path) = Source::bind_page_with(
         &format!("arena-budget-{}", std::process::id()),
         64,
         64,
         None,
         192 * 1024,
+        handshake::TIMEOUT,
     )
     .unwrap();
     let helper = helper(
@@ -345,4 +346,49 @@ fn failed_draw_ack_preserves_diagnostic_after_writer_exit() {
         "{error}"
     );
     source.stop().unwrap();
+}
+
+// An idle handshake cannot block media publication or ordered shutdown.
+#[test]
+fn stalled_bootstrap_does_not_block_frames_or_shutdown() {
+    use std::io::Read;
+    // The handshake outlasts the test, so whatever waited for it would never come.
+    let (mut source, path) = Source::bind_page_with(
+        &format!("stalled-bootstrap-{}", std::process::id()),
+        1,
+        1,
+        None,
+        1024 * 1024 * 1024,
+        Duration::from_secs(24 * 60 * 60),
+    )
+    .unwrap();
+    let mut stalled = common::connect(&path);
+    // The offer has begun to arrive, so this peer's handshake is under way.
+    stalled.set_read_timeout(Some(TIMEOUT)).unwrap();
+    stalled.read_exact(&mut [0]).unwrap();
+    let (setup, consumer) = connect(&path);
+    let frame = crate::protocol::Frame {
+        header: crate::protocol::Header {
+            format: crate::protocol::Format::Bgra8,
+            len: 4,
+            width: 1,
+            height: 1,
+            stride: 4,
+        },
+        pixels: vec![42; 4],
+    };
+    source.publish(frame).unwrap();
+    let AcquireOutcome::Frame(frame) = consumer.acquire_latest(0).unwrap() else {
+        panic!("no frame beside a stalled peer")
+    };
+    assert_eq!(frame.bytes(), [42; 4]);
+    drop((frame, setup, consumer));
+    let (dropped, ended) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        drop(source);
+        let _ = dropped.send(());
+    });
+    ended
+        .recv_timeout(TIMEOUT)
+        .expect("shutdown waited for the handshake");
 }
