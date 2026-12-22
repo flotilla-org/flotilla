@@ -2569,7 +2569,12 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     let start = crew_verb("convoy.start", Kind::Project, &[InProject]);
     assert!(crew_may(&daemon, &crew, &start, &Address::project("project-a").unwrap()).await.is_ok());
     assert_eq!(crew_may(&daemon, &crew, &start, &Address::project("project-b").unwrap()).await.unwrap_err(), "not this crew's project");
-    assert_eq!(crew_may(&daemon, &crew, &abandon, &convoy_subject("missing")).await.unwrap_err(), "no such convoy");
+    assert_eq!(crew_may(&daemon, &crew, &abandon, &convoy_subject("missing")).await.unwrap_err(), "no such convoy held here");
+    // A crew whose own convoy this host holds no copy of is told so, not that the project is
+    // another's (#5078).
+    let unheld = flotilla_protocol::CallerCrew { convoy: "unheld".into(), ..crew.clone() };
+    let refused = crew_may(&daemon, &unheld, &start, &Address::project("project-a").unwrap()).await.unwrap_err();
+    assert_eq!(refused, "this crew's convoy is not held here");
 }
 
 pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> super::caller::PeerMounts {
