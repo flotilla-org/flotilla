@@ -945,12 +945,13 @@ fp_system_color_emoji_fonts(void)
 ////////////////////////////////
 //~ Glyph-Id Rasterization
 
-#if !defined(STBI_INCLUDE_STB_IMAGE_H)
-# define STB_IMAGE_IMPLEMENTATION
-# define STBI_ONLY_PNG
-# define STBI_ONLY_BMP
-# include "third_party/stb/stb_image.h"
-#endif
+#include "wheelhouse.h"
+
+internal void *
+fp_dwrite_wh_alloc(void *user, size_t size, size_t align)
+{
+  return arena_push((Arena *)user, size, Max(align, 1), 0);
+}
 
 internal FP_Handle
 fp_dwrite_open_face(IDWriteFontFile *file, U32 face_index)
@@ -1125,22 +1126,19 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
         UINT32 ppem = (UINT32)ClampBot(1, (S32)ceil_f32(params->size_px));
         if(SUCCEEDED(IDWriteFontFace4_GetGlyphImageData(face4, glyph, ppem, FP_DWRITE_GLYPH_IMAGE_FORMATS_PNG, &image, &image_context)))
         {
-          int w = 0, h = 0, n = 0;
-          U8 *rgba = stbi_load_from_memory((stbi_uc const *)image.image_data, (int)image.image_data_size, &w, &h, &n, 4);
-          if(rgba != 0 && w > 0 && h > 0 && image.pixels_per_em > 0)
+          WhImage png = {0};
+          if(image.pixels_per_em > 0 &&
+             wh_image_decode((U8 const *)image.image_data, image.image_data_size, (WhImageAllocator){fp_dwrite_wh_alloc, scratch.arena}, &png))
           {
-            FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)w, (S16)h), (S16)-image.horizontal_left_origin[0], (S16)image.horizontal_left_origin[1], 0};
-            strike.pixels = push_array(scratch.arena, U8, (U64)w*(U64)h*4);
-            for EachIndex(idx, (U64)w*(U64)h)
+            FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)png.width, (S16)png.height), (S16)-image.horizontal_left_origin[0], (S16)image.horizontal_left_origin[1], png.rgba};
+            for EachIndex(idx, (U64)png.width*(U64)png.height)
             {
-              U32 a = rgba[idx*4+3];
-              for EachIndex(c, 3) { strike.pixels[idx*4+c] = (U8)((rgba[idx*4+c]*a + 127)/255); }
-              strike.pixels[idx*4+3] = (U8)a;
+              U32 a = png.rgba[idx*4+3];
+              for EachIndex(c, 3) { png.rgba[idx*4+c] = (U8)((png.rgba[idx*4+c]*a + 127)/255); }
             }
             result = fp_glyph_raster_scaled(arena, strike, params->size_px/(F32)image.pixels_per_em);
             done = 1;
           }
-          if(rgba != 0) { stbi_image_free(rgba); }
           IDWriteFontFace4_ReleaseGlyphImageData(face4, image_context);
         }
       }

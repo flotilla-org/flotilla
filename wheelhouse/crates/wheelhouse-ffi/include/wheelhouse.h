@@ -520,6 +520,12 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The layout a workspace shows now.
 #define WHEELHOUSE_LAYOUT_CURRENT 2
 
+// The widest or tallest image wh_image_decode accepts, in pixels.
+#define WH_IMAGE_MAX_DIMENSION 16384
+
+// The most pixels wh_image_decode accepts: 2^26, or 256 MiB of RGBA.
+#define WH_IMAGE_MAX_PIXELS (1 << 26)
+
 // A workspace's home: none (a subject workspace), a local group's ID, or a
 // project's.
 #define WHEELHOUSE_HOME_NONE 0
@@ -2049,6 +2055,21 @@ typedef struct {
   const WheelhouseNote *notes;
   size_t note_count;
 } WheelhouseSidebarArrangement;
+
+// alloc returns size bytes aligned to align, or NULL. The library never
+// frees them. alloc must not call back into the library.
+typedef struct {
+  void *(*alloc)(void *user, size_t size, size_t align);
+  void *user;
+} WhImageAllocator;
+
+typedef struct {
+  uint32_t width;
+  uint32_t height;
+  // width*height*4 bytes from the allocator: straight-alpha RGBA8, rows
+  // top to bottom with no padding.
+  uint8_t *rgba;
+} WhImage;
 
 // A workspace's lifecycle part, as the core keeps it.
 typedef struct {
@@ -4039,6 +4060,17 @@ uint64_t wheelhouse_semantic_stamp(WheelhouseCore *h);
 // Core made again starts its stamp's clock again, so a host comparing
 // stamps across frames compares this too. 0 for a NULL handle.
 uint64_t wheelhouse_core_identity(WheelhouseCore *h);
+
+// Decodes a PNG to 8-bit RGBA as stb_image, which this replaced, did:
+// 16-bit samples keep their high byte, gamma and colour profiles are
+// ignored, and an animated PNG gives its default image. Returns 1 and fills
+// out on success. Returns 0, leaving out untouched, for anything else: data
+// that is not a PNG, or is malformed or truncated, or whose header names an
+// image wider or taller than WH_IMAGE_MAX_DIMENSION or larger than
+// WH_IMAGE_MAX_PIXELS. An image over the limits is refused before anything
+// is allocated for it; one that fails while decoding leaves its allocation
+// unfreed.
+uint32_t wh_image_decode(const uint8_t *data, size_t len, WhImageAllocator alloc, WhImage *out);
 
 // A registered workspace's lifecycle part. Free it with
 // wheelhouse_workspace_life_free.

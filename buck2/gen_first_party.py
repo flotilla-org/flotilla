@@ -128,6 +128,8 @@ TEST_INPUTS = {
     "drydock-host": ["tools/**"],  # `python3 -m unittest discover -s tools`
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
     "jackstay": ["scripts/swift/**"],  # scripts/smoke-swift.sh compiles it
+    # tests/image/corpus.txt names them
+    "wheelhouse-ffi": ["data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"],
     "xtask": ["apps/macos/bundle/**"],
 }
 

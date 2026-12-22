@@ -1843,6 +1843,7 @@ rust_library(
         "//jackstay:jackstay",
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
+        "//third-party:png",
         "//third-party:serde_json",
         "//wheelhouse:wheelhouse-core",
         "//wheelhouse:wheelhouse-rich-text",
@@ -1857,7 +1858,7 @@ rust_library(
 
 rust_test(
     name = "wheelhouse-ffi-unittest",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "wheelhouse_ffi",
     crate_root = "crates/wheelhouse-ffi/src/lib.rs",
     edition = "2021",
@@ -1897,6 +1898,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -1919,7 +1921,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-agent_publication",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "agent_publication",
     crate_root = "crates/wheelhouse-ffi/tests/agent_publication.rs",
     edition = "2021",
@@ -1960,6 +1962,72 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
+        "//third-party:serde_json",
+        "//third-party:tokio",
+        "//wheelhouse:wheelhouse-core",
+        "//wheelhouse:wheelhouse-rich-text",
+        "//wheelhouse:wheelhouse-tables",
+        "//wheelhouse:wheelhouse-testkit",
+        "//wheelhouse:wheelhouse-text",
+        ":wheelhouse-ffi",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/wheelhouse-ffi",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "wheelhouse-ffi-test-image",
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    crate = "image",
+    crate_root = "crates/wheelhouse-ffi/tests/image.rs",
+    edition = "2021",
+    features = [
+        "default",
+        "json",
+    ],
+    env = {
+        "CARGO_CRATE_NAME": "image",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "MIT OR Apache-2.0",
+        "CARGO_PKG_NAME": "wheelhouse-ffi",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+    ],
+    deps = [
+        "//binnacle:binnacle-core",
+        "//binnacle:binnacle-ffi",
+        "//binnacle:binnacle-group",
+        "//binnacle:binnacle-memory",
+        "//fearnought:conversation-events",
+        "//fearnought:fearnought",
+        "//fearnought:fearnought-client",
+        "//jackstay:jackstay",
+        "//porthole:porthole-protocol",
+        "//rigging:tender-types",
+        "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -1983,7 +2051,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-jackstay_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "jackstay_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/jackstay_allocations.rs",
     edition = "2021",
@@ -2024,6 +2092,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2047,7 +2116,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-level_menu_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "level_menu_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/level_menu_allocations.rs",
     edition = "2021",
@@ -2088,6 +2157,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2111,7 +2181,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-locals_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "locals_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/locals_allocations.rs",
     edition = "2021",
@@ -2152,6 +2222,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2175,7 +2246,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-overview_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "overview_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/overview_allocations.rs",
     edition = "2021",
@@ -2216,6 +2287,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2239,7 +2311,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-picker",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "picker",
     crate_root = "crates/wheelhouse-ffi/tests/picker.rs",
     edition = "2021",
@@ -2280,6 +2352,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2303,7 +2376,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-picker_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "picker_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/picker_allocations.rs",
     edition = "2021",
@@ -2344,6 +2417,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2367,7 +2441,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-rich_text_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "rich_text_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/rich_text_allocations.rs",
     edition = "2021",
@@ -2408,6 +2482,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2431,7 +2506,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-rich_text_place",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "rich_text_place",
     crate_root = "crates/wheelhouse-ffi/tests/rich_text_place.rs",
     edition = "2021",
@@ -2472,6 +2547,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2495,7 +2571,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-table_allocations",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "table_allocations",
     crate_root = "crates/wheelhouse-ffi/tests/table_allocations.rs",
     edition = "2021",
@@ -2536,6 +2612,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2559,7 +2636,7 @@ rust_test(
 
 rust_test(
     name = "wheelhouse-ffi-test-typed_detail",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "typed_detail",
     crate_root = "crates/wheelhouse-ffi/tests/typed_detail.rs",
     edition = "2021",
@@ -2600,6 +2677,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2623,7 +2701,7 @@ rust_test(
 
 rust_binary(
     name = "wheelhouse-ffi-example-snapshot-profile",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "snapshot_profile",
     crate_root = "crates/wheelhouse-ffi/examples/snapshot-profile.rs",
     edition = "2021",
@@ -2663,6 +2741,7 @@ rust_binary(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2680,7 +2759,7 @@ rust_binary(
 
 rust_test(
     name = "wheelhouse-ffi-bench-text",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     crate = "text",
     crate_root = "crates/wheelhouse-ffi/benches/text.rs",
     edition = "2021",
@@ -2720,6 +2799,7 @@ rust_test(
         "//porthole:porthole-protocol",
         "//rigging:tender-types",
         "//third-party:hegeltest",
+        "//third-party:png",
         "//third-party:serde_json",
         "//third-party:tokio",
         "//wheelhouse:wheelhouse-core",
@@ -2743,9 +2823,9 @@ rust_test(
 
 rustfmt_check(
     name = "wheelhouse-ffi-rustfmt",
-    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
+    srcs = glob(["crates/wheelhouse-ffi/**", "crates/wheelhouse-core/tests/fixtures/abbreviation.kdl", "crates/wheelhouse-core/tests/fixtures/sidebar.kdl", "crates/wheelhouse-text/benches/common/**", "crates/wheelhouse-text/benches/common/mod.rs", "data/sidebar/daily-driver.kdl", "data/sidebar/fixture.jsonl", "fixtures/subject-entities.jsonl", "fixtures/typed-detail.jsonl", "templates/flotilla-default.kdl", "data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"], exclude = ["crates/wheelhouse-ffi/target/**", "crates/wheelhouse-ffi/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/wheelhouse-ffi/benches/text.rs", "crates/wheelhouse-ffi/examples/snapshot-profile.rs", "crates/wheelhouse-ffi/src/lib.rs", "crates/wheelhouse-ffi/tests/agent_publication.rs", "crates/wheelhouse-ffi/tests/jackstay_allocations.rs", "crates/wheelhouse-ffi/tests/level_menu_allocations.rs", "crates/wheelhouse-ffi/tests/locals_allocations.rs", "crates/wheelhouse-ffi/tests/overview_allocations.rs", "crates/wheelhouse-ffi/tests/picker.rs", "crates/wheelhouse-ffi/tests/picker_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_place.rs", "crates/wheelhouse-ffi/tests/table_allocations.rs", "crates/wheelhouse-ffi/tests/typed_detail.rs"],
+        "2021": ["crates/wheelhouse-ffi/benches/text.rs", "crates/wheelhouse-ffi/examples/snapshot-profile.rs", "crates/wheelhouse-ffi/src/lib.rs", "crates/wheelhouse-ffi/tests/agent_publication.rs", "crates/wheelhouse-ffi/tests/image.rs", "crates/wheelhouse-ffi/tests/jackstay_allocations.rs", "crates/wheelhouse-ffi/tests/level_menu_allocations.rs", "crates/wheelhouse-ffi/tests/locals_allocations.rs", "crates/wheelhouse-ffi/tests/overview_allocations.rs", "crates/wheelhouse-ffi/tests/picker.rs", "crates/wheelhouse-ffi/tests/picker_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_allocations.rs", "crates/wheelhouse-ffi/tests/rich_text_place.rs", "crates/wheelhouse-ffi/tests/table_allocations.rs", "crates/wheelhouse-ffi/tests/typed_detail.rs"],
     },
     config = "rustfmt.toml",
 )

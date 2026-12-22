@@ -25,6 +25,7 @@ binnacle-core.workspace = true
 binnacle-group.workspace = true
 binnacle-memory.workspace = true
 binnacle-ffi.workspace = true
+png.workspace = true
 wheelhouse-text.workspace = true
 tender-types.workspace = true
 serde_json = {workspace = true, optional = true}
