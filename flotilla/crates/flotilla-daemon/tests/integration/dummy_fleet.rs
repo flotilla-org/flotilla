@@ -1746,14 +1746,12 @@ pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: 
 
 /// The stall from convoy `name`'s coder waiting in the operator's `message inbox`, which lists only
 /// the messages still waiting, once it is there.
-async fn stall_in_person_inbox(fleet: &TestDaemon, project: &str, name: &str) -> flotilla_protocol::PersonInboxItem {
+async fn stall_in_person_inbox(fleet: &TestDaemon, name: &str) -> flotilla_protocol::PersonInboxItem {
     let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
-    let prefix = format!("project:{project}/convoy:");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
-        if let Some(item) = listing.items.into_iter().find(|item| item.sender.starts_with(&prefix) && item.sender.ends_with("/role:coder"))
-        {
+        if let Some(item) = listing.items.into_iter().find(|item| item.sender == "fleet:lab/role:stall-judge" && item.body.contains(name)) {
             return item;
         }
         let stall = fleet.get::<Convoy>(name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
@@ -1772,7 +1770,7 @@ async fn a_stall_ending_at_a_person_who_holds_no_project_role_reaches_their_own_
     let name = stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
     fleet.wait("a stall", stalled(&name)).await;
 
-    let item = stall_in_person_inbox(&fleet, "unheld", &name).await;
+    let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "fleet:lab/role:operator", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
     let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
@@ -1796,7 +1794,7 @@ async fn a_stall_ending_at_a_person_reaches_the_role_their_charter_declares() {
     let name = stalling_convoy_in(&fleet, "held", &["owner"], "to-the-owner").await;
     fleet.wait("a stall", stalled(&name)).await;
 
-    let item = stall_in_person_inbox(&fleet, "held", &name).await;
+    let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "project:held/role:owner", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
     let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
@@ -2190,6 +2188,110 @@ async fn a_coder_waiting_on_its_checks_gets_a_turn_when_they_settle(fail_rate: f
     let answered = |_: &ResourceObject<Convoy>| fleet.counts().crews_completed == 1;
     fleet.wait("the coder acting on its checks turn", answered).await;
     fleet
+}
+
+/// Admits a coder that opens its PR on its convoy's branch and waits idle for its checks' turn
+/// before submitting it, under the stock `checks-settled` rule; returns its convoy's name once the
+/// PR is open.
+async fn coder_holding_its_pr(fleet: &TestDaemon) -> String {
+    const ROLE: &str = "holding-coder-0";
+    let mut workflow = CrewMix::Coder.workflow(LONG_RUNNER_TURNS);
+    for crew in &mut workflow.roles {
+        let flotilla_resources::CrewSource::Agent { prompt: Some(prompt), .. } = &mut crew.source else { panic!("a dummy agent") };
+        let mut script = CrewScript::from_brief(prompt, LONG_RUNNER_TURNS).expect("the coder's script");
+        let CrewScript::Coder { awaited_turns, unsubmitted_on, .. } = &mut script else { panic!("a coder") };
+        *awaited_turns = 1;
+        // The branch `catalog::dispatch` starts the convoy on.
+        *unsubmitted_on = Some(format!("dummy/{ROLE}"));
+        *prompt = format!("Dummy crew `{}`.\n{SCRIPT_LINE_PREFIX} {}", crew.role, script.render());
+    }
+    let mut rule = flotilla_resources::single_agent_workflow_spec().turn_delivery.shift_remove("checks-settled").expect("the stock rule");
+    rule.to.vessel = "coder".into();
+    workflow.turn_delivery.insert("checks-settled".into(), rule);
+    // No nudge wakes it: only the checks can.
+    let ladder = flotilla_resources::StallNudgePolicy::builder().max_per_episode(1).idle_grace_seconds(86400).build();
+    workflow.stall_nudges.insert("coder/coder".into(), ladder);
+    fleet.apply::<WorkflowTemplate>("holding-coder", workflow).await;
+    let name = create_through_admission(fleet, ROLE, "holding-coder").await;
+    fleet.wait("the coder's PR", |_: &ResourceObject<Convoy>| fleet.counts().change_requests_opened == 1).await;
+    name
+}
+
+/// How often the forge observer looks a live convoy's branch up while it produces no change
+/// request: longer than the harness's own wait.
+const BRANCH_LOOKUP_INTERVAL: Duration = Duration::from_secs(15 * 60);
+
+fn produces_a_change_request(status: &ConvoyStatus) -> bool {
+    status.subjects.iter().any(|entry| entry.subject.kind == flotilla_protocol::SubjectKind::ChangeRequest)
+}
+
+// Behaviour (#5193): a crew's open PR is followed whether or not the crew has submitted it: the
+// forge observer's record of the convoy's branch identifies it. A coder that opened its PR, did
+// not submit it and went idle gets one turn when the checks settle, whether they pass or fail, and
+// then submits it. The checks take thirty minutes, so they settle after the observer's branch
+// lookup finds the PR.
+#[tokio::test(start_paused = true)]
+async fn a_coder_holding_its_unsubmitted_pr_gets_one_turn_when_its_checks_pass() {
+    a_coder_holding_its_unsubmitted_pr_gets_one_turn(0.0, "@pass").await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_coder_holding_its_unsubmitted_pr_gets_one_turn_when_its_checks_fail() {
+    a_coder_holding_its_unsubmitted_pr_gets_one_turn(1.0, "@fail:").await;
+}
+
+async fn a_coder_holding_its_unsubmitted_pr_gets_one_turn(fail_rate: f64, settled: &str) {
+    let fleet = TestDaemon::builder()
+        .change_request(&format!("merge_after_ms = 86400000\nchecks_after_ms = 1800000\nchecks_fail_rate = {fail_rate}\n"))
+        .start()
+        .await;
+    let name = coder_holding_its_pr(&fleet).await;
+    tokio::time::sleep(BRANCH_LOOKUP_INTERVAL).await;
+    fleet.wait("the unsubmitted PR followed", convoy(&name, produces_a_change_request)).await;
+    assert_eq!(fleet.counts().turns_received, 0, "{settled}: nothing wakes the coder before its checks settle");
+
+    tokio::time::sleep(Duration::from_secs(10 * 60)).await;
+    let woken = |_: &ResourceObject<Convoy>| fleet.counts().crews_completed == 1;
+    fleet.wait("the coder, woken, submitting its PR and finishing", woken).await;
+    tokio::time::sleep(Duration::from_secs(30 * 60)).await;
+    let status = fleet.get::<Convoy>(&name).await.expect("the convoy").status.expect("its status");
+    let turns = status.turn_deliveries["checks-settled"]
+        .episodes
+        .iter()
+        .filter(|episode| matches!(episode.outcome, flotilla_resources::TurnDeliveryOutcome::MessageAccepted { new_turn: true, .. }))
+        .map(|episode| episode.subject_revision.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(fleet.counts().turns_received, 1, "{settled}: the checks' turn alone");
+    assert!(matches!(turns.as_slice(), [revision] if revision.contains(settled)), "one turn, for {settled}: {turns:?}");
+}
+
+// Behaviour (#5193): `convoy explain` lists a followed PR as the convoy's, and once an operator
+// unlinks it, so nothing follows it, says that it is open on the branch and why it is not followed.
+#[tokio::test(start_paused = true)]
+async fn explain_names_an_open_pr_that_nothing_follows() {
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\nchecks_after_ms = 86400000\n").start().await;
+    let name = coder_holding_its_pr(&fleet).await;
+    tokio::time::sleep(BRANCH_LOOKUP_INTERVAL).await;
+    fleet.wait("the PR followed", convoy(&name, produces_a_change_request)).await;
+    let explain = || async {
+        match fleet.execute(CommandAction::QueryExplainConvoy { namespace: None, name: name.clone() }).await {
+            CommandValue::ConvoyExplanation(explanation) => *explanation,
+            other => panic!("explain {name}: {other:?}"),
+        }
+    };
+    let followed = explain().await;
+    assert_eq!((followed.change_requests.len(), followed.unfollowed_change_requests.len()), (1, 0), "{followed:?}");
+
+    let subject = followed.subjects[0].short.clone();
+    let unlinked = fleet.execute(CommandAction::ConvoyUnlink { namespace: None, name: name.clone(), reference: subject.clone() }).await;
+    assert!(!matches!(unlinked, CommandValue::Error { .. }), "unlink {subject}: {unlinked:?}");
+    // The PR's record ends with the demand for it; the branch's next lookup records it again.
+    tokio::time::sleep(BRANCH_LOOKUP_INTERVAL + Duration::from_secs(60)).await;
+    let unfollowed = explain().await;
+    assert!(unfollowed.change_requests.is_empty(), "{unfollowed:?}");
+    let [request] = unfollowed.unfollowed_change_requests.as_slice() else { panic!("one PR nothing follows: {unfollowed:?}") };
+    assert_eq!(request.branch, "dummy/holding-coder-0");
+    assert!(request.reason.contains("unlinked"), "{request:?}");
 }
 
 /// An operational entry holding a field this build does not declare is applied without it, and the

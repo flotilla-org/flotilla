@@ -35,8 +35,9 @@ struct Question {
     address: String,
     /// The record name `message answer` takes.
     record: String,
+    /// Who it is from: the crew a fleet role's message is about, else its sender.
     sender: String,
-    /// The sender's seat, where its address names one: its convoy and role.
+    /// That one's seat, where its address names one: its convoy and role.
     seat: Option<(String, String)>,
     expects: String,
     body: String,
@@ -48,11 +49,12 @@ async fn question(daemon: &InProcessDaemon, address: &str) -> Result<Option<Ques
     let waiting = daemon.message_primitives().person_messages(&namespace).await?;
     Ok(waiting.into_iter().find(|(_, message)| message.name() == address).map(|(_, message)| {
         let spec = message.spec();
+        let sender = flotilla_engine_messages::attention::spoken_for(spec);
         Question {
             address: address.to_owned(),
             record: flotilla_engine_messages::view::record_name(message.name()).unwrap_or_else(|| message.name().to_owned()),
-            sender: spec.sender.to_string(),
-            seat: spec.sender.get(Kind::Convoy).zip(spec.sender.get(Kind::Role)).map(|(convoy, role)| (convoy.to_owned(), role.to_owned())),
+            sender: sender.to_string(),
+            seat: sender.get(Kind::Convoy).zip(sender.get(Kind::Role)).map(|(convoy, role)| (convoy.to_owned(), role.to_owned())),
             expects: match &spec.expectation {
                 Expectation::Nothing => "nothing".into(),
                 Expectation::Reply => "a reply".into(),

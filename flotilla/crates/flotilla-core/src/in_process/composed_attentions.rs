@@ -32,10 +32,6 @@ impl Attentions for ComposedAttentions {
         self.engine()?.clear(namespace, sender, subject).await
     }
 
-    async fn clear_within(&self, namespace: &str, scope: &Subject) -> Result<(), String> {
-        self.engine()?.clear_within(namespace, scope).await
-    }
-
     async fn open(&self, namespace: &str, from: Option<Sender>, scope: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
         self.engine()?.open(namespace, from, scope).await
     }

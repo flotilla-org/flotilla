@@ -4153,9 +4153,6 @@ mod tests {
                 .cloned()
                 .collect())
         }
-        async fn clear_within(&self, _: &str, _: &AttentionSubject) -> Result<(), String> {
-            Ok(())
-        }
         async fn acknowledged(
             &self,
             _: &str,

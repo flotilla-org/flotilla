@@ -18,10 +18,6 @@ impl Attentions for NoAttentions {
         Ok(())
     }
 
-    async fn clear_within(&self, _: &str, _: &Subject) -> Result<(), String> {
-        Ok(())
-    }
-
     async fn open(&self, _: &str, _: Option<Sender>, _: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
         Ok(Vec::new())
     }
