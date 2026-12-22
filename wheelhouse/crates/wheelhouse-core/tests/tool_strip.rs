@@ -4,7 +4,7 @@
 mod common;
 use common::{entity, patch, refs, text, worker, Feed, CONFIG};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
-use wheelhouse_core::tool_strip::{StripEntry, StripSection};
+use wheelhouse_core::tool_strip::{shown, StripEntry, StripSection};
 use wheelhouse_core::{EntityRef, Sidebar};
 
 const STRIP: &str = r#"
@@ -115,6 +115,19 @@ fn a_kind_without_a_strip_or_an_unknown_subject_lists_nothing() {
     assert_eq!(listed(&sidebar, entity("project", "p")), []);
     assert_eq!(listed(&sidebar, entity("convoy", "missing")), []);
     assert_eq!(listed(&sidebar, entity("cr", "pr9")), []);
+}
+
+#[test]
+fn a_strip_shows_when_its_kind_declares_one_or_it_holds_more_than_the_view_on_screen() {
+    let sidebar = sidebar();
+    assert!(sidebar.strip_declared(&entity("convoy", "c")));
+    assert!(sidebar.strip_declared(&entity("convoy", "not-yet-in-the-catalog")));
+    assert!(!sidebar.strip_declared(&entity("project", "p")));
+    assert!(shown(true, 0, 1));
+    assert!(!shown(false, 0, 1));
+    assert!(!shown(false, 0, 0));
+    assert!(shown(false, 1, 1));
+    assert!(shown(false, 0, 2));
 }
 
 #[test]

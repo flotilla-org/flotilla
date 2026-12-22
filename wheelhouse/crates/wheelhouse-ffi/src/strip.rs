@@ -3,7 +3,7 @@
 //! entity, with what a chip of it presents; its label, hover card and
 //! actions are its detail (wheelhouse_card_acquire).
 use super::*;
-use wheelhouse_core::tool_strip::{StripEntry, StripSection};
+use wheelhouse_core::tool_strip::{self, StripEntry, StripSection};
 
 /// The workspaces next to the subject's: ancestors, then children.
 pub const WHEELHOUSE_STRIP_RELATED: u32 = 0;
@@ -68,4 +68,25 @@ pub unsafe extern "C" fn wheelhouse_strip_get(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_strip_free(strip: *mut WheelhouseStrip) {
     take::<_, StripKeep>(strip)
+}
+
+/// Whether the workspace of `subject` (NULL: a workspace with none) shows
+/// its tool strip, with `views_not_showing` of its Views not on screen and
+/// `layouts` Workspace Layouts.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_strip_shown(
+    h: *mut WheelhouseCore,
+    subject: *const EntityView,
+    views_not_showing: usize,
+    layouts: usize,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let declared = match subject.as_ref() {
+            Some(subject) => h.sidebar.strip_declared(&subject.read()?),
+            None => false,
+        };
+        Ok(tool_strip::shown(declared, views_not_showing, layouts) as u32)
+    })
+    .unwrap_or(0)
 }
