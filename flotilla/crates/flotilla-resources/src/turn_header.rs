@@ -1,8 +1,6 @@
 //! The words a crew turn's header is written in (`[from <sender> (<relation>) · <facts>]`).
 //! The framer (`flotilla_messaging::frame_turn`) writes headers in them, and the crew brief's
 //! header legend is generated from them, so the legend names what crews actually receive.
-use serde::Serialize;
-
 use crate::MessageRelation;
 
 /// Opens a header, before its sender.
@@ -41,34 +39,5 @@ impl MessageRelation {
             MessageRelation::Dependee => "dependee",
             MessageRelation::System => "system",
         }
-    }
-}
-
-/// The vocabulary as one value, for a template that explains it.
-#[derive(Debug, Clone, Serialize)]
-pub struct Vocabulary {
-    pub open: &'static str,
-    pub fact_separator: &'static str,
-    pub system_sender: &'static str,
-    pub operator_sender: &'static str,
-    pub named_operator_prefix: &'static str,
-    pub subject_prefix: &'static str,
-    pub reply_expected: &'static str,
-    pub outcome_expected: &'static str,
-    pub relations: Vec<&'static str>,
-}
-
-/// The header vocabulary the framer writes in.
-pub fn vocabulary() -> Vocabulary {
-    Vocabulary {
-        open: OPEN,
-        fact_separator: FACT_SEPARATOR,
-        system_sender: SYSTEM_SENDER,
-        operator_sender: OPERATOR_SENDER,
-        named_operator_prefix: NAMED_OPERATOR_PREFIX,
-        subject_prefix: SUBJECT_PREFIX,
-        reply_expected: REPLY_EXPECTED,
-        outcome_expected: OUTCOME_EXPECTED,
-        relations: MessageRelation::ALL.iter().map(|relation| relation.header_word()).collect(),
     }
 }

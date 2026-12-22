@@ -8,6 +8,7 @@
 //! against those defaults.
 use std::sync::LazyLock;
 
+use flotilla_resources::{turn_header, MessageRelation};
 use minijinja::Environment;
 use serde::Serialize;
 
@@ -66,7 +67,20 @@ static BUILTIN: LazyLock<Environment<'static>> = LazyLock::new(|| {
         "decision_ledger_guidance",
         include_str!("../../../docs/agents/decision-ledger.md").replacen("# Decision ledger\n", "### Ledger template and guidance\n", 1),
     );
-    env.add_global("turn_header", minijinja::Value::from_serialize(flotilla_resources::turn_header::vocabulary()));
+    env.add_global(
+        "turn_header",
+        minijinja::context! {
+            open => turn_header::OPEN,
+            fact_separator => turn_header::FACT_SEPARATOR,
+            system_sender => turn_header::SYSTEM_SENDER,
+            operator_sender => turn_header::OPERATOR_SENDER,
+            named_operator_prefix => turn_header::NAMED_OPERATOR_PREFIX,
+            subject_prefix => turn_header::SUBJECT_PREFIX,
+            reply_expected => turn_header::REPLY_EXPECTED,
+            outcome_expected => turn_header::OUTCOME_EXPECTED,
+            relations => MessageRelation::ALL.map(MessageRelation::header_word),
+        },
+    );
     for (name, source) in TEMPLATES {
         env.add_template(name, source).unwrap_or_else(|error| panic!("built-in prompt template {name} parses: {error}"));
     }
@@ -97,7 +111,6 @@ pub fn address_book(book: &impl Serialize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use flotilla_resources::{turn_header, MessageRelation};
     use serde_json::json;
 
     use super::*;
