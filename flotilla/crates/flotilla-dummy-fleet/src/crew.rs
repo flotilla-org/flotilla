@@ -64,6 +64,9 @@ pub enum CrewScript {
         /// Turns from flotilla's turn rules it waits for, idle, after its review: shepherding its
         /// change request.
         awaited_turns: u32,
+        /// The branch it opens its change request on, as a crew working on its convoy's branch
+        /// does, submitting it only after the turns it waits for; none submits it as it is opened.
+        unsubmitted_on: Option<String>,
         /// The reference of each promise kind its role has kept, by kind.
         kept: BTreeMap<String, String>,
     },
@@ -121,7 +124,7 @@ impl CrewScript {
 
     /// A coder whose role has kept nothing.
     pub fn coder(reviewer: Option<String>, repository: String) -> Self {
-        Self::Coder { reviewer, repository, awaited_turns: 0, kept: BTreeMap::new() }
+        Self::Coder { reviewer, repository, awaited_turns: 0, unsubmitted_on: None, kept: BTreeMap::new() }
     }
 
     pub fn parse(line: &str, default_turns: u32) -> Result<Self, String> {
@@ -141,6 +144,7 @@ impl CrewScript {
                     Some(turns) => turns.parse().map_err(|_| format!("coder await-turns `{turns}` is not a number"))?,
                     None => 0,
                 },
+                unsubmitted_on: take(&mut parameters, "unsubmitted-on"),
                 kept: {
                     let kinds = parameters.keys().filter_map(|key| key.strip_prefix(KEPT_PREFIX)).map(str::to_owned).collect::<Vec<_>>();
                     kinds
@@ -177,7 +181,7 @@ impl CrewScript {
 
     pub fn render(&self) -> String {
         match self {
-            Self::Coder { reviewer, repository, awaited_turns, kept } => {
+            Self::Coder { reviewer, repository, awaited_turns, unsubmitted_on, kept } => {
                 let mut line = "coder".to_string();
                 if let Some(reviewer) = reviewer {
                     line.push_str(&format!(" review={reviewer}"));
@@ -185,6 +189,9 @@ impl CrewScript {
                 line.push_str(&format!(" repo={repository}"));
                 if *awaited_turns > 0 {
                     line.push_str(&format!(" await-turns={awaited_turns}"));
+                }
+                if let Some(branch) = unsubmitted_on {
+                    line.push_str(&format!(" unsubmitted-on={branch}"));
                 }
                 for (kind, reference) in kept {
                     line.push_str(&format!(" {KEPT_PREFIX}{kind}={reference}"));
@@ -470,8 +477,8 @@ impl Crew {
         let ending = match self.begin().await {
             Some(ending) => Some(ending),
             None => match script {
-                CrewScript::Coder { reviewer, repository, awaited_turns, kept } => {
-                    self.code(reviewer, &repository, awaited_turns, &kept).await
+                CrewScript::Coder { reviewer, repository, awaited_turns, unsubmitted_on, kept } => {
+                    self.code(reviewer, &repository, awaited_turns, unsubmitted_on.as_deref(), &kept).await
                 }
                 CrewScript::Responder { reply_to } => self.respond(&reply_to).await,
                 CrewScript::Governor { aide, turns } => self.govern(&aide, turns).await,
@@ -572,6 +579,7 @@ impl Crew {
         reviewer: Option<String>,
         repository: &str,
         awaited_turns: u32,
+        unsubmitted_on: Option<&str>,
         kept: &BTreeMap<String, String>,
     ) -> Option<Ending> {
         // A ledger its role has kept is not submitted again.
@@ -585,7 +593,7 @@ impl Crew {
         // One branch per convoy launch and role: every launch of the role's crew works on the same
         // change request, and a standing convoy's next launch on a new one.
         let convoy = &self.identity.convoy;
-        let branch = format!("dummy/{convoy}/{}", self.identity.role);
+        let branch = unsubmitted_on.map_or_else(|| format!("dummy/{convoy}/{}", self.identity.role), str::to_owned);
         let title = format!("Dummy work for {convoy}");
         let url = match self.fleet.shared_forge.clone() {
             Some(shared) => {
@@ -603,7 +611,10 @@ impl Crew {
         };
         let submit =
             CrewPromiseOperation::Submit { promise: None, kind: PROMISE_KIND.into(), reference: url.clone(), metadata: BTreeMap::new() };
-        self.persist(CommandAction::CrewPromise { context: self.identity.context(), operation: submit }).await?;
+        let submit = CommandAction::CrewPromise { context: self.identity.context(), operation: submit };
+        if unsubmitted_on.is_none() {
+            self.persist(submit.clone()).await?;
+        }
         if let Some(reviewer) = reviewer {
             self.hand_off(&reviewer, &format!("Please review {url} {LAST_TURN_MARKER}")).await?;
             self.next_turn().await?;
@@ -615,6 +626,9 @@ impl Crew {
             if is_turn_rule_turn(&self.next_turn().await?) {
                 taken += 1;
             }
+        }
+        if unsubmitted_on.is_some() {
+            self.persist(submit).await?;
         }
         self.settle_promises().await
     }
@@ -1210,6 +1224,7 @@ mod tests {
                 reviewer: Some("reviewer".into()),
                 repository: "acme/app".into(),
                 awaited_turns: 1,
+                unsubmitted_on: Some("work/branch".into()),
                 kept: [("pr".into(), "https://forge/acme/app/pulls/1".into()), ("decision-ledger".into(), "ledger-1".into())].into(),
             },
             CrewScript::Responder { reply_to: "coder".into() },

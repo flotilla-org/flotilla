@@ -27,10 +27,10 @@ use flotilla_protocol::{
     ConvoyExplanation, DeclarationAttentionKind, DeclarationAttentionRow, DispatchQueueResponse, DispatchQueueRow, DispatchReadinessGap,
     EnvironmentId, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCrewDelivery,
     ExplainedDecisionLedger, ExplainedHold, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedUnclaimedWork,
-    ExplainedUnmetExpectation, FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse, FleetListRow, FleetReplicaStatus,
-    FleetStaleness, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow, HostListResponse, HostName,
-    HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository, ProjectListResponse,
-    ResourceRef, Subject, SubjectKind, ViewAddress,
+    ExplainedUnfollowedChangeRequest, ExplainedUnmetExpectation, FleetHealthResponse, FleetHostRow, FleetHostStaleness, FleetListResponse,
+    FleetListRow, FleetReplicaStatus, FleetStaleness, FulfilmentHarness, FulfilmentListResponse, FulfilmentModel, FulfilmentRow,
+    HostListResponse, HostName, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, ProjectListEntry, ProjectListRepository,
+    ProjectListResponse, ResourceRef, Subject, SubjectKind, ViewAddress,
 };
 use flotilla_provider_runtime::ObservationError;
 use flotilla_read_surface::ResourceReads;
@@ -226,9 +226,62 @@ pub struct ReadProjections<'a> {
     pub attentions: Arc<dyn Attentions>,
     /// Where each launch's decision document is kept (#5047).
     pub decisions: Arc<dyn flotilla_resources::decision_documents::DecisionDocuments>,
+    /// The change requests the forge observers found on repository branches, once installed.
+    pub change_request_branches: Option<&'a dyn flotilla_resources::engine_records::ChangeRequestBranches>,
 }
 
 impl ReadProjections<'_> {
+    /// The open change requests the forge observers recorded on `convoy`'s branch that are not
+    /// among those `followed`, by record name, each with why (#5193).
+    async fn unfollowed_change_requests(
+        &self,
+        convoy: &ResourceObject<ResourceConvoy>,
+        forges: &[flotilla_resources::ForgeSpec],
+        followed: &BTreeSet<String>,
+    ) -> Result<Vec<ExplainedUnfollowedChangeRequest>, String> {
+        let (Some(branches), Some(branch)) = (self.change_request_branches, convoy.spec.r#ref.as_deref()) else { return Ok(Vec::new()) };
+        let status = convoy.status.as_ref();
+        let unlinked = status
+            .iter()
+            .flat_map(|status| &status.unlinked_subjects)
+            .filter_map(|subject| {
+                flotilla_resources::address::subject_address(subject, forges).ok().and_then(|address| record_name(&address))
+            })
+            .collect::<BTreeSet<_>>();
+        let mut open = BTreeMap::new();
+        for repository in &convoy.spec.repositories {
+            // A remote no Forge names has no observer, so no record.
+            let Some((service, scope)) = flotilla_resources::address::repository_address(&repository.url, forges)
+                .ok()
+                .and_then(|address| flotilla_resources::address::stored_service_scope(&address))
+            else {
+                continue;
+            };
+            for found in branches.on_branch(&service, &scope, branch).await? {
+                let is_open = matches!(
+                    found.state,
+                    Some(flotilla_resources::ObservedChangeRequestState::Open | flotilla_resources::ObservedChangeRequestState::Draft)
+                );
+                // Another home's copy may lag behind one that has seen it close.
+                open.entry(found.name).and_modify(|open| *open &= is_open).or_insert(is_open);
+            }
+        }
+        Ok(open
+            .into_iter()
+            .filter(|(name, open)| *open && !followed.contains(name))
+            .map(|(name, _)| {
+                let reason = if unlinked.contains(&name) {
+                    "it was unlinked from the convoy"
+                } else if status.is_some_and(|status| status.phase.is_terminal()) {
+                    "the convoy has ended"
+                } else {
+                    "it is not linked to the convoy; `flotilla convoy link` or submitting it follows it"
+                };
+                ExplainedUnfollowedChangeRequest { name, branch: branch.to_owned(), reason: reason.to_owned() }
+            })
+            .collect())
+    }
+
     /// What this home last observed of the runtime of each of `convoy`'s works, by work: of its
     /// newest launch whose environment this home observed. A home holds what it observed in
     /// memory, so another home's works show nothing here, and a lost launch's last observation
@@ -1167,6 +1220,7 @@ impl ReadProjections<'_> {
             manifest_roots: self.manifest_roots,
             attentions: Arc::clone(&self.attentions),
             decisions: Arc::clone(&self.decisions),
+            change_request_branches: self.change_request_branches,
         }
     }
 
@@ -1687,6 +1741,8 @@ impl ReadProjections<'_> {
             })
             .collect::<Vec<_>>();
 
+        let unfollowed_change_requests = self.unfollowed_change_requests(&convoy, &forges, &expected_change_requests).await?;
+
         let evaluation = evaluate_landing_settlement(
             &convoy,
             &selected_checkouts,
@@ -2035,6 +2091,7 @@ impl ReadProjections<'_> {
             subjects,
             subject_observations,
             change_requests,
+            unfollowed_change_requests,
             subscriptions,
             crew_deliveries,
             queued_turns,
