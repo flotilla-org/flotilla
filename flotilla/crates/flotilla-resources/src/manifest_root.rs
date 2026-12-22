@@ -3,14 +3,14 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::{resource::define_resource, status_patch::StatusPatch, ReplicationClass, StalledCondition};
+use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, StalledCondition};
 
 define_resource!(
     ManifestRoot,
     "manifestroots",
     ManifestRootSpec,
     ManifestRootStatus,
-    ManifestRootStatusPatch,
+    NoStatusPatch,
     replication = ReplicationClass::HomeBoundRuntime,
     queryable = &["metadata.name", "spec.host", "status.stalled"]
 );
@@ -125,17 +125,4 @@ pub enum DocumentPhase {
     /// No longer declared, but its resource was kept (edited since its last apply, suspended, or
     /// its delete refused) and awaits an operator; the reason says why.
     Orphaned,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ManifestRootStatusPatch {
-    Replace(ManifestRootStatus),
-}
-
-impl StatusPatch<ManifestRootStatus> for ManifestRootStatusPatch {
-    fn apply(&self, status: &mut ManifestRootStatus) {
-        match self {
-            Self::Replace(replacement) => *status = replacement.clone(),
-        }
-    }
 }

@@ -40,9 +40,8 @@ pub use crew_defaults::{
 #[doc(hidden)]
 pub mod image_build;
 pub use image_build::{
-    image_build_name, ImageBuild, ImageBuildCapacity, ImageBuildFailure, ImageBuildFailureClass, ImageBuildPhase, ImageBuildReservation,
-    ImageBuildResourceSpec, ImageBuildSpec, ImageBuildStatus, ImageBuildStatusPatch, ImageDelivery, ImageLayerProbe, ImageProbeOutcome,
-    PlacedImageIdentity, IMAGE_BUILD_MAX_ATTEMPTS,
+    image_build_name, ImageBuildCapacity, ImageBuildFailure, ImageBuildFailureClass, ImageBuildReservation, ImageBuildSpec, ImageDelivery,
+    ImageLayerProbe, ImageProbeOutcome, PlacedImageIdentity, IMAGE_BUILD_MAX_ATTEMPTS,
 };
 mod image_layer;
 pub use image_layer::stdlib;
@@ -134,20 +133,19 @@ mod watch;
 #[doc(hidden)]
 pub mod workflow_template;
 
-pub use artifact::{Artifact, ArtifactSpec, ArtifactStatus, ArtifactStatusPatch};
+pub use artifact::{Artifact, ArtifactSpec, ArtifactStatus};
 pub use change_request::{
     change_request_subject, merge_change_request_history, select_change_request_sources, select_change_requests, ChangeRequest,
-    ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, ChangeRequestStatusPatch, ChangeRequestSubjectHistory,
-    FailingCheck, Observation, ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision,
+    ChangeRequestReviewObservation, ChangeRequestSpec, ChangeRequestStatus, ChangeRequestSubjectHistory, FailingCheck, Observation,
+    ObservedChangeRequestState, ObservedChecks, ObservedMergeability, ObservedReviewDecision,
 };
 pub use checkout::{
-    latch_evidence_backed_integration, ChangeRequestMergeability, ChangeRequestObservation, ChangeRequestState, Checkout,
-    CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutPhase, CheckoutSpec, CheckoutStatus, CheckoutStatusPatch,
-    CheckoutWorktreeSpec, ConditionValue, FreshCloneCheckoutSpec, IntegrationCondition, LandedEvidence, ObservedCheckoutSpec,
-    RemoteRefObservation,
+    ChangeRequestMergeability, ChangeRequestObservation, ChangeRequestState, Checkout, CheckoutBranchProvenance, CheckoutIntegrationStatus,
+    CheckoutPhase, CheckoutSpec, CheckoutStatus, CheckoutWorktreeSpec, ConditionValue, FreshCloneCheckoutSpec, IntegrationCondition,
+    LandedEvidence, ObservedCheckoutSpec, RemoteRefObservation,
 };
 pub use clock::{Clock, SystemClock};
-pub use clone::{Clone, CloneFailurePolicy, ClonePhase, CloneSpec, CloneStatus, CloneStatusPatch};
+pub use clone::CloneSpec;
 pub use controller_retry::{
     ControllerRetry, ControllerRetryDisposition, RetryBackoff, RetryCeiling, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
     PROVISIONING_RETRY_BACKOFF, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
@@ -182,15 +180,15 @@ pub use credential::{
 };
 pub use environment::{
     host_direct_environment_name, validate_environment_provider_address, CloudSandboxEnvironmentSpec, CloudSandboxSize,
-    DockerEnvironmentSpec, Environment, EnvironmentMemoryPolicy, EnvironmentMount, EnvironmentMountMode, EnvironmentPhase,
-    EnvironmentProviderDescriptor, EnvironmentSpec, EnvironmentStatus, EnvironmentStatusPatch, EnvironmentUser, HostDirectEnvironmentSpec,
-    HOST_DIRECT_NAME_PREFIX,
+    DockerEnvironmentSpec, EnvironmentMemoryPolicy, EnvironmentMount, EnvironmentMountMode, EnvironmentProviderDescriptor, EnvironmentSpec,
+    EnvironmentUser, HostDirectEnvironmentSpec, HOST_DIRECT_NAME_PREFIX,
 };
 pub use error::{FinalizerWaitReason, ResourceError};
 pub use field_ownership::{FieldOwnershipViolation, WriterIdentity, WriterRole};
 pub use fleet_designation::{FleetDesignation, FleetDesignationSpec, FleetMember, FleetPerson, FLEET_DESIGNATION_NAME};
 pub use flotilla_protocol::{provider::PublicationId, PrincipalRef, ResourceRef};
 pub use forge::{Forge, ForgeKind, ForgeSpec};
+pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
 pub use fulfilment_kind::{FulfilmentCostClass, FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation};
 pub use host::{
     acting_daemon_ref, canonical_host_id, remote_condition_type, CachedModelProbe, CredentialExpiry, FreeSpace, FulfilmentFacts,
@@ -200,7 +198,7 @@ pub use host::{
     HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, REMOTE_CONDITION_PREFIX, SLEEP_INHIBITION_CONDITION_TYPE,
     SSH_HOST_CAPABILITY, TERMINAL_POOLS_CAPABILITY, TRANSPORT_CAPABILITY,
 };
-pub use issue::{Issue, IssueSpec, IssueStatus, IssueStatusPatch, ObservedIssueState};
+pub use issue::{Issue, IssueSpec, IssueStatus, ObservedIssueState};
 pub use labels::{
     label_value, labels_match, LifecycleAuthority, AUTHORITY_LABEL, CHANGE_REQUEST_ID_LABEL, CONVOY_LABEL, CREW_ORDINAL_LABEL,
     GENERATION_LABEL, MANAGED_BY_LABEL, PROJECT_LABEL, REPO_KEY_LABEL, REPO_LABEL, RESERVED_PREFIX, ROLE_LABEL, VESSEL_LABEL,
@@ -211,8 +209,17 @@ pub use leaf::{
     LeafEvaluation, LeafSubject, LeafValue, ThreeValue, VesselLeafSubject, WorkLeafSubject, ADMITTED_LEAF_VOCABULARY,
 };
 pub use manifest_root::{
-    DocumentKey, DocumentPhase, DocumentState, ManifestRoot, ManifestRootSpec, ManifestRootStatus, ManifestRootStatusPatch, Resolution,
-    ResolutionAction, ResolutionOutcome,
+    DocumentKey, DocumentPhase, DocumentState, ManifestRoot, ManifestRootSpec, ManifestRootStatus, Resolution, ResolutionAction,
+    ResolutionOutcome,
+};
+pub use message::{
+    message_record_name, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec, MessageStatus,
+    MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, STALL_KIND,
+};
+pub use message_inbox::{
+    convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
+    parse_crew_role_address, parse_topic_address, qualify_message_address, validate_message_address, MessageAddressContext,
+    ROLE_ADDRESS_ANNOTATION,
 };
 pub use placement::{DockerImagePullPolicy, PlacementImageSource, DOCKER_POLICY_NAME_PREFIX};
 pub use platform::Platform;
@@ -262,49 +269,6 @@ pub use vessel::{
 };
 pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};
-
-#[doc(hidden)]
-#[macro_export]
-macro_rules! for_each_registered_resource {
-    ($callback:ident, $($argument:expr),* $(,)?) => {{
-        $callback::<$crate::AccessDelivery>($($argument),*);
-        $callback::<$crate::AccountBinding>($($argument),*);
-        $callback::<$crate::AccountProvision>($($argument),*);
-        $callback::<$crate::Artifact>($($argument),*);
-        $callback::<$crate::Checkout>($($argument),*);
-        $callback::<$crate::ChangeRequest>($($argument),*);
-        $callback::<$crate::Issue>($($argument),*);
-        $callback::<$crate::Clone>($($argument),*);
-        $callback::<$crate::Convoy>($($argument),*);
-        $callback::<$crate::ConvoyEnsure>($($argument),*);
-        $callback::<$crate::CredentialGrant>($($argument),*);
-        $callback::<$crate::CredentialSpec>($($argument),*);
-        $callback::<$crate::ImageBuild>($($argument),*);
-        $callback::<$crate::ImageLayer>($($argument),*);
-        $callback::<$crate::CrewDefaults>($($argument),*);
-        $callback::<$crate::FulfilmentKind>($($argument),*);
-        $callback::<$crate::Environment>($($argument),*);
-        $callback::<$crate::FleetDesignation>($($argument),*);
-        $callback::<$crate::Forge>($($argument),*);
-        $callback::<$crate::Host>($($argument),*);
-        $callback::<$crate::ManifestRoot>($($argument),*);
-        $callback::<$crate::Project>($($argument),*);
-        $callback::<$crate::Repository>($($argument),*);
-        $callback::<$crate::TerminalSession>($($argument),*);
-        $callback::<$crate::Vessel>($($argument),*);
-        $callback::<$crate::WorkflowTemplate>($($argument),*);
-    }};
-}
-pub use fulfilment_kind::{effective_grants, least_privilege_grants, version_at_least, CapabilityNeed};
-pub use message::{
-    message_record_name, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec, MessageStatus,
-    MessageStatusPatch, MessageSubmission, OperatorMessageDelivery, ResolvedMessageReceiver, STALL_KIND,
-};
-pub use message_inbox::{
-    convoy_crew_seats, convoy_of_segment, convoy_seat_turns, convoy_segment, crew_convoy_prefix, crew_role_address,
-    parse_crew_role_address, parse_topic_address, qualify_message_address, validate_message_address, MessageAddressContext,
-    ROLE_ADDRESS_ANNOTATION,
-};
 pub use workflow_template::{
     builtin_workflow_templates, conversation_workflow_spec, current_builtin_workflow_name, implement_review_workflow_spec,
     interactive_single_workflow_spec, leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template,

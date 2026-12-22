@@ -367,7 +367,7 @@ async fn daemon_forgejo_credential_mapping_heartbeat_lifecycle() {
     credential_mapping_config(temp.path(), Some("lab"));
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("corrected heartbeat");
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_none());
-    assert!(surface.listed::<Checkout>().local(NAMESPACE).await.expect("checkouts").is_empty());
+    assert!(daemon.lifecycle_reads().checkouts().expect("checkouts").here().expect("checkouts").is_empty());
 
     surface.keyed::<Forge>().delete(NAMESPACE, "lab").await.expect("delete Forge");
     apply_host_heartbeat(&daemon, NAMESPACE, &profile, &test_health_identity()).await.expect("unresolved heartbeat");
@@ -409,7 +409,7 @@ async fn daemon_forgejo_credential_mapping_resolves_replica_in_another_namespace
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_some());
     declare_mapping_forge_at_home(&daemon, "forge-authority").await;
     assert!(daemon_forgejo_credential_condition(&daemon, NAMESPACE).await.is_none());
-    assert!(daemon.resource_reads().listed::<Checkout>().local("other").await.expect("checkouts").is_empty());
+    assert!(daemon.lifecycle_reads().checkouts().expect("checkouts").here().expect("checkouts").is_empty());
 }
 
 // #2577: startup manifests must finish a pass before absence is diagnosed;

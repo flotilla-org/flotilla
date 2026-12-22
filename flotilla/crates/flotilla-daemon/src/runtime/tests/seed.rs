@@ -303,7 +303,7 @@ async fn startup_registration_skips_repos_without_origin_and_gates_docker_kind()
     let reads = daemon.resource_reads();
     let kinds = reads.keyed::<FulfilmentKind>();
     assert!(
-        reads.listed::<Clone>().local(NAMESPACE).await.expect("clone list").is_empty(),
+        daemon.lifecycle_reads().clones().expect("clones").here().expect("clone list").is_empty(),
         "repo without origin should not create a discovered clone"
     );
     assert!(
