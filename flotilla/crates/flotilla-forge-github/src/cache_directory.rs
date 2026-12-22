@@ -8,7 +8,7 @@ use std::{
 
 use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::time::Instant;
+use tokio::{task::JoinHandle, time::Instant};
 
 /// A file nothing used for this long is removed; if it is wanted again it costs one request.
 const KEPT_UNUSED: Duration = Duration::from_secs(7 * 24 * 60 * 60);
@@ -39,7 +39,7 @@ impl CacheDirectory {
 
     /// What is stored under `key`; an error is a file that cannot be read or decoded.
     pub fn read<T: DeserializeOwned>(&self, key: &str) -> Result<Option<T>, String> {
-        self.sweep_when_due();
+        let _ = self.sweep_when_due();
         match std::fs::read(self.file(key)) {
             Ok(bytes) => {
                 self.used(key);
@@ -57,7 +57,7 @@ impl CacheDirectory {
             sync::atomic::{AtomicU64, Ordering},
         };
         static SERIAL: AtomicU64 = AtomicU64::new(0);
-        self.sweep_when_due();
+        let _ = self.sweep_when_due();
         std::fs::create_dir_all(&self.path).map_err(|e| e.to_string())?;
         let temporary = self.path.join(format!(".poll-{}-{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
         let result = (|| {
@@ -82,7 +82,7 @@ impl CacheDirectory {
 
     /// Keep `key`'s file from the sweep: something still uses what it holds.
     pub fn used(&self, key: &str) {
-        self.sweep_when_due();
+        let _ = self.sweep_when_due();
         let path = self.file(key);
         if unused_for(&path).is_some_and(|age| age > USE_RECORDED_EVERY) {
             let marked = std::fs::File::options().write(true).open(&path).and_then(|file| file.set_modified(SystemTime::now()));
@@ -92,19 +92,23 @@ impl CacheDirectory {
         }
     }
 
-    fn sweep_when_due(&self) {
+    /// Start the sweep if it is due. Whoever asked does not wait for it.
+    fn sweep_when_due(&self) -> Option<JoinHandle<()>> {
         {
             let mut next = self.next_sweep.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             if Instant::now() < *next {
-                return;
+                return None;
             }
             *next = Instant::now() + SWEPT_EVERY;
         }
         let path = Arc::clone(&self.path);
         // Thousands of files may go at once: not on a thread that serves requests.
         match tokio::runtime::Handle::try_current() {
-            Ok(runtime) => drop(runtime.spawn_blocking(move || sweep(&path))),
-            Err(_) => sweep(&path),
+            Ok(runtime) => Some(runtime.spawn_blocking(move || sweep(&path))),
+            Err(_) => {
+                sweep(&path);
+                None
+            }
         }
     }
 }
@@ -162,17 +166,11 @@ mod tests {
         }
         assert_eq!(cache.read::<String>("read").expect("read").as_deref(), Some("read"));
         cache.used("held");
-        assert!(cache.file("unused").exists(), "no sweep before the first hour");
+        assert!(cache.sweep_when_due().is_none(), "no sweep before the first hour");
 
         tokio::time::advance(FIRST_SWEEP_AFTER).await;
-        cache.used("held");
-        // The sweep runs on the blocking pool.
-        for _ in 0..1000 {
-            if !cache.file("unused").exists() && !root.path().join(".poll-1-1.tmp").exists() {
-                break;
-            }
-            tokio::task::spawn_blocking(|| std::thread::sleep(Duration::from_millis(1))).await.expect("wait");
-        }
+        cache.sweep_when_due().expect("the sweep is due").await.expect("swept");
+        assert!(cache.sweep_when_due().is_none(), "one sweep a day");
         assert_eq!(cache.read::<String>("unused").expect("read"), None);
         assert!(!root.path().join(".poll-1-1.tmp").exists());
         for kept in ["read", "held", "recent"] {
