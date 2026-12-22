@@ -288,6 +288,7 @@ impl DaemonRuntime {
         let mut profile = result_phase("build_local_profile", build_local_profile(&daemon, &local_registry)).await?;
         profile.max_vessels = daemon_config.max_vessels;
         let host_direct_environment_name = host_direct_environment_name(&profile.host_id);
+        // Shim `checkout-archive-folder-sweep` (#5094): where older builds archived checkout work.
         let mut archive_roots = vec![CheckoutArchiveRoot {
             env_ref: host_direct_environment_name.clone(),
             path: PathBuf::from(&profile.repo_default_dir).join(".flotilla-archives"),

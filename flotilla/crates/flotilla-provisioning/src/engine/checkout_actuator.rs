@@ -51,7 +51,7 @@ use super::{
     reads::{ReadError, Reading, StoreReads},
 };
 use crate::{
-    checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout},
+    checkout_runtime::{managed_checkout_reason, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout, RemovalOwner},
     stored::{
         checkout::{CheckoutFacts, CheckoutKind, CheckoutRequest, Source},
         clone::{CloneKind, CloneRequest},
@@ -97,8 +97,9 @@ pub trait CheckoutProvider: Send + Sync + 'static {
     /// Inspects the checkout of `spec` at `path` now, against what its holder records of its
     /// branch's change request.
     async fn inspect(&self, environment: &str, path: &str, spec: &CheckoutSpec, against: Against<'_>) -> Result<Inspection, String>;
-    /// Removes a checkout as `removal` says.
-    async fn remove(&self, environment: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String>;
+    /// Removes a checkout as `removal` says, saving work that exists nowhere else under what
+    /// `owner` names.
+    async fn remove(&self, environment: &str, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String>;
     /// Restores the registration protection of the worktree at `target` of the clone at
     /// `clone_path`, registered as `reason`. Idempotent: a protected worktree stays so.
     async fn protect(&self, _environment: &str, _clone_path: &str, _target: &str, _reason: &str) -> Result<(), String> {
@@ -684,8 +685,7 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
         Ok(Some(view.name))
     }
 
-    /// Releases launch `name`: removes it, archiving its work first unless the work is clean and
-    /// on a remote.
+    /// Releases launch `name`: removes it, saving first the work in it that exists nowhere else.
     async fn release_as(&self, request: &CheckoutRequest) -> Result<(), Cause> {
         let environment = &request.environment.name;
         if request.source == Source::Adopted {
@@ -699,16 +699,40 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
             _ => None,
         };
         let Some(removal) = removal_for(request, clone_path) else { return Ok(()) };
-        let outcome = self.provider.remove(environment, &removal).await.map_err(transient_cause)?;
+        let owner = self.removal_owner(request).await;
+        let outcome = self.provider.remove(environment, &removal, &owner).await.map_err(transient_cause)?;
         match outcome {
-            CheckoutRemovalOutcome::Archived { archive_path } => {
-                tracing::warn!(target: "flotilla::checkout", event = "CheckoutArchived", home = %self.home, %environment, path = %request.path, archive = %archive_path, "checkout work archived before its removal");
+            CheckoutRemovalOutcome::Saved { reference } => {
+                tracing::warn!(target: "flotilla::checkout", event = "CheckoutWorkSaved", home = %self.home, %environment, path = %request.path, %reference, "checkout work that existed nowhere else saved before its removal");
             }
             CheckoutRemovalOutcome::Removed => {
                 tracing::info!(target: "flotilla::checkout", event = "CheckoutRemoved", home = %self.home, %environment, path = %request.path, "checkout removed");
             }
         }
         Ok(())
+    }
+
+    /// Whose checkout `request` is, for its removal. A holder whose records cannot be read still
+    /// names its convoy; with no change request known, the removal judges commits against the
+    /// remote alone, and so saves more rather than less.
+    async fn removal_owner(&self, request: &CheckoutRequest) -> RemovalOwner {
+        let holder = request.holder.as_ref().and_then(super::checkouts::checkout_holder);
+        let inputs = match self.inputs.inputs(holder.as_ref(), &spec_of(request)).await {
+            Ok(inputs) => inputs,
+            Err(error) => {
+                warn!(checkout = %request.launch_of, %error, "a released checkout's holder inputs could not be read");
+                CheckoutInputs {
+                    owner: holder.map(|CheckoutHolder::Convoy(launch)| launched(&launch).to_owned()),
+                    ..CheckoutInputs::default()
+                }
+            }
+        };
+        RemovalOwner {
+            owner: inputs.owner,
+            checkout: launched(&request.launch_of).to_owned(),
+            repository_url: inputs.repository_url,
+            change_request: inputs.change_request,
+        }
     }
 
     /// Inspects launch `name` afresh, reading its branch's remote ref when `remote`, and records
