@@ -1,6 +1,6 @@
 """flotilla's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
-load("//buck2/script_test:defs.bzl", "script_test")
+load("//buck2/script_test:defs.bzl", "script_test", "test_slots")
 
 # The Quint specs and the scripts that check them. Run output goes to the
 # ignored build/ directories, which stay out of the inputs.
@@ -47,6 +47,7 @@ def _quint_targets():
     # coverage, TLA+ compilation and TLC run. Whole, the part takes 11 to 15
     # minutes on a busy runner, against the job's 900 s test timeout, so it
     # runs as shards (check.sh --shard), each its own target.
+    test_slots(name = "quint-slots", count = 1)
     for shard in range(_QUINT_SCENARIO_SHARDS):
         script_test(
             name = "quint-scenarios-{}".format(shard),
@@ -60,6 +61,7 @@ def _quint_targets():
                 "{}/{}".format(shard, _QUINT_SCENARIO_SHARDS),
             ],
             srcs = spec_srcs,
+            slots = ":quint-slots",
             env = _QUINT_TOOLS,
             target_compatible_with = _QUINT_PLATFORM,
         )
@@ -69,6 +71,7 @@ def _quint_targets():
         name = "quint-mutants",
         cmd = ["ci/quint/tools.sh", "ci/quint/with-server.sh", "specs/primitives/check.sh", "--part", "mutants"],
         srcs = spec_srcs,
+        slots = ":quint-slots",
         env = _QUINT_TOOLS,
         target_compatible_with = _QUINT_PLATFORM,
     )
