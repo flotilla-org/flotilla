@@ -16,6 +16,7 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provisioning::checkout_runtime::{
     removal_source_path, ChangeRequestObservations, CheckoutControllerRuntime, CheckoutRemoval, CheckoutRemovalOutcome, PreparedCheckout,
+    RemovalOwner,
 };
 use flotilla_provisioning::reconcilers::clone::runtime::CloneControllerRuntime;
 use flotilla_provisioning::reconcilers::{CloneRuntime, ForgeDefaultBranchResolver};
@@ -425,19 +426,21 @@ impl RoutingCheckoutRuntime {
         Ok(PreparedCheckout { commit: materialisation.commit, branch_provenance: materialisation.provenance })
     }
 
-    pub(super) async fn remove_checkout_in(&self, env_ref: &str, removal: &CheckoutRemoval) -> Result<CheckoutRemovalOutcome, String> {
+    pub(super) async fn remove_checkout_in(
+        &self,
+        env_ref: &str,
+        removal: &CheckoutRemoval,
+        owner: &RemovalOwner,
+    ) -> Result<CheckoutRemovalOutcome, String> {
         // Shared by every namespace and execution environment on this daemon.
-        // Hold capacity through archive creation and every deletion in the
+        // Hold capacity through saving work and every deletion in the
         // removal, releasing it on success, failure, or cancellation.
         let _permit = self.state.checkout_removals.acquire().await.map_err(|error| error.to_string())?;
-        if let Err(error) = self.state.register_checkout_archive_roots(env_ref, removal).await {
-            warn!(%error, "could not record checkout archive root for retention sweep");
-        }
         let runtime = match removal {
             CheckoutRemoval::LocalClone { .. } => self.vessel_owned_runtime(env_ref)?,
             _ => self.runtime_for(env_ref, removal_source_path(removal)).await?,
         };
-        runtime.remove_checkout(removal).await
+        runtime.remove_checkout(removal, owner).await
     }
 }
 

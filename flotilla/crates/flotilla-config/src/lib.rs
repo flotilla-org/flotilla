@@ -393,7 +393,8 @@ pub struct DaemonConfig {
     /// Retention in days by artifact kind. Unknown kinds use 30 days.
     #[serde(default = "default_artifact_retention_days")]
     pub artifact_retention_days: BTreeMap<String, u64>,
-    /// Retention for forced checkout archives, in days.
+    /// Retention for checkout work saved at removal (`refs/flotilla/abandoned/*`), and for the
+    /// archive folders older builds wrote, in days.
     #[serde(default = "default_checkout_archive_retention_days")]
     pub checkout_archive_retention_days: u64,
     /// Daemon-wide checkout removal concurrency, across execution environments.

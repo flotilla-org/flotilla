@@ -27,6 +27,9 @@ use flotilla_provider_runtime::command_channel_label;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 
+mod abandoned;
+pub use abandoned::prune_abandoned_work;
+
 fn revision_cache(cache: &Path, repo: &str) -> PathBuf {
     cache.join(format!("{:x}", Sha256::digest(repo.as_bytes())))
 }
@@ -156,11 +159,23 @@ pub struct CheckoutMaterialisation {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CheckoutRemoval {
     Removed,
-    /// Its work was archived at `archive_path` first: a bundle of its commits, its tracked
-    /// changes, and its untracked files Git does not ignore. Ignored files are never archived.
-    ArchivedAndRemoved {
-        archive_path: String,
+    /// Work that existed nowhere else was saved first, where `reference` names it in the clone
+    /// that outlives the checkout.
+    SavedAndRemoved {
+        reference: String,
     },
+}
+
+/// Whose checkout a removal removes, naming where any work it saves goes, and what has landed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RemovalContext<'a> {
+    /// What the checkout was held for: its convoy, or `standalone`.
+    pub owner: &'a str,
+    /// The checkout's own name.
+    pub checkout: &'a str,
+    /// The head at which a change request flotilla observed as merged was merged: the commits it
+    /// holds are in the target branch, though its remote branch may be gone.
+    pub merged_head: Option<&'a str>,
 }
 
 /// The branch the remote at `url` names as its HEAD, read without a clone through `runner`, which
@@ -175,7 +190,11 @@ pub async fn remote_default_branch(runner: &dyn CommandRunner, url: &str) -> Res
     }))
 }
 
-/// Prune expired checkout archives and interrupted staging directories beneath one Flotilla-owned archive root.
+/// Prune expired checkout archive folders beneath one Flotilla-owned archive root.
+///
+/// Shim `checkout-archive-folder-sweep` (#5094): removal no longer writes archive folders (#5077);
+/// this sweep clears those written before, and goes once they are past
+/// `checkout_archive_retention_days` (see docs/compatibility-shims.md).
 pub async fn prune_checkout_archives(runner: &dyn CommandRunner, archive_root: &Path, retention_days: u64) -> Result<(), String> {
     if !runner.path_exists(archive_root).await? {
         return Ok(());
@@ -201,7 +220,8 @@ pub const REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT: Duration = Duration::from_secs(
 const REMOTE_ARCHIVE_KILL_GRACE: Duration = Duration::from_secs(5);
 const REMOTE_ARCHIVE_CLIENT_GRACE: Duration = Duration::from_secs(10);
 
-/// Bound a remote root's entire sweep in its execution environment. GNU
+/// Bound a remote root's entire sweep in its execution environment (a shim with
+/// [`prune_checkout_archives`]). GNU
 /// `timeout` supervises the shell, find, and rm in one process group, including
 /// a hard kill if a child ignores TERM. A client deadline alone can orphan
 /// remote processes when an SSH or container connection is cancelled.
@@ -425,7 +445,6 @@ pub trait VcsBackend: Send + Sync {
     async fn switch_create(&self, branch: &str, track: Option<&str>) -> Result<(), String>;
     async fn clone_repo(&self, url: &str, target: &str, branch: Option<&str>) -> Result<(), String>;
     async fn head_commit_text(&self) -> Result<String, String>;
-    async fn write_patch(&self, path: &str) -> Result<(), String>;
     async fn query(&self, query: VcsQuery<'_>) -> Result<String, String>;
     async fn grep_operational_entries(&self, commit: &str) -> Result<CommandOutput, String>;
     async fn git_path(&self, name: &str) -> Result<CommandOutput, String>;
@@ -675,12 +694,17 @@ pub trait Vcs: Send + Sync {
         Ok(false)
     }
 
-    /// Removes the checkout of `branch` at `target`. Its work goes with it when its working tree
-    /// is clean and every commit it holds is reachable from a remote-tracking ref; otherwise the
-    /// work is archived first (see [`CheckoutRemoval::ArchivedAndRemoved`]). Which branch it is on
+    /// Removes the checkout of `branch` at `target`. Source edits and commits that exist nowhere
+    /// else are saved first, as `context` names them (see [`CheckoutRemoval::SavedAndRemoved`]);
+    /// a crew's outputs are not saved. When saving fails the checkout stays. Which branch it is on
     /// does not matter. A target already gone may have been set aside by an earlier removal that
     /// failed partway: removed means its tree set aside and its registration are gone too.
-    async fn remove_materialised_checkout(&self, _branch: &str, _target: &str) -> Result<CheckoutRemoval, String> {
+    async fn remove_materialised_checkout(
+        &self,
+        _branch: &str,
+        _target: &str,
+        _context: &RemovalContext<'_>,
+    ) -> Result<CheckoutRemoval, String> {
         Err("checkout removal is unavailable".into())
     }
     async fn is_clean(&self) -> VcsCheck {
@@ -721,9 +745,9 @@ pub trait Vcs: Send + Sync {
     }
 
     /// Removes the clone at `target` as [`Vcs::remove_materialised_checkout`] removes a checkout,
-    /// judging every worktree it owns and every commit its refs and worktrees hold. Removed means
+    /// judging its own worktree's files and every commit its refs and worktrees hold. Removed means
     /// neither the clone nor the tree an earlier removal set aside is left.
-    async fn remove_clone(&self, _target: &str) -> Result<CheckoutRemoval, String> {
+    async fn remove_clone(&self, _target: &str, _context: &RemovalContext<'_>) -> Result<CheckoutRemoval, String> {
         Err("clone removal is unavailable".into())
     }
 
@@ -802,147 +826,6 @@ impl FlotillaVcs {
     /// addresses its target by path and never consults a checkout.
     pub fn fresh_clone(runner: Arc<dyn CommandRunner>) -> Self {
         Self::object_cache(runner)
-    }
-
-    /// Whether the work in the worktree at `worktree` needs no archive: its working tree is clean
-    /// and every commit `held` names is reachable from a remote-tracking ref. Generated briefs are
-    /// not work.
-    async fn published(&self, worktree: &Path, held: &[&str]) -> Result<bool, String> {
-        let backend = GitCliBackend::checkout_root(worktree, &*self.runner);
-        let status = backend.working_tree_status(false).await?;
-        if !status.success() {
-            return Err(non_empty_output_or("git status failed", &status.stderr));
-        }
-        if status.stdout.lines().any(|line| !is_brief_status(line)) {
-            return Ok(false);
-        }
-        let mut args = vec!["rev-list", "--count"];
-        args.extend(held);
-        args.extend(["--not", "--remotes"]);
-        Ok(backend.run(&args).await?.trim() == "0")
-    }
-
-    /// Archives the work of the checkout at `target` beside it, under `archive_base`: a bundle of
-    /// the commits `held` names, and for each of `worktrees` (relative to `target`, the root first)
-    /// its tracked changes and untracked files Git does not ignore. Returns the archive's path.
-    ///
-    /// The archive is named by the state of that work, so archiving work that has not changed
-    /// since an earlier attempt returns the archive that attempt wrote.
-    async fn archive(&self, target: &str, archive_base: &Path, held: &[&str], worktrees: &[String]) -> Result<String, String> {
-        let path = Path::new(target);
-        let name = path.file_name().and_then(|name| name.to_str()).ok_or_else(|| format!("checkout has no UTF-8 name: {target}"))?;
-        let archive_root = archive_base.join(".flotilla-archives");
-        let id = uuid::Uuid::new_v4();
-        let staging = archive_root.join(format!(".partial-{name}-{id}"));
-        let staging_path = staging.to_str().ok_or_else(|| "staging path is not UTF-8".to_string())?;
-        let bundle = staging.join("history.bundle");
-        let bundle_path = bundle.to_str().ok_or_else(|| "bundle path is not UTF-8".to_string())?;
-        self.runner.run("mkdir", &["-p", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
-        let state = self.work_state(path, &staging.join("index"), held, worktrees).await;
-        let archive = match state {
-            Ok(state) => archive_root.join(format!("{name}-{state}")),
-            Err(error) => return Err(discard_staging(&*self.runner, staging_path, error).await),
-        };
-        let archive_path = archive.to_str().ok_or_else(|| "archive path is not UTF-8".to_string())?;
-        if self.runner.path_exists(&archive).await? {
-            self.runner.run("rm", &["-rf", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
-            return Ok(archive_path.to_string());
-        }
-        let archived = async {
-            let backend = GitCliBackend::checkout_root(path, &*self.runner);
-            let mut args = vec!["bundle", "create", bundle_path];
-            args.extend(held);
-            backend.run(&args).await?;
-            if !self.runner.path_exists(&bundle).await? {
-                return Err(format!("checkout archive is incomplete at {staging_path}"));
-            }
-            for (index, worktree) in worktrees.iter().enumerate() {
-                let nested = worktrees.iter().filter_map(|other| {
-                    other.strip_prefix(&format!("{worktree}/")).or((worktree.is_empty() && !other.is_empty()).then_some(other.as_str()))
-                });
-                let into = if index == 0 { staging.clone() } else { staging.join("worktrees").join(worktree) };
-                self.archive_worktree(&path.join(worktree), &into, nested.collect()).await?;
-            }
-            Ok::<(), String>(())
-        }
-        .await;
-        if let Err(error) = archived {
-            // The checkout stays in place, so a failed archive can be tried again.
-            return Err(discard_staging(&*self.runner, staging_path, error).await);
-        }
-        if let Err(error) =
-            self.runner.run("mv", &[staging_path, archive_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await
-        {
-            let _ = self.runner.run("rm", &["-rf", staging_path], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await;
-            return Err(error);
-        }
-        warn!(checkout = %target, archive = %archive_path, "checkout work archived before its removal");
-        Ok(archive_path.to_string())
-    }
-
-    /// Names the state of the work [`Self::archive`] keeps: the commits `held` names and, for each
-    /// of `worktrees`, the tree of its files Git does not ignore. Those trees are written through
-    /// the scratch index `index`, leaving each worktree's own index as it is.
-    async fn work_state(&self, target: &Path, index: &Path, held: &[&str], worktrees: &[String]) -> Result<String, String> {
-        let index = index.to_str().ok_or_else(|| "scratch index path is not UTF-8".to_string())?;
-        let mut args = vec!["rev-parse"];
-        args.extend(held);
-        let mut state = Sha256::new();
-        state.update(GitCliBackend::checkout_root(target, &*self.runner).run(&args).await?);
-        for worktree in worktrees {
-            let at = target.join(worktree);
-            state.update(format!("\0{worktree}\0{}", GitCliBackend::checkout_root(&at, &*self.runner).working_tree(index).await?));
-        }
-        self.runner.run("rm", &["-f", index], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
-        Ok(format!("{:x}", state.finalize())[..16].to_string())
-    }
-
-    /// Writes the worktree at `worktree`'s tracked changes (`changes.patch`), its untracked files
-    /// Git does not ignore (`worktree.tar.gz`) and the names of the ignored ones it leaves out
-    /// (`excluded-ignored.txt`) into `into`. The worktrees `nested` under it are left to their own.
-    async fn archive_worktree(&self, worktree: &Path, into: &Path, nested: Vec<&str>) -> Result<(), String> {
-        let utf8 = |path: &Path| path.to_str().map(str::to_owned).ok_or_else(|| format!("{} is not UTF-8", path.display()));
-        let (target, patch, snapshot, paths, ignored_manifest) = (
-            utf8(worktree)?,
-            into.join("changes.patch"),
-            into.join("worktree.tar.gz"),
-            into.join("snapshot-paths.nul"),
-            into.join("excluded-ignored.txt"),
-        );
-        self.runner.run("mkdir", &["-p", &utf8(into)?], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
-        let backend = GitCliBackend::checkout_root(worktree, &*self.runner);
-        backend.write_patch(&utf8(&patch)?).await?;
-        let changed = backend.run(&["diff", "--name-only", "--diff-filter=ACMRTUXB", "-z", "HEAD"]).await?;
-        let untracked = backend.run(&["ls-files", "--others", "--exclude-standard", "-z"]).await?;
-        let ignored = backend.run(&["ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z"]).await?;
-        let mut manifest = String::from("# Ignored paths excluded from checkout snapshot\n");
-        for ignored_path in ignored.split('\0').filter(|entry| !entry.is_empty()) {
-            manifest.push_str(ignored_path);
-            manifest.push('\n');
-        }
-        self.runner.write_file(&ignored_manifest, &manifest).await?;
-        let owned = |entry: &&str| !entry.is_empty() && !nested.iter().any(|nested| entry.trim_end_matches('/') == *nested);
-        let selected = changed.split('\0').chain(untracked.split('\0')).filter(owned).map(|entry| format!("{entry}\0")).collect::<String>();
-        if !selected.is_empty() {
-            self.runner.write_file(&paths, &selected).await?;
-            let list = utf8(&paths)?;
-            self.runner
-                .run(
-                    "tar",
-                    &["-czf", &utf8(&snapshot)?, "-C", &target, "--null", "-T", &list],
-                    Path::new("/"),
-                    &flotilla_provider_runtime::ChannelLabel::Default,
-                )
-                .await?;
-            self.runner.run("rm", &["-f", &list], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;
-        }
-        if !self.runner.path_exists(&patch).await?
-            || !self.runner.path_exists(&ignored_manifest).await?
-            || (!selected.is_empty() && !self.runner.path_exists(&snapshot).await?)
-        {
-            return Err(format!("checkout archive is incomplete at {}", into.display()));
-        }
-        Ok(())
     }
 
     fn cli(&self) -> GitCliBackend<'_> {
@@ -1396,29 +1279,33 @@ impl Vcs for FlotillaVcs {
         Ok(!self.runner.path_exists(&admin).await?)
     }
 
-    async fn remove_materialised_checkout(&self, branch: &str, target: &str) -> Result<CheckoutRemoval, String> {
+    async fn remove_materialised_checkout(
+        &self,
+        branch: &str,
+        target: &str,
+        context: &RemovalContext<'_>,
+    ) -> Result<CheckoutRemoval, String> {
         if matches!(self.strategy, GitCheckoutStrategy::ReferenceClone(_)) {
-            return self.remove_clone(target).await;
+            return self.remove_clone(target, context).await;
         }
         let path = Path::new(target);
         // A tree set aside by an earlier attempt was judged before it was moved.
         let aside = aside_path(target);
-        let mut archive_path = None;
+        let mut saved = None;
         let present = self.runner.path_exists(path).await?;
         if present {
-            match self.published(path, &["HEAD"]).await {
-                Ok(true) => {}
-                Ok(false) => {
-                    let base = self
-                        .checkout
-                        .as_path()
-                        .parent()
-                        .or(path.parent())
-                        .ok_or_else(|| format!("checkout has no archive parent: {target}"))?;
-                    archive_path = Some(self.archive(target, base, &["HEAD"], &[String::new()]).await?);
+            match abandoned::unsaved(&*self.runner, path, &[], context.merged_head, &[]).await {
+                Ok(unsaved) if !unsaved.any() => unsaved.log_skipped_only(target),
+                // Refs under refs/flotilla are shared by every worktree of the clone, so the ref
+                // made here is the clone's. Saving that fails leaves the checkout in place.
+                Ok(unsaved) => {
+                    let reference = abandoned::abandoned_ref(context);
+                    abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
+                    warn!(checkout = %target, %reference, "checkout work that existed nowhere else saved before its removal");
+                    saved = Some(reference);
                 }
                 // A pruned registration leaves Git unable to read the work, so what it holds
-                // cannot be told apart: it is neither archived nor removed.
+                // cannot be told apart: it is neither saved nor removed.
                 Err(error) => match self.orphaned_worktree(target).await {
                     Ok(true) => {
                         return Err(format!(
@@ -1458,8 +1345,8 @@ impl Vcs for FlotillaVcs {
         }
         remove_checkout_tree(&*self.runner, &aside).await?;
         remove_empty_worktree_parents(&*self.runner, clone_path, target).await?;
-        Ok(match archive_path {
-            Some(archive_path) => CheckoutRemoval::ArchivedAndRemoved { archive_path },
+        Ok(match saved {
+            Some(reference) => CheckoutRemoval::SavedAndRemoved { reference },
             None => CheckoutRemoval::Removed,
         })
     }
@@ -1596,7 +1483,7 @@ impl Vcs for FlotillaVcs {
         }
     }
 
-    async fn remove_clone(&self, target: &str) -> Result<CheckoutRemoval, String> {
+    async fn remove_clone(&self, target: &str, context: &RemovalContext<'_>) -> Result<CheckoutRemoval, String> {
         let path = Path::new(target);
         // A tree set aside by an earlier attempt was judged before it was moved.
         let aside = aside_path(target);
@@ -1611,53 +1498,69 @@ impl Vcs for FlotillaVcs {
             .run("ls", &list, Path::new("/"), &command_channel_label("ls", &list))
             .await
             .is_ok_and(|entries| entries.trim().is_empty());
-        let mut archive_path = None;
+        let mut saved = None;
         if !empty {
             let local = GitCliBackend::checkout_root(path, &*self.runner);
             let listing = local.run(&["worktree", "list", "--porcelain", "-z"]).await?;
-            // Every local ref, stashes and tags among them, and each worktree's HEAD, detached or not.
-            let mut held = vec!["--all"];
-            held.extend(listing.split('\0').filter_map(|field| field.strip_prefix("HEAD ")));
-            let published = match self.local_clone_is_clean(target).await {
-                VcsCheck::True(_) => {
-                    let mut args = vec!["rev-list", "--count"];
-                    args.extend(&held);
-                    args.extend(["--not", "--remotes"]);
-                    local.run(&args).await?.trim() == "0"
+            // Every local ref, stashes and tags among them, and each worktree's HEAD, detached or
+            // not; never work an earlier removal saved.
+            let refs = local.run(&["for-each-ref", "--format=%(refname)"]).await?;
+            let mut tips = refs
+                .lines()
+                .filter(|reference| !reference.is_empty())
+                .filter(|reference| !reference.starts_with("refs/remotes/") && !reference.starts_with(abandoned::ABANDONED_REFS))
+                .map(str::to_owned)
+                .collect::<Vec<_>>();
+            tips.extend(listing.split('\0').filter_map(|field| field.strip_prefix("HEAD ")).map(str::to_owned));
+            let physical = |at: &str| {
+                let args = ["-P"];
+                let runner = Arc::clone(&self.runner);
+                let at = at.to_owned();
+                async move {
+                    runner.run("pwd", &args, Path::new(&at), &command_channel_label("pwd", &args)).await.map(|path| path.trim().to_owned())
                 }
-                VcsCheck::False(_) | VcsCheck::Unknown(_) => false,
             };
-            if !published {
-                let physical = |at: &str| {
-                    let args = ["-P"];
-                    let runner = Arc::clone(&self.runner);
-                    let at = at.to_owned();
-                    async move {
-                        runner
-                            .run("pwd", &args, Path::new(&at), &command_channel_label("pwd", &args))
-                            .await
-                            .map(|path| path.trim().to_owned())
+            let root = physical(target).await?;
+            // Other worktrees inside it go with it, judged on their own: a subagent's (#3090).
+            let mut nested = Vec::new();
+            for worktree in listing.split('\0').filter_map(|field| field.strip_prefix("worktree ")) {
+                let worktree = physical(worktree).await?;
+                if let Ok(relative) = Path::new(&worktree).strip_prefix(&root) {
+                    if !relative.as_os_str().is_empty() {
+                        nested.push(relative.to_string_lossy().into_owned());
                     }
-                };
-                let root = physical(target).await?;
-                let mut worktrees = Vec::new();
-                for worktree in listing.split('\0').filter_map(|field| field.strip_prefix("worktree ")) {
-                    let worktree = physical(worktree).await?;
-                    let relative = Path::new(&worktree).strip_prefix(&root).map_err(|_| {
-                        format!("clone {target} has a worktree outside it, at {worktree}: its work cannot be archived with it")
-                    })?;
-                    worktrees.push(relative.to_string_lossy().into_owned());
                 }
-                // The clone's own worktree first.
-                worktrees.sort_by_key(|relative| !relative.is_empty());
-                let base = path.parent().ok_or_else(|| format!("clone has no archive parent: {target}"))?;
-                archive_path = Some(self.archive(target, base, &held, &worktrees).await?);
+            }
+            let mut unsaved = abandoned::unsaved(&*self.runner, path, &tips, context.merged_head, &nested).await?;
+            for at in &nested {
+                let within = nested.iter().filter_map(|other| other.strip_prefix(&format!("{at}/"))).map(str::to_owned).collect::<Vec<_>>();
+                let worktree = path.join(at);
+                let theirs = abandoned::unsaved(&*self.runner, &worktree, &[], context.merged_head, &within).await?;
+                if theirs.any() {
+                    let commit = abandoned::snapshot(&*self.runner, &worktree, &theirs).await?;
+                    unsaved.absorb(at, theirs, commit);
+                }
+            }
+            if unsaved.any() {
+                // The clone goes with the checkout: its saved work must be held by one that stays.
+                let GitCheckoutStrategy::ReferenceClone(reference_clone) = &self.strategy else {
+                    return Err(format!(
+                        "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
+                    ));
+                };
+                let reference = abandoned::abandoned_ref(context);
+                let commit = abandoned::save(&*self.runner, path, &unsaved, &reference).await?;
+                abandoned::copy_saved(&*self.runner, path, reference_clone.reference_dir(), &reference, &commit).await?;
+                warn!(checkout = %target, %reference, "checkout work that existed nowhere else saved before its removal");
+                saved = Some(reference);
+            } else {
+                unsaved.log_skipped_only(target);
             }
         }
         set_aside(&*self.runner, target, &aside).await?;
         remove_checkout_tree(&*self.runner, &aside).await?;
-        Ok(match archive_path {
-            Some(archive_path) => CheckoutRemoval::ArchivedAndRemoved { archive_path },
+        Ok(match saved {
+            Some(reference) => CheckoutRemoval::SavedAndRemoved { reference },
             None => CheckoutRemoval::Removed,
         })
     }
@@ -2147,20 +2050,6 @@ impl<'a> GitCliBackend<'a> {
         Ok(())
     }
 
-    /// The tree of this worktree's files that Git does not ignore, tracked or not, written
-    /// through the scratch index at `index` so the worktree's own index is left as it is.
-    async fn working_tree(&self, index: &str) -> Result<String, String> {
-        let checkout = self.checkout.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
-        let variable = format!("GIT_INDEX_FILE={index}");
-        let mut tree = String::new();
-        for args in [&["read-tree", "HEAD"][..], &["add", "--all"], &["write-tree"]] {
-            let mut command = vec![variable.as_str(), "git", "-C", checkout, "--git-dir=.git"];
-            command.extend_from_slice(args);
-            tree = self.runner.run("env", &command, Path::new("/"), &command_channel_label("env", &command)).await?;
-        }
-        Ok(tree.trim().to_string())
-    }
-
     async fn run(&self, args: &[&str]) -> Result<String, String> {
         if !matches!(self.addressing, GitAddressing::Discover) {
             let checkout = self.checkout.to_str().ok_or_else(|| "checkout path is not valid UTF-8".to_string())?;
@@ -2568,10 +2457,6 @@ impl VcsBackend for GitCliBackend<'_> {
         self.run(&["rev-parse", "HEAD"]).await
     }
 
-    async fn write_patch(&self, path: &str) -> Result<(), String> {
-        self.run(&["diff", "--binary", &format!("--output={path}"), "HEAD"]).await.map(|_| ())
-    }
-
     async fn query(&self, query: VcsQuery<'_>) -> Result<String, String> {
         self.run(&query.args()).await
     }
@@ -2737,13 +2622,6 @@ async fn set_aside(runner: &dyn CommandRunner, target: &str, aside: &str) -> Res
     runner.run("mv", &args, Path::new("/"), &command_channel_label("mv", &args)).await.map(|_| ())
 }
 
-async fn discard_staging(runner: &dyn CommandRunner, staging: &str, error: String) -> String {
-    match runner.run("rm", &["-rf", staging], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await {
-        Ok(_) => error,
-        Err(cleanup) => format!("{error}; failed to remove partial archive at {staging}: {cleanup}"),
-    }
-}
-
 /// `$0` of the checkout-removal script, which a dummy environment recognises by it.
 const REMOVE_CHECKOUT_TREE: &str = "flotilla-remove-checkout";
 
@@ -2795,6 +2673,8 @@ async fn remove_empty_worktree_parents(runner: &dyn CommandRunner, clone_path: &
 
 #[cfg(test)]
 mod tests {
+    /// Whose checkout a test removes; nothing it holds has landed through a change request.
+    const TEARDOWN: RemovalContext<'static> = RemovalContext { owner: "convoy-test", checkout: "work", merged_head: None };
     use std::path::{Path, PathBuf};
 
     use super::*;
@@ -3656,7 +3536,7 @@ mod tests {
         assert!(!missing.exists(), "missing remote branch must not create local work");
         let worktree = dir.path().join("worktree");
         assert_eq!(
-            vcs.remove_materialised_checkout("continued", worktree.to_str().expect("path")).await.expect("cleanup"),
+            vcs.remove_materialised_checkout("continued", worktree.to_str().expect("path"), &TEARDOWN).await.expect("cleanup"),
             CheckoutRemoval::Removed,
             "a continued branch's pushed work needs no archive"
         );
@@ -3719,10 +3599,10 @@ mod tests {
                             vcs.materialise_checkout("governor", Some("main"), path, "managed").await.expect("retry").commit,
                             created.commit
                         );
-                        // No remote holds its commits: they are archived.
+                        // No remote holds its commits: they are saved.
                         assert!(matches!(
-                            vcs.remove_materialised_checkout("governor", path).await.expect("teardown"),
-                            CheckoutRemoval::ArchivedAndRemoved { .. }
+                            vcs.remove_materialised_checkout("governor", path, &TEARDOWN).await.expect("teardown"),
+                            CheckoutRemoval::SavedAndRemoved { .. }
                         ));
                     }
                     assert!(
@@ -3863,17 +3743,19 @@ mod tests {
         std::fs::create_dir(&target).unwrap();
         std::fs::create_dir(dir.path().join("kept")).unwrap();
         std::fs::write(dir.path().join("kept/notes"), "kept").unwrap();
-        assert_eq!(vcs.remove_clone(target.to_str().unwrap()).await, Ok(CheckoutRemoval::Removed));
+        assert_eq!(vcs.remove_clone(target.to_str().unwrap(), &TEARDOWN).await, Ok(CheckoutRemoval::Removed));
         assert!(!target.exists());
-        assert!(vcs.remove_clone(dir.path().join("kept").to_str().unwrap()).await.is_err());
+        assert!(vcs.remove_clone(dir.path().join("kept").to_str().unwrap(), &TEARDOWN).await.is_err());
         assert!(dir.path().join("kept/notes").exists());
     }
 
-    // A clone whose work is not all published is archived before it goes: every local ref and
-    // worktree HEAD in its bundle, and each worktree's changes and untracked files, never its
-    // ignored ones. Once its work is published and clean it goes with no archive.
+    // A clone goes with its checkout, so its work that exists nowhere else is saved in the clone
+    // that outlives it: its own new and changed files, never its ignored ones, on its HEAD, with
+    // every commit its other refs and worktrees hold no remote has, and each nested worktree's
+    // own files on its HEAD (#3090), as further parents. With no clone to outlive it, it stays. Once its work is published and
+    // clean it goes with nothing saved.
     #[tokio::test]
-    async fn an_unpublished_clone_is_archived_with_each_worktrees_work() {
+    async fn an_unpublished_clones_work_is_saved_in_the_clone_that_outlives_it() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         let remote = root.join("remote.git");
@@ -3889,6 +3771,8 @@ mod tests {
         git(&target, &["add", ".gitignore"]);
         commit(&target, "ignore build output");
         git(&target, &["push", "origin", "main"]);
+        let keeper = root.join("keeper.git");
+        git(&root, &["clone", "--bare", remote.to_str().unwrap(), keeper.to_str().unwrap()]);
         let agent = target.join("agents/one");
         git(&target, &["worktree", "add", "--detach", agent.to_str().unwrap(), "HEAD"]);
         commit(&agent, "detached work");
@@ -3897,32 +3781,42 @@ mod tests {
         std::fs::write(target.join("target/big.bin"), "build output").unwrap();
         std::fs::write(target.join("draft"), "main work").unwrap();
         let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
-        let vcs = test_fl(&root, runner, true);
-        let detached =
-            String::from_utf8(std::process::Command::new("git").args(["rev-parse", "HEAD"]).current_dir(&agent).output().unwrap().stdout)
-                .unwrap();
+        let detached = git_text(&agent, &["rev-parse", "HEAD"]);
 
-        let CheckoutRemoval::ArchivedAndRemoved { archive_path } = vcs.remove_clone(target.to_str().unwrap()).await.expect("removal")
+        let alone = test_fl(&root, Arc::clone(&runner), true);
+        assert!(alone.remove_clone(target.to_str().unwrap(), &TEARDOWN).await.is_err(), "nothing outlives it to hold its work");
+        assert!(target.join("draft").exists(), "it stays");
+
+        let strategy =
+            GitCheckoutStrategy::ReferenceClone(ReferenceCloneStrategy::new(Arc::clone(&runner), ExecutionEnvironmentPath::new(&keeper)));
+        let vcs = FlotillaVcs::new(ExecutionEnvironmentPath::new(&root), Arc::clone(&runner), strategy);
+        let CheckoutRemoval::SavedAndRemoved { reference } = vcs.remove_clone(target.to_str().unwrap(), &TEARDOWN).await.expect("removal")
         else {
-            panic!("unpublished work is archived")
+            panic!("unpublished work is saved")
         };
-        let archive = Path::new(&archive_path);
-        let listed = |args: &[&str], at: &Path| {
-            String::from_utf8(std::process::Command::new(args[0]).args(&args[1..]).arg(at).output().unwrap().stdout).unwrap()
-        };
-        let unbundled = root.join("unbundled");
-        git(&root, &["clone", archive.join("history.bundle").to_str().unwrap(), unbundled.to_str().unwrap()]);
-        git(&unbundled, &["cat-file", "-e", detached.trim()]);
-        let own = listed(&["tar", "-tzf"], &archive.join("worktree.tar.gz"));
-        assert!(own.contains("draft") && !own.contains("big.bin") && !own.contains("notes"), "{own}");
-        let nested = listed(&["tar", "-tzf"], &archive.join("worktrees/agents/one/worktree.tar.gz"));
-        assert!(nested.contains("notes"), "{nested}");
         assert!(!target.exists());
+        let kept = |args: &[&str]| {
+            let mut command = vec!["--git-dir", keeper.to_str().unwrap()];
+            command.extend_from_slice(args);
+            std::process::Command::new("git").args(&command).output().unwrap()
+        };
+        assert_eq!(String::from_utf8(kept(&["show", &format!("{reference}:draft")]).stdout).unwrap(), "main work");
+        assert!(!kept(&["cat-file", "-e", &format!("{reference}:target/big.bin")]).status.success(), "ignored output is not work");
+        assert!(
+            !kept(&["cat-file", "-e", &format!("{reference}:agents/one/notes")]).status.success(),
+            "another worktree's files are its own"
+        );
+        assert!(kept(&["merge-base", "--is-ancestor", &detached, &reference]).status.success(), "the detached commit is kept");
+        let parents = String::from_utf8(kept(&["rev-parse", &format!("{reference}^@")]).stdout).unwrap();
+        assert!(
+            parents.lines().any(|parent| kept(&["show", &format!("{parent}:notes")]).stdout == b"subagent work"),
+            "the subagent's work is a commit on its own HEAD: {parents}"
+        );
 
         let published = root.join("published");
         git(&root, &["clone", remote.to_str().unwrap(), published.to_str().unwrap()]);
         std::fs::create_dir(published.join("target")).unwrap();
-        assert_eq!(vcs.remove_clone(published.to_str().unwrap()).await, Ok(CheckoutRemoval::Removed));
+        assert_eq!(alone.remove_clone(published.to_str().unwrap(), &TEARDOWN).await, Ok(CheckoutRemoval::Removed));
         assert!(!published.exists());
     }
 
@@ -4078,19 +3972,22 @@ mod tests {
                     if missing {
                         std::fs::remove_dir_all(&target).expect("remove checkout out of band");
                     }
-                    vcs.remove_materialised_checkout("governor", path).await.expect("teardown");
+                    vcs.remove_materialised_checkout("governor", path, &TEARDOWN).await.expect("teardown");
                     let cli = GitCliBackend::new(root, &*runner);
                     assert!(!cli.ref_exists("refs/heads/governor").await, "untouched owned branch must be deleted");
                     assert!(!cli.ref_exists(&bootstrap_branch_ref("governor")).await, "ownership marker must be deleted");
                     assert!(!target.exists());
-                    assert_eq!(vcs.remove_materialised_checkout("governor", path).await.expect("repeat"), CheckoutRemoval::Removed);
+                    assert_eq!(
+                        vcs.remove_materialised_checkout("governor", path, &TEARDOWN).await.expect("repeat"),
+                        CheckoutRemoval::Removed
+                    );
                 }
             }
         }
     }
 
     // #3340: removing a checkout keeps a branch with unique commits, one it did not make, or one
-    // another worktree holds; its archive holds the checkout's commits.
+    // another worktree holds; its saved work holds the checkout's commits.
     #[tokio::test]
     async fn teardown_keeps_branches_it_may_not_delete() {
         for unique in [false, true] {
@@ -4120,10 +4017,11 @@ mod tests {
                     if elsewhere {
                         git(root, &["worktree", "add", "--force", root.join("holder").to_str().expect("holder"), "governor"]);
                     }
-                    // No remote holds its commits: they are archived.
-                    let result = vcs.remove_materialised_checkout("governor", path).await.expect("remove");
-                    let CheckoutRemoval::ArchivedAndRemoved { archive_path } = result else { panic!("archive expected") };
-                    assert!(Path::new(&archive_path).join("history.bundle").exists());
+                    // No remote holds its commits and it has no loose files: they are saved at its HEAD.
+                    let head = git_text(&target, &["rev-parse", "HEAD"]);
+                    let result = vcs.remove_materialised_checkout("governor", path, &TEARDOWN).await.expect("remove");
+                    let CheckoutRemoval::SavedAndRemoved { reference } = result else { panic!("saved work expected") };
+                    assert_eq!(git_text(root, &["rev-parse", &reference]), head);
                     assert!(GitCliBackend::new(root, &*runner).ref_exists("refs/heads/governor").await);
                     assert!(!target.exists());
                 }
@@ -4615,8 +4513,9 @@ mod tests {
         }
     }
 
+    // A reference clone goes with its checkout; its work is saved in the reference that stays.
     #[tokio::test]
-    async fn reference_clone_teardown_archives_dirty_work() {
+    async fn reference_clone_teardown_saves_dirty_work_in_the_reference() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let remote = root.join("remote.git");
@@ -4647,14 +4546,15 @@ mod tests {
         assert_eq!(materialised.provenance, CheckoutBranchProvenance::CreatedForConvoy);
         let dirty_file = Path::new(target).join("untracked.txt");
         std::fs::write(&dirty_file, "keep me\n").expect("dirty file");
-        let CheckoutRemoval::ArchivedAndRemoved { archive_path } =
-            vcs.remove_materialised_checkout("feature/new", target).await.expect("archive dirty clone")
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect("save dirty clone")
         else {
-            panic!("a dirty clone is archived")
+            panic!("a dirty clone's work is saved")
         };
-        assert!(Path::new(&archive_path).join("worktree.tar.gz").exists());
+        // The reference clone outlives the clone it lent its objects to.
+        assert_eq!(git_text(&source, &["show", &format!("{reference}:untracked.txt")]), "keep me");
         assert!(!Path::new(target).exists());
-        assert_eq!(vcs.remove_materialised_checkout("feature/new", target).await.expect("gone"), CheckoutRemoval::Removed);
+        assert_eq!(vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect("gone"), CheckoutRemoval::Removed);
     }
 
     // Builds and tests leave directories without an owner write bit inside a checkout; releasing
@@ -4692,7 +4592,7 @@ mod tests {
         std::fs::write(unpacked.join("agent"), "binary").expect("unpacked file");
         std::fs::set_permissions(&unpacked, std::fs::Permissions::from_mode(0o555)).expect("read-only directory");
 
-        assert_eq!(vcs.remove_materialised_checkout("feature/new", target).await.expect("remove"), CheckoutRemoval::Removed);
+        assert_eq!(vcs.remove_materialised_checkout("feature/new", target, &TEARDOWN).await.expect("remove"), CheckoutRemoval::Removed);
         assert!(!Path::new(target).exists());
     }
 
@@ -4755,7 +4655,8 @@ mod tests {
                     std::fs::write(target.join("untracked"), "keep me").expect("untracked file");
                 }
                 let failing = test_fl(&source, Arc::new(FailOrphanProbeRunner), true);
-                let normal_error = failing.remove_materialised_checkout("convoy/work", path).await.expect_err("normal probes fail");
+                let normal_error =
+                    failing.remove_materialised_checkout("convoy/work", path, &TEARDOWN).await.expect_err("normal probes fail");
                 assert!(
                     normal_error
                         .split_once("; orphaned worktree probe failed: ")
@@ -4763,7 +4664,7 @@ mod tests {
                     "both normal failures must be retained: {normal_error}"
                 );
                 for _ in 0..2 {
-                    let error = vcs.remove_materialised_checkout("convoy/work", path).await.expect_err("an orphan stays");
+                    let error = vcs.remove_materialised_checkout("convoy/work", path, &TEARDOWN).await.expect_err("an orphan stays");
                     assert!(error.contains("Git admin directory is missing"), "{error}");
                     assert_eq!(
                         std::fs::read_to_string(target.join("README.md")).expect("preserved contents"),
@@ -4902,10 +4803,10 @@ mod tests {
             if reused {
                 assert_eq!(std::fs::read_to_string(target.join("user-work")).expect("user work survives"), "keep me");
             }
-            // No remote holds its commits: they are archived.
+            // No remote holds its commits: they are saved.
             assert!(matches!(
-                vcs.remove_materialised_checkout("convoy/work", target_str).await.expect("cleanup"),
-                CheckoutRemoval::ArchivedAndRemoved { .. }
+                vcs.remove_materialised_checkout("convoy/work", target_str, &TEARDOWN).await.expect("cleanup"),
+                CheckoutRemoval::SavedAndRemoved { .. }
             ));
         }
     }
@@ -5003,15 +4904,15 @@ mod tests {
             .checkout_registration(target_str, CheckoutRegistration::Protect { reason: "flotilla-managed: convoy/work" })
             .await
             .expect("idempotence does not depend on localized Git diagnostics");
-        assert!(refusing.remove_materialised_checkout("convoy/work", target_str).await.is_err());
+        assert!(refusing.remove_materialised_checkout("convoy/work", target_str, &TEARDOWN).await.is_err());
         assert!(admin.join("locked").exists(), "failed teardown restores registration protection");
         assert_eq!(std::fs::read_to_string(admin.join("locked")).expect("restored reason").trim(), "flotilla-managed: convoy/work");
 
         // A locked registration is released before its tree goes. No remote holds its commits,
-        // so they are archived.
+        // so they are saved.
         assert!(matches!(
-            vcs.remove_materialised_checkout("convoy/work", target_str).await.expect("teardown"),
-            CheckoutRemoval::ArchivedAndRemoved { .. }
+            vcs.remove_materialised_checkout("convoy/work", target_str, &TEARDOWN).await.expect("teardown"),
+            CheckoutRemoval::SavedAndRemoved { .. }
         ));
         assert!(!target.exists());
         assert!(!admin.exists());
@@ -5051,72 +4952,301 @@ mod tests {
         git(Path::new(target), &["push", "origin", "research/result"]);
 
         assert_eq!(
-            vcs.remove_materialised_checkout("convoy/work", target).await.expect("remove pushed checkout"),
+            vcs.remove_materialised_checkout("convoy/work", target, &TEARDOWN).await.expect("remove pushed checkout"),
             CheckoutRemoval::Removed
         );
         assert!(!Path::new(target).exists());
     }
 
-    #[tokio::test]
-    async fn a_dirty_unpushed_worktree_is_archived_without_its_ignored_files() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let root = dir.path().canonicalize().expect("physical temp root");
+    /// A clone at `root/source` with `main` on its remote, and a worktree of it on `convoy/work`
+    /// at `root/checkout`, made through `runner`.
+    async fn pushed_worktree(root: &Path, runner: Arc<dyn CommandRunner>) -> (FlotillaVcs, PathBuf, String) {
         let remote = root.join("remote.git");
         let source = root.join("source");
-        let target = root.join("checkout");
-        git(&root, &["init", "--bare", remote.to_str().expect("remote path")]);
+        git(root, &["init", "--bare", remote.to_str().expect("remote path")]);
         std::fs::create_dir(&source).expect("source directory");
         git(&source, &["init", "-b", "main"]);
         git(&source, &["config", "user.email", "test@example.com"]);
         git(&source, &["config", "user.name", "Test"]);
         std::fs::write(source.join("README.md"), "initial\n").expect("initial file");
-        git(&source, &["add", "README.md"]);
+        std::fs::write(source.join("gone.txt"), "deleted later\n").expect("initial file");
+        git(&source, &["add", "README.md", "gone.txt"]);
         git(&source, &["commit", "-m", "initial"]);
         git(&source, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
         git(&source, &["push", "origin", "main"]);
-        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
         let vcs = test_fl(&source, runner, true);
-        let target = target.to_str().expect("target path");
-        vcs.materialise_checkout("convoy/work", Some("main"), target, "flotilla-managed: convoy/work")
-            .await
-            .expect("create convoy worktree");
-        std::fs::write(Path::new(target).join("README.md"), "committed locally\n").expect("tracked file");
-        std::fs::write(Path::new(target).join("new.txt"), "untracked\n").expect("dirty untracked file");
-        git(Path::new(target), &["add", "README.md"]);
-        git(Path::new(target), &["commit", "-m", "unpushed work"]);
-        std::fs::write(Path::new(target).join("README.md"), "uncommitted\n").expect("dirty tracked file");
-        std::fs::write(Path::new(target).join(".gitignore"), "target/\n").expect("ignore build output");
-        std::fs::create_dir(Path::new(target).join("target")).expect("build directory");
-        std::fs::write(Path::new(target).join("target/big.bin"), vec![42; 1024 * 1024]).expect("build output");
-
-        let outcome = vcs.remove_materialised_checkout("convoy/work", target).await.expect("removal");
-        let CheckoutRemoval::ArchivedAndRemoved { archive_path } = outcome else { panic!("expected archive of work at risk") };
-        let archive = Path::new(&archive_path);
-        assert_eq!(archive.parent(), Some(root.join(".flotilla-archives").as_path()));
-        assert!(archive.join("history.bundle").exists(), "unpushed commit must remain recoverable");
-        let bundle = std::process::Command::new("git")
-            .args(["bundle", "list-heads"])
-            .arg(archive.join("history.bundle"))
-            .output()
-            .expect("inspect saved Git bundle");
-        assert!(bundle.status.success());
-        assert!(String::from_utf8_lossy(&bundle.stdout).contains("HEAD"));
-        assert!(std::fs::read_to_string(archive.join("changes.patch")).expect("saved patch").contains("uncommitted"));
-        assert!(archive.join("worktree.tar.gz").exists(), "dirty files must remain recoverable");
-        let snapshot =
-            std::process::Command::new("tar").arg("-tzf").arg(archive.join("worktree.tar.gz")).output().expect("inspect saved worktree");
-        assert!(snapshot.status.success());
-        assert!(String::from_utf8_lossy(&snapshot.stdout).contains("new.txt"));
-        assert!(!String::from_utf8_lossy(&snapshot.stdout).contains("target/big.bin"));
-        assert_eq!(
-            std::fs::read_to_string(archive.join("excluded-ignored.txt")).expect("ignored manifest"),
-            "# Ignored paths excluded from checkout snapshot\ntarget/\n"
-        );
-        assert!(!Path::new(target).exists());
+        let target = root.join("checkout").to_str().expect("target path").to_string();
+        vcs.materialise_checkout("convoy/work", Some("main"), &target, "flotilla-managed: convoy/work").await.expect("worktree");
+        (vcs, source, target)
     }
 
-    // Boundary fake: while `blocked`, the removal step `program` runs on `at` fails. The removal
-    // script first deletes the tree's `.git`, as a deletion that meets a busy file partway does.
+    /// Every object the repository at `repo` holds.
+    fn objects(repo: &Path) -> std::collections::BTreeSet<String> {
+        git_text(repo, &["cat-file", "--batch-all-objects", "--batch-check=%(objectname)"]).lines().map(str::to_owned).collect()
+    }
+
+    /// The saved-work refs the repository at `repo` holds.
+    fn saved_refs(repo: &Path) -> Vec<String> {
+        git_text(repo, &["for-each-ref", "--format=%(refname)", "refs/flotilla/abandoned/"]).lines().map(str::to_owned).collect()
+    }
+
+    /// A cargo build directory's tag, which marks it as a cache.
+    fn tag_cache(directory: &Path, signature: &str) {
+        std::fs::create_dir_all(directory).expect("cache directory");
+        std::fs::write(directory.join("CACHEDIR.TAG"), format!("{signature}\n# This file is a cache directory tag.\n")).expect("tag");
+    }
+
+    const CACHEDIR: &str = "Signature: 8a477f597d28d172789f06886806bc55";
+
+    fn commit(at: &Path, message: &str) {
+        git(at, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "--allow-empty", "-m", message]);
+    }
+
+    // #5077: a crew whose commits are all on the remote, or in the head flotilla observed a
+    // change request merge at though its remote branch is gone, loses nothing when removed: its
+    // tagged build directory and generated briefs are outputs, not edits. Nothing is saved and
+    // nothing is read into the shared clone. A commit made after the merged head is still unsaved
+    // work, kept at HEAD.
+    #[tokio::test]
+    async fn published_work_beside_a_tagged_build_directory_is_removed_with_nothing_saved() {
+        for (how, after_merge) in [("pushed", false), ("squash-merged", false), ("squash-merged", true)] {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let root = dir.path().canonicalize().expect("physical temp root");
+            let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+            let (vcs, source, target) = pushed_worktree(&root, runner).await;
+            let checkout = Path::new(&target);
+            std::fs::write(checkout.join("README.md"), "the change\n").expect("edit");
+            git(checkout, &["add", "README.md"]);
+            commit(checkout, "the change");
+            let merged = git_text(checkout, &["rev-parse", "HEAD"]);
+            if how == "pushed" {
+                git(checkout, &["push", "origin", "convoy/work"]);
+            }
+            let build = checkout.join("target-coder");
+            tag_cache(&build, CACHEDIR);
+            std::fs::create_dir_all(build.join("debug")).expect("build output");
+            std::fs::write(build.join("debug/flotilla"), vec![7; 2 * 1024 * 1024]).expect("binary");
+            std::fs::write(build.join("debug/small.d"), "deps").expect("small output");
+            std::fs::create_dir_all(checkout.join(".flotilla/briefs")).expect("briefs");
+            std::fs::write(checkout.join(".flotilla/briefs/coder.md"), "brief").expect("brief");
+            if after_merge {
+                std::fs::write(checkout.join("README.md"), "after the merge\n").expect("edit");
+                git(checkout, &["add", "README.md"]);
+                commit(checkout, "after the merge");
+            }
+            let head = git_text(checkout, &["rev-parse", "HEAD"]);
+            let before = objects(&source);
+            let context = RemovalContext { merged_head: (how == "squash-merged").then_some(merged.as_str()), ..TEARDOWN };
+
+            let outcome = vcs.remove_materialised_checkout("convoy/work", &target, &context).await.expect("removal");
+            assert!(!checkout.exists());
+            if after_merge {
+                let CheckoutRemoval::SavedAndRemoved { reference } = outcome else {
+                    panic!("{how}: the later commit is saved: {outcome:?}")
+                };
+                assert_eq!(git_text(&source, &["rev-parse", &reference]), head, "{how}: with no loose files the ref is HEAD");
+                assert_eq!(objects(&source), before, "{how}: saving HEAD reads nothing new into the clone");
+            } else {
+                assert_eq!(outcome, CheckoutRemoval::Removed, "{how}");
+                assert_eq!(objects(&source), before, "{how}: nothing is read into the shared clone");
+                assert!(saved_refs(&source).is_empty(), "{how}");
+            }
+        }
+    }
+
+    // #5077: saved work is one commit on the checkout's HEAD, with its commits, every change to
+    // a tracked file (edits and deletions) and its new files, executable modes and symbolic links
+    // as they were: `git checkout <ref>` brings it back.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn saved_work_comes_back_with_its_modes_and_links() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let (vcs, source, target) = pushed_worktree(&root, runner).await;
+        let checkout = Path::new(&target);
+        std::fs::write(checkout.join("README.md"), "committed locally\n").expect("tracked file");
+        git(checkout, &["add", "README.md"]);
+        commit(checkout, "unpushed work");
+        let head = git_text(checkout, &["rev-parse", "HEAD"]);
+        std::fs::write(checkout.join("README.md"), "uncommitted\n").expect("edit");
+        std::fs::remove_file(checkout.join("gone.txt")).expect("deletion");
+        std::fs::create_dir(checkout.join("src")).expect("source directory");
+        std::fs::write(checkout.join("src/tool.sh"), "#!/bin/sh\necho tool\n").expect("new source file");
+        std::fs::set_permissions(checkout.join("src/tool.sh"), std::fs::Permissions::from_mode(0o755)).expect("executable");
+        std::os::unix::fs::symlink("../README.md", checkout.join("src/readme")).expect("symbolic link");
+        std::fs::write(checkout.join(".gitignore"), "target/\n").expect("ignore build output");
+        std::fs::create_dir(checkout.join("target")).expect("build directory");
+        std::fs::write(checkout.join("target/out.bin"), "ignored").expect("ignored output");
+
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("removal")
+        else {
+            panic!("work at risk is saved")
+        };
+        assert!(!checkout.exists());
+        assert_eq!(git_text(&source, &["rev-parse", &format!("{reference}^")]), head, "one commit on its HEAD");
+        let restored = root.join("restored");
+        git(&source, &["worktree", "add", "--detach", restored.to_str().expect("path"), &reference]);
+        assert_eq!(std::fs::read_to_string(restored.join("README.md")).expect("edit"), "uncommitted\n");
+        assert!(!restored.join("gone.txt").exists(), "the deletion is kept");
+        let tool = std::fs::metadata(restored.join("src/tool.sh")).expect("new file");
+        assert_eq!(tool.permissions().mode() & 0o111, 0o111, "its mode is kept");
+        assert_eq!(std::fs::read_link(restored.join("src/readme")).expect("link"), Path::new("../README.md"));
+        assert!(!restored.join("target/out.bin").exists(), "ignored files are not work");
+    }
+
+    // #5077: a new file over 1 MB is an output, not an edit: it is never read into Git. A commit
+    // made for other work names it with its size; when it is all there is, nothing is saved.
+    #[tokio::test]
+    async fn new_files_over_a_megabyte_are_never_read_into_git() {
+        let size = 2 * 1024 * 1024;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let (vcs, source, target) = pushed_worktree(&root, runner).await;
+        let checkout = Path::new(&target);
+        git(checkout, &["push", "origin", "convoy/work"]);
+        std::fs::write(checkout.join("big.bin"), vec![9; size]).expect("large new file");
+        let limit = usize::try_from(abandoned::MAX_NEW_FILE_BYTES).expect("limit");
+        std::fs::write(checkout.join("limit.bin"), vec![8; limit]).expect("new file at the limit");
+        std::fs::write(checkout.join("README.md"), "edited\n").expect("edit");
+        let blob = git_text(checkout, &["hash-object", "big.bin"]);
+
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("removal")
+        else {
+            panic!("the edit is saved")
+        };
+        assert!(!objects(&source).contains(&blob), "the large file is never read into Git");
+        let message = git_text(&source, &["log", "-1", "--format=%B", &reference]);
+        assert!(message.contains(&format!("big.bin ({size} bytes)")), "{message}");
+        assert!(!message.contains("limit.bin"), "{message}");
+        git(&source, &["cat-file", "-e", &format!("{reference}:limit.bin")]);
+
+        // A large new file alone saves nothing.
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let (vcs, source, target) = pushed_worktree(&root, runner).await;
+        git(Path::new(&target), &["push", "origin", "convoy/work"]);
+        std::fs::write(Path::new(&target).join("big.bin"), vec![9; size]).expect("large new file");
+        let before = objects(&source);
+        assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("removal"), CheckoutRemoval::Removed);
+        assert_eq!(objects(&source), before);
+        assert!(saved_refs(&source).is_empty());
+    }
+
+    // #5077: only a cache tag that starts with its signature hides a directory, wherever it is;
+    // a change to a tracked file inside a tagged directory is still an edit.
+    #[tokio::test]
+    async fn only_a_signed_cache_tag_hides_a_directory() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_provider_runtime::ProcessCommandRunner);
+        let (vcs, source, target) = pushed_worktree(&root, runner).await;
+        let checkout = Path::new(&target);
+        tag_cache(&checkout.join("cache"), CACHEDIR);
+        std::fs::write(checkout.join("cache/tracked.txt"), "tracked\n").expect("tracked file");
+        git(checkout, &["add", "cache"]);
+        commit(checkout, "a tracked file in a cache");
+        git(checkout, &["push", "origin", "convoy/work"]);
+        std::fs::write(checkout.join("cache/tracked.txt"), "changed\n").expect("tracked change");
+        std::fs::write(checkout.join("cache/new.txt"), "output").expect("cache output");
+        tag_cache(&checkout.join("fake"), "Signature: not the cache directory signature");
+        std::fs::write(checkout.join("fake/notes.txt"), "work").expect("work in an unsigned directory");
+        tag_cache(&checkout.join("open/inner"), CACHEDIR);
+        std::fs::write(checkout.join("open/inner/out.txt"), "output").expect("nested cache output");
+        std::fs::write(checkout.join("open/lib.rs"), "fn main() {}").expect("work beside a nested cache");
+
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("removal")
+        else {
+            panic!("work at risk is saved")
+        };
+        let has = |path: &str| {
+            std::process::Command::new("git")
+                .args(["cat-file", "-e", &format!("{reference}:{path}")])
+                .current_dir(&source)
+                .status()
+                .expect("git")
+                .success()
+        };
+        assert_eq!(git_text(&source, &["show", &format!("{reference}:cache/tracked.txt")]), "changed");
+        assert!(!has("cache/new.txt"), "a tagged directory's new files are output");
+        assert!(has("fake/notes.txt") && has("fake/CACHEDIR.TAG"), "an unsigned tag hides nothing");
+        assert!(has("open/lib.rs"));
+        assert!(!has("open/inner/out.txt") && !has("open/inner/CACHEDIR.TAG"), "a nested tagged directory is hidden");
+    }
+
+    // #5077: when saving fails, the checkout stays, as it was.
+    #[tokio::test]
+    async fn a_checkout_whose_work_cannot_be_saved_stays() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let runner = Arc::new(Blocked { program: "git", at: "update-ref".into(), blocked: false.into() });
+        let (vcs, _, target) = checkout_with_work(&root, runner.clone()).await;
+        runner.blocked.store(true, std::sync::atomic::Ordering::SeqCst);
+        vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect_err("the ref cannot be written");
+        assert_eq!(std::fs::read_to_string(Path::new(&target).join("README.md")).expect("work stays"), "uncommitted\n");
+        assert!(git_text(Path::new(&target), &["status", "--porcelain"]).contains("README.md"));
+    }
+
+    // #5077: saved work ages from when it was saved: the sweep deletes a ref past its retention
+    // and keeps a newer one, whatever its commit's own date.
+    #[tokio::test]
+    async fn the_sweep_deletes_saved_work_past_its_retention_only() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().canonicalize().expect("physical temp root");
+        let clone = root.join("clone");
+        git(&root, &["init", "-q", "-b", "main", clone.to_str().expect("path")]);
+        let old_commit = std::process::Command::new("git")
+            .args(["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "old"])
+            .env("GIT_COMMITTER_DATE", "2020-01-01T00:00:00Z")
+            .current_dir(&clone)
+            .status()
+            .expect("git");
+        assert!(old_commit.success());
+        let head = git_text(&clone, &["rev-parse", "HEAD"]);
+        let now = SystemTime::now();
+        let saved = |name: &str, days_ago: u64| {
+            let at = now - Duration::from_secs(days_ago * 24 * 60 * 60);
+            let seconds = at.duration_since(SystemTime::UNIX_EPOCH).expect("epoch").as_secs();
+            let status = std::process::Command::new("git")
+                .args(["update-ref", "--create-reflog", "-m", "saved", &format!("refs/flotilla/abandoned/convoy-a/{name}"), &head])
+                .env("GIT_COMMITTER_DATE", format!("@{seconds} +0000"))
+                .current_dir(&clone)
+                .status()
+                .expect("git");
+            assert!(status.success());
+        };
+        saved("expired", 15);
+        saved("recent", 13);
+        let runner = flotilla_provider_runtime::ProcessCommandRunner;
+
+        let deleted = prune_abandoned_work(&runner, &clone, 14, now).await.expect("sweep");
+        assert_eq!(deleted, vec!["refs/flotilla/abandoned/convoy-a/expired".to_string()]);
+        assert_eq!(saved_refs(&clone), vec!["refs/flotilla/abandoned/convoy-a/recent".to_string()]);
+        assert!(prune_abandoned_work(&runner, &root.join("gone"), 14, now).await.expect("no clone").is_empty());
+    }
+
+    // Each owner and checkout name, whatever its characters, names a valid ref of its own.
+    #[test]
+    fn every_owner_and_checkout_names_a_valid_ref() {
+        let names = ["convoy-38e2#117453", "a b", "..", ".hidden", "x.lock", "a..b", "", "@{", "trailing.", "ü/ñ", "a:b?c*d[e]\\f~g^h"];
+        for owner in names {
+            for checkout in names {
+                let reference = abandoned::abandoned_ref(&RemovalContext { owner, checkout, merged_head: None });
+                assert_eq!(reference.matches('/').count(), 4, "{reference}");
+                let checked = std::process::Command::new("git").args(["check-ref-format", &reference]).status().expect("git");
+                assert!(checked.success(), "{owner:?}/{checkout:?} names {reference}");
+            }
+        }
+    }
+    // Boundary fake: while `blocked`, the removal step `program` runs on `at` fails, or Git's
+    // subcommand `at` does. The removal script first deletes the tree's `.git`, as a deletion that
+    // meets a busy file partway does.
     // Everything else is the real process.
     struct Blocked {
         program: &'static str,
@@ -5141,6 +5271,9 @@ mod tests {
                     let _ = std::fs::remove_file(Path::new(&self.at).join(".git"));
                     return Err(format!("rm: cannot remove '{}': Device or resource busy", self.at));
                 }
+                if cmd == "git" && args.contains(&self.at.as_str()) {
+                    return Err(format!("git {}: refused", self.at));
+                }
             }
             flotilla_provider_runtime::ProcessCommandRunner.run(cmd, args, cwd, label).await
         }
@@ -5163,30 +5296,10 @@ mod tests {
 
     /// A clone at `root/source` with a pushed `main` and an unpushed worktree at `root/checkout`
     /// holding uncommitted work, removed through `runner`.
-    async fn checkout_with_work(root: &Path, runner: Arc<dyn CommandRunner>) -> (FlotillaVcs, String) {
-        let remote = root.join("remote.git");
-        let source = root.join("source");
-        git(root, &["init", "--bare", remote.to_str().expect("remote path")]);
-        std::fs::create_dir(&source).expect("source directory");
-        git(&source, &["init", "-b", "main"]);
-        std::fs::write(source.join("README.md"), "initial\n").expect("initial file");
-        git(&source, &["add", "README.md"]);
-        git(&source, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial"]);
-        git(&source, &["remote", "add", "origin", remote.to_str().expect("remote path")]);
-        git(&source, &["push", "origin", "main"]);
-        let vcs = test_fl(&source, runner, true);
-        let target = root.join("checkout").to_str().expect("target path").to_string();
-        vcs.materialise_checkout("convoy/work", Some("main"), &target, "flotilla-managed: convoy/work").await.expect("worktree");
+    async fn checkout_with_work(root: &Path, runner: Arc<dyn CommandRunner>) -> (FlotillaVcs, PathBuf, String) {
+        let (vcs, source, target) = pushed_worktree(root, runner).await;
         std::fs::write(Path::new(&target).join("README.md"), "uncommitted\n").expect("dirty tracked file");
-        (vcs, target)
-    }
-
-    fn archives(root: &Path) -> Vec<String> {
-        let mut names = std::fs::read_dir(root.join(".flotilla-archives"))
-            .map(|entries| entries.map(|entry| entry.expect("archive entry").file_name().to_string_lossy().into_owned()).collect())
-            .unwrap_or_else(|_| Vec::new());
-        names.sort();
-        names
+        (vcs, source, target)
     }
 
     // Whether the checkout is addressed through its clone or at the worktree itself, as one whose
@@ -5198,22 +5311,22 @@ mod tests {
             let root = dir.path().canonicalize().expect("physical temp root");
             let at = format!("{}.flotilla-removing", root.join("checkout").display());
             let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
-            let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+            let (vcs, source, target) = checkout_with_work(&root, runner.clone()).await;
             let vcs = if at_worktree { test_fl(Path::new(&target), runner.clone(), true) } else { vcs };
 
             for _ in 0..2 {
-                let error = vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+                let error = vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect_err("busy");
                 assert!(error.contains("Device or resource busy"), "{error}");
             }
             runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
-            assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target).await.expect("retry"), CheckoutRemoval::Removed);
+            assert_eq!(vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("retry"), CheckoutRemoval::Removed);
             assert!(!Path::new(&target).exists());
             assert!(!Path::new(&runner.at).exists());
             assert!(!root.join("source/.git/worktrees/checkout").exists(), "its registration is pruned");
             assert!(!root.join("source/.git/refs/heads/convoy/work").exists(), "the branch it made at its base goes with it");
-            let [archive] = archives(&root).try_into().expect("one archive");
-            let patch = std::fs::read_to_string(root.join(".flotilla-archives").join(archive).join("changes.patch")).expect("patch");
-            assert!(patch.contains("uncommitted"), "{patch}");
+            // Its work was saved before its tree was first set aside.
+            let [reference] = saved_refs(&source).try_into().expect("one save");
+            assert_eq!(git_text(&source, &["show", &format!("{reference}:README.md")]), "uncommitted");
         }
     }
 
@@ -5227,63 +5340,69 @@ mod tests {
         git(&root, &["init", "--bare", "-b", "main", remote.to_str().expect("remote path")]);
         let target = root.join("workspace");
         git(&root, &["clone", remote.to_str().expect("remote path"), target.to_str().expect("target path")]);
-        git(&target, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "unpushed"]);
+        git(&target, &["-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "--allow-empty", "-m", "pushed"]);
+        git(&target, &["push", "origin", "main"]);
         let at = format!("{}.flotilla-removing", target.display());
         let runner = Arc::new(Blocked { program: "sh", at, blocked: true.into() });
         let vcs = test_fl(&root, runner.clone(), true);
         let target = target.to_str().expect("target path");
 
         for _ in 0..2 {
-            let error = vcs.remove_clone(target).await.expect_err("busy");
+            let error = vcs.remove_clone(target, &TEARDOWN).await.expect_err("busy");
             assert!(error.contains("Device or resource busy"), "{error}");
             assert!(!Path::new(target).exists() && Path::new(&runner.at).exists(), "its tree waits aside");
         }
         runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(vcs.remove_clone(target).await.expect("retry"), CheckoutRemoval::Removed);
+        assert_eq!(vcs.remove_clone(target, &TEARDOWN).await.expect("retry"), CheckoutRemoval::Removed);
         assert!(!Path::new(&runner.at).exists());
-        let [archive] = archives(&root).try_into().expect("one archive");
-        assert!(root.join(".flotilla-archives").join(archive).join("history.bundle").exists(), "its unpushed commit is kept");
     }
 
+    // #5077: a removal that fails after saving leaves one save, which a repeat over unchanged work
+    // keeps as it is; changed work replaces it under the same ref. The checkout's own index is
+    // never touched.
     #[tokio::test]
-    async fn a_retry_over_unchanged_work_reuses_its_archive() {
+    async fn a_repeated_removal_makes_no_second_save() {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path().canonicalize().expect("physical temp root");
         let at = root.join("checkout").display().to_string();
         let runner = Arc::new(Blocked { program: "mv", at, blocked: true.into() });
-        let (vcs, target) = checkout_with_work(&root, runner.clone()).await;
+        let (vcs, source, target) = checkout_with_work(&root, runner.clone()).await;
+        std::fs::write(Path::new(&target).join("new.txt"), "new\n").expect("new file");
 
+        let mut saves = std::collections::BTreeSet::new();
         for _ in 0..3 {
-            vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
+            vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect_err("busy");
+            let [reference] = saved_refs(&source).try_into().expect("one save");
+            saves.insert(git_text(&source, &["rev-parse", &reference]));
         }
-        assert_eq!(archives(&root).len(), 1, "unchanged work is archived once");
+        assert_eq!(saves.len(), 1, "unchanged work is saved once: {saves:?}");
+        assert_eq!(git_text(Path::new(&target), &["diff", "--cached", "--name-only"]), "", "its index is its own");
+        assert!(git_text(Path::new(&target), &["status", "--porcelain"]).contains("?? new.txt"));
         std::fs::write(Path::new(&target).join("later.txt"), "written after\n").expect("more work");
-        vcs.remove_materialised_checkout("convoy/work", &target).await.expect_err("busy");
-        let both = archives(&root);
-        assert_eq!(both.len(), 2, "changed work is archived again");
+        vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect_err("busy");
         runner.blocked.store(false, std::sync::atomic::Ordering::SeqCst);
-        let CheckoutRemoval::ArchivedAndRemoved { archive_path } =
-            vcs.remove_materialised_checkout("convoy/work", &target).await.expect("removal")
+        let CheckoutRemoval::SavedAndRemoved { reference } =
+            vcs.remove_materialised_checkout("convoy/work", &target, &TEARDOWN).await.expect("removal")
         else {
-            panic!("work is archived")
+            panic!("work is saved")
         };
-        assert_eq!(archives(&root), both);
-        assert!(Path::new(&archive_path).join("worktree.tar.gz").exists(), "the later archive holds the later file");
+        assert_eq!(saved_refs(&source), vec![reference.clone()]);
+        assert_eq!(git_text(&source, &["show", &format!("{reference}:later.txt")]), "written after");
         assert!(!Path::new(&target).exists());
     }
 
     #[tokio::test]
-    async fn clean_pushed_checkout_is_removed_without_an_archive() {
-        assert_clean_pushed_checkout_is_removed_without_an_archive(None).await;
+    async fn clean_pushed_checkout_is_removed_with_nothing_saved() {
+        assert_clean_pushed_checkout_is_removed_with_nothing_saved(None).await;
     }
 
     #[tokio::test]
     #[ignore = "manual large ignored target acceptance run"]
     async fn clean_pushed_checkout_live_large_ignored_target() {
-        assert_clean_pushed_checkout_is_removed_without_an_archive(Some(8)).await;
+        assert_clean_pushed_checkout_is_removed_with_nothing_saved(Some(8)).await;
     }
 
-    async fn assert_clean_pushed_checkout_is_removed_without_an_archive(live_gib: Option<u64>) {
+    async fn assert_clean_pushed_checkout_is_removed_with_nothing_saved(live_gib: Option<u64>) {
         let dir = tempfile::tempdir().expect("tempdir");
         let root = dir.path();
         let remote = root.join("remote.git");
@@ -5320,13 +5439,13 @@ mod tests {
         }
         // Live-only: a real multi-GiB allocation, timed against the real clock.
         let started = std::time::Instant::now();
-        let outcome = vcs.remove_materialised_checkout("convoy/work", target).await.expect("removal");
+        let outcome = vcs.remove_materialised_checkout("convoy/work", target, &TEARDOWN).await.expect("removal");
         if live_gib.is_some() {
             println!("clean checkout teardown with large ignored target finished in {:?}", started.elapsed());
             assert!(started.elapsed() < std::time::Duration::from_secs(10), "large ignored output must not delay teardown");
         }
         assert_eq!(outcome, CheckoutRemoval::Removed, "its commits are on the remote and its ignored output is not work");
-        assert!(!root.join(".flotilla-archives").exists());
+        assert!(saved_refs(&source).is_empty());
         assert!(!Path::new(target).exists());
     }
 
@@ -5488,7 +5607,10 @@ mod tests {
         if replay::is_live() {
             git(Path::new(target), &["checkout", "--detach", "origin/main"]);
         }
-        assert_eq!(vcs.remove_materialised_checkout("convoy/new", target).await.expect("remove worktree"), CheckoutRemoval::Removed);
+        assert_eq!(
+            vcs.remove_materialised_checkout("convoy/new", target, &TEARDOWN).await.expect("remove worktree"),
+            CheckoutRemoval::Removed
+        );
         session.finish();
     }
 }
