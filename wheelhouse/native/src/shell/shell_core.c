@@ -13472,9 +13472,9 @@ rd_init(CmdLine *cmdln)
     
     // rjf: deserialize raw image data from best entry's offset
     WhImage image = {0};
-    if(best_entry != 0 && best_entry->image_data_off <= data.size && best_entry->image_data_size <= data.size - best_entry->image_data_off)
+    if(best_entry != 0)
     {
-      wh_image_decode(data.str + best_entry->image_data_off, best_entry->image_data_size, (WhImageAllocator){uishell_rt_wh_alloc, scratch.arena}, &image);
+      wh_image_decode(data.str + best_entry->image_data_off, best_entry->image_data_size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &image);
     }
     Vec2S32 image_dim = v2s32((S32)image.width, (S32)image.height);
     

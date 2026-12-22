@@ -947,12 +947,6 @@ fp_system_color_emoji_fonts(void)
 
 #include "wheelhouse.h"
 
-internal void *
-fp_dwrite_wh_alloc(void *user, size_t size, size_t align)
-{
-  return arena_push((Arena *)user, size, Max(align, 1), 0);
-}
-
 internal FP_Handle
 fp_dwrite_open_face(IDWriteFontFile *file, U32 face_index)
 {
@@ -1128,7 +1122,7 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
         {
           WhImage png = {0};
           if(image.pixels_per_em > 0 &&
-             wh_image_decode((U8 const *)image.image_data, image.image_data_size, (WhImageAllocator){fp_dwrite_wh_alloc, scratch.arena}, &png))
+             wh_image_decode((U8 const *)image.image_data, image.image_data_size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &png))
           {
             FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)png.width, (S16)png.height), (S16)-image.horizontal_left_origin[0], (S16)image.horizontal_left_origin[1], png.rgba};
             for EachIndex(idx, (U64)png.width*(U64)png.height)

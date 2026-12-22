@@ -478,12 +478,6 @@ fp_system_color_emoji_fonts(void)
 
 #include "wheelhouse.h"
 
-internal void *
-mac_fp_wh_alloc(void *user, size_t size, size_t align)
-{
-  return arena_push((Arena *)user, size, Max(align, 1), 0);
-}
-
 internal FP_Handle
 mac_fp_open_face_from_descriptors(CFArrayRef descriptors, U32 face_index)
 {
@@ -604,7 +598,7 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
       if(cblc.size != 0 && fp_cbdt_png(cblc, cbdt, params->glyph_id, params->size_px, &png, &left, &top, &ppem))
       {
         WhImage image = {0};
-        if(wh_image_decode(png.str, png.size, (WhImageAllocator){mac_fp_wh_alloc, scratch.arena}, &image))
+        if(wh_image_decode(png.str, png.size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &image))
         {
           FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)image.width, (S16)image.height), left, top, image.rgba};
           for EachIndex(idx, (U64)image.width*(U64)image.height)

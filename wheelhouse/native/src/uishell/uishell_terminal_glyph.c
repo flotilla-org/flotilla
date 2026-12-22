@@ -5646,12 +5646,6 @@ uishell_terminal_image_cache_resource_from_id(UIShell_TerminalImageCache *cache,
   return result;
 }
 
-internal void *
-uishell_terminal_image_wh_alloc(void *user, size_t size, size_t align)
-{
-  return arena_push((Arena *)user, size, Max(align, 1), 0);
-}
-
 // Decode an image resource payload into a freshly-allocated straight-alpha RGBA8
 // buffer (alloc'd from `arena`). Returns 0 on any malformed/unsupported input.
 // First slice supports uncompressed RGB/RGBA and PNG only.
@@ -5700,7 +5694,7 @@ uishell_terminal_image_decode_rgba8(Arena *arena, cleat_image_resource const *me
       // A program in the terminal, maybe a remote one, chose these bytes:
       // wh_image_decode refuses an image over its limits before allocating.
       WhImage image = {0};
-      if(wh_image_decode(bytes, byte_count, (WhImageAllocator){uishell_terminal_image_wh_alloc, arena}, &image))
+      if(wh_image_decode(bytes, byte_count, (WhImageAllocator){fp_arena_alloc, arena}, &image))
       {
         result = image.rgba;
         *out_w = image.width;

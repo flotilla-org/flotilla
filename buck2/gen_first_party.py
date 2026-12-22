@@ -129,7 +129,7 @@ TEST_INPUTS = {
     "flotilla-fake-forge": ["crates/flotilla-forgejo-providers/src/fixtures/**"],
     "jackstay": ["scripts/swift/**"],  # scripts/smoke-swift.sh compiles it
     # tests/image/corpus.txt names them
-    "wheelhouse-ffi": ["data/logo.ico", "data/NotoColorEmoji.ttf", "data/wheelhouse-icon.png"],
+    "wheelhouse-ffi": ["data/logo.ico", "data/NotoColorEmoji.ttf"],
     "xtask": ["apps/macos/bundle/**"],
 }
 
