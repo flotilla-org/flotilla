@@ -213,6 +213,36 @@ fn is_dead_letter(message: &str) -> bool {
         .is_ok_and(|address| address.kind() == flotilla_address::Kind::Message && address.name().starts_with(DEAD_LETTER_PREFIX))
 }
 
+/// The inbox the message that dead letter `message` tells of was sent to; none for any other
+/// message.
+pub fn undelivered_to(message: &str, spec: &MessageSpec) -> Option<Address> {
+    spec.subject().filter(|_| is_dead_letter(message))?.address.parent()
+}
+
+/// How much of an undelivered message its dead letter quotes.
+const QUOTED_CHARS: usize = 200;
+
+/// What a person reads of `message`, dropped undelivered: to whom it was, why, and how it began.
+fn dead_letter_text(message: &Resource<Message>) -> String {
+    let spec = message.spec();
+    let why = match message.state().drop_reason() {
+        Some(DropReason::Failed { detail }) => format!("its receiver could not act on it: {detail}"),
+        _ => match spec.unbound_after / 3_600_000_000 {
+            0 => "no session holds that inbox".to_owned(),
+            hours => format!("no session held that inbox for {hours} hours"),
+        },
+    };
+    let said = match spec.body.value() {
+        MessageBody::Text(text) => text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or_default().to_owned(),
+        MessageBody::Request(_) => "a request for its receiver to act on".to_owned(),
+    };
+    let mut quoted: String = said.chars().take(QUOTED_CHARS).collect();
+    if quoted.len() < said.len() {
+        quoted.push('…');
+    }
+    format!("Message undeliverable.\nTo: {}\nFrom: {}\nWhy: {why}\nIt began: {quoted}", spec.inbox, spec.sender)
+}
+
 struct GateWorld {
     names: BTreeSet<String>,
     base: MemoryMessageWorld,
@@ -953,7 +983,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
                 self.supervision.system_sender(),
                 supervisor,
                 Relation::System,
-                MessageBody::text("Message undeliverable").expect("small body"),
+                MessageBody::text(dead_letter_text(resource)).expect("small body"),
             );
             spec.references.push(MessageReference {
                 address: message.parse().expect("message identity is an address"),

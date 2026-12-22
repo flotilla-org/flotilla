@@ -39,13 +39,13 @@ struct LaunchProgress {
     since: DateTime<Utc>,
 }
 
-/// The seat roles this home told a person of at the unnamed operator rung, by namespace and
+/// The seat roles, or none for a stall about no seat, this home told a person of, by namespace and
 /// launch. After a start it is rebuilt once per namespace from the open stall-judge attentions,
 /// which are the durable record of those stalls (#3108).
 #[derive(Default)]
 pub(super) struct OperatorTold {
     reseeded: HashSet<String>,
-    seats: HashMap<(String, String), BTreeSet<String>>,
+    seats: HashMap<(String, String), BTreeSet<Option<String>>>,
 }
 
 /// Whose supervision lookup a context is cached for: a namespace, a launch, and the seat its
@@ -57,9 +57,22 @@ fn owned_seat(seat: Option<(&str, &str)>) -> Option<(String, String)> {
     seat.map(|(work, role)| (work.to_owned(), role.to_owned()))
 }
 
-/// The seat role `stall` holds at the unnamed operator rung, if it does.
-fn at_operator(stall: &StalledCondition) -> Option<&str> {
-    (stall.rung == StallRung::Operator && stall.supervisor.is_none()).then(|| stalled_source_actor(stall).map(|(_, role)| role))?
+/// Whether `stall` waits on a person.
+fn at_operator(stall: &StalledCondition) -> bool {
+    stall.rung == StallRung::Operator && stall.supervisor.is_none()
+}
+
+/// The convoy role a person is told `stall` is about; none for a stall about no seat.
+fn told_role(stall: &StalledCondition) -> Option<String> {
+    stalled_source_actor(stall).map(|(_, role)| role.to_owned())
+}
+
+/// The person `target` names, by their principal.
+pub(super) fn named_person(target: &SupervisionTarget) -> Option<&str> {
+    match target {
+        SupervisionTarget::Address { address } if address.starts_with("principal:") => Some(address),
+        _ => None,
+    }
 }
 
 struct LaunchAttention<'a> {
@@ -240,16 +253,6 @@ pub(super) fn stall_of(convoy: &ResourceObject<Convoy>, condition: &StalledCondi
         report: convoy.status.as_ref().and_then(|status| condition.report(status)).map(str::to_owned),
         reason: condition.reason,
         proposed_disposition: condition.proposed_disposition,
-    }
-}
-
-pub(super) fn supervision_expectation(rung: StallRung) -> flotilla_messaging::IntentExpectation {
-    // An operator-rung escalation expects nothing: on the engine path the
-    // person's acknowledgement settles it (#3938), and their ruling acts on the stall.
-    if rung == StallRung::Operator {
-        flotilla_messaging::IntentExpectation::Nothing
-    } else {
-        flotilla_messaging::IntentExpectation::Reply
     }
 }
 
@@ -2056,7 +2059,7 @@ impl ReconcilerWake {
                             Err(error) => {
                                 condition.rung = StallRung::Operator;
                                 condition.evidence = format!("nudge delivery failed: {error}");
-                                self.tell_operator(namespace, convoy, &condition).await;
+                                self.tell_operator(tick, convoy, &condition, policy.iter().rev().find_map(named_person)).await;
                             }
                         }
                     }
@@ -2300,8 +2303,16 @@ impl ReconcilerWake {
         condition.supervision_exhausted = true;
         let mut unavailable_target = None;
         let mut delivery_failed = false;
-        let mut operator_delivered = false;
+        // The person at the end of the ladder hears every stall that reaches the operator.
+        let mut person = policy.iter().rev().find_map(named_person);
+        let mut person_reached = false;
         for (index, target) in policy.iter().enumerate().skip(start) {
+            if let Some(named) = named_person(target) {
+                person = Some(named);
+                person_reached = true;
+                condition.supervision_index = Some(index);
+                break;
+            }
             let candidate =
                 super::supervision::resolve_target(&tick.inputs.receivers, convoy, &mut *condition, target, &available_convoys.items)?;
             if let Some((target_convoy, target_vessel, target_role, rung)) = candidate {
@@ -2341,9 +2352,9 @@ impl ReconcilerWake {
                                 .unwrap_or_else(|| Party::fleet("stall-judge")),
                         )
                         .relation(flotilla_resources::MessageRelation::Supervisor)
-                        .expectation(supervision_expectation(rung))
+                        .expectation(flotilla_messaging::IntentExpectation::Reply)
                         .references(vec![convoy_reference])
-                        .maybe_stall_of((rung != StallRung::Operator).then(|| stall_of(convoy, &*condition)))
+                        .stall_of(stall_of(convoy, &*condition))
                         .build()
                 });
                 let delivered = match delivery {
@@ -2359,7 +2370,7 @@ impl ReconcilerWake {
                         condition.evidence.push_str(&format!("; supervisor delivery failed: {error}"));
                         condition.supervision_exhausted = false;
                         if fell_back {
-                            self.tell_operator(namespace, convoy, &*condition).await;
+                            self.tell_operator(tick, convoy, &*condition, person).await;
                         }
                         delivery_failed = true;
                         break;
@@ -2369,17 +2380,9 @@ impl ReconcilerWake {
                 condition.rung = rung;
                 condition.supervision_exhausted = false;
                 condition.supervision_index = Some(index);
-                if rung != StallRung::Operator {
-                    condition.supervisor =
-                        Some(StallSupervisor { convoy: target_convoy.clone(), vessel: target_vessel.clone(), role: target_role.clone() });
-                    condition.maker = Some(LeafMaker::Supervisor { convoy: target_convoy, vessel: target_vessel, role: target_role });
-                } else {
-                    // A named operator is the final receiver: its durable
-                    // obligation consumes the ladder, so subsequent judgments
-                    // must neither redeliver nor fall back to an unnamed rung.
-                    condition.supervision_exhausted = true;
-                    operator_delivered = true;
-                }
+                condition.supervisor =
+                    Some(StallSupervisor { convoy: target_convoy.clone(), vessel: target_vessel.clone(), role: target_role.clone() });
+                condition.maker = Some(LeafMaker::Supervisor { convoy: target_convoy, vessel: target_vessel, role: target_role });
                 break;
             }
             if matches!(target, SupervisionTarget::Operator) {
@@ -2390,18 +2393,21 @@ impl ReconcilerWake {
             }
             unavailable_target = Some(target);
         }
-        if condition.supervisor.is_none() && !delivery_failed && !operator_delivered {
-            if prior.is_none_or(|prior| {
-                prior.rung != condition.rung || prior.supervisor != condition.supervisor || prior.evidence != condition.evidence
-            }) {
-                self.tell_operator(namespace, convoy, &*condition).await;
-            }
-            if unavailable_target.is_some() {
+        if condition.supervisor.is_none() && !delivery_failed {
+            // The person's message is the stall's own, not a lower rung's.
+            condition.supervision_message = None;
+            let changed = prior.is_none_or(|prior| !at_operator(prior) || prior.evidence != condition.evidence);
+            let told = !(changed || !self.subscriptions.told_person(namespace, &convoy.metadata.name, condition).await)
+                || self.tell_operator(tick, convoy, condition, person).await;
+            if !told {
+                // The retry's judgement tells them.
+                condition.supervision_exhausted = false;
+            } else if unavailable_target.is_some() && !person_reached {
                 self.subscriptions.inner.supervisor_context.lock().await.insert(context_key, context);
                 // Operator attention is a backstop while supervisors reconnect,
                 // not a consumed ladder. Try the same unconsumed rungs next pass.
                 condition.supervision_exhausted = false;
-            } else {
+            } else if !person_reached {
                 // An empty or fully consumed policy ends at the operator.
                 condition.supervision_index = Some(policy.len());
             }
@@ -2409,24 +2415,25 @@ impl ReconcilerWake {
         Ok(())
     }
 
-    /// Tells a person that `condition`'s seat stalled with no one named to supervise it: one
-    /// attention per stalled convoy role, sent to the convoy's dispatching principal and withdrawn
-    /// when the stall ends. A stall about no seat, or one no person can be told of, stays the
-    /// home's note.
-    async fn tell_operator(&self, namespace: &str, convoy: &ResourceObject<Convoy>, condition: &StalledCondition) {
-        let Some((_, role)) = stalled_source_actor(condition) else {
-            tracing::warn!(convoy = %convoy.metadata.name, evidence = %condition.evidence, "a stall about no seat reached the operator");
-            return;
-        };
-        let fact = Fact::Stalled { convoy: convoy.metadata.name.clone(), role: role.to_owned() };
-        let attention = Attention::new(fact, stall_supervision_brief(convoy, condition), condition.began_at);
-        match self.subscriptions.inner.reads.attentions.raise(namespace, &attention).await {
+    /// Tells `person`, or without one the convoy's dispatching principal, of the stall
+    /// `condition`; whether it was told. One that could not be is judged again after a while.
+    async fn tell_operator(
+        &self,
+        tick: StallTick<'_>,
+        convoy: &ResourceObject<Convoy>,
+        condition: &StalledCondition,
+        person: Option<&str>,
+    ) -> bool {
+        let reason = stall_supervision_brief(convoy, condition);
+        match self.subscriptions.tell_person(tick.namespace, convoy, condition, person, reason).await {
             Ok(()) => {
-                let key = (namespace.to_owned(), convoy.metadata.name.clone());
-                self.subscriptions.inner.operator_told.lock().await.seats.entry(key).or_default().insert(role.to_owned());
+                self.subscriptions.person_told(tick.namespace, &convoy.metadata.name, condition).await;
+                true
             }
             Err(error) => {
-                tracing::warn!(convoy = %convoy.metadata.name, %role, %error, "a stall at the operator could not be told to a person")
+                tracing::warn!(convoy = %convoy.metadata.name, seat = ?condition.seat(), %error, "a stall could not be told to a person");
+                tick.retry();
+                false
             }
         }
     }
@@ -2453,7 +2460,11 @@ impl ReconcilerWake {
         };
         for attention in open {
             // Only a launch judged here is this home's to note and, later, to withdraw.
-            let Subject::ConvoyRole { convoy: name, role } = attention.subject else { continue };
+            let (name, role) = match attention.subject {
+                Subject::ConvoyRole { convoy, role } => (convoy, Some(role)),
+                Subject::Convoy { convoy } => (convoy, None),
+                _ => continue,
+            };
             let local =
                 tick.inputs.available_convoys.items.iter().any(|current| {
                     current.provenance == flotilla_resources::ResourceProvenance::Local && current.object.metadata.name == name
@@ -2468,7 +2479,8 @@ impl ReconcilerWake {
                 .entry((namespace.to_owned(), name.clone()))
                 .or_default()
                 .insert(role.clone());
-            let Some(status) = convoy.status.as_ref() else { continue };
+            // A stall about no seat is judged afresh.
+            let (Some(status), Some(role)) = (convoy.status.as_ref(), role) else { continue };
             let works: Vec<_> = status.crew_work.iter().filter(|(_, roles)| roles.contains_key(&role)).map(|(work, _)| work).collect();
             let [work] = works.as_slice() else {
                 tracing::warn!(namespace, convoy = %name, %role, works = works.len(), "a told stall names no single seat; not noted again");
@@ -2592,14 +2604,14 @@ impl ReconcilerWake {
     async fn settle_operator_attention(&self, tick: StallTick<'_>, name: &str, current: &Stalls) {
         let StallTick { namespace, .. } = tick;
         let key = (namespace.to_owned(), name.to_owned());
-        let settled: Vec<String> = match self.subscriptions.inner.operator_told.lock().await.seats.get(&key) {
+        let settled: Vec<Option<String>> = match self.subscriptions.inner.operator_told.lock().await.seats.get(&key) {
             Some(roles) => {
-                roles.iter().filter(|role| !current.iter().any(|stall| at_operator(stall) == Some(role.as_str()))).cloned().collect()
+                roles.iter().filter(|role| !current.iter().any(|stall| at_operator(stall) && told_role(stall) == **role)).cloned().collect()
             }
             None => return,
         };
         for role in settled {
-            let subject = Subject::ConvoyRole { convoy: name.to_owned(), role: role.clone() };
+            let subject = told_subject(name, role.clone());
             match self.subscriptions.inner.reads.attentions.clear(namespace, Sender::StallJudge, &subject).await {
                 Ok(()) => {
                     let mut told = self.subscriptions.inner.operator_told.lock().await;
@@ -2611,10 +2623,60 @@ impl ReconcilerWake {
                     }
                 }
                 Err(error) => {
-                    tracing::warn!(convoy = %name, %role, %error, "a closed stall's attention could not be withdrawn");
+                    tracing::warn!(convoy = %name, ?role, %error, "a closed stall's attention could not be withdrawn");
                     tick.retry();
                 }
             }
+        }
+    }
+}
+
+/// What a person is told a stall in convoy `convoy` is about: its role, or the convoy for no seat.
+fn told_subject(convoy: &str, role: Option<String>) -> Subject {
+    match role {
+        Some(role) => Subject::ConvoyRole { convoy: convoy.to_owned(), role },
+        None => Subject::convoy(convoy),
+    }
+}
+
+impl super::LeafSubscriptionTable {
+    /// Raises the one attention about the stall `condition` of `convoy`, saying `reason`, to
+    /// `person`, a principal, or without one to the convoy's dispatching principal. Raised again
+    /// for another reason it is replaced, and once acknowledged it waits for the next stall.
+    pub(super) async fn tell_person(
+        &self,
+        namespace: &str,
+        convoy: &ResourceObject<Convoy>,
+        condition: &StalledCondition,
+        person: Option<&str>,
+        reason: String,
+    ) -> Result<(), String> {
+        let fact = Fact::Stalled { convoy: convoy.metadata.name.clone(), role: told_role(condition), person: person.map(str::to_owned) };
+        self.inner.reads.attentions.raise(namespace, &Attention::new(fact, reason, condition.began_at)).await
+    }
+
+    /// Whether [`Self::person_told`] holds a stall about `condition`'s seat.
+    async fn told_person(&self, namespace: &str, name: &str, condition: &StalledCondition) -> bool {
+        let told = self.inner.operator_told.lock().await;
+        told.seats.get(&(namespace.to_owned(), name.to_owned())).is_some_and(|roles| roles.contains(&told_role(condition)))
+    }
+
+    /// Records that a person was told of `condition`, a stall convoy `name` holds at the operator:
+    /// the judge withdraws what they were told once the stall no longer does.
+    pub(crate) async fn person_told(&self, namespace: &str, name: &str, condition: &StalledCondition) {
+        let key = (namespace.to_owned(), name.to_owned());
+        self.inner.operator_told.lock().await.seats.entry(key).or_default().insert(told_role(condition));
+    }
+
+    /// Withdraws what a person was told of `condition`, which convoy `name` never recorded, unless
+    /// the judge told them of a stall the seat does hold.
+    pub(crate) async fn untell_person(&self, namespace: &str, name: &str, condition: &StalledCondition) {
+        if self.told_person(namespace, name, condition).await {
+            return;
+        }
+        let subject = told_subject(name, told_role(condition));
+        if let Err(error) = self.inner.reads.attentions.clear(namespace, Sender::StallJudge, &subject).await {
+            tracing::warn!(convoy = %name, seat = ?condition.seat(), %error, "an unrecorded escalation could not be withdrawn");
         }
     }
 }

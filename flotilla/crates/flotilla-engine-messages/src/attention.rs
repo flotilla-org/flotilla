@@ -33,8 +33,8 @@ pub enum Cause {
     CredentialRefresh { vessel: Read },
     /// Turns to a convoy role are held until a person rules.
     DeliveryHeld { role: Read },
-    /// A convoy role's stall reached the operator with no person named to supervise it.
-    Stalled { role: Read },
+    /// A stall reached a person: the convoy role it is about, or its convoy for one about no seat.
+    Stalled { subject: Read },
     /// A convoy role's account reached its usage limit and the crew waits for a person (#5046).
     AccountLimit { role: Read },
 }
@@ -54,10 +54,10 @@ impl Cause {
     pub fn subject(&self) -> &Read {
         match self {
             Cause::Hold { convoy } => convoy,
-            Cause::ReclaimRefused { subject } => subject,
+            Cause::ReclaimRefused { subject } | Cause::Stalled { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
             Cause::CredentialRefresh { vessel } => vessel,
-            Cause::DeliveryHeld { role } | Cause::Stalled { role } | Cause::AccountLimit { role } => role,
+            Cause::DeliveryHeld { role } | Cause::AccountLimit { role } => role,
         }
     }
 
@@ -101,6 +101,25 @@ impl Attention {
                 MessageBody::text(self.reason.clone()).map_err(|error| format!("body: {error}"))?,
             )
         })
+    }
+}
+
+/// The convoy `address` is in, or is.
+pub(crate) fn convoy_of(address: &Address) -> Option<Address> {
+    let mut at = address.clone();
+    while at.kind() != Kind::Convoy {
+        at = at.parent()?;
+    }
+    Some(at)
+}
+
+/// Whose message a person reads `spec` as: its sender's, or, for one a fleet role sends about a
+/// convoy, that of the seat, vessel or convoy it is about.
+pub fn spoken_for(spec: &MessageSpec) -> &Address {
+    let subject = spec.subject().map(|subject| &subject.address).filter(|subject| convoy_of(subject).is_some());
+    match convoy_of(&spec.sender) {
+        Some(_) => &spec.sender,
+        None => subject.unwrap_or(&spec.sender),
     }
 }
 
@@ -162,7 +181,7 @@ mod tests {
                 "project:flotilla/convoy:demo/role:coder",
             ),
             (
-                Cause::Stalled { role: read("project:flotilla/convoy:demo/role:coder") },
+                Cause::Stalled { subject: read("project:flotilla/convoy:demo/role:coder") },
                 "fleet:lab/role:stall-judge",
                 "project:flotilla/convoy:demo/role:coder",
             ),
@@ -190,7 +209,7 @@ mod tests {
         let inbox: Address = "fleet:lab/role:operator".parse().expect("inbox");
         let seat = "project:flotilla/convoy:demo/role:coder";
         let told = |cause: Cause| Attention { cause, reason: "why".into() }.spec(&roles, inbox.clone()).expect("spec");
-        let stalled = told(Cause::Stalled { role: read(seat) });
+        let stalled = told(Cause::Stalled { subject: read(seat) });
         assert_eq!(answer_receiver(&roles, &stalled).expect("the seat").as_str(), seat);
 
         let escalated = MessageSpec::new(
@@ -201,19 +220,7 @@ mod tests {
         );
         assert_eq!(answer_receiver(&roles, &escalated).expect("the sender").as_str(), seat, "a seat's escalation goes back to it");
 
-        let about_no_seat = MessageSpec {
-            references: vec![MessageReference {
-                address: "project:flotilla/convoy:demo".parse().expect("convoy"),
-                revision: "7".into(),
-                subject: true,
-            }],
-            ..MessageSpec::new(
-                roles.address("stall-judge").expect("declared"),
-                inbox.clone(),
-                Relation::Supervisor,
-                MessageBody::text("Escalated from project:flotilla/convoy:demo".to_owned()).expect("body"),
-            )
-        };
+        let about_no_seat = told(Cause::Stalled { subject: read("project:flotilla/convoy:demo") });
         let refused = answer_receiver(&roles, &about_no_seat).expect_err("no seat");
         assert!(refused.contains("about no seat"), "{refused}");
 

@@ -239,8 +239,8 @@ impl Topic {
     }
 }
 
-/// What a push from `sender` is titled: its convoy's title, else the convoy's name, else, for a
-/// sender in no convoy, its address.
+/// What a push of a message spoken for `sender` is titled: its convoy's title, else the convoy's
+/// name, else, for one in no convoy, its address.
 fn conversation_title(daemon: &InProcessDaemon, sender: &Address) -> String {
     use flotilla_state_machines::{machines::convoy::Convoy, Resource};
     let Some(convoy) = sender.get(Kind::Convoy) else { return sender.to_string() };
@@ -272,7 +272,12 @@ async fn waiting(primitives: &MessagePrimitives, namespace: &str, title: impl Fn
             MessageBody::Text(text) => first_lines(text),
             MessageBody::Request(_) => "A request is waiting for you.".to_owned(),
         };
-        waiting.push(Waiting { address: message.name().to_owned(), holder, title: title(&spec.sender), body });
+        waiting.push(Waiting {
+            address: message.name().to_owned(),
+            holder,
+            title: title(flotilla_engine_messages::attention::spoken_for(spec)),
+            body,
+        });
     }
     Ok(waiting)
 }
