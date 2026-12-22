@@ -188,24 +188,47 @@ fn writers_on_several_logs_apply_in_order(tc: TestCase) {
 
 // Behaviour: documents are collected only when no entry, the state, nor a kept snapshot names
 // them: after a log's entries are all committed, nothing is collected; removing the entries of a
-// record the state still holds keeps its documents.
+// record the state still holds keeps its documents. Once the record is edited to a new body, its
+// first body is named only by the older kept snapshot (#5105): collecting keeps it, and with the
+// newer snapshot damaged a start from the older one into the SQLite state, which reads documents,
+// gives the state of every entry.
 #[test]
 fn documents_named_by_the_state_or_a_snapshot_are_kept() {
     let mut source = store();
     let mut write = source.write().expect("write");
-    write.insert("m1", &message::sample(), &origin()).expect("insert");
+    let m1 = write.insert("m1", &message::sample().with_spec(body("the first")), &origin()).expect("insert");
     write.commit().expect("commit");
     let entries = entries_of(&mut source, LOCAL);
     let temp = TempLog::new();
     let log = Arc::new(temp.open());
     let (engine, _) = open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX);
-    engine.commit(Batch { log: LOCAL.into(), expected: 1, term: 1, entries: entries.clone() }).expect("commit");
-    engine.snapshot(LOCAL).expect("snapshot");
+    engine.commit(rest(&entries, 0)).expect("commit");
+    let older = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
     assert_eq!(engine.collect_documents().expect("collect"), 0);
-    log.remove_record(LOCAL, "ms", "m1").expect("remove");
+    assert!(log.remove_record(LOCAL, "ms", "m1").expect("remove") > 0, "the snapshot is past m1");
     assert_eq!(engine.collect_documents().expect("collect"), 0, "the state and its snapshot still name them");
     let named: Vec<_> = entries.iter().flat_map(|entry| entry.documents().map(|(hash, _)| *hash)).collect();
     assert_eq!(log.documents(&named).expect("documents").len(), named.iter().collect::<std::collections::BTreeSet<_>>().len());
+
+    let mut write = source.write().expect("write");
+    let current = write.load::<Resource<Message>>(m1.id).expect("load").expect("m1");
+    write.update(&current, &current.value.clone().with_spec(body("the second")), &origin()).expect("edit");
+    write.commit().expect("commit");
+    let all = entries_of(&mut source, LOCAL);
+    let (expected, _) = full_replay(&all);
+    engine.commit(rest(&all, entries.len())).expect("commit");
+    let newer = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
+    engine.collect_documents().expect("collect");
+    assert_eq!(
+        log.documents(&named).expect("documents").len(),
+        named.iter().collect::<std::collections::BTreeSet<_>>().len(),
+        "the older snapshot names them"
+    );
+    drop(engine);
+    temp.raw().execute("UPDATE snapshot SET parts = parts + 1 WHERE position = ?1", [newer as i64]).expect("damage the newer");
+    let (engine, started) = open(Arc::clone(&log), sqlite_state(registry()), u64::MAX);
+    assert_eq!(started[0].snapshot, Some(older), "{started:?}");
+    assert_eq!(held(&mut *engine.into_state(), LOCAL), expected);
 }
 
 /// The messages of a log that `remove_record` and the expunge sweep act on: m1 and m2 with bodies
@@ -323,9 +346,9 @@ fn a_log_begun_from_a_snapshot_keeps_its_records_when_another_is_removed() {
 }
 
 // Behaviour (#5105): a removal waits for every kept snapshot, so either can be started from. With
-// a snapshot taken before m1's delete still kept, `remove_record` removes nothing, `collect_documents`
-// keeps m1's documents, and with the newer snapshot damaged a start uses the older one and the
-// entries after it, m1's expunge among them. Once two snapshots past m1 are taken, the sweep removes
+// a snapshot kept at the position just before m1's expunge (its last entry), `remove_record`
+// removes nothing, `collect_documents` keeps m1's documents, and with the newer snapshot damaged a
+// start uses the older one and the entry after it, m1's expunge. Once two snapshots past m1 are taken, the sweep removes
 // m1's entries and the next collection deletes the documents only they and the older snapshot named.
 #[test]
 fn a_removal_waits_for_every_kept_snapshot() {
@@ -334,11 +357,14 @@ fn a_removal_waits_for_every_kept_snapshot() {
     let temp = TempLog::new();
     let log = Arc::new(temp.open());
     let (engine, _) = open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX);
-    engine.commit(rest(&before, 0)).expect("commit");
+    let expunge = entries.len() - 1;
+    assert_eq!(entries[expunge].what(), What::Expunge);
+    engine.commit(rest(&entries[..expunge], 0)).expect("commit");
     let older = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
-    engine.commit(rest(&entries, before.len())).expect("commit");
+    assert_eq!(older + 1, entries[expunge].position(), "the older snapshot is one short of m1's last entry");
+    engine.commit(rest(&entries, expunge)).expect("commit");
     let newer = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
-    assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "the older snapshot holds m1");
+    assert_eq!(log.remove_record(LOCAL, "ms", "m1").expect("remove"), 0, "the older snapshot is not past m1's expunge");
     let m1_documents: Vec<_> = before
         .iter()
         .filter(|entry| entry.record().is_some_and(|(_, name)| name == "m1"))
