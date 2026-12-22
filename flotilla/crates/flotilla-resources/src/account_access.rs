@@ -384,6 +384,9 @@ pub struct ProvisionRecord {
     pub spec: AccountProvisionSpec,
 }
 
+/// The reason an explicit rebind closes the binding it replaces.
+pub const REBIND_REASON: &str = "rebind";
+
 /// A binding chosen for its requester, before it is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PendingBinding {
@@ -465,6 +468,18 @@ pub trait AccountRecords: Send + Sync {
         opened: PendingBinding,
         delivered_until: Option<Timestamp>,
         now: Timestamp,
+    ) -> Result<(), String> {
+        self.rebind_because(namespace, opened, delivered_until, now, REBIND_REASON).await
+    }
+    /// [`Self::rebind`], closing the open binding for `reason`: a move at a usage limit records
+    /// why (#5046).
+    async fn rebind_because(
+        &self,
+        namespace: &str,
+        opened: PendingBinding,
+        delivered_until: Option<Timestamp>,
+        now: Timestamp,
+        reason: &str,
     ) -> Result<(), String>;
     /// This home's provision `name`.
     async fn provision(&self, namespace: &str, name: &str) -> Result<Option<ProvisionRecord>, String>;

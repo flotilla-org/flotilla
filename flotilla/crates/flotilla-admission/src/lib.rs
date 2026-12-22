@@ -1,5 +1,6 @@
 //! Convoy admission, placement planning, and project operations.
 pub mod account_access;
+pub mod account_pace;
 pub mod admission;
 pub mod admission_actions;
 pub mod agent_draw;
@@ -25,6 +26,8 @@ pub mod weights_verbs;
 
 #[cfg(test)]
 mod account_pin_tests;
+#[cfg(test)]
+mod at_limit_tests;
 #[cfg(test)]
 mod draw_tests;
 #[cfg(test)]

@@ -519,12 +519,13 @@ impl AccountRecords for EngineAccounts {
     /// Closes the requester's open binding and opens the next in one write, which checks that no
     /// other binding of the requirement is open. A requester with none open is bound by the create
     /// alone.
-    async fn rebind(
+    async fn rebind_because(
         &self,
         _namespace: &str,
         opened: PendingBinding,
         delivered_until: Option<Timestamp>,
         now: Timestamp,
+        reason: &str,
     ) -> Result<(), String> {
         let next = opening_of(&opened);
         let name = next.name().to_owned();
@@ -539,7 +540,7 @@ impl AccountRecords for EngineAccounts {
         let log = BindingLog { inner: self.log.clone(), opening: next, opened: Mutex::default() };
         let rebind = Home::with_log(self.home.clone(), log).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
         rebind
-            .apply(&current, Close { reason: "rebind".to_string(), delivered_until }, &(), now)
+            .apply(&current, Close { reason: reason.to_owned(), delivered_until }, &(), now)
             .map_err(|error| format!("rebind account binding `{current}` to `{name}`: {error:?}"))?;
         let opened = rebind.log().opened.lock().unwrap_or_else(PoisonError::into_inner).take();
         opened.map(drop).ok_or_else(|| format!("account binding `{name}` was not opened by its rebind"))
