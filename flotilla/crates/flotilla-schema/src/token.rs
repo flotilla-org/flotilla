@@ -43,6 +43,11 @@ impl Tokens {
         self.0.is_empty()
     }
 
+    /// The furthest position asked for at each home.
+    pub fn iter(&self) -> impl Iterator<Item = Token> + '_ {
+        self.0.iter().map(|(home, position)| Token { home: home.clone(), position: *position })
+    }
+
     /// Whether a view whose position at each home `at` gives has reached every token.
     pub fn reached(&self, mut at: impl FnMut(&str) -> u64) -> bool {
         self.0.iter().all(|(home, position)| at(home) >= *position)

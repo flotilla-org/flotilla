@@ -370,7 +370,7 @@ impl RemoteCommandRouter {
         let (events, receiver) = mpsc::channel(64);
         if let CommandAction::QueryBlob { digest } = &command.action {
             let result = self.held_blob(digest).await;
-            let _ = events.send(CallEvent::Finished { result }).await;
+            let _ = events.send(CallEvent::finished(result)).await;
             return Ok(receiver);
         }
         if command.action.is_query() {
@@ -382,7 +382,7 @@ impl RemoteCommandRouter {
                         .execute_query(command, uuid::Uuid::nil())
                         .await
                         .unwrap_or_else(|message| CommandValue::Error { message });
-                    let _ = events.send(CallEvent::Finished { result }).await;
+                    let _ = events.send(CallEvent::finished(result)).await;
                 }
                 .in_current_span(),
             );
@@ -390,7 +390,10 @@ impl RemoteCommandRouter {
         }
         let finished = self.daemon.capture_completion();
         let mut progress = self.daemon.subscribe();
-        let command_id = self.daemon.execute_for_caller_typed(command, Some(caller)).await?;
+        // What the command commits, here or in the work it spawns, is named in its outcome, so
+        // the calling host can hold it before it answers its own caller (#5113).
+        let written = flotilla_schema::reads::Written::new();
+        let command_id = written.collecting(self.daemon.execute_for_caller_typed(command, Some(caller))).await?;
         let daemon = Arc::clone(&self.daemon);
         tokio::spawn(
             async move {
@@ -419,10 +422,10 @@ impl RemoteCommandRouter {
                             }
                         },
                         event = &mut finished => match event {
-                            Some(DaemonEvent::CommandFinished { result, .. }) => CallEvent::Finished { result },
-                            _ => CallEvent::Finished {
-                                result: CommandValue::Error { message: "the daemon stopped before the command finished".into() },
-                            },
+                            Some(DaemonEvent::CommandFinished { result, .. }) => {
+                                CallEvent::Finished { result, written: written.tokens().iter().map(|token| (token.home, token.position)).collect() }
+                            }
+                            _ => CallEvent::finished(CommandValue::Error { message: "the daemon stopped before the command finished".into() }),
                         },
                     };
                     let last = matches!(event, CallEvent::Finished { .. });

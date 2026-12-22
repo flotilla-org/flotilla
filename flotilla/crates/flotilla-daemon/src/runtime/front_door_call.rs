@@ -4,8 +4,10 @@
 //! by the name its Trusted Group gives this host's instance, acting for the caller the call names.
 
 use std::{
+    collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{Arc, Weak},
+    time::Duration,
 };
 
 use async_trait::async_trait;
@@ -17,6 +19,8 @@ use flotilla_protocol::{
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
+use flotilla_resources::reached::Reached;
+use flotilla_schema::{Token, Tokens};
 use http_body_util::BodyExt;
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
@@ -62,7 +66,10 @@ impl OwnerCalls for FrontDoorCalls {
             Err(reason) => return Called::Unreachable(reason),
         };
         match run(&door, &call, daemon.fleet_name(), progress).await {
-            Ok(called) => called,
+            Ok((called, written)) => {
+                held(daemon.reached().as_ref(), home, &named, written).await;
+                called
+            }
             Err(reason) => Called::Unreachable(format!("{}: {reason}", door_of(&named, home))),
         }
     }
@@ -72,10 +79,33 @@ impl OwnerCalls for FrontDoorCalls {
     }
 }
 
+/// How long a call's answer waits for this host's copies to hold what the command wrote at the
+/// homes it follows: a home whose log is not followed here past this answers without them.
+const HELD_BOUND: Duration = Duration::from_secs(30);
+
+/// Resolves once this host's reads hold every write `written` names at a home they hold, so a
+/// caller that reads here after a call sees what the call wrote (#5113): a convoy a crew away from
+/// its home just started is held where the crew calls next. A home this host does not follow is
+/// not waited for, and a copy that does not arrive within [`HELD_BOUND`] is not either.
+async fn held(reached: &dyn Reached, home: &str, named: &str, written: BTreeMap<String, u64>) {
+    let tokens: Tokens = written.into_iter().filter(|(at, _)| reached.holds(at)).map(|(at, position)| Token::new(at, position)).collect();
+    if tokens.is_empty() {
+        return;
+    }
+    if tokio::time::timeout(HELD_BOUND, reached.at_least(&tokens)).await.is_err() {
+        tracing::warn!(%home, host = %named, ?tokens, "answering a call before this host holds what it wrote at its home");
+    }
+}
+
 /// Makes `call` at the front door whose local endpoint is `door`, stating this host's `fleet`,
-/// following its progress until its outcome. `Err` is a call that was never answered: the door
-/// could not be reached.
-async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mut (dyn FnMut(CallEvent) + Send)) -> Result<Called, String> {
+/// following its progress until its outcome, with the position each home's log reached by what it
+/// wrote. `Err` is a call that was never answered: the door could not be reached.
+async fn run(
+    door: &Path,
+    call: &CommandCall,
+    fleet: Option<&str>,
+    progress: &mut (dyn FnMut(CallEvent) + Send),
+) -> Result<(Called, BTreeMap<String, u64>), String> {
     let body = Encoding::Cbor.encode(call)?;
     let stream = flotilla_transport::traffic::connect_unix(door).await.map_err(|error| error.to_string())?;
     let (mut sender, connection) =
@@ -111,13 +141,13 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
             .or_else(|| serde_json::from_slice(&refusal).ok())
             .and_then(|refusal| refusal.get("message").and_then(serde_json::Value::as_str).map(str::to_owned))
             .unwrap_or_else(|| status.to_string());
-        return Ok(Called::Refused(message));
+        return Ok((Called::Refused(message), BTreeMap::new()));
     }
     let mut items = Items::new(Encoding::Cbor);
     loop {
         match body.frame().await {
-            None => return Ok(Called::Lost("its front door ended the call before the command finished".into())),
-            Some(Err(error)) => return Ok(Called::Lost(format!("its front door's call broke: {error}"))),
+            None => return Ok((Called::Lost("its front door ended the call before the command finished".into()), BTreeMap::new())),
+            Some(Err(error)) => return Ok((Called::Lost(format!("its front door's call broke: {error}")), BTreeMap::new())),
             Some(Ok(frame)) => {
                 let Ok(data) = frame.into_data() else { continue };
                 items.push(&data);
@@ -126,9 +156,9 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
         loop {
             match items.take::<CallEvent>() {
                 Ok(None) => break,
-                Ok(Some(CallEvent::Finished { result })) => return Ok(Called::Answered(Box::new(result))),
+                Ok(Some(CallEvent::Finished { result, written })) => return Ok((Called::Answered(Box::new(result)), written)),
                 Ok(Some(event)) => progress(event),
-                Err(error) => return Ok(Called::Lost(format!("its front door's call is unreadable: {error}"))),
+                Err(error) => return Ok((Called::Lost(format!("its front door's call is unreadable: {error}")), BTreeMap::new())),
             }
         }
     }

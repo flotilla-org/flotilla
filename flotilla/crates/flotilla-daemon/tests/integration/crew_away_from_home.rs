@@ -77,7 +77,8 @@ impl Away {
         convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}")).metadata.name
     }
 
-    /// The crew of `role` in convoy `convoy`, once its session runs on `here`.
+    /// The crew of `role` in convoy `convoy`, once its session runs on `here` and its harness has
+    /// named its thread there, as a crew's first hook does before it calls anything.
     async fn crew(&self, convoy: &str, role: &str) -> Crew {
         let ours = |session: &ResourceObject<TerminalSession>| {
             session.spec.role == role
@@ -88,6 +89,13 @@ impl Away {
         let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { unreachable!("an agent session") };
         let socket = self.here.vendor().forward_target(&session.spec.env_ref).expect("the crew's vessel runs on here");
         let crew_id = session.status.as_ref().and_then(|status| status.crew.as_ref()).expect("its crew").id.clone();
+        let text =
+            |row: &flotilla_protocol::table::Row, column: &str| row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned();
+        self.here
+            .wait_row("the crew's session identified", "agent_session", "", |row| {
+                text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
+            })
+            .await;
         let claims = BTreeMap::from([
             ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
             ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
@@ -183,8 +191,7 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
 
     let started = crew.done("convoy.start", &fleet, task("child", "reporter ask=Which-file?")).await;
     let child = started["convoy"].as_str().expect("the started convoy's address").to_owned();
-    // Admitted at the project's home, the child is reached here once here holds its copy.
-    away.here.wait("the child's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "child").await;
+    // Admitted at the project's home, the child is held here once the start answers (#5113).
     let waited = crew.done("convoy.wait", &child, json!({ "timeout": "1" })).await;
     assert!(waited["convoys"][0]["error"].is_null(), "{waited}");
     crew.done("message.send", &child, json!({ "text": "Look under src/." })).await;
