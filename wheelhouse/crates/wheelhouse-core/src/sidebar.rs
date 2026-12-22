@@ -20,6 +20,7 @@ use crate::{
     detail::DetailCard,
     host::PaneObservation,
     lifecycle::{self, Closed, EffectiveHome, Groups, Home, HomeEdit, Life},
+    local_workspaces::{self, Published, Publisher},
     locals::{Edit, Locals},
     managed::{ManagedContent, SlotPlan, SlotSource},
     metadata::EntityId,
@@ -434,6 +435,11 @@ pub struct Sidebar {
     locals_generation: u64,
     /// The host wants a default group kept (see [`Locals::ensure_default`]).
     keeps_default_group: bool,
+    /// Local workspaces published as the host's entities, once it asks
+    /// ([`publish_local_workspaces`](Self::publish_local_workspaces)).
+    publisher: Option<Publisher>,
+    /// When the observed tabs last changed.
+    tabs_generation: u64,
     /// When a workspace was last registered or forgotten, for
     /// [`record_names_generation`](Self::record_names_generation).
     records_changed: u64,
@@ -778,6 +784,9 @@ impl Sidebar {
                 .map(|w| ControllerTab { tab_id: w.id, position: w.position, name: w.name, active: w.selected })
                 .collect(),
         );
+        if changed {
+            self.tabs_generation = self.clock.tick();
+        }
         changed |= self.state.observe_panes(panes);
         let subjects = self.state.workspace_subjects();
         if changed {
@@ -801,6 +810,7 @@ impl Sidebar {
         if changed {
             self.refresh_content();
         }
+        self.publish_workspaces();
     }
 
     /// Replace terminal directory observations after supplying workspace topology.
@@ -824,6 +834,7 @@ impl Sidebar {
         let new = self.ensure_workspace(id);
         self.refresh_workspace_records();
         self.refresh_content();
+        self.publish_workspaces();
         new
     }
 
@@ -837,6 +848,8 @@ impl Sidebar {
         entry.record.subject.restamp(&mut self.clock);
         self.workspaces.insert(id, entry);
         self.records_changed = self.clock.tick();
+        // Which workspaces are registered is part of every Life's generation.
+        self.lives_changed = self.records_changed;
         true
     }
 
@@ -848,6 +861,7 @@ impl Sidebar {
             self.content_changed = self.clock.tick();
             self.lives_changed = self.content_changed;
             self.records_changed = self.content_changed;
+            self.publish_workspaces();
         }
         forgotten
     }
@@ -871,9 +885,11 @@ impl Sidebar {
     /// host has. Returns whether it was seeded; a seeded part is the core's.
     pub fn seed_life(&mut self, workspace: WorkspaceId, kept: bool, home: Home) -> Result<bool, String> {
         let home = home.normalized();
-        self.with_workspace(workspace, |record, clock, _, _| {
+        let seeded = self.with_workspace(workspace, |record, clock, _, _| {
             Ok::<_, String>(record.life.get().kept.is_none() && record.life.follow(clock, |life| *life = Life { kept: Some(kept), home }))
-        })
+        });
+        self.publish_workspaces();
+        seeded
     }
 
     /// The name the core resolves for a registered workspace: the user's,
@@ -1298,6 +1314,52 @@ impl Sidebar {
             self.locals = locals;
             self.locals_generation = self.clock.tick();
             self.follow_sidebar_declarations();
+            self.publish_workspaces();
+        }
+    }
+
+    /// Publish each open local workspace as `provider`'s entity
+    /// (`.workspace`, its ID the Workspace ID), placed by its one home and
+    /// ordered as its tabs are, and name it on its tab; retract it once it
+    /// closes or gains a subject. Republished whenever the tabs, the Lives
+    /// or the local groups change.
+    pub fn publish_local_workspaces(&mut self, provider: &str) -> Result<(), String> {
+        if provider.is_empty() || provider == LOCAL_PROVIDER {
+            return Err(format!("a provider needs a name other than {:?}", LOCAL_PROVIDER));
+        }
+        if self.publisher.as_ref().is_some_and(|publisher| publisher.provider == provider) {
+            return Ok(());
+        }
+        let sent = self.publisher.take().map(|publisher| (publisher.provider, publisher.sent));
+        if let Some((old, sent)) = sent {
+            let now = self.now_ms();
+            self.apply_patches(now, Some(&old), local_workspaces::patches(&sent, &BTreeMap::new()));
+        }
+        self.publisher = Some(Publisher { provider: provider.to_owned(), ..Default::default() });
+        self.publish_workspaces();
+        Ok(())
+    }
+
+    fn publish_workspaces(&mut self) {
+        let key = (self.tabs_generation, self.life_generation(), self.locals_generation);
+        let Some(publisher) = &self.publisher else { return };
+        if publisher.key == Some(key) {
+            return;
+        }
+        let groups = Groups::of(&self.locals);
+        let mut next = BTreeMap::new();
+        for tab in self.state.workspaces() {
+            let Some(home) = self.workspaces.get(&tab.tab_id).and_then(|entry| lifecycle::effective_home(&entry.record, &groups)) else {
+                continue;
+            };
+            next.insert(tab.tab_id, Published { name: tab.name.clone(), position: next.len() as u64, home });
+        }
+        let patches = local_workspaces::patches(&publisher.sent, &next);
+        let provider = publisher.provider.clone();
+        self.publisher = Some(Publisher { provider: provider.clone(), key: Some(key), sent: next });
+        if !patches.is_empty() {
+            let now = self.now_ms();
+            self.apply_patches(now, Some(&provider), patches);
         }
     }
 
@@ -2296,7 +2358,9 @@ impl Sidebar {
     /// Apply an intent. An accepted one is listed in every subscription's
     /// next delta, which holds all it changed.
     pub fn apply_intent(&mut self, intent: Intent) -> IntentReceipt {
-        match self.perform(intent) {
+        let performed = self.perform(intent);
+        self.publish_workspaces();
+        match performed {
             Ok(effects) => {
                 self.next_intent += 1;
                 let request = self.next_intent;
@@ -2554,6 +2618,7 @@ impl Sidebar {
         self.invalidate();
         self.refresh_workspace_records();
         self.refresh_content();
+        self.publish_workspaces();
         true
     }
 

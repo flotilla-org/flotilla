@@ -3971,6 +3971,16 @@ const WheelhouseLocals *wheelhouse_locals_get(WheelhouseCore *h, char **error_ou
 // section and group, "workspaces", named Workspaces.
 uint32_t wheelhouse_set_keeps_default_group(WheelhouseCore *h, uint32_t keep, char **error_out);
 
+// Publish each open local workspace as `provider`'s `.workspace` entity
+// (its ID the Workspace ID), placed by its one home and ordered by its tab,
+// and name it on its tab (.host.kind/.host.id); the core republishes as
+// the tabs, the Lives and the local groups change, and retracts what
+// closes. `provider` is not "local". Calling again with the same provider
+// changes nothing.
+uint32_t wheelhouse_publish_local_workspaces(WheelhouseCore *h,
+                                             WheelhouseText provider,
+                                             char **error_out);
+
 // Apply a local edit as one intent: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED
 // (the reason in `error_out`; nothing changed) or _INVALID. The core
 // renumbers, retitles and keeps the default group in the same change.

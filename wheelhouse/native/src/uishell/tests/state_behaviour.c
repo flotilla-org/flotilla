@@ -29,6 +29,40 @@
 // of a stand-in for flotillad (--fake_flotillad, written by the script),
 // which the scenario starts and stops.
 
+// Facts as JSON, for the patches below. JSON string contents: runs of plain bytes are kept as they are, with only
+// quotes, backslashes and control characters escaped.
+internal String8
+uishell_sidebar_json_text(Arena *arena, String8 text)
+{
+  String8List parts = {0};
+  U64 run = 0;
+  for(U64 i = 0; i < text.size; i++)
+  {
+    U8 c = text.str[i];
+    if(c != '"' && c != '\\' && c >= 0x20) { continue; }
+    if(i > run) { str8_list_push(arena, &parts, str8(text.str+run, i-run)); }
+    if(c < 0x20) { str8_list_pushf(arena, &parts, "\\u%04x", c); }
+    else { str8_list_pushf(arena, &parts, "\\%c", c); }
+    run = i+1;
+  }
+  if(parts.node_count == 0) { return text; }
+  if(text.size > run) { str8_list_push(arena, &parts, str8(text.str+run, text.size-run)); }
+  return str8_list_join(arena, &parts, 0);
+}
+
+internal String8
+uishell_sidebar_json_fact_text(Arena *arena, String8 key, String8 value)
+{
+  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}", key, uishell_sidebar_json_text(arena, value));
+}
+
+internal String8
+uishell_sidebar_json_fact_ref(Arena *arena, String8 key, String8 kind, String8 id)
+{
+  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"%S\",\"id\":\"%S\"}]}}",
+    key, uishell_sidebar_json_text(arena, kind), uishell_sidebar_json_text(arena, id));
+}
+
 #define StateCheck(x) do { if(!(x)) { fprintf(stderr, "FAIL state behaviour line %d: %s\n", __LINE__, #x); state_failures++; } } while(0)
 global U32 state_failures;
 // The fixture's subjects the scenario opens: convoy multi, whose workspace
