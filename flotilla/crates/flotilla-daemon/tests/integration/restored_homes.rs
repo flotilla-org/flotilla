@@ -11,6 +11,7 @@ use flotilla_session_log_shipper::Generation;
 
 use crate::{
     logged,
+    session_logs::shipped_log,
     standing_rolls::{Standing, FEEDER},
 };
 
@@ -53,19 +54,6 @@ impl Role {
         self.0.kind = kind.to_owned();
         self.rolled(&[&self.0.repository], earlier).await
     }
-
-    /// The log of `launch`'s thread as the store holds it, once `launch` has shipped to it.
-    async fn log(&self, launch: &Launched) -> Vec<Generation> {
-        for _ in 0..600 {
-            if let Ok(log) = self.0.fleet.session_log("dummy", &launch.thread).await {
-                if log.iter().any(|generation| generation.launch == launch.name && !generation.bytes.is_empty()) {
-                    return log;
-                }
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
-        }
-        panic!("nothing of {} shipped", launch.name);
-    }
 }
 
 /// The memory the session of `generation` started with.
@@ -98,7 +86,7 @@ async fn a_memory_file_written_in_the_first_launch_is_in_the_second() {
     let second = role.rolled(&[&role.0.repository, &added], &[&first]).await;
     assert_eq!(second.thread, first.thread);
 
-    let log = role.log(&second).await;
+    let log = shipped_log(&role.0.fleet, "dummy", &second.thread, |generation| generation.launch == second.name).await;
     let [before, after] = log.as_slice() else { panic!("a generation a launch: {log:?}") };
     assert_eq!(after.start, before.bytes.len() as u64, "all of the first launch's transcript was there");
     assert_eq!(remembered(before), None, "the first launch began with no memory");

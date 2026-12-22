@@ -7,6 +7,7 @@ use crate::{host_direct_kind, lines, logged};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, AgentEventType, AgentHarness, AgentHookTerminalRef, CommandAction};
 use flotilla_resources::{ResourceObject, TerminalSession, CONVOY_LABEL};
+use flotilla_session_log_shipper::Generation;
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
@@ -15,15 +16,22 @@ fn text<'a>(row: &'a Row, column: &str) -> &'a str {
 /// The transcript of `harness`'s `thread` as the store holds it, once some of it has shipped:
 /// waited for in virtual time.
 async fn shipped(daemon: &TestDaemon, harness: &str, thread: &str) -> String {
+    let log = shipped_log(daemon, harness, thread, |generation| generation.number == 0).await;
+    String::from_utf8(log[0].bytes.clone()).expect("a transcript is text")
+}
+
+/// The log of `harness`'s `thread` as the store holds it, once it has some of a generation
+/// `wanted` accepts: waited for in virtual time.
+pub(crate) async fn shipped_log(daemon: &TestDaemon, harness: &str, thread: &str, wanted: impl Fn(&Generation) -> bool) -> Vec<Generation> {
     for _ in 0..600 {
-        if let Ok(generations) = daemon.session_log(harness, thread).await {
-            if let Some(generation) = generations.first().filter(|generation| !generation.bytes.is_empty()) {
-                return String::from_utf8(generation.bytes.clone()).expect("a transcript is text");
+        if let Ok(log) = daemon.session_log(harness, thread).await {
+            if log.iter().any(|generation| wanted(generation) && !generation.bytes.is_empty()) {
+                return log;
             }
         }
         tokio::time::sleep(std::time::Duration::from_secs(1)).await;
     }
-    panic!("nothing of {thread} shipped: {:?}", daemon.session_log(harness, thread).await);
+    panic!("nothing wanted of {thread} shipped: {:?}", daemon.session_log(harness, thread).await);
 }
 
 // A terminal crew's Claude Code hooks report its session id: its AgentSession is identified with
