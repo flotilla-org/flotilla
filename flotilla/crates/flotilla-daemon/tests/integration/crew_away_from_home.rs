@@ -291,3 +291,32 @@ async fn a_crew_away_from_its_convoys_home_reads_its_capabilities() {
     let card = card.as_str().map(str::to_owned).unwrap_or_else(|| card.to_string());
     assert!(card.contains("You act as `worker`"), "{card}");
 }
+
+// Behaviour (#5151): a crew reads the artifacts of any convoy of its project, wherever that
+// convoy's crew ran: here the report of a child whose crew ran on the other host. It still reads
+// it once the child has ended and retired, which takes it out of the convoys' listing: a report is
+// read after its convoy has landed. (Another project's is refused:
+// `a_crew_reads_its_projects_artifacts_and_no_other_projects`.)
+#[tokio::test(start_paused = true)]
+async fn a_crew_reads_the_report_of_a_child_that_ran_on_another_host() {
+    let away = away().await;
+    let own = away.start("own", "supervisor").await;
+    let crew = away.crew(&own, "worker").await;
+    let fleet = format!("project:{}", catalog::FLEET_PROJECT);
+    let mut child = task("child", "reporter");
+    child["placement"] = json!(DUMMY_FULFILMENT_KIND);
+    let started = crew.done("convoy.start", &fleet, child).await;
+    let address = started["convoy"].as_str().expect("the started convoy's address").to_owned();
+    let record = away.record("child").await;
+    away.there.wait_logged("convoy", &record, "Retired").await;
+    away.here.at_least(&away.there.written()).await;
+    assert_eq!(away.there.counts().sessions_launched, 1, "the child's crew ran there");
+
+    let waited = crew.done("convoy.wait", &address, json!({ "timeout": "1" })).await;
+    let report = waited["convoys"][0]["report"]["artifact"].as_str().unwrap_or_else(|| panic!("the child's report: {waited}")).to_owned();
+    let got = crew.done("project.artifact", &fleet, json!({ "reference": report, "path": "/tmp/report.md" })).await;
+    let text = waited["convoys"][0]["report"]["text"].as_str().expect("the report's text");
+    assert_eq!(got["data"]["size"], json!(text.len()), "all of it: {got}");
+    let listed = crew.done("project.artifacts", &fleet, json!({ "convoy": record, "kind": "report" })).await;
+    assert!(listed.to_string().contains(report.trim_start_matches("artifact/")), "{report} is listed: {listed}");
+}

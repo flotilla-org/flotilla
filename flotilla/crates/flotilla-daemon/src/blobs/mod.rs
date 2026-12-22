@@ -365,6 +365,16 @@ impl TieredBlobStore {
     pub fn follow_uploaded(&self) -> broadcast::Receiver<BlobDigest> {
         self.uploaded.subscribe()
     }
+    /// `digest`'s bytes from another host, kept in the local tier; none while no host reached holds
+    /// them.
+    async fn read_peers(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
+        let Some(peers) = self.peers.get() else { return Ok(None) };
+        let Some(bytes) = peers.read(digest).await? else { return Ok(None) };
+        digest.verify(&bytes)?;
+        self.local.write_digest(digest, &bytes).await?;
+        Ok(Some(bytes))
+    }
+
     /// `digest`'s bytes from this host's tiers, the local one first: what it answers another
     /// host's read with, never asking a peer in turn.
     pub async fn held(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
@@ -779,9 +789,15 @@ impl BlobStore for TieredBlobStore {
                 Err(failure) => error = Some(failure),
             }
         }
-        match error {
-            Some(error) => Err(error),
-            None => Ok(None),
+        // As a get: a record replicated here may name a blob only its home holds (#5151).
+        let held = error.map_or(Ok(None), Err);
+        match self.read_peers(digest).await {
+            Ok(None) => held,
+            Ok(Some(bytes)) => {
+                tokio::fs::write(path, &bytes).await.map_err(|error| error.to_string())?;
+                Ok(Some(bytes.len() as u64))
+            }
+            Err(error) => held.and(Err(error)),
         }
     }
     async fn get(&self, digest: &BlobDigest) -> Result<Option<Vec<u8>>, String> {
@@ -789,14 +805,9 @@ impl BlobStore for TieredBlobStore {
         if let Ok(Some(bytes)) = held {
             return Ok(Some(bytes));
         }
-        let Some(peers) = self.peers.get() else { return held };
-        match peers.read(digest).await {
-            Ok(Some(bytes)) => {
-                digest.verify(&bytes)?;
-                self.local.write_digest(digest, &bytes).await?;
-                Ok(Some(bytes))
-            }
+        match self.read_peers(digest).await {
             Ok(None) => held,
+            Ok(found) => Ok(found),
             Err(error) => held.and(Err(error)),
         }
     }
