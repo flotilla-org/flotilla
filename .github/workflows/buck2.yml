@@ -335,12 +335,15 @@ jobs:
             | { grep -vxF "${keep:-none}" || true; } | while read -r key; do
                 gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
               done
-      # A //... build writes about 3.6 GiB under the upload limit, and the
-      # cap leaves room for that beside what the restored cache holds, so
-      # nothing this build reads is evicted while it runs.
+      # A //... build reads and writes about 3.7 GiB under the upload limit.
+      # Each save carries the restored entries forward, so the cap is what a
+      # saved cache comes to once main has moved: 5 GiB (4.6 GiB in the
+      # Actions cache). bazel-remote evicts least recently used first, and
+      # every entry this build looks up or writes is newer than any it does
+      # not, so what it evicts is only what it never touched.
       - name: Start the action cache
         run: |
-          buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 8 --upload-limit 24 \
+          buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 5 --upload-limit 24 \
             --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt"
       # The merge base with main, or the commit a push follows: what a pull
       # request builds and tests is what the change between them can affect.
@@ -380,11 +383,6 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
-      - name: What the action cache holds
-        if: ${{ !cancelled() }}
-        run: |
-          echo "Action cache: $(curl --fail --silent http://127.0.0.1:9093/status | python3 -c 'import json, sys; s = json.load(sys.stdin); print("%s blobs, %.2f GiB" % (s["NumFiles"], s["CurrSize"] / 2**30))')" \
-            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Run the selected tests
         id: test
         if: steps.select.outputs.count != '0'
@@ -413,6 +411,11 @@ jobs:
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
           retention-days: 14
+      # Before actions/cache's post step saves it: what it holds after the build
+      # and the tests.
+      - name: Stop the action cache
+        if: ${{ !cancelled() }}
+        run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
   wheelhouse-macos:
     name: 'Buck2: macOS'

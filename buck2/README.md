@@ -367,7 +367,11 @@ and save none, as the repository's caches share 10 GB, and build only the target
 can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
 main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
 test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
-keeps a `//...` build's cache to about 3.6 GiB (3.3 GiB in the Actions cache).
+keeps what a `//...` build reads and writes to about 3.7 GiB. Each save carries the restored
+entries forward, so CI's `--max-size 5` is what a saved cache comes to once main has moved
+(4.6 GiB in the Actions cache). bazel-remote evicts least recently used first, and a build's
+lookups and writes make their entries newer than any it does not touch, so a cap above one
+build's 3.7 GiB evicts only entries that build never used.
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's
