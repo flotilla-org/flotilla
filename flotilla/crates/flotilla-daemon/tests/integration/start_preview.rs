@@ -305,3 +305,19 @@ async fn a_harness_and_a_model_that_clash_refuse_the_start() {
     assert!(outcome["reason"].as_str().unwrap_or_default().contains(&expected), "{outcome}");
     assert!(fleet.fleet.list::<Convoy>().await.is_empty());
 }
+
+#[tokio::test(start_paused = true)]
+async fn an_account_pin_for_a_role_with_no_account_need_refuses_the_start() {
+    let fleet = fleet().await;
+    let mut params = task(Some(DUMMY_AGENT_ADAPTER));
+    params["account"] = json!("reviewer=acct-a");
+    let preview = fleet.preview(params.clone()).await;
+    let expected = "account pin names role `reviewer`, which has no account requirement in this workflow";
+    let refusals: Vec<(Option<&str>, &str)> =
+        preview.refusals.iter().map(|refusal| (refusal.field.as_deref(), refusal.reason.as_str())).collect();
+    assert_eq!(refusals, [(Some("account"), expected)], "{preview:?}");
+
+    let outcome = fleet.on_project("convoy.start", params).await;
+    assert_eq!(outcome["status"], json!("refused"), "{outcome}");
+    assert!(outcome["reason"].as_str().unwrap_or_default().contains(expected), "{outcome}");
+}

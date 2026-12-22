@@ -262,7 +262,7 @@ pub fn draw(
     }
     let total: f64 = models.iter().map(|(_, weight)| weight).sum();
     working.models = models.iter().map(|(model, weight)| ((*model).to_owned(), weight / total)).collect();
-    for (family, chance) in &working.models {
+    for (family, chance) in working.models.iter().filter(|_| matches!(pick, Pick::Likeliest)) {
         let running: Vec<(&str, f64)> =
             harnesses.iter().filter(|(name, _)| !offered(name, family).is_empty()).map(|(name, (weight, _))| (*name, *weight)).collect();
         let running_total: f64 = running.iter().map(|(_, weight)| weight).sum();

@@ -1728,6 +1728,7 @@ impl ConvoyAdmission {
         let weights = self.fleet_weights(namespace).await?;
         let readings = self.usage_readings();
         let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
+        let pins = account_pins(&intent.account_pins)?;
         let (alternatives, judged) = crate::account_access::account_alternatives(
             &self.kinds.account_access(),
             &*self.accounts,
@@ -1737,11 +1738,12 @@ impl ConvoyAdmission {
             &admission.workflow,
             &admission.vessel_placements,
             admission.placement_kind.as_ref().zip(admission.placement_decision.as_ref()),
+            &pins,
             usage,
             flotilla_schema::Timestamp::from_datetime(&self.clock.now()),
         )
         .await?;
-        Ok(crate::preview::AccountAlternatives { alternatives, judged, pins: account_pins(&intent.account_pins)? })
+        Ok(crate::preview::AccountAlternatives { alternatives, judged, pins })
     }
 
     fn usage_readings(&self) -> Arc<dyn flotilla_resources::account_usage::UsageReadings> {

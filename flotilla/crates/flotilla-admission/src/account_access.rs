@@ -803,11 +803,8 @@ pub async fn choose_bindings(
     now: Timestamp,
 ) -> Result<ChosenBindings, String> {
     let (alternatives, judged) =
-        account_alternatives(reads, accounts, namespace, project_ref, repositories, workflow, placements, fallback, usage, now).await?;
-    let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
-    if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
-        return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
-    }
+        account_alternatives(reads, accounts, namespace, project_ref, repositories, workflow, placements, fallback, pins, usage, now)
+            .await?;
     let mut pending = Vec::new();
     let mut workings = Vec::new();
     for alternative in &alternatives {
@@ -832,7 +829,7 @@ pub struct ChosenBindings {
 
 /// Each account requester of `workflow`, with the credentials granted for it and why each is not
 /// usable: at a usage limit, under the reserve, or not held where its vessel is placed; and their
-/// usage, which the draw weighs them by.
+/// usage, which the draw weighs them by. A pin naming a role with no requester refuses.
 #[allow(clippy::too_many_arguments)]
 pub async fn account_alternatives(
     reads: &AccountAccessReads,
@@ -843,10 +840,15 @@ pub async fn account_alternatives(
     workflow: &WorkflowTemplateSpec,
     placements: &BTreeMap<String, (FulfilmentKindSpec, PlacementDecision)>,
     fallback: Option<(&FulfilmentKindSpec, &PlacementDecision)>,
+    pins: &BTreeMap<String, String>,
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<(Vec<RequesterAlternatives>, Judged), String> {
     let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
+    let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
+    if let Some(role) = pins.keys().find(|role| !roles.contains(role.as_str())) {
+        return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
+    }
     let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
     for alternative in &mut alternatives {
         let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
