@@ -360,6 +360,8 @@ pub struct ProjectService<'a> {
     pub discovered_checkouts: &'a DiscoveredCheckouts,
     pub clock: &'a Arc<dyn Clock>,
     pub namespace: &'a std::sync::RwLock<String>,
+    /// This daemon's charter-authoring locks, shared with its manifest reconciliation.
+    pub authoring: flotilla_charter::charter_store::AuthoringLocks,
     pub repository_index: RepositoryIndex<'a>,
     pub operations: &'a dyn ProjectOperations,
 }
@@ -599,7 +601,7 @@ impl ProjectService<'_> {
             tracing::warn!(project = %declaration.name, field, "ignoring a {DECLARATION_FILE} field this build does not declare");
         }
         let namespace = self.provisioning_namespace();
-        let authoring_lock = flotilla_charter::charter_store::authoring_lock(&namespace);
+        let authoring_lock = self.authoring.namespace(&namespace);
         let authoring_guard = authoring_lock.lock().await;
         let projects = &self.kinds.projects;
         let repositories = &self.kinds.repositories;
@@ -952,7 +954,7 @@ impl ProjectService<'_> {
     ) -> Result<(Vec<String>, Vec<String>), String> {
         use flotilla_resources::{manifest_roots::RootDeclaration, CharterSource};
         let namespace = self.provisioning_namespace();
-        let lock = flotilla_charter::charter_store::authoring_lock(&namespace);
+        let lock = self.authoring.namespace(&namespace);
         let _guard = lock.lock().await;
         let project = self.kinds.projects.get(&namespace, project_name).await.map_err(|error| error.to_string())?;
         if project.spec.charter.is_some() {
@@ -1978,6 +1980,7 @@ mod tests {
                 discovered_checkouts: &discovered,
                 clock: &clock,
                 namespace: &namespace,
+                authoring: Default::default(),
                 repository_index: RepositoryIndex {
                     lifecycle_reads: crate::test_support::no_held_checkouts().as_ref(),
                     discovered: &discovered,
@@ -2128,12 +2131,10 @@ mod tests {
     }
 
     async fn registration_scenario(contention: super::registration_race::Contention) {
-        // The authoring lock is process-wide per namespace. Waiting on another test's lock would let
-        // paused time run to this test's deadline, so each scenario takes a namespace of its own.
-        let test_namespace = match contention {
-            super::registration_race::Contention::Once => "registration-once",
-            super::registration_race::Contention::Persistent => "registration-persistent",
-        };
+        // Each scenario's authoring locks are its own daemon's (#4807), so both scenarios share a
+        // namespace without waiting on each other.
+        let test_namespace = "flotilla";
+        let authoring = flotilla_charter::charter_store::AuthoringLocks::default();
         let temp = tempfile::tempdir().expect("checkout directory");
         let remote = "https://github.com/example/app";
         let repository_spec = RepositorySpec::remote(remote).expect("repository spec");
@@ -2193,6 +2194,7 @@ mod tests {
             discovered_checkouts: &discovered,
             clock: &clock,
             namespace: &namespace,
+            authoring: authoring.clone(),
             repository_index: RepositoryIndex {
                 lifecycle_reads: crate::test_support::no_held_checkouts().as_ref(),
                 discovered: &discovered,
@@ -2205,7 +2207,7 @@ mod tests {
         // #2777 review: exercise bootstrap's handoff to ops materialization
         // while the fleet writer's namespace critical section contends. A
         // retained non-reentrant guard must fail this deadline, not hang CI.
-        let fleet_lock = flotilla_charter::charter_store::authoring_lock(test_namespace);
+        let fleet_lock = authoring.namespace(test_namespace);
         if matches!(contention, super::registration_race::Contention::Persistent) {
             let registration = service.project_register(temp.path().to_str().expect("checkout path"));
             tokio::pin!(registration);
