@@ -484,7 +484,8 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
   // A reordered run's row offers Reset order, which returns it to data order.
   UIShell_ReorderDrag menu = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c3"), v2f32(0, 0), str8_zero(), 0, UIShell_ReorderMode_RightClick, str8_zero());
   ReorderCheck(menu.menu, "reordered row opens its menu");
-  uishell_sidebar_set_order(&state, loop, 0, 0);
+  state.order_pending = 1; state.order_loop = loop; state.order_row = (WheelhouseEntity){0};
+  uishell_sidebar_order_commit(&state);
   ReorderCheck(str8_match(uishell_sidebar_reorder_ids(scratch.arena, &state, convoy), str8_lit("c1 c2 c3"), 0), "reset returns data order");
   ReorderCheck(!uishell_sidebar_order_saved(&state, loop), "reset forgets the saved run");
 

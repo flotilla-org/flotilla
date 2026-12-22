@@ -167,6 +167,21 @@ uishell_hover_card_test_pin_count(CFG_Node *window)
 
 // A pin of host entity `kind`/`id` (both may be empty) added last to local
 // group `group`, as a saved layout has one; its ghost id, in `arena`.
+// Sends the pending drop as render's end does, then whether the run it
+// placed a row in shows `ids` (ghost ids), in order.
+internal B32
+uishell_hover_card_test_run_is(Arena *arena, UIShell_SidebarState *state, UIShell_ControlledSplit *split, String8 *ids, U64 count)
+{
+  if(!state->order_pending) { return 0; }
+  String8 loop = push_str8_copy(arena, state->order_loop);
+  uishell_sidebar_publish(state, split);
+  uishell_sidebar_order_commit(state);
+  WheelhouseEntity *run = 0;
+  if(uishell_sidebar_siblings(arena, state, loop, &run) != count) { return 0; }
+  for(U64 i = 0; i < count; i++) { if(!str8_match(uishell_sidebar_string(run[i].id), ids[i], 0)) { return 0; } }
+  return 1;
+}
+
 internal String8
 uishell_hover_card_test_put_pin(Arena *arena, RD_WindowState *ws, String8 group, String8 kind, String8 id, String8 label)
 {
@@ -2428,17 +2443,14 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       for(U64 p = 0; group && p < group->pin_count; p++)
       { if(!str8_match(group->pins[p].ghost, ghosts[0], 0) && !str8_match(group->pins[p].ghost, ghosts[1], 0)) { added = &group->pins[p]; } }
       ghosts[2] = added ? push_str8_copy(scratch.arena, added->ghost) : str8_zero();
-      B32 ordered = fixture.order_pending && fixture.order_count == 3 &&
-        str8_match(uishell_sidebar_string(fixture.order[0].id), ghosts[0], 0) &&
-        str8_match(uishell_sidebar_string(fixture.order[1].id), ghosts[2], 0) &&
-        str8_match(uishell_sidebar_string(fixture.order[2].id), ghosts[1], 0);
+      String8 shown_after_add[3] = {ghosts[0], ghosts[2], ghosts[1]};
+      B32 ordered = uishell_hover_card_test_run_is(scratch.arena, &fixture, &drop_split, shown_after_add, 3);
       CardCheck(added && str8_match(uishell_sidebar_string(added->target.id), uishell_sidebar_string(entity.entity.id), 0) &&
         uishell_sidebar_pin_expanded(added) && !original->open && !fixture.drag_card && ordered,
         "a card released on a group's insertion point becomes a ghost there, as a card, at that index");
-      fixture.order_pending = 0;
-      // Down to a middle slot, from the top of [first, second, added]: the
-      // line between second and added is index 2 (counting every item, as the
-      // line does), so first lands between them.
+      // Down to a middle slot, from the top of [first, added, second] (the
+      // drop above saved): the line between added and second is index 2
+      // (counting every item, as the line does), so first lands between them.
       uishell_sidebar_publish(&fixture, &drop_split);
       uishell_sidebar_refresh(&fixture);
       UIShell_HoverCard *first = uishell_sidebar_saved_card(ws, uishell_sidebar_pin_by_ghost(window, ghosts[0]));
@@ -2446,10 +2458,10 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
       fixture.group_claim_index = 2; fixture.group_claim_build = test->build_index;
       uishell_sidebar_drag_finish(ws);
       UIShell_LocalPin *first_pin = uishell_sidebar_pin_by_ghost(window, ghosts[0]);
-      CardCheck(fixture.order_pending && fixture.order_count == 3 && first_pin && str8_match(first_pin->group->id, group_id, 0) && first->open &&
-        str8_match(uishell_sidebar_string(fixture.order[1].id), ghosts[0], 0),
+      String8 shown_after_move[3] = {ghosts[2], ghosts[0], ghosts[1]};
+      CardCheck(first_pin && str8_match(first_pin->group->id, group_id, 0) && first->open &&
+        uishell_hover_card_test_run_is(scratch.arena, &fixture, &drop_split, shown_after_move, 3),
         "a pinned card dragged down to a middle insertion point moves its own ghost there, not one past it");
-      fixture.order_pending = 0;
       // A stale claim (two builds old), or one the pointer has left, doesn't
       // capture a release.
       fixture.group_claim_build = test->build_index-2;
