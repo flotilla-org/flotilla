@@ -224,8 +224,11 @@ os = ["macos", "windows"]
 command = 'python3 tools/validate-terminal-fixture-ppm.py "$task_dir/terminal.ppm"'
 os = ["macos"]
 
+# Its X clients come and go. Xvfb resets when the last one leaves, and drops a
+# client that connects meanwhile, unless told -noreset (#5239). -s replaces xvfb-run's
+# own screen, so it is named again.
 [[diagnostic]]
-command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
+command = "timeout 120s xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 tools/test-x11-popup.py"
 env = { WHEELHOUSE_BINARY = "$binary" }
 os = ["linux"]
 
