@@ -848,6 +848,16 @@ impl Renderer {
         self.invalidate_resolves();
     }
 
+    /// Replace a filterable 2D colour surface between frames, for example
+    /// after resize. Keeps pipelines and geometry resident. Call display_changed
+    /// instead for new content in the same view.
+    #[cfg(feature = "surface-map")]
+    pub fn replace_display(&mut self, device: &Device, view: TextureView) {
+        self.sampling.display = view;
+        self.refresh_sampling(device);
+        self.display_changed();
+    }
+
     fn build_with_display(
         device: &Device,
         format: TextureFormat,
