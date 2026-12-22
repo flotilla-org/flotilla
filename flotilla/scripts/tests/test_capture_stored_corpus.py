@@ -369,6 +369,47 @@ class StoreReplayTest(unittest.TestCase):
         self.assertEqual({masked["identity"]["name"], masked["snapshot"]["name"], masked["events"][0]["name"]}, {"secret-message"})
 
 
+HOST_ID = "1854698ceb9965dd8c1c1100c932f29b"
+HOST = {"apiVersion": "flotilla.work/v1", "kind": "Host", "metadata": {"name": HOST_ID},
+        "spec": {"display_name": "secret-feta", "connection": {"kind": "ssh_host", "owning_daemon": HOST_ID,
+                                                                "destination": "crew@secret-kiwi.lab:22"}},
+        "status": {"description": {"host_name": "secret-feta", "node": {"node_id": HOST_ID, "display_name": "secret-feta"}}}}
+PLACED = {"apiVersion": "flotilla.work/v1", "kind": "Convoy",
+          "spec": {"selected_candidate": {"kind": f"host-direct-{HOST_ID}"},
+                   "refused_candidates": [{"kind": "docker-crew-image-secret-feta"}, {"kind": "docker-on-secret-kiwi.lab"}],
+                   "exit": {"done": f"$host == secret-feta"}}}
+
+
+class HostIdentifierTest(unittest.TestCase):
+    def setUp(self):
+        self.identifiers = capture.host_identifiers([HOST])
+        self.masker = capture.Masker(b"salt-for-tests!!", hosts=self.identifiers)
+
+    def test_every_id_name_and_address_of_a_host_record_is_an_identifier(self):
+        self.assertEqual(self.identifiers, {HOST_ID, "secret-feta", "crew@secret-kiwi.lab:22", "secret-kiwi.lab:22", "secret-kiwi.lab"})
+
+    def test_a_kept_name_keeps_its_prefix_and_masks_the_host_as_it_is_masked_alone(self):
+        masked = self.masker.document(PLACED)
+        self.assertEqual(masked["spec"]["selected_candidate"]["kind"], "host-direct-" + self.masker.string(HOST_ID))
+        self.assertEqual(masked["spec"]["refused_candidates"][0]["kind"], "docker-crew-image-" + self.masker.document(HOST)["spec"]["display_name"])
+        self.assertEqual(masked["spec"]["refused_candidates"][1]["kind"], "docker-on-" + self.masker.string("secret-kiwi.lab"))
+        self.assertNotIn("secret", json.dumps(masked))
+        self.assertNotIn(HOST_ID, json.dumps(masked))
+        capture.refuse_identifiers({"Convoy.json": capture.compact(masked)}, self.identifiers)
+
+    def test_output_holding_an_identifier_is_refused(self):
+        for text in (f'{{"kind":"host-direct-{HOST_ID}"}}', '"docker-on-secret-kiwi.lab"', '"secret-feta"'):
+            with self.subTest(text=text), self.assertRaisesRegex(RuntimeError, "refusing to write"):
+                capture.refuse_identifiers({"Convoy.json": text}, self.identifiers)
+        # Inside a longer token, an identifier is not one: a masked hex string may contain any.
+        capture.refuse_identifiers({"Convoy.json": f'"a{HOST_ID}"'}, self.identifiers)
+
+    def test_store_homes_are_identifiers_and_writers_are_not(self):
+        found = capture.host_identifiers([], [FEED])
+        self.assertIn("secret-node", found)
+        self.assertNotIn("secret-writer", found)
+
+
 class CoveringTest(unittest.TestCase):
     def setUp(self):
         self.masker = capture.Masker(b"salt-for-tests!!")
@@ -520,6 +561,18 @@ class CaptureTest(unittest.TestCase):
             again = subprocess.run(command, capture_output=True, text=True)
             self.assertNotEqual(again.returncode, 0)
             self.assertIn("already exists", again.stderr)
+
+            # A check that needs a Host's name verbatim keeps it back: the capture refuses to
+            # write anything.
+            naming = Path(temp) / "naming.py"
+            naming.write_text("import sys\nfor line in sys.stdin:\n"
+                              "    need = 'secret-host' if '\"Host\"' in line else ('' if 'apiVersion' in line else 'Turn')\n"
+                              "    print('ok' if need in line else 'error: ' + need, flush=True)\n")
+            refused = subprocess.run([*command[:2], "r43", *command[3:-1], json.dumps([sys.executable, str(naming)])],
+                                     capture_output=True, text=True)
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn("refusing to write: a Host record's id, name or address is in the output", refused.stderr)
+            self.assertFalse((output / "r43").exists())
 
 
 if __name__ == "__main__":

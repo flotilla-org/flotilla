@@ -7,6 +7,9 @@ Run on a fleet host after a roll, from a checkout of the rolled build, against i
     sqlite3 STATE_DIR/decided.sqlite ".backup /tmp/decided-copy.sqlite"   # flotillad's --state-dir
     scripts/capture-stored-corpus r1144 --store /tmp/decided-copy.sqlite
 
+Outside a Git checkout (a source tree without `.git`), the build needs `FLOTILLA_TREE_COMMIT`
+set to the tree's commit.
+
 It writes two parts, each masked, as a JSON array of compact documents, one per line:
 
 - `<generation>/<Kind>.json`, the served documents: it asks the daemon which kinds it serves,
@@ -38,7 +41,12 @@ The repository is public, so before anything is written:
   enum variant's name (`VARIANT`, as a stored CBOR document writes one), or what the check needs;
   any other key is masked like a string.
 
-Review every file and the strings the store part kept before committing, and never refresh a
+- The ids, names and addresses of every Host record it reads (`host_identifiers`) are masked
+  inside strings it keeps (a FulfilmentKind named `host-direct-<host id>` keeps its prefix), as
+  each is masked where it stands alone. If one is still anywhere in the output, the capture
+  refuses to write anything (`refuse_identifiers`).
+
+Review every file and the strings each part kept before committing, and never refresh a
 corpus to make a schema-changing PR pass: fix the decoder instead.
 """
 
@@ -125,16 +133,94 @@ VERSION = re.compile(r"v?\d+\.\d+(?:\.\d+)?(?:[-+][0-9A-Za-z.-]+)?")
 FIXED_TIME = "2026-01-01T00:00:00Z"
 
 
+def identifiers_pattern(identifiers):
+    """A pattern matching any of `identifiers` as a whole token (not inside a longer run of
+    letters and digits), the longest first; `None` for none."""
+    if not identifiers:
+        return None
+    alternatives = "|".join(re.escape(identifier) for identifier in sorted(identifiers, key=lambda text: (-len(text), text)))
+    return re.compile(rf"(?<![A-Za-z0-9])(?:{alternatives})(?![A-Za-z0-9])")
+
+
+def host_identifiers(hosts, feeds=()):
+    """The ids, names and addresses of the Host records `hosts` (served documents with their
+    metadata), and the homes (each a host's node id) and Host names of the store `feeds`: what
+    no corpus file may hold as written. A change's writer is not one: it may be a component's
+    name (`admission`)."""
+    found = set()
+
+    def add(value):
+        if isinstance(value, str) and value and value not in KEPT_VALUES and not NUMBER.fullmatch(value):
+            found.add(value)
+
+    for host in hosts:
+        spec = host.get("spec") or {}
+        description = (host.get("status") or {}).get("description") or {}
+        add((host.get("metadata") or {}).get("name"))
+        add(spec.get("display_name"))
+        for field, value in (spec.get("connection") or {}).items():
+            if field == "kind":
+                continue
+            add(value)
+            if isinstance(value, str) and "@" in value:
+                address = value.rsplit("@", 1)[1]
+                add(address)
+                add(address.rsplit(":", 1)[0] if re.fullmatch(r".+:\d+", address) else None)
+        add(description.get("host_name"))
+        add(description.get("environment_id"))
+        add((description.get("node") or {}).get("node_id"))
+        add((description.get("node") or {}).get("display_name"))
+    for feed in feeds:
+        if feed["kind"] == "Host":
+            add(feed["identity"]["name"])
+        for event in feed["events"]:
+            add(event["home"])
+        for change in feed["changes"]:
+            add(change["home"])
+    return frozenset(found)
+
+
+def refuse_identifiers(files, identifiers):
+    """Refuses a capture whose output (`files`, path to text) holds any Host identifier."""
+    pattern = identifiers_pattern(identifiers)
+    if pattern is None:
+        return
+    found = sorted({(str(path), match.group(0)) for path, text in files.items() for match in pattern.finditer(text)})
+    if found:
+        listed = "; ".join(f"{path}: {identifier!r}" for path, identifier in found[:20])
+        raise RuntimeError(f"refusing to write: a Host record's id, name or address is in the output ({len(found)}): {listed}")
+
+
 class Masker:
     """Masks documents under one salt, so equal strings mask equally within a capture. A string
     in `keep` is kept wherever it appears, as a value or a key: the store part's replay check
-    finds those a decoder needs verbatim (`capture_store`)."""
+    finds those a decoder needs verbatim (`capture_store`).
 
-    def __init__(self, salt=None, keep=frozenset(), kept_keys=KEPT_KEYS, kept_trees=KEPT_TREES):
+    `hosts` are the ids, names and addresses of the Host records the capture read
+    (`host_identifiers`): inside a string kept for its key (a FulfilmentKind's name such as
+    `host-direct-<host id>`), each is masked as it is wherever it stands alone, and the rest kept."""
+
+    def __init__(self, salt=None, keep=frozenset(), kept_keys=KEPT_KEYS, kept_trees=KEPT_TREES, hosts=frozenset()):
         self.salt = salt if salt is not None else secrets.token_bytes(16)
         self.keep = frozenset(keep)
         self.kept_keys = kept_keys
         self.kept_trees = kept_trees
+        self.hosts = frozenset(hosts)
+        self.host_pattern = identifiers_pattern(self.hosts)
+
+    def vocabulary(self, value):
+        """A string kept for its key, with any Host identifier in it masked."""
+        if self.host_pattern is None:
+            return value
+        return self.host_pattern.sub(lambda match: self.string(match.group(0)), value)
+
+    def kept(self, value):
+        """A tree kept whole (`KEPT_TREES`), with any Host identifier in it masked."""
+        if isinstance(value, dict):
+            return {self.vocabulary(k): self.kept(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [self.kept(v) for v in value]
+        return self.vocabulary(value) if isinstance(value, str) else value
 
     def token(self, text, length=10):
         return hashlib.sha256(self.salt + text.encode()).hexdigest()[:length]
@@ -283,11 +369,11 @@ class Masker:
             or (FIELD_NAME.fullmatch(key) and not BASE32_KEY.fullmatch(key))
             or VARIANT.fullmatch(key)
         )
-        return key if kept else self.string(key)
+        return self.vocabulary(key) if kept else self.string(key)
 
     def document(self, value, key=""):
         if key in self.kept_trees:
-            return value
+            return self.kept(value)
         if isinstance(value, dict) and list(value) == ["$bytes"]:
             # A CBOR byte string, from a stored document: same length, masked.
             return {"$bytes": self.bytes(value["$bytes"])}
@@ -296,7 +382,7 @@ class Masker:
         if isinstance(value, list):
             return [self.document(v, key) for v in value]
         if isinstance(value, str):
-            return value if key in self.kept_keys else self.string(value)
+            return self.vocabulary(value) if key in self.kept_keys else self.string(value)
         return value
 
 
@@ -375,9 +461,9 @@ def covering(found, sizes):
     return sorted(chosen, key=lambda index: (sizes[index], index))
 
 
-def write_documents(path, documents):
+def documents_text(documents):
     """A JSON array, one compact document per line."""
-    path.write_text("[\n" + ",\n".join(compact(document) for document in documents) + "\n]\n" if documents else "[]\n")
+    return "[\n" + ",\n".join(compact(document) for document in documents) + "\n]\n" if documents else "[]\n"
 
 
 class FeedMasker:
@@ -561,11 +647,11 @@ def needed(units, replays, given=frozenset()):
         run = max(run // 2, 1)
 
 
-def store_masker(salt, keep=frozenset()):
+def store_masker(salt, keep=frozenset(), hosts=frozenset()):
     """The masker of the store part: a served document's, keeping no value for its key, since
     `KEPT_KEYS` and `KEPT_TREES` describe served documents (a stored edge's `authority` is a
     name, a served one a closed vocabulary). The replay check keeps what the store needs."""
-    return Masker(salt, keep, kept_keys=frozenset(), kept_trees=frozenset())
+    return Masker(salt, keep, kept_keys=frozenset(), kept_trees=frozenset(), hosts=hosts)
 
 
 def select(label, originals, mask, found_of, check, progress):
@@ -627,7 +713,7 @@ def capture_store(lines, masker, replay, progress=lambda line: None):
             feeds.setdefault(entry["kind"], []).append(entry["feed"])
 
     def mask(feed, keep=frozenset()):
-        return FeedMasker(store_masker(masker.salt, keep)).feed(feed)
+        return FeedMasker(store_masker(masker.salt, keep, masker.hosts)).feed(feed)
 
     return {kind: select(f"store/{kind}", originals, mask, feed_features, replay, progress) for kind, originals in feeds.items()}
 
@@ -637,7 +723,7 @@ def capture_served(records, masker, check, progress=lambda line: None):
     kept because the corpus tests read them verbatim (`check`)."""
 
     def mask(document, keep=frozenset()):
-        return Masker(masker.salt, keep).document(document)
+        return Masker(masker.salt, keep, hosts=masker.hosts).document(document)
 
     return {kind: select(kind, originals, mask, features, check, progress) for kind, originals in records.items()}
 
@@ -672,10 +758,12 @@ def get(socket_path, path):
 
 
 def served(socket_path):
-    """Each served kind's records, unmasked: never write them as they are."""
+    """Each served kind's records, unmasked: never write them as they are; and the Host records
+    whole, with their metadata, for `host_identifiers`."""
     discovery = get(socket_path, API)
     namespaces = discovery.get("namespaces", {})
     captured = {}
+    hosts = []
     for plural in discovery["kinds"]:
         kind = None
         documents = []
@@ -684,11 +772,13 @@ def served(socket_path):
             for item in listing["items"]:
                 kind = kind or item.get("kind")
                 documents.append(stored_document(item, kind))
+                if kind == "Host":
+                    hosts.append(item)
         if kind:
             captured[kind] = documents
         else:
             print(f"{plural}: no records", file=sys.stderr)
-    return captured
+    return captured, hosts
 
 
 def default_socket():
@@ -726,9 +816,11 @@ def main():
         parser.error(f"{destination} already exists; never overwrite a corpus")
     root = pathlib.Path(__file__).resolve().parents[1]
     lines = args.store_feeds.read_text().splitlines() if args.store_feeds else store_feeds(args.store.resolve(), root)
+    records, hosts = served(args.socket)
+    feeds = [json.loads(line)["feed"] for line in lines if line.strip()]
+    identifiers = host_identifiers(hosts, feeds)
     # One masker for both parts, so a name masks the same in a served record and a stored one.
-    masker = Masker()
-    records = served(args.socket)
+    masker = Masker(hosts=identifiers)
 
     def progress(line):
         print(line, file=sys.stderr, flush=True)
@@ -739,16 +831,20 @@ def main():
         stored = capture_store(lines, masker, replay, progress)
     finally:
         replay.close()
+    files = {destination / f"{kind}.json": documents_text(documents) for kind, (documents, _, _) in captured.items()}
+    files.update({destination / "store" / f"{kind}.json": documents_text(documents) for kind, (documents, _, _) in stored.items()})
+    refuse_identifiers(files, identifiers)
     destination.mkdir(parents=True)
     (destination / "store").mkdir()
+    for path, text in files.items():
+        path.write_text(text)
     for kind, (documents, count, kept) in sorted(captured.items()):
-        write_documents(destination / f"{kind}.json", documents)
         print(f"{kind}: {len(documents)} of {count} records; kept for decoding: {kept}", file=sys.stderr)
     for kind, (documents, count, kept) in sorted(stored.items()):
-        write_documents(destination / "store" / f"{kind}.json", documents)
         print(f"store/{kind}: {len(documents)} of {count} resources; kept for decoding: {kept}", file=sys.stderr)
-    size = sum(path.stat().st_size for path in destination.rglob("*.json"))
-    print(f"Wrote {destination} ({size} bytes); review every file before committing", file=sys.stderr)
+    size = sum(len(text.encode()) for text in files.values())
+    print(f"Wrote {destination} ({size} bytes, holding none of {len(identifiers)} Host identifiers); "
+          "review every file before committing", file=sys.stderr)
 
 
 if __name__ == "__main__":
