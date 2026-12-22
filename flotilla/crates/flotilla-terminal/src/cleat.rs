@@ -20,6 +20,8 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
 
 const ENDPOINT_CACHE_TTL: Duration = Duration::from_secs(1);
+/// Matches a recognized composer that holds no draft.
+const EMPTY_COMPOSER: &str = "composer[value='']";
 const RECORDING_PRUNE_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// `$1`/`$2` name the dead daemon generation, whose registered PID must still be dead; the rest are
 /// the session directories cleat lists for it.
@@ -155,7 +157,7 @@ impl CleatTerminalPool {
         // Cleat owns paste encoding and Enter in the same daemon transaction.
         // End option parsing before either positional argument: raw crew text
         // can itself be an option spelling such as --help or a Markdown bullet.
-        let mut args = vec!["send", "--submit", "--if", "composer[value='']", "--controller-idle", "2s"];
+        let mut args = vec!["send", "--submit", "--if", EMPTY_COMPOSER, "--controller-idle", "2s"];
         if let Some(key) = key {
             args.extend(["--key", key]);
         }
@@ -455,6 +457,13 @@ impl TerminalPool for CleatTerminalPool {
         let label = flotilla_provider_runtime::command_channel_label(&self.binary, &args);
         let output = self.runner.run_output(&self.binary, &args, Path::new("/"), &label).await?;
         if output.success() {
+            // The clear's keys are written, not yet drawn: until the application redraws, the
+            // composer still reads as the draft and refuses the turn (#5167). One that stays
+            // undrawn is cleared all the same, and the turn's own guard refuses it.
+            let wait = ["wait", session, "--select", EMPTY_COMPOSER, "--timeout", "5"];
+            if let Err(error) = run!(self.runner, &self.binary, &wait, Path::new("/")) {
+                tracing::warn!(%session, %error, "a cleared composer was not seen empty");
+            }
             return Ok(true);
         }
         match (output.exit_code, output.stderr.trim().split_once(':').map(|(code, _)| code)) {
@@ -1049,6 +1058,7 @@ mod tests {
             Ok(String::new()),
             Ok(String::new()),
             Ok(String::new()),
+            Ok(String::new()),
         ]));
         let pool =
             crate::scan_cache::SharedTerminalPool::new(Arc::new(test_pool(runner.clone(), "cleat")), std::time::Duration::from_secs(1));
@@ -1058,7 +1068,7 @@ mod tests {
         pool.operator_deliver("agent", "turn").await.unwrap();
         pool.type_without_submit("agent", "draft").await.unwrap();
         let verbs: Vec<_> = logical_calls(&runner).into_iter().map(|call| call.1[..2].join(" ")).collect();
-        assert_eq!(verbs, ["inspect agent", "clear-composer agent", "send --submit", "send --submit", "send --paste"]);
+        assert_eq!(verbs, ["inspect agent", "clear-composer agent", "wait agent", "send --submit", "send --submit", "send --paste"]);
     }
 
     // Only explicit pre-write controller refusals establish a safe retry;
@@ -1139,7 +1149,9 @@ mod tests {
     }
 
     // The draft is read verbatim from recognition and cleared only by cleat's
-    // atomic exact-value and quiet-controller guard, including multiline text.
+    // atomic exact-value and quiet-controller guard, including multiline text. A clear
+    // answers once the composer reads empty, so a turn is not refused over a draft that is
+    // gone but still drawn (#5167); one never seen empty is cleared all the same.
     #[tokio::test]
     async fn abandoned_draft_uses_guarded_clear_and_preserves_racing_input() {
         use flotilla_provider_runtime::CommandOutput;
@@ -1148,12 +1160,18 @@ mod tests {
             // The predicate under test compares the stamp with the system clock, so a recent input is stamped from it.
             let inspection = serde_json::json!({"last_controller_input_at": if recent { Some(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64) } else { None }, "recognizer":{"observation":{"roles":[{"role":"composer","value":draft}]}}});
             let mut outputs = vec![Ok(CommandOutput { stdout: inspection.to_string(), stderr: String::new(), exit_code: Some(0) })];
+            if clear_matches {
+                outputs.push(Ok(CommandOutput { stdout: String::new(), stderr: "wait timed out".into(), exit_code: Some(1) }));
+            }
             if !recent {
-                outputs.push(Ok(CommandOutput {
-                    stdout: String::new(),
-                    stderr: "not-matched: draft changed".into(),
-                    exit_code: Some(if clear_matches { 0 } else { 1 }),
-                }));
+                outputs.insert(
+                    1,
+                    Ok(CommandOutput {
+                        stdout: String::new(),
+                        stderr: "not-matched: draft changed".into(),
+                        exit_code: Some(if clear_matches { 0 } else { 1 }),
+                    }),
+                );
             }
             let runner = Arc::new(MockRunner::with_outputs(outputs));
             let pool = test_pool(runner.clone(), "cleat");
@@ -1165,6 +1183,9 @@ mod tests {
                     logical_calls(&runner)[1].1,
                     ["clear-composer", "agent", &format!("--draft={draft}"), "--controller-idle", "2m"]
                 );
+                let waited: Vec<_> = logical_calls(&runner).into_iter().skip(2).map(|call| call.1).collect();
+                let wait = ["wait", "agent", "--select", "composer[value='']", "--timeout", "5"].map(String::from).to_vec();
+                assert_eq!(waited, if clear_matches { vec![wait] } else { vec![] });
             }
         }
     }

@@ -2,16 +2,11 @@
 //! only: a person's half-written input is not replicated state, and a restart
 //! that loses it loses no more than the terminal itself would.
 
-use std::{collections::HashMap, sync::Mutex, time::Duration};
+use std::{collections::HashMap, sync::Mutex};
 
 use tracing::{info, warn};
 
 use crate::{TerminalPool, TerminalSubmission};
-
-/// How long an application is given to redraw its composer empty once a draft is cleared from it.
-/// Claude Code 2.1.337 and 2.1.354 took under 50 ms (#5167).
-const REDRAWN_WITHIN: Duration = Duration::from_secs(2);
-const REDRAW_POLL: Duration = Duration::from_millis(50);
 
 /// Drafts cleared from each session's composer and not yet typed back.
 #[derive(Debug, Default)]
@@ -35,16 +30,12 @@ impl ComposerDrafts {
         text: &str,
         key: &str,
     ) -> Result<TerminalSubmission, String> {
-        let mut cleared = false;
         match pool.abandoned_draft(session).await {
             Ok(None) => {}
             Ok(Some(draft)) => {
                 self.hold(session, draft.clone());
                 match pool.clear_draft(session, &draft).await {
-                    Ok(true) => {
-                        cleared = true;
-                        info!(%session, chars = draft.chars().count(), "abandoned composer draft held in memory for a turn");
-                    }
+                    Ok(true) => info!(%session, chars = draft.chars().count(), "abandoned composer draft held in memory for a turn"),
                     Ok(false) => {
                         // Still in the composer, or replaced by newer input: not ours to restore.
                         self.release(session, &draft);
@@ -58,18 +49,7 @@ impl ComposerDrafts {
             }
             Err(error) => return Ok(TerminalSubmission::Refused(format!("draft-unavailable: {error}"))),
         }
-        // The clear's keys are written, not yet drawn: until the application redraws, the composer
-        // still reads as the draft and refuses the turn. Typing the draft back on that refusal would
-        // bring the next turn to the same refusal, for good (#5167).
-        let redrawn = tokio::time::Instant::now() + REDRAWN_WITHIN;
-        let submission = loop {
-            let submission = pool.guarded_deliver(session, text, key).await;
-            let undrawn = matches!(&submission, Ok(TerminalSubmission::Refused(reason)) if reason.starts_with("not-matched") || reason.starts_with("role-absent"));
-            if !(cleared && undrawn) || tokio::time::Instant::now() >= redrawn {
-                break submission;
-            }
-            tokio::time::sleep(REDRAW_POLL).await;
-        };
+        let submission = pool.guarded_deliver(session, text, key).await;
         self.restore(pool, session).await;
         submission
     }
@@ -124,9 +104,6 @@ mod tests {
     struct Composer {
         value: Mutex<String>,
         clear_refused: bool,
-        /// Sends the composer still reads as the draft for, once it is cleared.
-        redraws_after: u32,
-        undrawn: Mutex<u32>,
         typing_refused: Mutex<bool>,
         log: Mutex<Vec<String>>,
     }
@@ -143,13 +120,10 @@ mod tests {
                 return Ok(false);
             }
             value.clear();
-            *self.undrawn.lock().unwrap() = self.redraws_after;
             Ok(true)
         }
         async fn guarded_deliver(&self, _session: &str, text: &str, _key: &str) -> Result<TerminalSubmission, String> {
-            let mut undrawn = self.undrawn.lock().unwrap();
-            if *undrawn > 0 || !self.value.lock().unwrap().is_empty() {
-                *undrawn = undrawn.saturating_sub(1);
+            if !self.value.lock().unwrap().is_empty() {
                 return Ok(TerminalSubmission::Refused("not-matched: composer not empty".into()));
             }
             self.log.lock().unwrap().push(format!("submit {text}"));
@@ -182,7 +156,7 @@ mod tests {
     }
 
     fn composer(value: &str) -> Composer {
-        Composer { value: Mutex::new(value.into()), redraws_after: 2, ..Default::default() }
+        Composer { value: Mutex::new(value.into()), ..Default::default() }
     }
 
     #[tokio::test]
