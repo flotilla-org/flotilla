@@ -137,6 +137,13 @@ def targets():
         ],
     )
 
+    # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
+    script_test(
+        name = "capture-stored-corpus",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_capture_stored_corpus"],
+        srcs = ["scripts/capture-stored-corpus", "scripts/tests/test_capture_stored_corpus.py"],
+    )
+
     script_test(
         name = "codex-token-refresh",
         cmd = ["{python}", "-m", "unittest", "scripts.tests.test_codex_token_refresh"],
