@@ -406,6 +406,13 @@ host's readiness. An instance a drydockd adds on reload is served from
 flotillad's next start; the instances it already serves follow drydockd's
 readiness as it changes.
 
+A drydock vessel's crew never runs as root. It runs as the user who owns the
+host checkouts mounted in the vessel, where that is not root, and otherwise as
+the user the vessel's image declares (`USER` in its Dockerfile, which the
+composed crew images set). An image that declares none, or root, fails the
+environment, and `convoy explain` names the image. So does a provider whose
+drydock module does not report the declared user; `docker_engine` does.
+
 Admission places a drydock kind on the host whose flotillad advertises its
 drydockd. A kind whose drydockd or provider no host advertises is refused with
 that reason and never selected. When the provider declares `host_path` storage

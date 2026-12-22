@@ -795,6 +795,7 @@ fn an_unreadable_created_environment_is_left_made() {
         timestamp: None,
         vendor: None,
         mounts: None,
+        image_user: None,
     };
     let failure = created(&environment).expect_err("flotilla reads a stopped environment only with its cause");
     assert_eq!(failure.left, flotilla_api::Left::Made { provider: "reference".into(), id: "vendor-7".into() });
