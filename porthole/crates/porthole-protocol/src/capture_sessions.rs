@@ -329,8 +329,15 @@ mod tests {
         let mut stream = peer(b"{\"op\":\"native_capture_opened\",\"publication\":\"cpu\",\"epoch\":3}\nSETUP");
         let opened = exchange_native_attach(&mut stream, "s\"1", "t").unwrap();
         assert_eq!(opened, (WindowsNativePublication::Cpu, 3));
-        assert_eq!(stream.written, b"{\"op\":\"open_native_capture\",\"session_id\":\"s\\\"1\",\"attach_token\":\"t\"}\n");
-        assert_eq!(stream.reply.position(), stream.reply.get_ref().len() as u64 - 5, "setup bytes stay unread");
+        assert_eq!(
+            stream.written,
+            b"{\"op\":\"open_native_capture\",\"session_id\":\"s\\\"1\",\"attach_token\":\"t\"}\n"
+        );
+        assert_eq!(
+            stream.reply.position(),
+            stream.reply.get_ref().len() as u64 - 5,
+            "setup bytes stay unread"
+        );
     }
 
     #[test]
@@ -338,12 +345,19 @@ mod tests {
         use super::{NativeAttachError, exchange_native_attach};
         let refused = exchange_native_attach(&mut peer(b"{\"op\":\"rejected\",\"message\":\"caf\\u00e9 closed\"}\n"), "s", "t");
         assert!(matches!(refused, Err(NativeAttachError::Rejected(message)) if message == "caf\u{e9} closed"));
-        let unknown = exchange_native_attach(&mut peer(b"{\"op\":\"native_capture_opened\",\"publication\":\"gl\",\"epoch\":1}\n"), "s", "t");
+        let unknown = exchange_native_attach(
+            &mut peer(b"{\"op\":\"native_capture_opened\",\"publication\":\"gl\",\"epoch\":1}\n"),
+            "s",
+            "t",
+        );
         assert!(matches!(unknown, Err(NativeAttachError::Protocol(_))));
         let closed = exchange_native_attach(&mut peer(b"{\"op\""), "s", "t");
         assert!(matches!(closed, Err(NativeAttachError::Io(_))));
         let long = vec![b' '; super::MAX_NATIVE_ATTACH_REPLY + 1];
-        assert!(matches!(exchange_native_attach(&mut peer(&long), "s", "t"), Err(NativeAttachError::Protocol(_))));
+        assert!(matches!(
+            exchange_native_attach(&mut peer(&long), "s", "t"),
+            Err(NativeAttachError::Protocol(_))
+        ));
     }
 
     #[test]

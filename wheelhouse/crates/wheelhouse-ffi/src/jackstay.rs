@@ -4,7 +4,7 @@
 //! jackstay/docs/design/consumer-session.md.
 
 use std::{
-    ffi::{CStr, CString, c_char, c_void},
+    ffi::{c_char, c_void, CStr, CString},
     ptr,
     time::Duration,
 };
@@ -12,13 +12,13 @@ use std::{
 use jackstay::{
     acquisition::arena::FrameDescriptor,
     consumer::{Attach, AttachError, Config, Incarnation, Link, NativeMedia, Path, Publication, Route, Session, State, Taken, Text},
-    ffi::{FT_STATUS_ERROR, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_TIMEOUT, FT_STATUS_UNTRUSTED_PEER, FtStatus},
+    ffi::{FtStatus, FT_STATUS_ERROR, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_TIMEOUT, FT_STATUS_UNTRUSTED_PEER},
     ffi_acquisition::{FtAcquiredFrame, FtAcquisitionReleaseTimeline},
     ffi_input::{FtInputConfig, FtInputEvent},
-    ffi_local::{FtLocalConnection, ft_local_connection_destroy},
+    ffi_local::{ft_local_connection_destroy, FtLocalConnection},
     local::Stream,
 };
-use porthole_protocol::capture_sessions::{NativeAttachError, WindowsNativePublication, exchange_native_attach};
+use porthole_protocol::capture_sessions::{exchange_native_attach, NativeAttachError, WindowsNativePublication};
 
 /// `WH_JS_Media`: what an address publishes.
 const MEDIA_CPU: u32 = 0;
@@ -151,15 +151,7 @@ impl NativeMedia for CNative {
         };
         let mut run = WhJsRun(incarnation);
         // SAFETY: the run and link outlive the call; the strings are owned.
-        let status = unsafe {
-            (self.run)(
-                (&raw mut run).cast(),
-                &mut link,
-                self.gpu,
-                self.service.as_ptr(),
-                self.token.as_ptr(),
-            )
-        };
+        let status = unsafe { (self.run)((&raw mut run).cast(), &mut link, self.gpu, self.service.as_ptr(), self.token.as_ptr()) };
         // SAFETY: still owned when no setup call consumed it.
         unsafe { ft_local_connection_destroy(&mut link) };
         status
@@ -201,19 +193,14 @@ impl Attach for PortholeAttach {
                 } else {
                     FT_STATUS_ERROR
                 };
-                Err(AttachError {
-                    status,
-                    reason: format!("Porthole attach failed ({status})"),
-                })
+                Err(AttachError { status, reason: format!("Porthole attach failed ({status})") })
             }
-            Err(NativeAttachError::Rejected(message)) => Err(AttachError {
-                status: FT_STATUS_UNTRUSTED_PEER,
-                reason: format!("Porthole refused: {message}"),
-            }),
-            Err(NativeAttachError::Protocol(_)) => Err(AttachError {
-                status: FT_STATUS_UNTRUSTED_PEER,
-                reason: "Porthole refused: unrecognised reply".to_owned(),
-            }),
+            Err(NativeAttachError::Rejected(message)) => {
+                Err(AttachError { status: FT_STATUS_UNTRUSTED_PEER, reason: format!("Porthole refused: {message}") })
+            }
+            Err(NativeAttachError::Protocol(_)) => {
+                Err(AttachError { status: FT_STATUS_UNTRUSTED_PEER, reason: "Porthole refused: unrecognised reply".to_owned() })
+            }
         }
     }
 }
@@ -315,51 +302,29 @@ pub unsafe extern "C" fn wh_js_open(
         return ptr::null_mut();
     }
     // SAFETY: the caller's guarantee for the endpoint strings.
-    let (Some(media), Some(input), Some(session), Some(token)) = (unsafe {
-        (
-            owned(endpoint.media),
-            owned(endpoint.input),
-            owned(endpoint.session),
-            owned(endpoint.token),
-        )
-    }) else {
+    let (Some(media), Some(input), Some(session), Some(token)) =
+        (unsafe { (owned(endpoint.media), owned(endpoint.input), owned(endpoint.session), owned(endpoint.token)) })
+    else {
         return ptr::null_mut();
     };
     let route = match endpoint.kind {
-        MEDIA_CPU => Route::Link {
-            publication: Publication::Cpu,
-            handshake: endpoint.handshake,
-        },
-        MEDIA_D3D11 => Route::Link {
-            publication: Publication::Native,
-            handshake: false,
-        },
+        MEDIA_CPU => Route::Link { publication: Publication::Cpu, handshake: endpoint.handshake },
+        MEDIA_D3D11 => Route::Link { publication: Publication::Native, handshake: false },
         MEDIA_MACOS => Route::Service,
-        MEDIA_PORTHOLE if !session.is_empty() && !token.is_empty() => Route::Attach(Box::new(PortholeAttach { session, token: token.clone() })),
+        MEDIA_PORTHOLE if !session.is_empty() && !token.is_empty() => {
+            Route::Attach(Box::new(PortholeAttach { session, token: token.clone() }))
+        }
         _ => return ptr::null_mut(),
     };
     let (Ok(service), Ok(token)) = (CString::new(media.clone()), CString::new(token)) else {
         return ptr::null_mut();
     };
-    let native = native.map(|run| {
-        Box::new(CNative {
-            run,
-            gpu,
-            service,
-            token,
-        }) as Box<dyn NativeMedia>
-    });
+    let native = native.map(|run| Box::new(CNative { run, gpu, service, token }) as Box<dyn NativeMedia>);
     let wake = wake.map(|wake| {
         let wake = CWake { wake, context };
         Box::new(move || wake.call()) as Box<dyn Fn() + Send + Sync>
     });
-    let config = Config {
-        media,
-        input,
-        route,
-        native,
-        wake,
-    };
+    let config = Config { media, input, route, native, wake };
     Session::start(config).map_or(ptr::null_mut(), |session| Box::into_raw(Box::new(session)))
 }
 

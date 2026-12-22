@@ -666,8 +666,18 @@ impl Session {
 
     /// Post pixels as a producer would. For a [`Session::detached`] session.
     #[allow(clippy::too_many_arguments)]
-    pub fn post_pixels(&self, width: u32, height: u32, bytes: &[u8], stride: usize, pixel_format: u32, timestamp_ns: u64, cursor: u64) -> bool {
-        self.shared.post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
+    pub fn post_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        stride: usize,
+        pixel_format: u32,
+        timestamp_ns: u64,
+        cursor: u64,
+    ) -> bool {
+        self.shared
+            .post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
     }
 
     /// Report affordances as a producer would. For viewer diagnostics.
@@ -761,8 +771,18 @@ impl<'a> Incarnation<'a> {
 
     /// Copy a CPU image into the mailbox. False when it is not a valid image.
     #[allow(clippy::too_many_arguments)]
-    pub fn post_pixels(&self, width: u32, height: u32, bytes: &[u8], stride: usize, pixel_format: u32, timestamp_ns: u64, cursor: u64) -> bool {
-        self.shared.post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
+    pub fn post_pixels(
+        &self,
+        width: u32,
+        height: u32,
+        bytes: &[u8],
+        stride: usize,
+        pixel_format: u32,
+        timestamp_ns: u64,
+        cursor: u64,
+    ) -> bool {
+        self.shared
+            .post_pixels(width, height, bytes, stride, pixel_format, timestamp_ns, cursor)
     }
 
     /// Hand a held GPU frame to the viewer, replacing one it has not taken.
@@ -1007,7 +1027,9 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
     }
     // SAFETY: the link's server was verified (or is the caller's own
     // path-bound publication) and this process is its sole recipient.
-    let mut client = media.filter(|_| result == FT_STATUS_OK).map(|link| unsafe { CpuSetupClient::from_stream(link.stream) });
+    let mut client = media
+        .filter(|_| result == FT_STATUS_OK)
+        .map(|link| unsafe { CpuSetupClient::from_stream(link.stream) });
     let cancel = match client.as_ref().map(CpuSetupClient::shutdown_handle) {
         Some(Ok(shutdown)) => Some(Arc::new(CpuCancel {
             cancelled: AtomicBool::new(false),
@@ -1065,7 +1087,15 @@ fn cpu_run(shared: &Shared, link: Link, want_input: bool, request: u32, handshak
             Ok(AcquireOutcome::Frame(lease)) => {
                 let d = *lease.descriptor();
                 let posted = d.height != 0
-                    && incarnation.post_pixels(d.width, d.height, lease.bytes(), d.stride as usize, d.pixel_format, d.timestamp_ns, d.cursor);
+                    && incarnation.post_pixels(
+                        d.width,
+                        d.height,
+                        lease.bytes(),
+                        d.stride as usize,
+                        d.pixel_format,
+                        d.timestamp_ns,
+                        d.cursor,
+                    );
                 cursor = d.cursor;
                 drop(lease);
                 if !posted {
@@ -1110,16 +1140,15 @@ fn native_run(shared: &Shared, native: Option<&dyn NativeMedia>, link: Option<Li
             input: want_input,
             affordances: true,
         };
-        let control = link::open(&shared.input, false).and_then(|control| link::select_tracks(control, want).map_err(link::handshake_status));
+        let control =
+            link::open(&shared.input, false).and_then(|control| link::select_tracks(control, want).map_err(link::handshake_status));
         match control {
             Ok(tracks) => {
                 incarnation.offered = tracks.input;
                 incarnation.input_status = tracks.input_status;
                 incarnation.affordances = tracks.affordances;
             }
-            Err(status) => shared
-                .lock()
-                .input_status(format_args!("Control unavailable (setup {status})")),
+            Err(status) => shared.lock().input_status(format_args!("Control unavailable (setup {status})")),
         }
     }
     native.run(&mut incarnation, link)
@@ -1275,10 +1304,10 @@ fn input_worker(shared: &Shared) {
             let mut confirmed = inner.state.cleanup_confirmed;
             let peer_closed = std::mem::take(&mut inner.peer_closed);
             drop(inner);
-            if let Some(client) = client {
-                if !peer_closed {
-                    confirmed = close_input(client);
-                }
+            if let Some(client) = client
+                && !peer_closed
+            {
+                confirmed = close_input(client);
             }
             inner = shared.lock();
             inner.state.cleanup_confirmed = confirmed;
@@ -1343,7 +1372,11 @@ fn pump_input(shared: &Shared, inner: &mut Inner, in_flight: &mut [(u64, u32); I
     };
     inner.text_bytes -= pending.text_len;
     let client = inner.input.as_ref().expect("input client");
-    match pending.event.map_err(ffi_input::status).and_then(|event| client.send(event).map_err(ffi_input::status)) {
+    match pending
+        .event
+        .map_err(ffi_input::status)
+        .and_then(|event| client.send(event).map_err(ffi_input::status))
+    {
         Ok(sequence) => {
             in_flight[*outstanding] = (sequence, pending.action);
             *outstanding += 1;

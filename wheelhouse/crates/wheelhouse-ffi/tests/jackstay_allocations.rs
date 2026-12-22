@@ -10,8 +10,8 @@ use std::{
     ffi::{c_char, c_void},
     ptr,
     sync::{
-        Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        Mutex,
     },
     thread,
     time::{Duration, Instant},
@@ -19,8 +19,10 @@ use std::{
 
 use jackstay::{
     acquisition::arena::{ArenaConfig, ArenaConsumer, ArenaProducer, FrameDescriptor},
-    ffi::{FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_OK, FT_STATUS_UNSUPPORTED, FtStatus},
-    ffi_acquisition::{FT_ACQUIRE_NEXT, FtAcquiredFrame, FtAcquisitionConsumer, FtAcquisitionRange, ft_acquired_frame_describe, ft_acquisition_acquire},
+    ffi::{FtStatus, FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_OK, FT_STATUS_UNSUPPORTED},
+    ffi_acquisition::{
+        ft_acquired_frame_describe, ft_acquisition_acquire, FtAcquiredFrame, FtAcquisitionConsumer, FtAcquisitionRange, FT_ACQUIRE_NEXT,
+    },
     ffi_local::FtLocalConnection,
 };
 use wheelhouse_ffi::jackstay::*;
@@ -163,13 +165,7 @@ unsafe extern "C" fn native(
     for _ in 0..2 {
         producer
             .publish(
-                FrameDescriptor {
-                    width: 1,
-                    height: 1,
-                    stride: 4,
-                    pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM,
-                    ..FrameDescriptor::default()
-                },
+                FrameDescriptor { width: 1, height: 1, stride: 4, pixel_format: FT_PIXEL_FORMAT_RGBA8_UNORM, ..FrameDescriptor::default() },
                 b"abcd",
             )
             .unwrap();
@@ -206,11 +202,7 @@ fn native_loop_hooks_and_release_allocate_nothing() {
         session: ptr::null(),
         token: ptr::null(),
     };
-    let gpu = WhJsGpu {
-        adapter: 0,
-        device: ptr::null_mut(),
-        release_fence: ptr::null_mut(),
-    };
+    let gpu = WhJsGpu { adapter: 0, device: ptr::null_mut(), release_fence: ptr::null_mut() };
     // SAFETY: valid endpoint strings; no wake callback.
     let mut session = unsafe { wh_js_open(endpoint, gpu, Some(native), None, ptr::null_mut(), layout()) };
     assert!(!session.is_null());

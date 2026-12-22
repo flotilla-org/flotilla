@@ -21,10 +21,16 @@ fn the_mailbox_keeps_format_and_stride_moves_ownership_and_filters_by_version() 
     assert_eq!((first.width, first.height, first.version), (1, 2, 1));
     assert_eq!(first.pixels.as_slice(), &[1, 2, 3, 255, 4, 5, 6, 255]);
     assert!(!state.frame_pending);
-    assert!(cpu(session.snapshot(&mut state, true, 0)).is_none(), "the same image cannot be taken twice");
+    assert!(
+        cpu(session.snapshot(&mut state, true, 0)).is_none(),
+        "the same image cannot be taken twice"
+    );
     padded[0] = 9;
     assert!(session.post_pixels(1, 2, &padded, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 456, 8));
-    assert!(cpu(session.snapshot(&mut state, true, 2)).is_none(), "filtering leaves the pending image owned");
+    assert!(
+        cpu(session.snapshot(&mut state, true, 2)).is_none(),
+        "filtering leaves the pending image owned"
+    );
     assert!(state.frame_pending);
     let second = cpu(session.snapshot(&mut state, true, 1)).expect("second frame");
     assert_eq!((second.version, second.pixel_format), (2, FT_PIXEL_FORMAT_RGBA8_UNORM));
@@ -37,10 +43,19 @@ fn the_mailbox_keeps_format_and_stride_moves_ownership_and_filters_by_version() 
 fn the_mailbox_refuses_images_that_do_not_fit() {
     let session = Session::detached();
     let row = [0_u8; 8];
-    assert!(!session.post_pixels(2, 2, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0), "short buffer");
-    assert!(!session.post_pixels(2, 1, &row, 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0), "stride below a row");
+    assert!(
+        !session.post_pixels(2, 2, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
+        "short buffer"
+    );
+    assert!(
+        !session.post_pixels(2, 1, &row, 4, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
+        "stride below a row"
+    );
     assert!(!session.post_pixels(2, 1, &row, 8, 99, 0, 0), "unknown format");
-    assert!(!session.post_pixels(0, 1, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0), "empty image");
+    assert!(
+        !session.post_pixels(0, 1, &row, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 0, 0),
+        "empty image"
+    );
     let mut state = State::default();
     assert!(matches!(session.snapshot(&mut state, true, 0), Taken::None));
     assert_eq!(state.frame_version, 0);
