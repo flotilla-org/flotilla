@@ -76,7 +76,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `checkout-archive-folder-sweep` | `crates/flotilla-vcs/src/vcs.rs`, `prune_checkout_archives`, `prune_remote_checkout_archives`; `crates/flotilla-daemon/src/runtime/tasks.rs`, `run_checkout_archive_gc` archive roots and `checkout-archive-roots.json` | `.flotilla-archives/` folders checkout removal wrote before it saved work as refs (#5077) | Every host has run a build with #5077 for longer than its `checkout_archive_retention_days` (#5094) |
-| `controller-idle-ms` | `crates/flotilla-config/src/provider_config.rs`, `TerminalPoolConfig`; `crates/flotilla-terminal/src/factories/cleat.rs` | The retired `controller_idle_ms` setting, unused | No host's config holds it |
 | `manifests-binding-optional` | `crates/flotilla-config/src/lib.rs`, `ResourceManifestsConfig::binding` | Manifest config without a bound source | Every host's `daemon.toml` binds its manifests |
 | `unrecorded-followed-bootstrap` | `crates/flotilla-admission/src/project_ops.rs`, `ProjectService::followed_checkout` | A Project registered before its host recorded the clone it follows in `project-bootstraps.toml`, resolved to the one clone of its repository among the observation roots (#4798) | Every Project registered on each host has a `project-bootstraps.toml` entry there: one registration or refresh per Project on each host |
 
