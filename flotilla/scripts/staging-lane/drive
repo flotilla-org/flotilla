@@ -12,6 +12,7 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
    whose second is the batch, carrying the batch's tree. `staging` therefore only moves forward,
    so each lane host's installer finds the new commit descends from the one it runs (S15), and a
    pull request that closed or changed leaves the next batch without a reset. Then test it.
+   A stack (`gh stack`) enters a batch from the bottom up, as far as its layers are ready.
 3. Testing a commit builds its generation (`build-generation`), publishes it (`publish`, with the
    lane's publish configuration), and waits for every lane host's scenario result for that
    generation. A missing result by the deadline is a failure.
@@ -20,12 +21,14 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
    requests, in batch order, is squash-merged into the base through the forge, naming the head the
    batch tested, so a head that moved since is refused by the forge as well as by the driver. One
    that is no longer open, is a draft, has a different head or whose checks are not green is
-   skipped, with a comment on it saying why; the rest still merge.
+   skipped, with a comment on it saying why; the rest still merge. The layers of a stack merge in
+   one operation, one commit each, all or none.
 5. A batch that failed merges nothing. Its pull requests are held: with more than one, the next
    batch narrows to the first half of them (bisecting, so the half that passes promotes and the
    other half is batched again); a failing batch of one names that pull request as the suspect,
    which says so in a comment and is left out until its head changes. A failing batch of none
-   means the base itself fails, which names no pull request.
+   means the base itself fails, which names no pull request. A stack's layers stand together in the
+   batch, bottom first, so half a stack is always its lower layers.
 
 Each tested commit appends one JSON line to `<state_dir>/batches.jsonl`: the commit, the base, the
 pull requests in it and those left out (with why), the generation, the channel mode, each host's
@@ -121,6 +124,11 @@ def merge_commit_of(forge, number):
         return None
 
 
+def newest_runs(runs):
+    """Each check's newest run by name: a rerun adds a run of the same name."""
+    return {r["name"]: r for r in sorted(runs, key=lambda r: r["id"])}
+
+
 def green(repository, sha, required=()):
     """Whether a commit's checks are green: the checks the base branch's rules require, or with
     none required, every check run."""
@@ -130,10 +138,7 @@ def green(repository, sha, required=()):
         # An answer that could not be read is never green, whatever it would have said.
         return False, f"check runs could not be read ({type(error).__name__})"
     if required:
-        # A rerun adds a run of the same name; the newest one counts.
-        newest = {}
-        for r in sorted(runs, key=lambda r: r["id"]):
-            newest[r["name"]] = r
+        newest = newest_runs(runs)
         missing = [name for name in required if name not in newest]
         if missing:
             return False, f"required checks not started: {', '.join(missing[:3])}"
@@ -149,10 +154,20 @@ def green(repository, sha, required=()):
     return True, ""
 
 
+def github_pull(p):
+    """A pull request as the lane reads it. `stack` is its `gh stack` stack, or None: GitHub keeps a
+    layer's position when the layers below it merge."""
+    stack = p.get("stack")
+    return {"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft")),
+            "base": p["base"]["ref"], "branch": p["head"]["ref"],
+            "stack": {"number": stack["number"], "position": stack["position"], "base": stack["base"]["ref"]} if stack else None}
+
+
 class GitHub:
     """Pull requests on GitHub, through gh's login."""
 
     kind = "github"
+    merge_minutes = 10  # how long a stack merge may stay pending
 
     def __init__(self, config):
         self.repository = config["repository"]
@@ -162,18 +177,21 @@ class GitHub:
         self.required = sorted({check["context"] for rule in rules if rule.get("type") == "required_status_checks"
                                 for check in rule.get("parameters", {}).get("required_status_checks", [])})
 
-    def open_pulls(self, base):
-        pulls = gh_json(f"repos/{self.repository}/pulls?state=open&base={base}&per_page=100")
-        return [{"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft"))} for p in pulls]
+    def open_pulls(self):
+        return [github_pull(p) for p in gh_json(f"repos/{self.repository}/pulls?state=open&per_page=100")]
 
     def pull(self, number):
         p = gh_json(f"repos/{self.repository}/pulls/{number}")
         state = "merged" if p.get("merged") else p["state"]
-        return {"number": number, "head": p["head"]["sha"], "draft": bool(p.get("draft")), "state": state,
-                "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
+        return {**github_pull(p), "state": state, "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
     def green(self, sha):
         return green(self.repository, sha, self.required)
+
+    def full_run(self, sha):
+        """Whether every required check ran at this commit, rather than being skipped."""
+        newest = newest_runs(gh_json(f"repos/{self.repository}/commits/{sha}/check-runs?per_page=100"))
+        return all(name in newest and newest[name]["conclusion"] != "skipped" for name in self.required)
 
     def merge(self, number, head):
         result = run(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", head, "-R", self.repository],
@@ -182,6 +200,38 @@ class GitHub:
             lines = (result.stderr or result.stdout).strip().splitlines()
             return False, lines[-1] if lines else "gh pr merge failed"
         return True, merge_commit_of(self, number)
+
+    def merge_stack(self, number, head):
+        """Squash-merges a layer of a stack and every open layer below it, one commit each, all or
+        none (GitHub refuses `gh pr merge` on any layer). It takes one head, the top one's, which
+        pins the rest: GitHub refuses a layer whose head does not descend from the head below it."""
+        path = f"repos/{self.repository}/pulls/{number}/merge-async"
+        answer = self.async_merge("-X", "PUT", path, "-f", f"sha={head}", "-f", "merge_method=squash", "-f", "merge_action=direct_merge")
+        details = answer.get("details") or {}
+        if answer.get("status") == "pending" and details.get("expected_head_sha") != head:
+            return False, f"another merge of it is pending, at {details.get('expected_head_sha')}"
+        uuid, deadline = details.get("uuid"), time.monotonic() + self.merge_minutes * 60
+        while answer.get("status") == "pending" and time.monotonic() < deadline:
+            result = self.async_merge(f"{path}/{uuid}")
+            if result.get("status") in ("pending", "merged", "failed", "enqueued"):  # else one failed read
+                answer = result
+            if answer["status"] == "pending":
+                time.sleep(2)
+        if answer.get("status") == "merged":
+            return True, None
+        if answer.get("status") == "pending":
+            return False, f"still pending after {self.merge_minutes} minutes"
+        return False, (answer.get("details") or {}).get("message") or answer.get("message") or "no answer"
+
+    @staticmethod
+    def async_merge(*arguments):
+        """One call of the asynchronous merge API: its answer, also when it is a refusal."""
+        result = run(["gh", "api", *arguments], check=False, capture_output=True, text=True)
+        try:
+            answer = json.loads(result.stdout)
+        except ValueError:
+            answer = None
+        return answer if isinstance(answer, dict) else {"message": (result.stderr or result.stdout).strip()[-300:]}
 
     def comment(self, number, body):
         run(["gh", "pr", "comment", str(number), "-R", self.repository, "--body-file", "-"],
@@ -222,7 +272,7 @@ class Forgejo:
         text, _, status = output.rpartition("\n")
         return int(status), (json.loads(text) if text.strip() else None)
 
-    def open_pulls(self, base):
+    def open_pulls(self):
         pulls, page = [], 1
         while True:
             status, batch = self.request("GET", f"/pulls?state=open&limit=50&page={page}")
@@ -232,16 +282,14 @@ class Forgejo:
                 break
             pulls += batch
             page += 1
-        return [{"number": p["number"], "head": p["head"]["sha"], "title": p["title"], "draft": bool(p.get("draft"))}
-                for p in pulls if p["base"]["ref"] == base]
+        return [github_pull(p) for p in pulls]  # Forgejo's shape is GitHub's, without `stack`
 
     def pull(self, number):
         status, p = self.request("GET", f"/pulls/{number}")
         if status != 200:
             raise RuntimeError(f"reading #{number} answered {status}: {p}")
         state = "merged" if p.get("merged") else p["state"]
-        return {"number": number, "head": p["head"]["sha"], "draft": bool(p.get("draft")), "state": state,
-                "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
+        return {**github_pull(p), "state": state, "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
     def green(self, sha):
         try:
@@ -284,7 +332,7 @@ def holds_path(state):
 def load_holds(state):
     """What earlier failures hold back: `narrow`, the only pull requests the next batch may take
     while a failure is bisected, and `suspects`, pull requests a failing batch of one named, each
-    with the head it failed at."""
+    with the head it failed at, or stack layers GitHub refused to merge (with `refused`, why)."""
     path = holds_path(state)
     return json.loads(path.read_text()) if path.exists() else {"suspects": {}}
 
@@ -311,50 +359,137 @@ def batch_trailer(message):
     return None
 
 
-def make_batch(checkout, config, forge, holds):
-    """Merges the green pull requests onto the base. Returns (batch commit, included, left out)."""
-    base = config["base"]
-    included, left_out = [], []
-    candidates = []
-    suspects, narrow = holds.setdefault("suspects", {}), holds.get("narrow")
-    for pull in sorted(forge.open_pulls(base), key=lambda p: p["number"]):
-        entry = {"number": pull["number"], "head": pull["head"], "title": pull["title"]}
-        if pull["draft"]:
-            continue
-        suspect = suspects.get(str(entry["number"]))
-        if suspect and suspect["head"] == entry["head"]:
-            left_out.append({**entry, "reason": f"suspected of failing staging batch {suspect['batch'][:12]}; held until its head changes"})
-            continue
-        if suspect:
-            del suspects[str(entry["number"])]
-        if narrow is not None and entry["number"] not in narrow["pulls"]:
-            left_out.append({**entry, "reason": f"held while staging batch {narrow['batch'][:12]}'s failure is narrowed down"})
-            continue
-        ok, why = forge.green(entry["head"])
-        if not ok:
-            left_out.append({**entry, "reason": why})
-            continue
-        candidates.append(entry)
-    if candidates:
-        # GitHub serves each pull request's head; a rehearsal forge's heads are commits of this
-        # repository, fetched by name.
-        refspecs = [f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" if forge.kind == "github"
-                    else f"+{p['head']}:refs/lane/pull/{p['number']}" for p in candidates]
-        git(checkout, "fetch", "-q", "origin", *refspecs)
-    git(checkout, "checkout", "-q", "--detach", "--force", f"origin/{base}")
+REBASE = "`gh stack rebase`, then `gh stack push`"
+
+
+def in_batch_order(pulls, base):
+    """The open pull requests that can reach the base, as lists that land bottom first: each one
+    alone, or a stack's open layers together, placed by its lowest number."""
+    stacks, units = {}, []
+    for pull in sorted(pulls, key=lambda p: p["number"]):
+        stack = pull["stack"]
+        if stack and stack["base"] == base:
+            stacks.setdefault(stack["number"], []).append(pull)
+        elif pull["base"] == base:
+            units.append([pull])
+        elif stack:
+            log(f"#{pull['number']} is in stack {stack['number']}, which is based on {stack['base']}: the lane never picks it up")
+        else:
+            log(f"#{pull['number']} is based on {pull['base']} and is not linked into a stack: the lane never picks it up "
+                f"(`gh stack link` links it)")
+    units += [sorted(layers, key=lambda p: p["stack"]["position"]) for layers in stacks.values()]
+    return sorted(units, key=lambda unit: min(p["number"] for p in unit))
+
+
+def not_ready(forge, pull, holds):
+    """Why a pull request cannot enter the next batch, or None. Releases one whose head changed."""
+    suspects, narrow, number = holds.setdefault("suspects", {}), holds.get("narrow"), str(pull["number"])
+    if pull["draft"]:
+        return "it is a draft"
+    suspect = suspects.get(number)
+    if suspect and suspect["head"] == pull["head"]:
+        if "refused" in suspect:
+            return f"GitHub refused to merge its stack ({suspect['refused']}); held until its head changes: {REBASE}"
+        return f"suspected of failing staging batch {suspect['batch'][:12]}; held until its head changes"
+    if suspect:
+        del suspects[number]
+    if narrow is not None and pull["number"] not in narrow["pulls"]:
+        return f"held while staging batch {narrow['batch'][:12]}'s failure is narrowed down"
+    ok, why = forge.green(pull["head"])
+    return None if ok else why
+
+
+def broken_link(lower, pull, base):
+    """Why a layer does not stand on the layer below it (None for the bottom one), or None."""
+    expected = lower["branch"] if lower else base
+    if pull["base"] != expected:
+        return f"it is based on {pull['base']}, not on {expected}"
+    return None
+
+
+def with_full_run(forge, layers, above):
+    """The layers that may land when those `above` them stay behind. CI may skip a required check on
+    a stack's middle layers, which only a full run on a layer above them makes up for."""
+    layers, dropped = list(layers), []
+    while layers and (above or dropped):
+        try:
+            if forge.full_run(layers[-1]["head"]):
+                break
+            why = "a required check was skipped on it, so it lands only with a layer above it that has a full run"
+        except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+            why = f"check runs could not be read ({type(error).__name__})"
+        dropped.insert(0, (layers.pop(), why))
+    return layers, dropped
+
+
+def merge_unit(checkout, unit):
+    """Merges a unit's pull requests onto HEAD, bottom first. Returns the index of the first that
+    does not go in, and why, or (None, None)."""
     identity = ["-c", "user.name=staging lane", "-c", "user.email=staging-lane@lab.flotilla.work"]
-    for entry in candidates:
+    for index, entry in enumerate(unit):
         if git(checkout, "rev-parse", f"refs/lane/pull/{entry['number']}").stdout.strip() != entry["head"]:
-            left_out.append({**entry, "reason": "its head moved while the batch was made"})
-            continue
+            return index, "its head moved while the batch was made"
+        if index and git(checkout, "merge-base", "--is-ancestor", unit[index - 1]["head"], entry["head"], check=False).returncode != 0:
+            return index, f"its branch does not contain #{unit[index - 1]['number']}'s head, so GitHub would refuse the stack: {REBASE}"
         merged = git(checkout, *identity, "merge", "-q", "--no-ff", "--no-edit", "-m",
                      f"staging batch: merge #{entry['number']} {entry['title']}", entry["head"], check=False)
         if merged.returncode != 0:
             git(checkout, "merge", "--abort", check=False)
             git(checkout, "reset", "-q", "--hard", "HEAD")
-            left_out.append({**entry, "reason": "conflicts with the batch"})
-            continue
-        included.append(entry)
+            return index, "conflicts with the batch"
+    return None, None
+
+
+def make_batch(checkout, config, forge, holds):
+    """Merges the green pull requests onto the base. Returns (batch commit, included, left out)."""
+    base = config["base"]
+    included, left_out, candidates = [], [], []
+
+    def leave_out(unit, index, why):
+        """Leaves out a unit's pull request and every layer above it, which cannot land without it."""
+        for pull in unit[index:]:
+            entry = {k: pull[k] for k in ("number", "head", "title")}
+            if pull is unit[index]:
+                if not (pull["draft"] and len(unit) == 1):  # a draft alone asks for nothing
+                    left_out.append({**entry, "reason": why})
+            else:
+                left_out.append({**entry, "reason": f"above #{unit[index]['number']} in its stack, which is left out: {why}"})
+
+    def settle(unit, kept):
+        """The layers of `kept`, a unit's lower part, that may land without the rest."""
+        kept, dropped = with_full_run(forge, kept, above=len(kept) < len(unit))
+        for pull, why in dropped:
+            left_out.append({**{k: pull[k] for k in ("number", "head", "title")}, "reason": why})
+        return kept
+
+    for unit in in_batch_order(forge.open_pulls(), base):
+        ready = unit
+        for index, pull in enumerate(unit):
+            why = broken_link(unit[index - 1] if index else None, pull, base) or not_ready(forge, pull, holds)
+            if why:
+                leave_out(unit, index, why)
+                ready = unit[:index]
+                break
+        ready = settle(unit, ready)
+        if ready:
+            candidates.append((unit, ready))
+    if candidates:
+        # GitHub serves each pull request's head; a rehearsal forge's heads are commits of this
+        # repository, fetched by name.
+        refspecs = [f"+refs/pull/{p['number']}/head:refs/lane/pull/{p['number']}" if forge.kind == "github"
+                    else f"+{p['head']}:refs/lane/pull/{p['number']}" for _, ready in candidates for p in ready]
+        git(checkout, "fetch", "-q", "origin", *refspecs)
+    git(checkout, "checkout", "-q", "--detach", "--force", f"origin/{base}")
+    for unit, ready in candidates:
+        start = git(checkout, "rev-parse", "HEAD").stdout.strip()
+        while ready:
+            index, why = merge_unit(checkout, ready)
+            if index is None:
+                break
+            leave_out(ready, index, why)
+            git(checkout, "reset", "-q", "--hard", start)
+            ready = settle(unit, ready[:index])
+        included += [{k: p[k] for k in ("number", "head", "title")} for p in ready]
     return git(checkout, "rev-parse", "HEAD").stdout.strip(), included, left_out
 
 
@@ -567,52 +702,118 @@ def comment(forge, number, body):
         log(f"commenting on #{number} failed: {error}")
 
 
-def promote(config, state, forge, record):
-    """Squash-merges each pull request of a passed batch that still holds the head the batch tested."""
+def not_mergeable(forge, tested, current, base):
+    """Why a tested pull request may not merge now, or None. `base` is the branch it must target."""
+    if current["state"] == "unreadable":
+        return f"its state could not be read ({current['error']})"
+    if current["state"] == "merged":
+        return "already merged"
+    if current["state"] != "open":
+        return f"it is {current['state']}"
+    if current["head"] != tested["head"]:
+        return f"its head moved from {tested['head'][:12]} to {current['head'][:12]} after the batch tested it"
+    if current["draft"]:
+        return "it became a draft"
+    if current["base"] != base:
+        return f"it is based on {current['base']}, not on {base}"
+    ok, reason = forge.green(tested["head"])
+    return None if ok else reason
+
+
+def read_pull(forge, number):
+    try:
+        return forge.pull(number)
+    except (subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
+        return {"state": "unreadable", "error": f"{type(error).__name__}: {error}"[:300], "stack": None}
+
+
+def refused_layer(message, layers):
+    """The layer to hold after GitHub refused a stack for its branches, or None when it refused for
+    something a rebase does not mend. A refusal that names no layer holds the top one, which narrows
+    the stack from the top."""
+    if not re.search(r"rebase|linear|conflict", message, re.IGNORECASE):
+        return None
+    named = re.search(r"#(\d+)", message)
+    return next((p for p in layers if named and p["number"] == int(named[1])), layers[-1])
+
+
+def promote(config, state, forge, record, holds):
+    """Squash-merges each pull request of a passed batch that still holds the head the batch tested;
+    the layers of a stack in one operation. A stack is read now, not when the batch was made,
+    because GitHub merges a pull request in a stack only as one."""
     commit, hosts = record["commit"], ", ".join(sorted(record.get("hosts", {})))
     outcomes = []
+
+    def merged(tested, merge_commit):
+        outcomes.append({"number": tested["number"], "head": tested["head"], "merged": True, "merge_commit": merge_commit})
+
+    def skipped(tested, why, tell=True):
+        if tell:
+            comment(forge, tested["number"], f"The staging lane did not merge this pull request: {why}.\n\n"
+                                             f"Staging batch {commit} passed on {hosts} (generation {record.get('generation')}) with this "
+                                             f"pull request at {tested['head']}. A later batch tests it again once it is green.")
+        outcomes.append({"number": tested["number"], "head": tested["head"], "merged": False, "reason": why})
+
+    units = []
     for tested in record["pulls"]:
-        number, head = tested["number"], tested["head"]
-        try:
-            current = forge.pull(number)
-        except (subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
-            current = {"state": "unreadable", "error": f"{type(error).__name__}: {error}"[:300]}
-        why = None
-        if current["state"] == "unreadable":
-            outcomes.append({"number": number, "head": head, "merged": False,
-                             "reason": f"its state could not be read ({current['error']})"})
-            continue
-        if current["state"] == "merged":
-            outcomes.append({"number": number, "head": head, "merged": False, "reason": "already merged"})
-            continue
-        if current["state"] != "open":
-            why = f"it is {current['state']}"
-        elif current["head"] != head:
-            why = f"its head moved from {head[:12]} to {current['head'][:12]} after the batch tested it"
-        elif current["draft"]:
-            why = "it became a draft"
+        current = read_pull(forge, tested["number"])
+        stack = (current.get("stack") or {}).get("number")
+        if stack is not None and units and units[-1][0] == stack:
+            units[-1][1].append((tested, current))
         else:
-            ok, reason = forge.green(head)
-            if not ok:
-                why = reason
-        if why is None:
-            merged, detail = forge.merge(number, head)
-            if merged:
-                outcomes.append({"number": number, "head": head, "merged": True, "merge_commit": detail})
+            units.append((stack, [(tested, current)]))
+    for stack, layers in units:
+        base, landing, cut = config["base"], [], None
+        for tested, current in layers:
+            if cut:
+                skipped(tested, f"above #{cut} in its stack, which was not merged", tell=False)
                 continue
-            why = f"the merge was refused ({detail})"
-        comment(forge, number, f"The staging lane did not merge this pull request: {why}.\n\n"
-                              f"Staging batch {commit} passed on {hosts} (generation {record.get('generation')}) with this "
-                              f"pull request at {head}. A later batch tests it again once it is green.")
-        outcomes.append({"number": number, "head": head, "merged": False, "reason": why})
+            why = not_mergeable(forge, tested, current, base)
+            if why is None:
+                landing.append(tested)
+                base = current["branch"]
+                continue
+            skipped(tested, why, tell=current["state"] not in ("unreadable", "merged"))
+            if current["state"] != "merged":  # GitHub bases the layer above a merged one on the base
+                cut = tested["number"]
+        if stack is None:
+            for tested in landing:
+                ok, detail = forge.merge(tested["number"], tested["head"])
+                if ok:
+                    merged(tested, detail)
+                else:
+                    skipped(tested, f"the merge was refused ({detail})")
+            continue
+        landing, dropped = with_full_run(forge, landing, above=bool(cut))
+        for tested, why in dropped:
+            skipped(tested, why, tell=False)
+        if not landing:
+            continue
+        ok, detail = forge.merge_stack(landing[-1]["number"], landing[-1]["head"])
+        if ok:
+            for tested in landing:
+                merged(tested, merge_commit_of(forge, tested["number"]))
+            continue
+        why = f"the merge of its stack was refused ({detail})"
+        blamed = refused_layer(detail, landing)
+        if blamed:
+            holds.setdefault("suspects", {})[str(blamed["number"])] = {"head": blamed["head"], "batch": commit, "refused": detail}
+            save_holds(state, holds)
+            comment(forge, blamed["number"], f"The staging lane did not merge this pull request: {why}.\n\nStaging batch {commit} passed with "
+                                             f"it at {blamed['head']}, and GitHub merged no layer of the stack. To mend it, rebase the stack: "
+                                             f"{REBASE}. The lane holds this layer, and those above it, out of its batches until its head changes.")
+        for tested in landing:
+            skipped(tested, why, tell=blamed is None and tested is landing[-1])
+    order = [p["number"] for p in record["pulls"]]
+    outcomes.sort(key=lambda o: order.index(o["number"]))
     entry = {"kind": "promotion", "time": now_text(), "commit": commit, "generation": record.get("generation"),
              "forge": forge.kind, "repository": forge.repository, "base": record["base"], "pulls": outcomes}
-    merged = [f"#{o['number']} ({o['head'][:12]})" + (f" as {o['merge_commit'][:12]}" if o.get("merge_commit") else "")
+    landed = [f"#{o['number']} ({o['head'][:12]})" + (f" as {o['merge_commit'][:12]}" if o.get("merge_commit") else "")
               for o in outcomes if o["merged"]]
-    skipped = [f"#{o['number']}: {o['reason']}" for o in outcomes if not o["merged"]]
+    left = [f"#{o['number']}: {o['reason']}" for o in outcomes if not o["merged"]]
     record_decision(config, state, entry,
                     f"staging lane promoted batch {commit[:12]} into {config['base']} ({forge.kind} {forge.repository}): "
-                    f"merged {', '.join(merged) or 'nothing'}" + (f"; skipped {'; '.join(skipped)}" if skipped else ""))
+                    f"merged {', '.join(landed) or 'nothing'}" + (f"; skipped {'; '.join(left)}" if left else ""))
     return entry
 
 
@@ -636,7 +837,7 @@ def hold(config, state, forge, record, holds):
                                          f"until its head changes. Nothing was merged.")
         line = f"staging batch {commit[:12]} failed with only #{suspect['number']}: it is the suspect, held until its head changes; merged nothing"
     else:
-        half = numbers[: len(numbers) // 2]
+        half = numbers[: len(numbers) // 2]  # layers stand bottom first, so never one without those below it
         holds["narrow"] = {"batch": commit, "pulls": half}
         entry["next"] = half
         line = (f"staging batch {commit[:12]} failed holding {', '.join('#%d' % n for n in numbers)}: merged nothing; "
@@ -660,7 +861,7 @@ def conclude(config, state, forge, record):
         if holds.pop("narrow", None) is not None:
             save_holds(state, holds)
         if config.get("promote") and record["pulls"]:
-            promote(config, state, forge, record)
+            promote(config, state, forge, record, holds)
     else:
         hold(config, state, forge, record, holds)
 
