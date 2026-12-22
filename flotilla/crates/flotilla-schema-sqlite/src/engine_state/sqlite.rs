@@ -137,6 +137,10 @@ impl EngineState for SqliteState {
         true
     }
 
+    fn knows(&self, kind: &str) -> bool {
+        self.codec.knows(kind).is_some()
+    }
+
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
         let log = entry.log();
         let position = entry.position();
