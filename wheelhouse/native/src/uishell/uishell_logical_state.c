@@ -295,7 +295,7 @@ uishell_logical_section_key_title(Arena *arena, UIShell_SidebarState *state, CFG
     if(node.is_section && str8_match(uishell_sidebar_string(node.key), key, 0)) { return uishell_logical_section_title(state, node); }
   }
   UIShell_LocalSection *section = uishell_sidebar_local_section(window, uishell_sidebar_local_key_id(key));
-  if(section) { return uishell_sidebar_local_title(arena, section); }
+  if(section) { return section->label; }
   return str8_lit("(unknown section)");
 }
 
@@ -431,7 +431,7 @@ uishell_logical_local(UIShell_LogicalText *t, U64 depth, CFG_Node *window)
   for(U64 s = 0; s < locals->section_count; s++)
   {
     UIShell_LocalSection *section = &locals->sections[s];
-    uishell_logical_linef(t, depth, "section %S", uishell_logical_quote(arena, uishell_sidebar_local_title(arena, section)));
+    uishell_logical_linef(t, depth, "section %S", uishell_logical_quote(arena, section->label));
     for(U64 g = 0; g < section->group_count; g++)
     {
       UIShell_LocalGroup *group = &section->groups[g];

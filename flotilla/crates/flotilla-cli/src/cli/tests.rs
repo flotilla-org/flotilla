@@ -294,6 +294,7 @@ fn convoy_explanation_renders_linked_and_missing_decision_ledgers() {
         account_bindings: Vec::new(),
         access_deliveries: Vec::new(),
         held_by: None,
+        decisions: None,
     };
 
     // Every claim renders the active-process marker, including a superseded
@@ -586,6 +587,7 @@ fn convoy_explanation_shows_reserved_platform_fallback_without_escalation() {
             }],
         },
         account_bindings: Vec::new(),
+        decisions: None,
         access_deliveries: Vec::new(),
         held_by: Some(flotilla_protocol::commands::ExplainedHolds::Ended {
             holds: vec!["change-request:forge:dummy-forge/repo:dummy%2Ffleet/cr:1".into(), "message:message-1".into()],

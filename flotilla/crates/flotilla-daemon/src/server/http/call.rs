@@ -82,7 +82,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
                 Err(refusal) => CommandValue::Error { message: refusal.to_string() },
             };
             let (events, receiver) = tokio::sync::mpsc::channel(1);
-            let _ = events.try_send(CallEvent::Finished { result });
+            let _ = events.try_send(CallEvent::finished(result));
             receiver
         }
         _ => match commands.router().run_called(call.command, caller).instrument(span).await {
@@ -93,7 +93,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
     let items = futures::stream::unfold(events, move |mut events| async move {
         let event: CallEvent = events.recv().await?;
         let bytes = sequence.encode_item(&event).unwrap_or_else(|error| {
-            let failed = CallEvent::Finished { result: flotilla_protocol::CommandValue::Error { message: error } };
+            let failed = CallEvent::finished(flotilla_protocol::CommandValue::Error { message: error });
             sequence.encode_item(&failed).expect("an error outcome encodes")
         });
         Some((Ok::<_, std::convert::Infallible>(bytes), events))

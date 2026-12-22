@@ -529,6 +529,10 @@ pub struct ConvoyExplanation {
     /// Each requester's account bindings, open and retired (#3907).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub account_bindings: Vec<ExplainedAccountBinding>,
+    /// The launch's decision document (#5047), or why it could not be read; none from a daemon
+    /// before #5047.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub decisions: Option<ExplainedDecisions>,
     /// What the access layer delivered for each crew at each place (#3964).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub access_deliveries: Vec<ExplainedAccessDelivery>,
@@ -573,6 +577,16 @@ pub enum ExplainedHolds {
     Retired,
 }
 
+/// A launch's decision document as a read found it (#5047): kept, with every option's odds and
+/// each exclusion's reason, or unavailable, with why. An unavailable document says nothing of
+/// which other options there were.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum ExplainedDecisions {
+    Kept { document: Box<crate::decisions::DecisionDocument> },
+    Unavailable { launch: String, reason: String },
+}
+
 /// One requester's account binding (#3907): which managed credential and account it selected,
 /// how, from which candidates, under which grants, and where it is provisioned.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +605,9 @@ pub struct ExplainedAccountBinding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delivered_until: Option<String>,
     pub selection: String,
+    /// The credentials the launch's draw chose among, from its decision document (#5047); empty
+    /// when the document could not be read, which [`ConvoyExplanation::decisions`] says. Kept for
+    /// a reader before #5047, which requires it.
     pub candidates: Vec<String>,
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub exclusions: std::collections::BTreeMap<String, String>,
@@ -1404,6 +1421,11 @@ pub enum CommandAction {
         namespace: Option<String>,
         name: String,
     },
+    /// Launch `launch`'s decision document from the fleet's blob stores (#5047), as
+    /// `convoy explain` shows it: answered with [`CommandValue::Decisions`].
+    QueryDecisionDocument {
+        launch: String,
+    },
     QueryResourceList {
         namespace: String,
         kind: String,
@@ -1520,6 +1542,7 @@ impl CommandAction {
                 | CommandAction::QuerySessionLogs { .. }
                 | CommandAction::QuerySessionLog { .. }
                 | CommandAction::QueryExplainConvoy { .. }
+                | CommandAction::QueryDecisionDocument { .. }
                 | CommandAction::QueryResourceList { .. }
                 | CommandAction::QueryManifestRoots { .. }
                 | CommandAction::QueryResourceGet { .. }
@@ -1624,6 +1647,7 @@ impl Command {
             CommandAction::QuerySessionLogs { .. } => "list session logs",
             CommandAction::QuerySessionLog { .. } => "read session log",
             CommandAction::QueryExplainConvoy { .. } => "explain convoy",
+            CommandAction::QueryDecisionDocument { .. } => "read decision document",
             CommandAction::QueryResourceList { .. } => "query resource list",
             CommandAction::QueryManifestRoots { .. } => "query manifest roots",
             CommandAction::QueryResourceGet { .. } => "query resource get",
@@ -1776,6 +1800,8 @@ pub enum CommandValue {
     },
     SessionLog(Box<SessionLogPage>),
     ConvoyExplanation(Box<ConvoyExplanation>),
+    /// A launch's decision document, or why it could not be read (#5047).
+    Decisions(Box<ExplainedDecisions>),
     ProjectExplanation(serde_json::Value),
     ResourceRead(Box<ResourceReadEnvelope>),
     ResourceObject(Box<ResourceJsonResponse>),

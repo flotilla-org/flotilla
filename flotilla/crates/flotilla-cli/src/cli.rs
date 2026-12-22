@@ -916,9 +916,20 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             let _ = writeln!(output, "  Reason: {reason}{until}");
         }
         let _ = writeln!(output, "  Grants: {}; epochs: {}", binding.grants.join(", "), binding.epochs.join(" -> "));
-        let _ = writeln!(output, "  Candidates: {}", binding.candidates.join(", "));
-        for (credential, reason) in &binding.exclusions {
-            let _ = writeln!(output, "  Excluded {credential}: {reason}");
+        // The candidates are the launch's decision document's (#5047), which the Decisions block lists:
+        // one that could not be read says so, never that there were no others.
+        match &explanation.decisions {
+            Some(flotilla_protocol::ExplainedDecisions::Kept { .. }) => {}
+            Some(flotilla_protocol::ExplainedDecisions::Unavailable { .. }) => {
+                let _ = writeln!(output, "  Candidates: not known (the launch's decision document is unavailable; see Decisions)");
+            }
+            // A daemon before #5047 sends the binding's own candidates (shim `explained-binding-candidates`).
+            None => {
+                let _ = writeln!(output, "  Candidates: {}", binding.candidates.join(", "));
+                for (credential, reason) in &binding.exclusions {
+                    let _ = writeln!(output, "  Excluded {credential}: {reason}");
+                }
+            }
         }
         for provision in &binding.provisions {
             let _ = writeln!(
@@ -952,6 +963,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
                 retry.need, retry.attempts, retry.next_at, retry.error
             );
         }
+    }
+    if let Some(decisions) = &explanation.decisions {
+        output.push_str(&crate::decisions::render(decisions));
     }
     for stalled in &explanation.stalls {
         let _ = writeln!(output, "Stalled: {}", serde_json::to_string_pretty(stalled).expect("stall condition serializes"));
@@ -1499,6 +1513,7 @@ pub(crate) fn format_command_result(result: &flotilla_protocol::commands::Comman
         CommandValue::SessionLog(page) => format!("{}{}", session_log::text(page), session_log::next(page)),
         CommandValue::ProjectExplanation(explanation) => serde_json::to_string_pretty(explanation).expect("serialize project explanation"),
         CommandValue::ConvoyExplanation(explanation) => format_convoy_explanation_human(explanation),
+        CommandValue::Decisions(decisions) => crate::decisions::render(decisions),
         CommandValue::ResourceRead(response) => {
             let mut output = String::new();
             for record in &response.records {

@@ -8,11 +8,11 @@
 //! `detached_workspace`): it stays registered, with its record, and its
 //! subject's next activation reopens it with the same Workspace ID. A local
 //! workspace's Workspace Home is the local group or project it lives in.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{presentation::system, workspace::WorkspaceRecord, EntityRef, MetadataValue, WorkspaceId};
+use crate::{locals::Locals, presentation::system, workspace::WorkspaceRecord, EntityRef, WorkspaceId};
 
 /// The lifecycle part of a workspace's record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -82,14 +82,11 @@ pub enum Closed {
     Destroyed,
 }
 
-/// The ID native gives the default group it makes when no group is marked
-/// default (`uishell_sidebar_default_local_id`).
-pub const DEFAULT_GROUP: &str = "workspaces";
+/// The default group's ID when none is marked default.
+pub use crate::locals::DEFAULT_ID as DEFAULT_GROUP;
 
-/// The local groups a home can name, as native reads them
-/// (`uishell_sidebar_locals`): a group exists when its section does, and
-/// the default is the last group marked `.default` in section and group
-/// order, else [`DEFAULT_GROUP`].
+/// The local groups a home can name: those [`Locals`] reads, and the
+/// default group among them.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Groups {
     existing: BTreeSet<String>,
@@ -97,35 +94,8 @@ pub struct Groups {
 }
 
 impl Groups {
-    pub fn of(locals: &BTreeMap<EntityRef, BTreeMap<String, MetadataValue>>) -> Self {
-        // Positions are text, as native writes them; a missing one sorts last.
-        let position = |facts: &BTreeMap<String, MetadataValue>| match facts.get(".position") {
-            Some(MetadataValue::Text(text)) => text.parse::<u64>().unwrap_or(u64::MAX),
-            _ => u64::MAX,
-        };
-        let refers = |facts: &BTreeMap<String, MetadataValue>, key: &str| match facts.get(key) {
-            Some(MetadataValue::EntityRefs(refs)) => refs.first().map(|entity| entity.id.clone()),
-            _ => None,
-        };
-        // A stable sort keeps the map's order among equal positions.
-        let mut sections: Vec<_> = locals.iter().filter(|(entity, _)| entity.kind == system::SECTION).collect();
-        sections.sort_by_key(|(_, facts)| position(facts));
-        let mut groups: Vec<_> = locals.iter().filter(|(entity, _)| entity.kind == system::GROUP).collect();
-        groups.sort_by_key(|(_, facts)| position(facts));
-        let mut existing = BTreeSet::new();
-        let mut default = DEFAULT_GROUP.to_owned();
-        for (section, _) in &sections {
-            for (group, facts) in &groups {
-                if refers(facts, system::SECTION).as_deref() != Some(section.id.as_str()) {
-                    continue;
-                }
-                existing.insert(group.id.clone());
-                if matches!(facts.get(system::DEFAULT), Some(MetadataValue::Bool(true))) {
-                    default = group.id.clone();
-                }
-            }
-        }
-        Self { existing, default }
+    pub fn of(locals: &Locals) -> Self {
+        Self { existing: locals.groups().map(|group| group.id.clone()).collect(), default: locals.default_group().to_owned() }
     }
 
     pub fn exists(&self, id: &str) -> bool {

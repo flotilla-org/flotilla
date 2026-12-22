@@ -91,7 +91,7 @@ echo 'Model checking completed. No error has been found'
         (self.root / 'graphs').mkdir()
         self.env['QUINT_TRACE_DIR'] = str(self.root)
         self.env['QUINT_GRAPH_DIR'] = str(self.root / 'graphs')
-        for binary in ('ENGINE_CONFORMANCE', 'ENGINE_REPLAY', 'LIFECYCLE', 'MANIFEST_ROOT', 'FOLLOWER', 'CREW', 'INBOX'):
+        for binary in ('ENGINE_CONFORMANCE', 'ENGINE_REPLAY', 'PROVISIONING', 'FOLLOWER', 'CREW', 'INBOX'):
             self.env[f'QUINT_TEST_{binary}'] = str(self.bin / 'rust-test')
         for part in ('scenarios', 'traces', 'graphs', 'engine', 'mutants', 'contracts', 'store'):
             with self.subTest(part=part):

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Following a flotilla.work release channel (`source_url`), and `lab-fleet-publish`, end to end.
 
-Run by scripts/test-fleet-install.sh beside test-fleet-follow.py, with the same generation
+Run by scripts/fleet-install-tests/release.sh, with test-fleet-follow.py's generation
 fixtures and process doubles. One stand-in server plays the lab's Forgejo (the `dev` channel file
 and the package store) and the flotilla.work relay's release routes as its README describes them:
 the operator's store and channel routes, and each install's channel, package, status and
