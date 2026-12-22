@@ -359,9 +359,22 @@ async fn scratch_tree(runner: &dyn CommandRunner, worktree: &Path, unsaved: &Uns
         } else {
             with_index(runner, worktree, &scratch, &["read-tree", "HEAD"]).await?;
         }
-        with_index(runner, worktree, &scratch, &["add", "--update", "--", ".", &format!(":(exclude,literal){BRIEFS}")]).await?;
-        if !unsaved.new_files.is_empty() {
-            let paths = unsaved.new_files.iter().map(|path| format!("{path}\0")).collect::<String>();
+        // Changed tracked files, named: `add --update` with a pathspec refuses one nothing tracked
+        // matches, as in a checkout whose only files are new.
+        let changed = with_index(
+            runner,
+            worktree,
+            &scratch,
+            &["diff-files", "--name-only", "-z", "--no-renames", "--", ".", &format!(":(exclude,literal){BRIEFS}")],
+        )
+        .await?;
+        let paths = changed
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .chain(unsaved.new_files.iter().map(String::as_str))
+            .map(|path| format!("{path}\0"))
+            .collect::<String>();
+        if !paths.is_empty() {
             runner.write_file(Path::new(&list), &paths).await?;
             let from = format!("--pathspec-from-file={list}");
             with_index(runner, worktree, &scratch, &["--literal-pathspecs", "add", &from, "--pathspec-file-nul"]).await?;
