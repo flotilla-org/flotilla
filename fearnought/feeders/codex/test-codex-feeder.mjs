@@ -16,11 +16,14 @@ const CHILD = 'th-child';
 const skills = [[{ name: 'lint', description: 'Lint the code', shortDescription: 'Lint', enabled: true, path: '/s/lint', scope: 'repo' },
   { name: 'off', description: 'Disabled', enabled: false, path: '/s/off', scope: 'repo' }]];
 const answered = [];
+const readLimits = { rateLimits: { limitId: 'codex', primary: { usedPercent: 25, windowDurationMins: 300, resetsAt: 1800000000 }, secondary: null },
+  rateLimitsByLimitId: null };
 const app = fakeAppServer({
   'thread/start': () => ({ thread: { id: MAIN } }),
   'thread/list': () => ({ data: [{ id: MAIN, name: 'Main', cwd: '/w' }, { id: 'th-other', preview: 'Other', cwd: '/w' }], nextCursor: null }),
   'skills/list': () => ({ data: [{ cwd: '/w', skills: skills[0], errors: [] }] }),
   'thread/backgroundTerminals/terminate': () => ({ terminated: true }),
+  'account/rateLimits/read': () => readLimits,
   fuzzyFileSearch: () => ({ files: [
     { root: '/w', path: 'src/lib.rs', match_type: 'file', file_name: 'lib.rs', score: 9, indices: null },
     { root: '/w', path: 'src', match_type: 'directory', file_name: 'src', score: 5, indices: null }] }),
@@ -87,6 +90,13 @@ test('the feeder declares itself first, and the main thread offers commands and 
   assert.deepEqual(commands.find((c) => c.name === 'compact'), { name: 'compact', description: 'Summarize the conversation to free context', insert: '/compact ' });
   assert.equal(commands.find((c) => c.name === 'review').hint, '[instructions]');
   assert.deepEqual(commands.filter((c) => c.group === 'Skills'), [{ name: 'lint', description: 'Lint', insert: '$lint ', group: 'Skills' }]);
+});
+
+test('the account\'s rate limits are published as the app-server reports them: read once, then each update', async () => {
+  assert.deepEqual(await latest(MAIN, 'rate-limits'), readLimits);
+  const update = { rateLimits: { limitId: 'codex', primary: { usedPercent: 31, windowDurationMins: 300, resetsAt: 1800000000 } } };
+  app.notify('account/rateLimits/updated', update);
+  assert.deepEqual(await latest(MAIN, 'rate-limits', (d) => d.rateLimits.primary.usedPercent === 31, 'the update'), update);
 });
 
 test('a skills change republishes the commands', async () => {

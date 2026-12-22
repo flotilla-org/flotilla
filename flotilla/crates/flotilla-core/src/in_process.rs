@@ -859,6 +859,7 @@ pub struct InProcessDaemon {
     /// What this daemon has seen of its crews' progress beside their AgentSessions: in memory
     /// only, for its stall check and delivery confirmation (#3108).
     crew_progress: Arc<flotilla_resources::agent_activity::ProgressFacts>,
+    account_usage: Arc<flotilla_resources::account_usage::AccountUsage>,
     /// The engine's Convoys (#3587 layer 6), as crew code and the convoy reconciler reach them.
     convoy_engine_path: flotilla_resources::convoy::engine::EngineConvoyPath,
     /// The engine Convoys behind that path, for readers of its records and its home's memory.
@@ -1768,6 +1769,7 @@ impl InProcessDaemon {
             message_receivers: projection_ports::MessageReceivers(Arc::clone(&messages)),
             messages,
             crew_progress: Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(clock.now())),
+            account_usage: Arc::default(),
             convoy_engine_path,
             engine_convoys: convoys,
             convoy_records,
@@ -2810,6 +2812,11 @@ impl InProcessDaemon {
     /// The engine's Convoys.
     pub fn convoy_engine_path(&self) -> flotilla_resources::convoy::engine::EngineConvoyPath {
         Arc::clone(&self.convoy_engine_path)
+    }
+
+    /// What this daemon's crews last reported of their accounts' usage windows (#5045).
+    pub fn account_usage(&self) -> Arc<flotilla_resources::account_usage::AccountUsage> {
+        Arc::clone(&self.account_usage)
     }
 
     /// What this daemon has seen of its crews' progress beside their AgentSessions.
