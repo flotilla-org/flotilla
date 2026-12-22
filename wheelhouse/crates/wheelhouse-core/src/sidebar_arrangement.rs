@@ -11,6 +11,7 @@
 //! host's Presentation State.
 use std::collections::BTreeSet;
 
+use crate::arrangement::successor;
 use crate::presentation::UNPLACED_WORKSPACES_SECTION;
 use crate::slots::{self, ArrangementDoc, Panel, PanelNode};
 use crate::suggested_layout::Axis;
@@ -59,6 +60,8 @@ pub struct Section {
 pub struct Declared {
     pub sections: Vec<Section>,
     pub local: BTreeSet<String>,
+    /// The region local sections replace while any exists: its tab goes.
+    pub container: Option<String>,
 }
 
 impl Declared {
@@ -105,7 +108,11 @@ impl Declared {
         push(UNPLACED_WORKSPACES_SECTION.to_owned(), None, true);
         // Stable: equal keys keep declaration order.
         sections.sort_by_key(|section| (!section.pinned, section.order));
-        Self { sections, local: local.iter().map(|section| local_key(&section.id)).collect() }
+        Self {
+            sections,
+            local: local.iter().map(|section| local_key(&section.id)).collect(),
+            container: container.map(|index| regions[index].name.clone()),
+        }
     }
 
     fn index(&self, key: &str) -> Option<usize> {
@@ -195,10 +202,15 @@ pub struct Report {
 /// Reconcile a stored arrangement with what is declared: remove duplicate
 /// tabs (keeping the first, in preorder), and place
 /// each declared section that has neither a tab nor a closed record by its
-/// hints. Nothing that no longer resolves is dropped; it is reported.
+/// hints. Nothing else that no longer resolves is dropped; it is reported.
+/// The container region's tab goes while local sections stand in its place,
+/// and its panel with it when that leaves it empty, short of the root.
 pub fn reconcile(declared: &Declared, stored: &SidebarArrangement) -> (SidebarArrangement, Report) {
     let mut next = stored.clone();
     let mut report = Report { duplicates: dedupe(&mut next.doc), ..Report::default() };
+    if let (Some(container), Some(root)) = (&declared.container, next.doc.dock.root.as_mut()) {
+        drop_tab(root, container);
+    }
     // A merged record can both tab and close a section: the tab wins.
     let tabs: BTreeSet<String> = next.doc.tabs().into_iter().map(str::to_owned).collect();
     next.closed.retain(|key| !tabs.contains(key));
@@ -355,6 +367,27 @@ fn dedupe_panel(panel: &mut Panel, seen: &mut BTreeSet<String>, removed: &mut Ve
         PanelNode::Split { children, .. } => {
             children.retain_mut(|child| !dedupe_panel(child, seen, removed));
             children.is_empty()
+        }
+    }
+}
+
+/// Drops every tab of `key` under `panel`, and each tab panel that leaves
+/// empty under it. A Selected View dropped passes to its successor, the
+/// next tab, else the one before it. Returns whether `panel` emptied.
+fn drop_tab(panel: &mut Panel, key: &str) -> bool {
+    match &mut panel.node {
+        PanelNode::Tabs { tabs, selected } => {
+            let Some(at) = tabs.iter().position(|tab| tab == key) else { return false };
+            if selected.as_deref() == Some(key) {
+                *selected = successor(tabs, &tabs[at], &|tab| tab == key).cloned();
+            }
+            tabs.retain(|tab| tab != key);
+            tabs.is_empty()
+        }
+        PanelNode::Split { children, .. } => {
+            let before = children.len();
+            children.retain_mut(|child| !drop_tab(child, key));
+            before != 0 && children.is_empty()
         }
     }
 }

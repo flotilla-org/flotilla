@@ -220,10 +220,11 @@ fn local_sections_follow_their_container_and_are_flagged_when_removed() {
             ]),
         )
         .unwrap();
-    assert_eq!(docked(&sidebar), keys(&[&["tree"], &["local"], &[".section:workspaces"], &[".section:pins"], &[".unplaced"]]));
+    // The stand-in goes with its panel.
+    assert_eq!(docked(&sidebar), keys(&[&["tree"], &[".section:workspaces"], &[".section:pins"], &[".unplaced"]]));
     let (view, _) = sidebar.sidebar_arrangement();
-    assert_eq!(view.unresolved, set(&["local"]));
-    // The host drops the stand-in and puts workspaces first.
+    assert!(view.unresolved.is_empty());
+    // The host puts workspaces first.
     let generation = view.generation;
     sidebar
         .set_sidebar_arrangement(
@@ -269,6 +270,16 @@ fn what_was_placed_since_the_hosts_last_commit_outlives_later_reconciles() {
     assert!(report.placed.is_empty(), "the last reconcile placed nothing");
     assert_eq!(view.placed, set(&[".section:pins"]));
 
-    assert!(matches!(sidebar.set_sidebar_arrangement(host, base), Err(CommitError::Stale { .. })));
+    assert!(matches!(sidebar.set_sidebar_arrangement(host.clone(), base), Err(CommitError::Stale { .. })));
     assert_eq!(sidebar.sidebar_arrangement().0.placed, set(&[".section:pins"]));
+
+    // Committed over stale, it is made again at the current generation, and
+    // names what it closed for the host to restore.
+    let (_, placed) = sidebar.set_sidebar_arrangement_over_stale(host.clone(), base).unwrap();
+    assert_eq!(placed, set(&[".section:pins"]));
+    let (view, _) = sidebar.sidebar_arrangement();
+    assert_eq!(view.doc, host);
+    assert!(view.closed.contains(".section:pins"));
+    let (_, placed) = sidebar.set_sidebar_arrangement_over_stale(host, view.generation).unwrap();
+    assert!(placed.is_empty(), "a current commit is made once");
 }

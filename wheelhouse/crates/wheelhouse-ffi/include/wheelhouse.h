@@ -276,6 +276,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Every tab of `tab` becomes `to`.
 #define WHEELHOUSE_EDIT_READDRESS 15
 
+// Closes `tab`: removed, its successor selected when it was (the rule
+// close-tab follows).
+#define WHEELHOUSE_EDIT_CLOSE_TAB 16
+
+// As WHEELHOUSE_EDIT_CLOSE_TAB, keeping its View.
+#define WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW 17
+
 // Arrangement intents (core: arrangement::Intent), by their names for the
 // Automation Endpoint (wheelhouse_arrangement_intent_name).
 // Selects `tab` (if `has_tab`; else none) in `panel`.
@@ -308,6 +315,18 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // A boundary double-click: the boundary after `panel` evens.
 #define WHEELHOUSE_INTENT_EQUALIZE_PANEL 8
+
+// Selects the tab next to `panel`'s Selected View, going round it towards
+// `dir`: WHEELHOUSE_DIR_RIGHT the next, WHEELHOUSE_DIR_LEFT the previous.
+#define WHEELHOUSE_INTENT_CYCLE_TAB 9
+
+// Moves `tab` one place among its panel's shown tabs towards `dir` (RIGHT
+// or LEFT), wrapping round, selected there.
+#define WHEELHOUSE_INTENT_SHIFT_TAB 10
+
+// The nearest split above `panel` whose children sit side by side moves
+// its first child after its last.
+#define WHEELHOUSE_INTENT_ROTATE_COLUMNS 11
 
 // A Workspace's arrangement.
 #define WHEELHOUSE_OWNER_WORKSPACE 0
@@ -455,6 +474,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A workspace slot the Workspace Layout doesn't show, in slot order. It
 // still resolves; a commit that gives it a tab places it.
 #define WHEELHOUSE_NOTE_UNPLACED 6
+
+// A section the core placed while a commit over stale was stale, which the
+// commit, not having it, closed: the host restores it.
+#define WHEELHOUSE_NOTE_CLOSED_WHILE_STALE 7
 
 // The provider changed its hint, or the configuration the Workspace
 // Layout's template, while the user owns the document.
@@ -3579,6 +3602,15 @@ WheelhouseWorkspaceArrangement *wheelhouse_arrangement_commit(WheelhouseCore *h,
                                                               uint64_t expected_generation,
                                                               char **error_out);
 
+// As wheelhouse_arrangement_commit, but a stale commit is made once more at
+// the generation that made it stale, keeping the core's change and the
+// host's: the result is COMMITTED, or NULL with an error.
+WheelhouseWorkspaceArrangement *wheelhouse_arrangement_commit_over_stale(WheelhouseCore *h,
+                                                                         WheelhouseWorkspaceId workspace,
+                                                                         const WheelhouseArrangementDoc *doc,
+                                                                         uint64_t expected_generation,
+                                                                         char **error_out);
+
 // Settle a PROVIDER_CHANGED arrangement at expected_generation: KEEP or
 // FOLLOW. Returns WHEELHOUSE_COMMITTED, _STALE or _INVALID (with an
 // error); generation_out, when not NULL, receives the generation after.
@@ -3627,6 +3659,14 @@ WheelhouseSidebarArrangement *wheelhouse_sidebar_arrangement_commit(WheelhouseCo
                                                                     const WheelhouseSidebarDoc *doc,
                                                                     uint64_t expected_generation,
                                                                     char **error_out);
+
+// As wheelhouse_sidebar_arrangement_commit, but a stale commit is made once
+// more at the generation that made it stale, noting what that closed
+// (WHEELHOUSE_NOTE_CLOSED_WHILE_STALE).
+WheelhouseSidebarArrangement *wheelhouse_sidebar_arrangement_commit_over_stale(WheelhouseCore *h,
+                                                                               const WheelhouseSidebarDoc *doc,
+                                                                               uint64_t expected_generation,
+                                                                               char **error_out);
 
 // Reopen a closed (or never placed) declared section by its hints, with an
 // equal share of its host, at expected_generation. A section with a tab is

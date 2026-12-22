@@ -64,6 +64,7 @@ pub enum ArrangementEdit {
     InsertTab { tab: String, to: u64, after: Option<String>, select: bool },
     DetachTab { tab: String },
     RemoveTab { tab: String },
+    CloseTab { tab: String, keep_view: bool },
     Drop { tab: Option<String>, to: u64, dir: Option<EditDir>, after: Option<String> },
     Settle { panel: u64, dir: Option<EditDir>, may_close: bool },
     Select { panel: u64, tab: Option<String> },
@@ -88,6 +89,9 @@ pub enum ArrangementIntent {
     SelectTab { owner: ArrangementOwner, panel: u64, tab: Option<String> },
     MoveTab { owner: ArrangementOwner, tab: String, to: u64, after: Option<String> },
     CloseTab { owner: ArrangementOwner, tab: String },
+    CycleTab { owner: ArrangementOwner, panel: u64, forward: bool },
+    ShiftTab { owner: ArrangementOwner, tab: String, forward: bool },
+    RotateColumns { owner: ArrangementOwner, panel: u64 },
     DropTab { owner: ArrangementOwner, tab: String, to: u64, dir: Option<EditDir>, after: Option<String> },
     SplitPanel { owner: ArrangementOwner, panel: u64, dir: EditDir },
     ClosePanel { owner: ArrangementOwner, panel: u64 },
@@ -250,6 +254,7 @@ impl From<&ArrangementEdit> for core::Edit<String> {
             ArrangementEdit::InsertTab { tab, to, after, select } => Edit::InsertTab { tab, to: p(to), after, select },
             ArrangementEdit::DetachTab { tab } => Edit::DetachTab { tab },
             ArrangementEdit::RemoveTab { tab } => Edit::RemoveTab { tab },
+            ArrangementEdit::CloseTab { tab, keep_view } => Edit::CloseTab { tab, keep_view },
             ArrangementEdit::Drop { tab, to, dir: d, after } => Edit::Drop { tab, to: p(to), dir: d.map(dir), after },
             ArrangementEdit::Settle { panel, dir: d, may_close } => Edit::Settle { panel: p(panel), dir: d.map(dir), may_close },
             ArrangementEdit::Select { panel, tab } => Edit::Select { panel: p(panel), tab },
@@ -277,6 +282,9 @@ impl ArrangementIntent {
             Self::SelectTab { owner: o, panel, tab } => Intent::SelectTab { owner: owner(&o)?, panel: p(panel), tab },
             Self::MoveTab { owner: o, tab, to, after } => Intent::MoveTab { owner: owner(&o)?, tab, to: p(to), after },
             Self::CloseTab { owner: o, tab } => Intent::CloseTab { owner: owner(&o)?, tab },
+            Self::CycleTab { owner: o, panel, forward } => Intent::CycleTab { owner: owner(&o)?, panel: p(panel), forward },
+            Self::ShiftTab { owner: o, tab, forward } => Intent::ShiftTab { owner: owner(&o)?, tab, forward },
+            Self::RotateColumns { owner: o, panel } => Intent::RotateColumns { owner: owner(&o)?, panel: p(panel) },
             Self::DropTab { owner: o, tab, to, dir: d, after } => {
                 Intent::DropTab { owner: owner(&o)?, tab, to: p(to), dir: d.map(dir), after }
             }
