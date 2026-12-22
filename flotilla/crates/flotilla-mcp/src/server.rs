@@ -17,7 +17,10 @@ use tokio::{
     task::{AbortHandle, JoinSet},
 };
 
-use crate::tools::{self, CallError, Context, Tools};
+use crate::{
+    tables,
+    tools::{self, CallError, Context, Tools},
+};
 
 /// The MCP revisions this server speaks, newest first. A client asking for another is answered
 /// with the newest, which it may refuse.
@@ -30,7 +33,8 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
-/// A service that serves verbs: the verb list and `POST /verbs/{name}`, called as the agent.
+/// A service that serves verbs, and tables beside them: the verb list, `POST /verbs/{name}` and
+/// the `/tables` routes, called as the agent.
 #[async_trait]
 pub trait Verbs: Send + Sync {
     /// The verbs listed to this caller: `{"verbs": [...]}`, as `GET /verbs` answers.
@@ -39,6 +43,10 @@ pub trait Verbs: Send + Sync {
     /// Invokes `verb`; an error is the route's refusal of the whole call, or an unreachable
     /// service.
     async fn invoke(&self, verb: &str, invocation: &Invocation) -> Result<Invoked, String>;
+
+    /// The JSON values `GET path` answers with, `path` under `/tables`: a document, or a rows
+    /// read's messages. An error is the route's refusal, or an unreachable service.
+    async fn read(&self, path: &str) -> Result<Vec<Value>, String>;
 }
 
 /// Who calls, as the listing and the server's instructions say it.
@@ -168,7 +176,11 @@ impl<V: Verbs + 'static> Server<V> {
         let answer = match method.as_str() {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => self.list().await.map(|tools| json!({ "tools": tools.list() })),
+            "tools/list" => self.list().await.map(|tools| {
+                let mut listed = tools.list();
+                listed.push(tables::tool());
+                json!({ "tools": listed })
+            }),
             "tools/call" => self.call(&params).await,
             other => Err((METHOD_NOT_FOUND, format!("no method `{other}`"))),
         };
@@ -192,9 +204,11 @@ impl<V: Verbs + 'static> Server<V> {
     /// What the agent should know: whom its calls run as, and its context.
     fn instructions(&self) -> String {
         let caller = match &self.caller {
-            Caller::User => "Each tool is a flotilla verb; a call runs it as the user on this host's daemon.".to_owned(),
+            Caller::User => {
+                format!("Each tool but `{}` is a flotilla verb; a call runs it as the user on this host's daemon.", tables::TOOL)
+            }
             Caller::Crew { role, convoy } => {
-                format!("Each tool is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.")
+                format!("Each tool but `{}` is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.", tables::TOOL)
             }
         };
         let context = match &self.context.address {
@@ -225,6 +239,16 @@ impl<V: Verbs + 'static> Server<V> {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err((INVALID_PARAMS, "tools/call's arguments are an object".into())),
         };
+        if tool == tables::TOOL {
+            return Ok(match tables::read(&self.verbs, &arguments).await {
+                Ok(answer) => json!({
+                    "content": [{"type": "text", "text": answer.to_string()}],
+                    "structuredContent": answer,
+                    "isError": false,
+                }),
+                Err(CallError(message)) => tools::error_result(&message),
+            });
+        }
         // A client that calls before listing, or after the daemon gained a verb, lists again.
         let mut tools = Arc::clone(&self.tools.lock().expect("the tools' lock is held across no panic"));
         if !tools.has(tool) {

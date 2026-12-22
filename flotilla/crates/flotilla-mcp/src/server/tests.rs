@@ -20,6 +20,10 @@ impl Verbs for Daemon {
         self.invoked.lock().unwrap().push((verb.to_owned(), invocation.clone()));
         Ok(Invoked { invocation: invocation.invocation.clone(), outcomes: vec![Outcome::done(invocation.subjects[0].clone(), None)] })
     }
+
+    async fn read(&self, path: &str) -> Result<Vec<Value>, String> {
+        Err(format!("no table is read here: {path}"))
+    }
 }
 
 fn server() -> Server<Daemon> {

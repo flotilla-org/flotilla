@@ -584,6 +584,12 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert!(text.contains("(403 unauthorized)") && text.contains("not started by this crew"), "{text}");
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
     assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");
+
+    // The table routes take no crew in a vessel, and the tool answers with their refusal.
+    let refused = request("tools/call", serde_json::json!({"name": "table_read", "arguments": {"table": "message"}})).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("(403 unauthorized)") && text.contains("not available to an environment"), "{text}");
     fixture.stop().await;
 }
 

@@ -1086,8 +1086,11 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     let listed = request("tools/list", json!({})).await;
     let address = "convoy address, e.g. project:flotilla/convoy:convoy-1 (yours); a partial one completes under \
                    project:flotilla/convoy:convoy-1/role:coder";
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let (read, verbs) = tools.split_last().expect("tools");
+    assert_eq!((&read["name"], &read["annotations"]["readOnlyHint"]), (&json!("table_read"), &json!(true)));
     assert_eq!(
-        listed["result"]["tools"],
+        json!(verbs),
         json!([{
             "name": "convoy_touch",
             "title": "Touch convoy",
@@ -1196,5 +1199,75 @@ async fn an_mcp_wait_holds_up_no_other_call_and_ends_when_cancelled() {
     session.await.unwrap().expect("the session ends with its input");
     assert_eq!(hold.recv().await, Some("ended"));
     assert_eq!(answers.next_line().await.unwrap(), None, "the wait the input's end cut is not answered");
+    listening.abort();
+}
+
+// Behaviour: an answer of the table tool holds a bounded number of bytes. A table longer than
+// that comes in pages, each saying there is more and giving the cursor that reads on, until every
+// row has come once, in order. A row too long for any answer is an error naming its widest
+// column, and reads without it. A cursor with another `where` is an error, not other rows.
+#[tokio::test(start_paused = true)]
+async fn a_long_table_reads_through_mcp_in_bounded_pages() {
+    use flotilla_mcp::{
+        daemon::SocketVerbs,
+        server::{Caller, Server},
+        tables::ANSWER_LIMIT,
+        tools::Context,
+    };
+    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let create = async |name: &str, bytes: usize| {
+        let meta = flotilla_resources::InputMeta::builder().name(name.into()).build();
+        let spec = serde_json::from_value(json!({"display_name": "x".repeat(bytes)})).expect("a project spec");
+        daemon.resource_reads().keyed::<flotilla_resources::Project>().create("flotilla", &meta, spec).await.expect("the project");
+    };
+    let names = (0..90).map(|index| format!("p{index:03}")).collect::<Vec<_>>();
+    for name in &names {
+        create(name, 1500).await;
+    }
+    let sockets = flotilla_test_support::TestSocketDir::new();
+    let socket = sockets.socket_path("tables.sock");
+    let listening = serve_main_socket(routed(&daemon, dir.path()), &socket);
+    let server = Server::new(SocketVerbs::new(socket, BTreeMap::new()), Context::default(), Caller::User);
+    let read = async |arguments: Value| {
+        let params = json!({"name": "table_read", "arguments": arguments});
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string();
+        server.answer(&line).await.expect("answered")["result"].clone()
+    };
+
+    let mut seen = Vec::new();
+    let mut arguments = json!({"table": "projects", "where": ["metadata.name != \"other\""], "limit": 80});
+    let mut pages = 0;
+    loop {
+        let page = read(arguments.clone()).await;
+        assert_eq!(page["isError"], false, "{page}");
+        let answer = &page["structuredContent"];
+        assert_eq!(serde_json::from_str::<Value>(page["content"][0]["text"].as_str().unwrap()).unwrap(), *answer);
+        let rows = answer["rows"].as_array().unwrap();
+        assert!(json!(rows).to_string().len() <= ANSWER_LIMIT + 1, "a bounded answer");
+        seen.extend(rows.iter().map(|row| row["metadata.name"].as_str().unwrap().to_owned()));
+        pages += 1;
+        if answer["more"] == false {
+            assert!(answer.get("cursor").is_none(), "the last page reads no further: {answer}");
+            break;
+        }
+        assert!(answer["next"].as_str().is_some_and(|next| next.contains("cursor")), "{answer}");
+        arguments["cursor"] = answer["cursor"].clone();
+    }
+    assert_eq!(seen, names, "every row once, in order");
+    assert!(pages > 2, "the bytes cut the pages shorter than their limit: {pages}");
+
+    arguments["where"] = json!(["metadata.name != \"another\""]);
+    let stale = read(arguments).await;
+    assert_eq!(stale["isError"], true, "{stale}");
+
+    create("wide", ANSWER_LIMIT).await;
+    let wide = json!({"table": "projects", "where": ["metadata.name == \"wide\""]});
+    let refused = read(wide.clone()).await;
+    assert_eq!(refused["isError"], true, "a row too long is refused");
+    assert!(refused["content"][0]["text"].as_str().unwrap().contains("`spec.display_name`"), "{refused}");
+    let mut narrow = wide;
+    narrow["columns"] = json!(["metadata.name"]);
+    let narrow = read(narrow).await;
+    assert_eq!(narrow["structuredContent"]["rows"][0]["address"], "project:wide", "{narrow}");
     listening.abort();
 }

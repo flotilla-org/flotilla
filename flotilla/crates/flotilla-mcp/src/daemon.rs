@@ -1,4 +1,4 @@
-//! The verbs of a daemon reached over its Unix socket, called with the agent's own credentials:
+//! The verbs and tables of a daemon reached over its Unix socket, called with the agent's own credentials:
 //! the socket's peer is the agent's process, and in a vessel the crew's claims ride in the claims
 //! header, as the vessel CLI states them (#4967). The daemon records whoever that resolves to as
 //! the caller. Nothing here assumes flotillad is the only service serving verbs.
@@ -16,7 +16,7 @@ use serde_json::Value;
 use crate::server::{Caller, Verbs};
 use crate::tools::Context;
 
-/// A daemon's verbs over its socket, as the caller its claims name.
+/// A daemon's verbs and tables over its socket, as the caller its claims name.
 pub struct SocketVerbs {
     socket: PathBuf,
     claims: BTreeMap<String, String>,
@@ -57,6 +57,18 @@ impl Verbs for SocketVerbs {
         #[cfg(not(unix))]
         {
             let _ = (verb, invocation);
+            Err(NO_UNIX_SOCKET.into())
+        }
+    }
+
+    async fn read(&self, path: &str) -> Result<Vec<Value>, String> {
+        #[cfg(unix)]
+        {
+            crew_verbs::read(self.stream().await?, path, &self.claims, "the table read").await
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = path;
             Err(NO_UNIX_SOCKET.into())
         }
     }
