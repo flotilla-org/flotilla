@@ -1,30 +1,21 @@
 #!/usr/bin/env bash
 # Store-backed half of the fast tier: the full-graph conformance and trace replay through the
-# decided SQLite store, over the graphs and traces a check.sh run wrote.
-# Usage: store-conformance.sh RUN_DIRECTORY (check.sh's fast-tier artifacts: traces, graphs/)
-# check.sh runs this last; CI runs it as its own step so each half has its own time budget (#3778).
+# decided SQLite store, over the traces and graphs check.sh's traces and graphs parts wrote.
+# Buck runs it as flotilla/targets.bzl's quint-store, which builds each suite's test binary and
+# names it here:
+#   QUINT_TRACE_DIR, QUINT_GRAPH_DIR  the quint-traces and quint-graphs targets' outputs
+#   QUINT_TEST_LIFECYCLE, QUINT_TEST_MANIFEST_ROOT, QUINT_TEST_FOLLOWER, QUINT_TEST_CREW,
+#   QUINT_TEST_INBOX                  the test binaries below
 set -euo pipefail
-run=$(cd "${1:?usage: store-conformance.sh RUN_DIRECTORY}" && pwd)
-[ -d "$run/graphs" ] || { echo "no graphs in $run; run specs/primitives/check.sh first" >&2; exit 2; }
-cd "$(dirname "$0")"
-# Every probe replays its path into a fresh SQLite store, so these suites spend most of their
-# time inside SQLite; an unoptimised bundled SQLite makes them about a third slower.
-# The scoped quick-tier config preserves SQLite's optimisation and also optimises
-# these harness packages and their shared graph walker.
-cargo_test=(cargo test --config "$PWD/../../ci/quint/cargo-config.toml" --locked)
+: "${QUINT_TRACE_DIR:?name the traces directory (the quint-traces target)}"
+[ -d "${QUINT_GRAPH_DIR:?name the graphs directory (the quint-graphs target)}" ] || { echo "no graphs in $QUINT_GRAPH_DIR" >&2; exit 2; }
 # The provisioning lifecycle kinds (#3629) run the lifecycle graph through the decided store.
-QUINT_GRAPH_DIR="$run/graphs" "${cargo_test[@]}" -p flotilla-provisioning \
-  --test lifecycle_conformance -- --ignored --nocapture 2>&1 | tee "$run/provisioning.log"
+"${QUINT_TEST_LIFECYCLE:?name the lifecycle_conformance test binary of flotilla-provisioning}" --ignored --nocapture
 # ManifestRoot (#3824 layer 2c), declared beside the provisioning kinds.
-QUINT_GRAPH_DIR="$run/graphs" "${cargo_test[@]}" -p flotilla-provisioning \
-  --test manifest_root_conformance -- --ignored --nocapture 2>&1 | tee "$run/manifest_root.log"
-QUINT_TRACE_DIR="$run" "${cargo_test[@]}" -p flotilla-schema-sqlite \
-  --test quint_replay -- --ignored --nocapture 2>&1 | tee "$run/follower.log"
+"${QUINT_TEST_MANIFEST_ROOT:?name the manifest_root_conformance test binary of flotilla-provisioning}" --ignored --nocapture
+"${QUINT_TEST_FOLLOWER:?name the quint_replay test binary of flotilla-schema-sqlite}" --ignored --nocapture
 # The crew kind (#3629): the placement composition through the decided store.
-QUINT_GRAPH_DIR="$run/graphs" "${cargo_test[@]}" -p flotilla-engine-store \
-  --test crew_conformance -- --ignored --nocapture 2>&1 | tee "$run/crew.log"
+"${QUINT_TEST_CREW:?name the crew_conformance test binary of flotilla-engine-store}" --ignored --nocapture
 # Backends share the trace mapping but replay only the Message race; full-graph
 # conformance remains with the engine in check.sh.
-QUINT_TRACE_DIR="$run" "${cargo_test[@]}" -p flotilla-inbox \
-  --test contract message_race_traces -- --ignored --nocapture 2>&1 | tee "$run/inbox.log"
-printf 'Store-backed conformance artifacts: %s\n' "$run"
+"${QUINT_TEST_INBOX:?name the contract test binary of flotilla-inbox}" message_race_traces --ignored --nocapture

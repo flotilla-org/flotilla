@@ -1,0 +1,11 @@
+# Rust's wasm32-unknown-unknown target: no OS. A target built for it goes
+# through configured_alias (wheelhouse/checks.bzl's core-wasm32). The rust
+# toolchain names the triple from the cpu constraint (rust_triple.bzl).
+platform(
+    name = "wasm32",
+    constraint_values = [
+        "prelude//os/constraints:os[none]",
+        "prelude//cpu/constraints:cpu[wasm32]",
+    ],
+    visibility = ["PUBLIC"],
+)

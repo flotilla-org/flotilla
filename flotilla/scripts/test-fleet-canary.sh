@@ -1,31 +1,26 @@
 #!/usr/bin/env bash
 set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# The actual CLI and daemon, as Buck builds them (flotilla/targets.bzl's fleet-install):
+# admission must never be covered only by fakes.
+for variable in FLEET_CANARY_FLOTILLA FLEET_CANARY_FLOTILLAD; do
+  if [ ! -x "${!variable:-}" ]; then
+    echo "$variable must name the built executable (buck2 test //flotilla:fleet-install sets it)" >&2
+    exit 2
+  fi
+done
 root="$(mktemp -d)"
 trap 'rm -rf "$root"' EXIT
 python3 "$repo_root/scripts/test-fleet-canary.py"
-# Build the actual CLI and daemon: admission must never be covered only by fakes.
-cargo build --locked --manifest-path "$repo_root/Cargo.toml" --bin flotilla --bin flotillad \
-  --message-format=json >"$root/cargo-artifacts.jsonl"
-# Cargo reports the actual executables, including target/profile subdirectories.
-python3 - "$repo_root" "$root/cargo-artifacts.jsonl" <<'PYTHON'
-import json
+python3 - "$repo_root" "$root" "$FLEET_CANARY_FLOTILLA" "$FLEET_CANARY_FLOTILLAD" <<'PYTHON'
 import os
 from pathlib import Path
 import subprocess
 import sys
 
-artifacts = {}
-for line in Path(sys.argv[2]).read_text().splitlines():
-    message = json.loads(line)
-    if message.get('reason') == 'compiler-artifact' and message.get('executable'):
-        artifacts[message['target']['name']] = message['executable']
-for name in ('flotilla', 'flotillad'):
-    if name not in artifacts:
-        raise SystemExit(f'missing cargo artifact: {name}')
 # A temporary host home supplies only a fake registry token path. The real
 # admission test never reads an operator credential or launches Docker.
-host_home = Path(sys.argv[2]).parent / 'host-home'
+host_home = Path(sys.argv[2]) / 'host-home'
 token = host_home / '.config/flotilla/credentials/lab-forgejo-registry-pull.token'
 token.parent.mkdir(parents=True)
 token.write_text('test-registry-token\n')
@@ -45,6 +40,6 @@ with patch.object(test.canary, 'Canary', lambda *args, **kwargs: constructor(*ar
     test.main()
 """
 subprocess.run(['python3', '-c', runner, str(Path(sys.argv[1]) / 'scripts/test-fleet-canary-real.py'),
-                artifacts['flotilla'], artifacts['flotillad']], check=True, env={**os.environ, 'HOME': str(host_home)})
+                sys.argv[3], sys.argv[4]], check=True, env={**os.environ, 'HOME': str(host_home)})
 PYTHON
 echo 'fleet canary contract passed'

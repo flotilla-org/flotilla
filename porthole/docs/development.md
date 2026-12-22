@@ -46,7 +46,8 @@ Exit codes:
 ## Dev bundle signing
 
 `scripts/dev-bundle.sh` delegates to `cargo xtask bundle --platform macos`,
-which builds the Rust binaries, builds the Swift helper, assembles
+which builds the Rust binaries, has Buck build the Swift helper
+(`buck2 build //porthole:PortholeHelper`, so `buck2` must be on `PATH`), assembles
 `Porthole.app`, and signs it with a local Apple Development identity when one
 exists. That gives TCC a stable designated requirement across rebuilds. If no
 Apple Development identity is available, the script fails.
@@ -138,19 +139,10 @@ These tests use whatever daemon is currently running (or spawn their own from `C
 
 ## Capture transfer SDL viewer
 
-The SDL reference viewer lives in the public Jackstay repository. The helper
-requires CMake 3.24 or newer (`--fresh` clears the source-path cache on pin changes). It
-resolves the exact revision from Cargo metadata, builds its library and
-viewer, and writes the result into porthole's target directory. It works with the
-pinned Git source or an explicit local Cargo patch.
-
-Library builds are cached separately under `../target/jackstay/<package-key>/` for
-each resolved dependency identity. These directories can grow as pins change.
-After stopping viewers that use this target directory, remove its `jackstay/`
-subdirectory to reclaim those caches, then rerun the helper before using the
-viewer again. Substitute the configured Cargo target directory if you use
-`CARGO_TARGET_DIR`. The helper does not prune automatically because another
-viewer may still be linked to an older revision.
+The SDL reference viewer is the tree's `jackstay/tools/capture-viewer-sdl`. The
+helper builds it with Buck (`//jackstay:capture-viewer-sdl`, linked against this
+commit's Jackstay) and copies it to `../target/capture-viewer-sdl/` (or under
+`CARGO_TARGET_DIR`), where the manual smoke scripts look for it.
 
 ```sh
 cargo build -p porthole -p portholed --locked

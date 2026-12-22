@@ -1,4 +1,7 @@
-"""Actual toolkit producer and SDL viewer, separated by the handshake socket."""
+"""Actual toolkit producer and SDL viewer, separated by the handshake socket.
+
+Usage: scroll_processes.py SCROLL_EXAMPLE VIEWER (//jackstay:producer-example-scroll).
+"""
 import os
 import pathlib
 import re
@@ -10,12 +13,10 @@ import time
 def run(read_only):
     with tempfile.TemporaryDirectory(prefix="js-scroll-") as runtime:
         env = {**os.environ, "XDG_RUNTIME_DIR": runtime, "SDL_VIDEODRIVER": "dummy"}
-        command = [sys.argv[1], "run", "--locked", "--offline", "-p", "jackstay-producer", "--example", "scroll"]
-        if sys.platform == "darwin":
-            command += ["--features", "jackstay/backend-macos"]
+        command = [sys.argv[1]]
         if read_only:
-            command += ["--", "--read-only"]
-        source = subprocess.Popen(command, cwd=sys.argv[2], env=env, stdout=subprocess.PIPE,
+            command += ["--read-only"]
+        source = subprocess.Popen(command, env=env, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, text=True)
         try:
             endpoint = pathlib.Path(runtime) / f"jackstay-{os.geteuid()}" / "scroll-producer.sock"
@@ -24,7 +25,7 @@ def run(read_only):
                 if source.poll() is not None or time.monotonic() >= deadline:
                     raise AssertionError(source.communicate(timeout=1))
                 time.sleep(.02)
-            viewer = subprocess.run([sys.argv[3], "--source-socket", str(endpoint), "--affordances", "required",
+            viewer = subprocess.run([sys.argv[2], "--source-socket", str(endpoint), "--affordances", "required",
                                      "--log-affordances", "--scroll-self-test", "--frames", "80"],
                                     env=env, capture_output=True, text=True, timeout=15)
             # Normal viewer routing must consume all overlay pointer events and

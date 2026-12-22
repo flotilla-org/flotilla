@@ -864,7 +864,9 @@ grep -Fq "generation $generation_two failed health confirmation; rolled back to 
 FLEET_HEALTH_FAIL_FOR="$generation_two" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=2 \
   run_installer "$generation_two" >"$test_root/interrupted-confirmation.out" 2>&1 &
 interrupted_installer_pid=$!
-for _ in {1..50}; do
+# Up to 30 s: on a loaded runner (Buck runs a test per core) the
+# candidate was not yet selected after 5 s.
+for _ in {1..300}; do
   if [[ "$(link_generation "$test_root/home/.local/opt/flotilla-fleet/current")" == "$generation_two" ]] \
     && grep -Fxq -- '--user restart flotillad.service' "$test_root/systemctl.log"; then
     break

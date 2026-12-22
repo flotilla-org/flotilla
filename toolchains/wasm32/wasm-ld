@@ -1,0 +1,16 @@
+#!/bin/sh
+# The linker toolchains/BUCK names for wasm32: rustc's own rust-lld, which
+# rustc puts on the linker's PATH. rustc passes lld's `-flavor wasm` itself,
+# but the prelude's linker_wrapper.sh puts the system C toolchain's flags
+# first (-fuse-ld=lld) and the prelude adds a C driver's -Wl,-soname for a
+# shared library; lld reads `-flavor` only as its first argument and knows
+# neither flag, so both are dropped here.
+for arg in "$@"; do
+  shift
+  case "$arg" in
+    -fuse-ld=*|-Wl,-soname,*) ;;
+    *) set -- "$@" "$arg" ;;
+  esac
+done
+[ "$1" = "-flavor" ] || set -- -flavor wasm "$@"
+exec rust-lld "$@"

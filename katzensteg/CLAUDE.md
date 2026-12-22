@@ -23,7 +23,7 @@ profiles/           JSON launcher profile sets and app profiles (retroarch, moon
                     plus platform Vulkan layer manifests under profiles/vulkan/
 scripts/katzensteg/ Python helpers + tests; legacy run-*.sh wrappers (see "Running things")
 docs/              current project docs
-../.github/workflows/katzensteg-ci.yml  CI (workflows live at the tree root)
+BUCK, buck/        CI: Buck2 builds and tests (buck2 test //katzensteg/...)
 ```
 
 ## Build
@@ -32,9 +32,11 @@ docs/              current project docs
 - `build.zig.zon` pins the libxev fork used by the desktop WM. System libs (SDL2, libyuv on Linux) are also required.
 - Linux currently forces LLVM codegen in `build.zig`. Do not flip this back to non-LLVM/system-linker experiments casually: current Arch/CachyOS toolchains have hit `.sframe` relocation failures on that path.
 
-Run these from `katzensteg/`, as CI does. Katzensteg has no Cargo packages; CI also runs
-the Python tests under `scripts/katzensteg/` named in `../.github/workflows/katzensteg-ci.yml`
-and the Claude plugin's `node --test tools/claude-code-plugin/hooks/*.test.ts`.
+Run these from `katzensteg/`. Katzensteg has no Cargo packages. CI runs them under Buck2
+(`BUCK`, Linux): `//katzensteg:zig-out*` build, `//katzensteg:zig-test*` run `zig build test`
+(plain, with Jackstay, with cleat), and the Python tests under `scripts/katzensteg/` and the
+Claude plugin's `node --test tools/claude-code-plugin/hooks/*.test.ts` are one test target
+each. `buck2 test //katzensteg/...` runs them all; Buck builds SDL 3 itself (`buck/sdl3.bzl`).
 
 ```bash
 zig build -Doptimize=Debug          # default full build, including Vulkan

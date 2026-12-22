@@ -115,11 +115,11 @@ On Windows, `:wheelhouse-windows` is a directory: `wheelhouse.exe` with `conpty.
 
 ```bat
 buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse\build
-cd wheelhouse
-python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+buck2 test -j 1 //wheelhouse:jackstay-geometry //wheelhouse:ui-diagnostics //wheelhouse:ui-diagnostics-preview //wheelhouse:conpty-bundled //wheelhouse:conpty-inbox
 ```
 
-or `native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
+(`-j 1`: the UI tests drive one desktop, as buck2.yml's Windows job runs them), or
+`native\run_tests.bat` for the UI diagnostics alone. Run them from the console session: they
 open windows.
 
 `buck2/check_windows_graph.py` checks the Windows graph without building it (on Windows the
