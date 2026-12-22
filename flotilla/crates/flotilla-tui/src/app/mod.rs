@@ -195,20 +195,6 @@ impl TuiModel {
             .ok_or_else(|| format!("unknown environment: {environment_id}"))?;
         Ok((host.summary.node.node_id.clone(), ProvisioningTarget::Host { host: host.host_name.clone() }))
     }
-
-    pub fn host_for_node_id(&self, node_id: &NodeId) -> Option<&HostName> {
-        self.hosts.values().find(|entry| entry.summary.node.node_id == *node_id).map(|entry| &entry.host_name)
-    }
-
-    pub fn peer_host_names(&self) -> Vec<HostName> {
-        let mut peers: Vec<_> = self.hosts.values().filter(|h| !h.is_local).map(|h| h.host_name.clone()).collect();
-        peers.sort();
-        peers
-    }
-
-    pub fn home_dir_for_host(&self, host: &HostName) -> Option<&std::path::Path> {
-        self.resolve_host(host).ok().and_then(|h| h.summary.system.home_dir.as_deref())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -810,23 +796,6 @@ impl App {
     /// Check that a provisioning target refers to a known host. Returns `Err(message)` for display if invalid.
     fn validate_provisioning_target(&self, target: &ProvisioningTarget) -> Result<(), String> {
         self.model.resolve_host(target.host()).map(|_| ())
-    }
-
-    pub fn targeted_command(&self, action: CommandAction) -> Command {
-        let target = &self.ui.provisioning_target;
-        let node_id = self
-            .model
-            .resolve_host(target.host())
-            .expect("validated provisioning target should resolve to a unique host")
-            .summary
-            .node
-            .node_id
-            .clone();
-        Command { node_id: Some(node_id), provisioning_target: Some(target.clone()), context_repo: None, action }
-    }
-
-    pub fn repo_path_for_identity(&self, identity: &RepoIdentity) -> Option<PathBuf> {
-        self.model.repos.get(identity).map(|repo| repo.path.clone())
     }
 
     pub fn visible_status_items(&self) -> Vec<VisibleStatusItem> {

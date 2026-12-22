@@ -26,7 +26,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `clone-discovered-stored-default` | `crates/flotilla-provisioning/src/stored/clone.rs`, `CloneKind::STORED_DEFAULTS` | A clone row without `discovered`, read as not discovered | Every stored clone holds the column |
 | `cloud-sandbox-env-lift` | `crates/flotilla-resources/src/environment.rs`, `CloudSandboxEnvironmentSpec::deserialize` | Controls carried in `env`, lifted into typed fields | No stored cloud sandbox spec carries them |
 | `convoy-ensure-driver` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureSpec::driver_ref`; `crates/flotilla-charter/src/ops_entry.rs`, `EnsureEntry::driver` | An ensure's or ops entry's `driver`, written for builds that admitted a standing role at its driver; nothing acts on it | No host runs a build that admits at the driver, and no stored ensure or ops entry names one |
-| `convoy-ensure-status-import` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureStatus` | The old stored ConvoyEnsure status, read by the first-start import | No store awaiting the import holds one |
 | `convoy-phase-anchored-cancelled-alias` | `crates/flotilla-resources/src/convoy.rs`, `ConvoyPhase` | Phases `Anchored` and `Cancelled` | No stored convoy holds them |
 | `convoy-request-role-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::role` | A convoy request stored in a Message without its role | No stored Message holds such a request |
 | `convoy-request-branches-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::branches` | A convoy request stored in a Message without its branches | No stored Message holds such a request |
@@ -108,14 +107,12 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 | `codex-notify-payload` | `crates/flotilla-agent/src/hooks.rs`; `crates/flotilla-resources/src/terminal_session.rs`, `codex_native_hooks`, `codex_completed_after` | Crews and homes installed with Codex's notify hook | No crew home or running crew uses notify |
 | `pre-env-socket-vessel-identity` | `crates/flotilla-daemon/src/server/caller.rs`, `legacy_crew_identity` | Vessels that mount the main run directory instead of an environment socket | No such vessel remains |
-| `skill-source-dir` | `crates/flotilla-environment/src/environment/runner.rs`, `skill_source_dir` | Stale skill source tokens in older vessels, kept out of session capture | No such vessel remains |
 
 ## Host-local config
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `controller-idle-ms` | `crates/flotilla-config/src/provider_config.rs`, `TerminalPoolConfig`; `crates/flotilla-terminal/src/factories/cleat.rs` | The retired `controller_idle_ms` setting, unused | No host's config holds it |
-| `drydock-provider-table` | `crates/flotilla-config/src/drydock.rs` | Drydock's old `provider` table name | No host's drydock settings use it |
 | `manifests-binding-optional` | `crates/flotilla-config/src/lib.rs`, `ResourceManifestsConfig::binding` | Manifest config without a bound source | Every host's `daemon.toml` binds its manifests |
 | `presentation-manager-key` | `crates/flotilla-config/src/lib.rs`, `_retired_presentation_manager` | The retired `presentation_manager` key | No host's `config.toml` holds it |
 | `unrecorded-followed-bootstrap` | `crates/flotilla-admission/src/project_ops.rs`, `ProjectService::followed_checkout` | A Project registered before its host recorded the clone it follows in `project-bootstraps.toml`, resolved to the one clone of its repository among the observation roots (#4798) | Every Project registered on each host has a `project-bootstraps.toml` entry there: one registration or refresh per Project on each host |

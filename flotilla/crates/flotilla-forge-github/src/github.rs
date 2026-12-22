@@ -525,26 +525,6 @@ impl GhApiClient {
     }
 }
 
-/// Preserve the classified retry contract when crossing replicated read errors.
-pub fn classified_rate_error(error: String) -> ObservationError {
-    if let Some(retry_at) = rate_limit_reset(&error) {
-        let budget = error
-            .strip_prefix(RATE_LIMIT_PREFIX)
-            .and_then(|fields| fields.split_once(", identity="))
-            .map(|(budget, _)| budget)
-            .unwrap_or("GraphQL")
-            .to_string();
-        let kind = if error.contains("kind=secondary") { GithubRateLimitKind::Secondary } else { GithubRateLimitKind::Primary };
-        let retry_source = error
-            .split_once("retry_source=")
-            .and_then(|(_, value)| value.split(',').next())
-            .and_then(|value| value.parse().ok())
-            .unwrap_or(GithubRetrySource::RateLimitReset);
-        return GithubRateLimit { kind, retry_at: Some(retry_at), retry_source }.observation_error(budget);
-    }
-    ObservationError::Failed(error)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

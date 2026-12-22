@@ -17,7 +17,9 @@ counts as deleted from its old project.
 
 `--all` prints every test target. `--rust` before either form prints the
 first-party Rust targets (libraries, binaries, tests) instead, which
-buck2.yml's Clippy job checks (buck2/lint.py).
+buck2.yml's Clippy job checks (buck2/lint.py). `--build` prints every target
+instead (libraries, binaries, tests, generated files), which buck2.yml
+builds: on a pull request only what the change can affect, by the same rules.
 
 Run it from the tree's root with buck2 on PATH; <base> and <head> are any Git
 revisions (for a pull request, `git merge-base origin/main HEAD` and HEAD).
@@ -77,12 +79,17 @@ def affected(base, head, template):
 # Every first-party Rust target, for Clippy (buck2/lint.py).
 RUST = 'kind("rust_library|rust_binary|rust_test", {}) - //third-party/...'
 
+# Every target, for the build (#5028).
+BUILD = "{}"
+
 
 if __name__ == "__main__":
     args = sys.argv[1:]
     template = TESTS
     if args[:1] == ["--rust"]:
         template, args = RUST, args[1:]
+    elif args[:1] == ["--build"]:
+        template, args = BUILD, args[1:]
     if args == ["--all"]:
         selected = uquery(template.format("//..."))
     elif len(args) == 2:
