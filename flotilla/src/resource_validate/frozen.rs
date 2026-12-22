@@ -737,14 +737,14 @@ mod tests {
             .is_empty());
     }
 
-    // Pending records without snapshots resolve supported retired-name aliases
-    // just as admission does. Unknown definitions remain refusals.
+    // Pending records without snapshots resolve their live definition, as admission does.
+    // Unknown definitions, retired names among them, remain refusals.
     #[tokio::test]
-    async fn pending_workflow_uses_supported_builtin_alias() {
+    async fn pending_workflow_resolves_its_live_definition() {
         let mut inventory = frozen_store();
         inventory[0]["status"]["phase"] = serde_json::json!("Pending");
         inventory[0]["status"]["workflow_snapshot"] = Value::Null;
-        inventory[0]["spec"]["workflow_ref"] = serde_json::json!("single-agent-contained");
+        inventory[0]["spec"]["workflow_ref"] = serde_json::json!("single-agent");
         // The canonical template is built in: the merged inventory carries it without a stored copy.
         let template = flotilla_store::builtin_objects::<flotilla_resources::WorkflowTemplate>("WorkflowTemplate", "fleet")
             .expect("builtin templates")
@@ -754,8 +754,10 @@ mod tests {
         inventory.push(serde_json::to_value(template.to_k8s_object()).expect("document"));
         let supply = Supply { revision: "1".repeat(40), image_available: true };
         assert!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").failures.is_empty());
-        inventory[0]["spec"]["workflow_ref"] = serde_json::json!("unknown");
-        assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").workflow.unsatisfied, 1);
+        for unknown in ["unknown", "single-agent-contained"] {
+            inventory[0]["spec"]["workflow_ref"] = serde_json::json!(unknown);
+            assert_eq!(check(&inventory, &[], &BTreeSet::new(), &supply).await.expect("check").workflow.unsatisfied, 1, "{unknown}");
+        }
     }
 
     // A placed vessel's exact image identity and composition remain required
@@ -841,7 +843,7 @@ mod tests {
         let mut inventory = frozen_store();
         inventory.push(document::<Host>("host-b", HostSpec::default(), None));
         let decision = serde_json::from_value(serde_json::json!({
-            "policy_name":"contained", "target_host":{"ref":"host-b","display_name":"B"}
+            "kind":"contained", "target_host":{"ref":"host-b","display_name":"B"}
         }))
         .expect("placement");
         inventory.push(document::<Vessel>(
@@ -1015,15 +1017,12 @@ mod tests {
         let cached = tc.draw(hegel::generators::booleans());
         let published = tc.draw(hegel::generators::booleans());
         let duplicates = tc.draw(hegel::generators::integers::<usize>().min_value(1).max_value(3));
-        // Both pre-roll host-only observations and new per-cache observations
-        // can prove fleet-wide existence without selecting a placement cache.
-        let legacy_inventory = tc.draw(hegel::generators::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
             let local = format!("sha256:{}", "a".repeat(64));
             let registry = format!("registry.example/crew@sha256:{}", "b".repeat(64));
             let held = if cached { local.clone() } else { format!("sha256:{}", "c".repeat(64)) };
-            let held = if legacy_inventory { serde_json::json!([held]) } else { serde_json::json!({"cache-a":[held]}) };
+            let held = serde_json::json!({"cache-a":[held]});
             let inventory = vec![serde_json::json!({"kind":"Host", "status":{"capabilities":{IMAGE_DIGESTS_CAPABILITY:held}}}); duplicates];
             let options = super::super::ValidationOptions::default();
             let runner = std::sync::Arc::new(RegistryRunner {

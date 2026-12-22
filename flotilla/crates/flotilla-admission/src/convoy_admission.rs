@@ -6853,12 +6853,11 @@ mod tests {
         assert_eq!(port.discoveries.load(Ordering::SeqCst), 1);
     }
 
-    // #2972: frozen provider-instance labels must not borrow legacy host-only
-    // evidence or another instance's digest on the same host.
+    // #2972: frozen provider-instance labels must not borrow another instance's digest on the
+    // same host.
     #[hegel::test]
     fn image_placement_cost_respects_frozen_instance(tc: hegel::TestCase) {
-        // Covers both stored generations and present/missing selected instances.
-        let legacy = tc.draw(hegel::generators::booleans());
+        // Covers present and missing selected instances.
         let other_instance = tc.draw(hegel::generators::booleans());
         tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime").block_on(async {
             let engine = flotilla_provisioning_testkit::EngineReads::open("host");
@@ -6868,7 +6867,7 @@ mod tests {
                 .await
                 .expect("host");
             let digest = format!("sha256:{}", "1".repeat(64));
-            let inventory = if legacy { serde_json::json!([digest]) } else { serde_json::json!({"cache-a": [digest]}) };
+            let inventory = serde_json::json!({"cache-a": [digest]});
             let mut status = flotilla_resources::HostStatus::default();
             status.capabilities.insert(flotilla_resources::IMAGE_DIGESTS_CAPABILITY.into(), inventory);
             hosts.set_status("flotilla", "host", &host.metadata.resource_version, &status).await.expect("inventory");
@@ -6890,7 +6889,7 @@ mod tests {
             .expect("cost");
             assert_eq!(
                 cost,
-                if !legacy && !other_instance {
+                if !other_instance {
                     flotilla_resources::ImageAcquisitionCost::Held
                 } else {
                     flotilla_resources::ImageAcquisitionCost::Build

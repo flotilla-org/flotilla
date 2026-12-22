@@ -3526,83 +3526,6 @@ mod subject_tests {
         }
     }
 
-    // Previous-generation abandoned records decode to terminal crew work;
-    // live/other terminal convoys and already-terminal claims remain unchanged.
-    #[hegel::test]
-    fn abandoned_stored_crew_is_normalized(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        // Span every convoy/crew phase, empty and mixed crew maps, missing
-        // work evidence, and optional prior timestamps. No external boundaries.
-        let phases = [
-            ConvoyPhase::Pending,
-            ConvoyPhase::Active,
-            ConvoyPhase::Interrupted,
-            ConvoyPhase::Landing,
-            ConvoyPhase::Landed,
-            ConvoyPhase::Failed,
-            ConvoyPhase::Abandoned,
-        ];
-        let at = DateTime::from_timestamp(100, 0).unwrap();
-        let mut status = ConvoyStatus {
-            phase: phases[tc.draw(gs::integers::<usize>().min_value(0).max_value(phases.len() - 1))],
-            finished_at: Some(at),
-            message: Some("abandoned by operator: stop".into()),
-            ..Default::default()
-        };
-        let has_work = tc.draw(gs::booleans());
-        if has_work {
-            status.work.insert(
-                "work".into(),
-                WorkState::builder()
-                    .phase(WorkPhase::Abandoned)
-                    .completion_authority(WorkCompletionAuthority::HumanOverride)
-                    .finished_at(at)
-                    .message("stop".into())
-                    .build(),
-            );
-        }
-        if tc.draw(gs::booleans()) {
-            for phase in [
-                CrewWorkPhase::Pending,
-                CrewWorkPhase::Working,
-                CrewWorkPhase::Interrupted,
-                CrewWorkPhase::Stalled,
-                CrewWorkPhase::Done,
-                CrewWorkPhase::HandedBack,
-                CrewWorkPhase::Failed,
-            ] {
-                status.crew_work.entry("work".into()).or_default().insert(
-                    format!("{phase:?}"),
-                    CrewWorkState::builder()
-                        .phase(phase)
-                        .maybe_finished_at(tc.draw(gs::booleans()).then_some(at))
-                        .message("prior".into())
-                        .build(),
-                );
-            }
-        }
-        // Old writers omit the new authority field; default is skipped on write.
-        let encoded = serde_json::to_value(&status).unwrap();
-        let decoded: ConvoyStatus = serde_json::from_value(encoded).unwrap();
-        for (vessel, crew) in &decoded.crew_work {
-            for (role, state) in crew {
-                let prior = &status.crew_work[vessel][role];
-                if status.phase == ConvoyPhase::Abandoned && !prior.phase.is_terminal() {
-                    assert_eq!(state.phase, CrewWorkPhase::Failed);
-                    assert_eq!(state.finished_at, Some(at));
-                    assert_eq!(
-                        state.completion_authority,
-                        if has_work { WorkCompletionAuthority::HumanOverride } else { WorkCompletionAuthority::Unattributed }
-                    );
-                    assert_eq!(state.message.as_deref(), Some(if has_work { "stop" } else { "abandoned by operator: stop" }));
-                } else {
-                    assert_eq!(state, prior);
-                }
-            }
-        }
-        assert_eq!(serde_json::from_value::<ConvoyStatus>(serde_json::to_value(&decoded).unwrap()).unwrap(), decoded);
-    }
-
     // #3118: repeating the same report during one stall episode must retain
     // its identity and consumed rung, so the judge cannot notify again.
     #[test]
@@ -3865,24 +3788,19 @@ mod turn_delivery_hold_release_tests {
         TurnDeliveryEpisode::builder().subject_revision(revision.into()).evidence_at(at).judged_claim_at(at).outcome(outcome).build()
     }
 
-    // #3565: a delivery for a new subject revision releases the source's hold,
-    // both the state field and a previous-generation refusal episode, while
+    // #3565: a delivery for a new subject revision releases the source's hold, while
     // unrelated attention survives a suppressed (no new turn) admission.
     #[test]
     fn new_revision_delivery_releases_a_latched_hold() {
         let at = DateTime::<Utc>::UNIX_EPOCH;
-        for (explicit, new_turn) in [(true, true), (false, true), (true, false), (false, false)] {
+        for new_turn in [true, false] {
             let refused = TurnDeliveryOutcome::Refused { reason: "episode limit".into(), refused_at: at, hold_executed: true };
             let hold = ConvoyAttention { source: "checks-settled".into(), reason: "episode limit".into(), raised_at: at };
             let mut status = ConvoyStatus {
                 attention: Some(hold.clone()),
                 turn_deliveries: BTreeMap::from([(
                     "checks-settled".into(),
-                    TurnDeliveryStatus {
-                        hold: explicit.then(|| hold.clone()),
-                        episodes: vec![episode("old", refused)],
-                        ..Default::default()
-                    },
+                    TurnDeliveryStatus { hold: Some(hold.clone()), episodes: vec![episode("old", refused)], ..Default::default() },
                 )]),
                 ..Default::default()
             };
@@ -3901,8 +3819,8 @@ mod turn_delivery_hold_release_tests {
                 prompt: "continue".into(),
             }
             .apply(&mut status);
-            assert!(status.turn_delivery_holds().is_empty(), "explicit={explicit} new_turn={new_turn}");
-            assert!(status.attention.is_none(), "explicit={explicit} new_turn={new_turn}");
+            assert!(status.turn_delivery_holds().is_empty(), "new_turn={new_turn}");
+            assert!(status.attention.is_none(), "new_turn={new_turn}");
         }
         let other = ConvoyAttention { source: "operator".into(), reason: "look".into(), raised_at: at };
         let mut status = ConvoyStatus { attention: Some(other.clone()), ..Default::default() };

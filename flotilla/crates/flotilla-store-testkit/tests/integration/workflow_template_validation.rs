@@ -94,8 +94,7 @@ turn_delivery:
       role: coder
     brief: Address the actionable review, push the fix, and claim again.
     hold:
-      kind: change-request-comment
-      body: Automatic delivery paused; human attention is required.
+      kind: state
 vessels:
   - name: implement
     crew:
@@ -171,8 +170,7 @@ turn_delivery:
       role: coder
     brief: Address the actionable review.
     hold:
-      kind: change-request-comment
-      body: Automatic delivery paused.
+      kind: state
 vessels:
   - name: implement
     crew:
@@ -202,8 +200,7 @@ turn_delivery:
       role: coder
     brief: Respond to the issue.
     hold:
-      kind: change-request-comment
-      body: Automatic delivery paused.
+      kind: state
 vessels:
   - name: implement
     crew:
@@ -234,8 +231,7 @@ turn_delivery:
       role: coder
     brief: Respond to the issue.
     hold:
-      kind: change-request-comment
-      body: Automatic delivery paused.
+      kind: state
 vessels:
   - name: implement
     crew:
@@ -448,19 +444,6 @@ fn turn_delivery_can_subscribe_to_an_artifact_leaf() {
 }
 
 #[test]
-fn previous_generation_completion_conditions_still_decode() {
-    let old = r#"{"role":"coder","selector":{"capability":"code"},"completion_expectations":["decision-ledger","change-request-ready"]}"#;
-    let decoded: flotilla_resources::CrewSpec = serde_json::from_str(old).expect("previous generation crew record");
-    assert_eq!(decoded.promises, vec![flotilla_resources::TemplatePromise::decision_ledger("coder")]);
-    assert!(decoded.deliverer);
-    assert!(decoded.completion_conditions.is_empty());
-    let written = serde_json::to_value(decoded).expect("new promises");
-    assert!(written.get("completion_conditions").is_none());
-    assert!(written.get("completion_expectations").is_none());
-    assert_eq!(written["promises"][0]["kind"], "decision-ledger");
-}
-
-#[test]
 // ADR 0047: a historical custom leaf without a supported promise kind keeps
 // its constraints when rewritten; it must not be turned into a free-form promise.
 fn previous_custom_artifact_checks_round_trip_without_losing_constraints() {
@@ -472,7 +455,7 @@ vessels:
       - role: coder
         selector:
           capability: code
-        completion_conditions:
+        legacy_checks:
           - subject: artifact
             producer: coder
             kind: toy-report

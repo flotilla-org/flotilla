@@ -1,7 +1,7 @@
 //! Crew turns on the engine's delivery path (#3108). A turn typed without a busy signal is held,
 //! never retyped, until the crew's own record confirms the agent took it up: its AgentSession began
-//! working after the submission, or this daemon saw a prompt submitted or a tool called after it,
-//! or, for a notify-only Codex crew, the turn's end. A session's pending messages go in one turn;
+//! working after the submission, or this daemon saw a prompt submitted or a tool called after it.
+//! A session's pending messages go in one turn;
 //! an operator's turn supersedes held system turns; cleat's refusal leaves the turn queued; an
 //! abandoned composer draft is set aside in memory and typed back after the turn; and delivery
 //! passes run on events, never on a timer.
@@ -243,9 +243,6 @@ enum Evidence {
     Working,
     /// The agent was already Working before the turn; this daemon sees its prompt submitted.
     PromptSubmit,
-    /// A notify-only Codex crew reports the turn's end, after a screen read had already
-    /// recorded it Idle.
-    CodexIdle,
 }
 
 #[tokio::test(start_paused = true)]
@@ -258,11 +255,6 @@ async fn a_held_turn_of_an_agent_already_working_is_confirmed_by_its_prompt_subm
     assert!(held_turn_confirmed("claude-code", Evidence::PromptSubmit).await);
 }
 
-#[tokio::test(start_paused = true)]
-async fn a_held_codex_turn_is_confirmed_by_its_completion() {
-    assert!(held_turn_confirmed("codex", Evidence::CodexIdle).await);
-}
-
 /// Holds one turn for crew `adapter`, reports `evidence`, and answers whether a delivery pass
 /// then confirmed the turn. Before the evidence, passes leave it held and never retype it.
 async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
@@ -272,7 +264,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
     // Before the turn, the agent is Idle on its screen, or already Working.
     match evidence {
         Evidence::PromptSubmit => agents.observe(&crew.launch, Activity::Working, "UserPromptSubmit".into(), EngineCrew::at(crew.now())),
-        Evidence::Working | Evidence::CodexIdle => agents.observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())),
+        Evidence::Working => agents.observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())),
     }
     .expect("activity before the turn");
     let mut delivery = crew.delivery();
@@ -291,11 +283,6 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
             agents.observe_screen(&crew.launch, Activity::Working, EngineCrew::at(after)).expect("working");
         }
         Evidence::PromptSubmit => crew.daemon.crew_progress().prompt_submit(&crew.launch, after),
-        Evidence::CodexIdle => {
-            // The notify hook's Idle matches the screen's and is refused; this daemon saw the hook.
-            assert!(!agents.observe(&crew.launch, Activity::Idle, "agent-turn-complete".into(), EngineCrew::at(after)).expect("idle hook"));
-            crew.daemon.crew_progress().hook(&crew.launch, after);
-        }
     }
     delivery.state.daemon.views().caught_up().await;
     delivery.pass().await.expect("delivery pass");

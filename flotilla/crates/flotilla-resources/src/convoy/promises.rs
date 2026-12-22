@@ -1395,32 +1395,6 @@ mod tests {
         assert!(discovered_submission(&status, "work", "coder", &pr_subject(1), &[], crate::clock::fixed()).is_none());
     }
 
-    // ADR 0047: historical custom PR checks retain their discovery attribution
-    // even when they do not map to the stock deliverer/readiness rule.
-    #[test]
-    fn historical_custom_check_retains_discovery_owner() {
-        let mut workflow = crate::implement_review_workflow_spec();
-        workflow.vessels[0].crew[0].deliverer = false;
-        workflow.vessels[0].crew[1] = serde_json::from_value(serde_json::json!({
-            "role": "reviewer", "selector": {"capability": "code-review"},
-            "completion_conditions": [{"subject": "change-request", "field_path": ".state",
-                "operator": "==", "literal": "merged", "optional_when_absent": false}]
-        }))
-        .expect("historical custom crew");
-        let status = ConvoyStatus {
-            workflow_snapshot: Some(crate::WorkflowSnapshot {
-                cascade: None,
-                exit: workflow.exit,
-                turn_delivery: workflow.turn_delivery,
-                stall_nudges: workflow.stall_nudges,
-                supervision: workflow.supervision,
-                vessels: workflow.vessels,
-            }),
-            ..Default::default()
-        };
-        assert_eq!(discovery_owner(&status), Some(("work", "reviewer")));
-    }
-
     // ADR 0061: successive rejected attempts remain in history, replayed verdicts
     // cannot change later attempts, and kept promises never reopen. Generate
     // one through five rejections before acceptance and every source variant.

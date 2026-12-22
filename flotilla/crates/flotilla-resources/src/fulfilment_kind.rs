@@ -364,7 +364,7 @@ mod drydock_tests {
     fn a_drydock_kind_refuses_a_tag_where_a_digest_is_required() {
         let manifest = |image: &str| {
             serde_json::json!({
-                "host_ref": "", "pool": "cleat", "realisation": "drydock",
+                "host_ref": "", "pool": "cleat", "cost_class": "owned_idle", "realisation": "drydock",
                 "drydock": {"scope": "drydock:lab", "name": "drydock/api"}, "provider": "feta-docker",
                 "image": image, "size": {"cpus": 2, "memory_bytes": 4294967296u64}
             })

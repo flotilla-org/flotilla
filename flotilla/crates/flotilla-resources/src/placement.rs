@@ -44,7 +44,7 @@ mod image_source_tests {
     use crate::{FulfilmentKindSpec, FulfilmentRealisation};
 
     fn kind(image: Option<serde_json::Value>) -> serde_json::Value {
-        let mut kind = serde_json::json!({"host_ref": "feta", "pool": "lab", "grants": [], "realisation": "docker_per_vessel"});
+        let mut kind = serde_json::json!({"host_ref": "feta", "pool": "lab", "cost_class": "owned_idle", "grants": [], "realisation": "docker_per_vessel"});
         if let Some(image) = image {
             kind["image"] = image;
         }

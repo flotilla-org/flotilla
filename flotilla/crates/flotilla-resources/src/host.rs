@@ -520,12 +520,6 @@ mod build_parallelism_tests {
         assert_eq!(host.rust_build_jobs(4), 4);
         assert_eq!(host.rust_build_jobs(1), 1);
     }
-
-    #[test]
-    fn previous_generation_host_keeps_default_build_share() {
-        let host: HostSpec = serde_json::from_str(r#"{"display_name":"feta"}"#).expect("decode previous host");
-        assert_eq!(host.expected_concurrent_rust_crews, 4);
-    }
 }
 
 /// A daemon-owned liveness invariant published on its [`Host`] resource.
@@ -853,33 +847,6 @@ mod tests {
             serde_json::from_str(r#"{"ready":true,"tender_instance":"tender/abc"}"#).expect("decode previous host status");
         assert!(status.ready);
         assert!(!serde_json::to_string(&status).expect("encode").contains("tender_instance"));
-    }
-
-    // Stored N records lack the new decision. Decode conservatively, while
-    // every newly serialized record writes its explicit classification.
-    #[test]
-    fn previous_generation_condition_decodes_and_new_writes_are_explicit() {
-        let old = serde_json::json!({
-            "type": "CapabilityRegression", "value": "false",
-            "reason": "AgentAdaptersMissing", "message": "missing adapter",
-            "observed_at": "2026-10-17T00:00:00Z"
-        });
-        let legacy: HostCondition = serde_json::from_value(old.clone()).expect("previous condition");
-        assert!(legacy.blocks_forge_observation());
-        let mut advisory = old;
-        advisory["blocks_readiness"] = serde_json::json!(false);
-        assert!(!serde_json::from_value::<HostCondition>(advisory).expect("previous advisory").blocks_forge_observation());
-        let current = HostCondition::builder()
-            .condition_type("CapabilityRegression")
-            .value(ConditionValue::False)
-            .reason("AgentAdaptersMissing")
-            .message("missing adapter")
-            .observed_at(crate::clock::fixed())
-            .blocks_forge_observation(false)
-            .build();
-        let encoded = serde_json::to_value(&current).expect("new condition");
-        assert_eq!(encoded["blocks_forge_observation"], false);
-        assert!(!serde_json::from_value::<HostCondition>(encoded).expect("current round trip").blocks_forge_observation());
     }
 
     #[test]

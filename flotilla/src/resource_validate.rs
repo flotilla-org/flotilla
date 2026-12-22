@@ -1014,33 +1014,6 @@ mod tests {
         assert!(error.to_string().contains("retired_field"), "{error}");
     }
 
-    // Authoring rules added after a record was stored must not refuse the
-    // candidate: #3420 requires an explicit forge-observation decision on new
-    // Host conditions, while stored conditions decode through its default.
-    #[test]
-    fn stored_records_are_checked_for_decoding_not_authoring_rules() {
-        use flotilla_resources::{api_version, ConditionValue, Host, HostCondition, HostStatus, Resource};
-        let condition = HostCondition::builder()
-            .condition_type("Example")
-            .value(ConditionValue::False)
-            .reason("Example")
-            .message("stored by the previous generation")
-            .observed_at(chrono::Utc::now())
-            .blocks_forge_observation(false)
-            .build();
-        let mut status = serde_json::to_value(HostStatus { conditions: vec![condition], ..Default::default() }).unwrap();
-        status["conditions"][0].as_object_mut().unwrap().remove("blocks_forge_observation");
-        let document = serde_json::json!({
-            "apiVersion": api_version(Host::API_PATHS),
-            "kind": "Host",
-            "metadata": {"name": "host"},
-            "spec": {},
-            "status": status,
-        });
-        assert!(validate_resource_document(&document).is_err(), "authoring still requires the decision");
-        super::validate_stored_record(&document).expect("previous-generation Host record decodes");
-    }
-
     // Process-boundary stand-in serves previous-generation raw records: a retired field
     // (`legacy_message_receipts`) decodes and is dropped.
     #[tokio::test]
@@ -1346,7 +1319,7 @@ mod tests {
         let charter_dir = tempfile::tempdir().expect("local bound charter");
         let charter_file = charter_dir.path().join("policy.yaml");
         let charter_text =
-            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: candidate-kind\nspec:\n  host_ref: host\n  pool: default\n  realisation: host_direct\n";
+            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: candidate-kind\nspec:\n  host_ref: host\n  pool: default\n  cost_class: owned_idle\n  realisation: host_direct\n";
         std::fs::write(&charter_file, charter_text).expect("charter document");
         server
             .daemon()

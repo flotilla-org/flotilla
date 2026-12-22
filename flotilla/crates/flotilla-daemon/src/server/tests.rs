@@ -764,13 +764,13 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         (
             "codex",
             AgentHarness::Codex,
-            "notify",
-            r#"{"type":"agent-turn-complete","thread-id":"codex-1"}"#,
-            "notify",
-            r#"{"type":"agent-turn-complete","thread-id":"codex-1"}"#,
+            "user-prompt-submit",
+            r#"{"session_id":"codex-1","turn_id":"turn-1","cwd":"/tmp","hook_event_name":"UserPromptSubmit","transcript_path":null,"permission_mode":"default","prompt":"go"}"#,
+            "stop",
+            r#"{"session_id":"codex-1","turn_id":"turn-1","cwd":"/tmp","hook_event_name":"Stop","transcript_path":null,"permission_mode":"default","stop_hook_active":false,"last_assistant_message":null}"#,
         ),
     ] {
-        // #2634: delivered notify/Stop hooks must reach the actor obligation,
+        // #2634: delivered Stop hooks must reach the actor obligation,
         // not just transient terminal attention.
         let convoys = daemon.resource_reads().keyed::<Convoy>();
         let workflow = flotilla_resources::single_agent_workflow_spec();
@@ -868,44 +868,25 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         ] {
             // Each event is heard at a time of its own, as hooks are in life: the newer one wins.
             tokio::time::advance(std::time::Duration::from_secs(1)).await;
-            if harness_name == "codex" && expected == TerminalAttentionState::Working {
-                let attention = flotilla_resources::TerminalAttention {
-                    state: TerminalAttentionState::Working,
-                    as_of: flotilla_resources::clock::now(),
-                    source: flotilla_resources::TerminalAttentionSource::Screen,
-                };
-                flotilla_resources::terminal_records::TerminalRecords::observations(install_engine(&daemon).terminals.terminals.as_ref())
-                    .update(&launch, |observation| observation.observe_attention(attention));
-                // The terminal runtime records the same screen read on the crew's AgentSession.
-                daemon
-                    .message_primitives()
-                    .sessions()
-                    .observe_screen(
-                        &name,
-                        flotilla_state_machines::machines::agent_session::Activity::Working,
-                        flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()),
-                    )
-                    .expect("screen working activity");
-            } else {
-                let parsed = parser.parse_event(event_type, payload.as_bytes()).expect("parse hook");
-                let response = dispatch_request_with_state(
-                    &daemon,
-                    &store,
-                    8,
-                    Request::AgentHook {
-                        event: AgentHookEvent::builder()
-                            .attachable_id(flotilla_agent::allocate_attachable_id())
-                            .harness(harness.clone())
-                            .event_type(parsed.event_type)
-                            .maybe_session_id(parsed.session_id)
-                            .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event_type).map(str::to_owned))
-                            .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() })
-                            .build(),
-                    },
-                )
-                .await;
-                assert!(matches!(ok_response(response, 8), Response::AgentHook));
-            }
+            let parsed = parser.parse_event(event_type, payload.as_bytes()).expect("parse hook");
+            let response = dispatch_request_with_state(
+                &daemon,
+                &store,
+                8,
+                Request::AgentHook {
+                    event: AgentHookEvent::builder()
+                        .attachable_id(flotilla_agent::allocate_attachable_id())
+                        .harness(harness.clone())
+                        .event_type(parsed.event_type)
+                        .maybe_session_id(parsed.session_id)
+                        .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event_type).map(str::to_owned))
+                        .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() })
+                        .build(),
+                },
+            )
+            .await;
+            assert!(matches!(ok_response(response, 8), Response::AgentHook));
+
             if harness_name == "codex" && expected == TerminalAttentionState::Idle {
                 let agents = store.lock().expect("agents");
                 let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() };
@@ -913,37 +894,16 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                     agents.lookup_by_session_id("codex-1"),
                     Some(&flotilla_agent::attachable::terminal_hook_id(None, Some(&terminal)))
                 );
-                assert_eq!(agents.list_agents().len(), 1, "repeated notify events must not orphan identities");
+                assert_eq!(agents.list_agents().len(), 1, "repeated hook events must not orphan identities");
             }
             let observed = sessions.get("flotilla", &name).await.expect("observed terminal");
             let attention = observed.status.and_then(|status| status.attention).expect("attention");
             assert_eq!(attention.state, expected);
-            let source = if harness_name == "codex" && expected == TerminalAttentionState::Working {
-                flotilla_resources::TerminalAttentionSource::Screen
-            } else {
-                flotilla_resources::TerminalAttentionSource::Hook
-            };
-            assert_eq!(attention.source, source);
-            // The stall pass reads convoys from a watch of the engine's views, which hears a new
-            // launch a moment after its admission: pass until it judges this convoy.
-            let screen = source == flotilla_resources::TerminalAttentionSource::Screen;
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-            let convoy_status = loop {
-                daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
-                let status = convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status");
-                if !screen || status.attention.is_some() || tokio::time::Instant::now() > deadline {
-                    break status;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            };
-            let hook_at = daemon.crew_progress().get(&launch).hook_at;
-            if source == flotilla_resources::TerminalAttentionSource::Hook {
-                assert!(hook_at.is_some(), "an attributed hook is seen");
-                assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");
-            } else {
-                assert!(hook_at.is_none(), "screen evidence must not masquerade as a hook");
-                assert_eq!(convoy_status.attention.as_ref().map(|a| a.source.as_str()), Some("missing-turn-hook"));
-            }
+            assert_eq!(attention.source, flotilla_resources::TerminalAttentionSource::Hook);
+            daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
+            let convoy_status = convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status");
+            assert!(daemon.crew_progress().get(&launch).hook_at.is_some(), "an attributed hook is seen");
+            assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");
         }
     }
 }

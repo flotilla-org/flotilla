@@ -1606,13 +1606,13 @@ mod tests {
     }
 
     fn manifest(name: &str, pool: &str) -> String {
-        format!(
-            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: {name}\nspec:\n  host_ref: host\n  pool: {pool}\n  realisation: host_direct\n"
-        )
+        manifest_with_cost(name, pool, "owned_idle")
     }
 
     fn manifest_with_cost(name: &str, pool: &str, cost_class: &str) -> String {
-        format!("{}  cost_class: {cost_class}\n", manifest(name, pool))
+        format!(
+            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: {name}\nspec:\n  host_ref: host\n  pool: {pool}\n  realisation: host_direct\n  cost_class: {cost_class}\n"
+        )
     }
 
     fn kind_spec(pool: &str) -> FulfilmentKindSpec {

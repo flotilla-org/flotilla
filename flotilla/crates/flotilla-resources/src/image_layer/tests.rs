@@ -622,8 +622,9 @@ provides: [display:x11]
 pins:
   mesa:
     version: "24.0"
-    url: https://example.test/mesa.tar.xz
-    sha256: {amd64: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", arm64: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}
+    artifacts:
+      amd64: {url: https://example.test/mesa.tar.xz, sha256: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", unpack: tar.xz}
+      arm64: {url: https://example.test/mesa.tar.xz, sha256: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", unpack: tar.xz}
 probe: |
   command -v Xvfb
 context_files: [prelude.d/50-display-x11.sh]
@@ -642,7 +643,6 @@ fn layer_directory_parses_and_inlines_declared_files() {
     assert_eq!(spec.name, "display-x11");
     assert_eq!(spec.tier, ImageLayerTier::Shared);
     assert!(spec.fragment.starts_with("FROM ${BASE}"));
-    // The previous `url` + per-architecture `sha256` shape converts (ADR 0047).
     let mesa = spec.pins["mesa"].artifact("arm64").expect("arm64 artifact");
     assert_eq!(
         (mesa.url.as_str(), mesa.sha256.as_str(), mesa.unpack),
