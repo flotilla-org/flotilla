@@ -415,7 +415,7 @@ struct CapacityWait {
 
 /// Why a convoy whose view derived Failed failed: the first failed work's reason, as its vessel
 /// or failed seat says it. The convoy's end keeps it after the vessel that said it is gone.
-fn failed_work_reason(status: &ConvoyStatus) -> String {
+pub(crate) fn failed_work_reason(status: &ConvoyStatus) -> String {
     let failed = status.work.iter().filter(|(_, work)| work.phase == WorkPhase::Failed);
     for (name, work) in failed {
         let seat = status.crew_work.get(name).into_iter().flatten().find(|(_, crew)| crew.phase == CrewWorkPhase::Failed);

@@ -11,7 +11,7 @@ use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
 };
-use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
+use flotilla_resources::{Convoy, ConvoyPhase, Project, ResourceObject, SupervisionTarget};
 use serde_json::{json, Value};
 
 /// A daemon whose main socket an operator's verbs are sent through, and that socket.
@@ -59,9 +59,31 @@ impl Fleet {
 
     /// `convoy.wait` on all of `convoys` at once: each one's answer.
     async fn wait_all(&self, convoys: &[&str], timeout: u64) -> Vec<Value> {
-        let (status, answer) = invoke_verb_on(&self.socket, "convoy.wait", convoys, json!({ "timeout": timeout.to_string() })).await;
-        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "convoy.wait: {answer}");
-        answer["outcomes"][0]["result"]["convoys"].as_array().cloned().unwrap_or_default()
+        let outcome = self.wait_for(convoys, &timeout.to_string()).await;
+        assert_eq!(outcome["status"], json!("done"), "convoy.wait: {outcome}");
+        outcome["result"]["convoys"].as_array().cloned().unwrap_or_default()
+    }
+
+    /// `convoy.wait` on `convoys` with `timeout` as given: its one outcome.
+    async fn wait_for(&self, convoys: &[&str], timeout: &str) -> Value {
+        let (status, answer) = invoke_verb_on(&self.socket, "convoy.wait", convoys, json!({ "timeout": timeout })).await;
+        assert_eq!(status, 200, "convoy.wait: {answer}");
+        answer["outcomes"][0].clone()
+    }
+
+    /// Waits on `convoy`, whose question was just answered, until it lands: no wait on the way
+    /// shows a question. Its answer at the landing.
+    async fn wait_answered(&self, convoy: &str) -> Value {
+        let mut answer = self.wait(convoy, 0).await;
+        for _ in 0..40 {
+            assert!(answer["error"].is_null() && answer["question"].is_null(), "answered, it asks nothing: {answer}");
+            if answer["phase"] == json!("Landed") {
+                break;
+            }
+            answer = self.wait(convoy, 30).await;
+        }
+        assert_eq!(answer["phase"], json!("Landed"), "{answer}");
+        answer
     }
 
     /// The messages waiting in the person roles' inboxes.
@@ -186,7 +208,8 @@ async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
 // the message it waits in, by the address `message.answer` takes, so the caller never holds a
 // question it cannot answer. The convoy was started by the person, and no one is named to
 // supervise it, so the stall-judge told the person; the answer goes to the stalled seat, which
-// reports what it was told and lands, and the answered message waits no more.
+// reports what it was told and lands, and the answered message waits no more. From its answer on,
+// no wait shows the question (#5152).
 #[tokio::test(start_paused = true)]
 async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it() {
     let fleet = fleet().await;
@@ -224,12 +247,38 @@ async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it()
     .expect("the seat");
     assert!(reply.starts_with(&format!("{seat}/message:")), "to the stalled seat {seat}: {reply}");
 
-    fleet.fleet.wait("the child Landed", landed(&record)).await;
-    let answer = fleet.wait(&asking, 1).await;
+    let answer = fleet.wait_answered(&asking).await;
     let report = answer["report"]["text"].as_str().unwrap_or_default();
     assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
     let waiting = fleet.person_inbox().await;
     assert!(waiting.iter().all(|item| format!("{}/message:{}", item.inbox, item.message) != message), "answered, it waits no more");
+}
+
+// Behaviour (#5152): a question the project's supervision escalates to a person waits in the crew's
+// own message to them, not the stall-judge's; answered, no wait shows it from then on either.
+#[tokio::test(start_paused = true)]
+async fn an_answered_escalation_is_no_longer_shown() {
+    let fleet = fleet().await;
+    let mut project = fleet.fleet.get::<Project>(catalog::FLEET_PROJECT).await.expect("the project").spec;
+    project.supervision = Some(vec![SupervisionTarget::Address { address: "principal:operator".into() }]);
+    fleet.fleet.apply::<Project>(catalog::FLEET_PROJECT, project).await;
+    let asking = fleet.start("asking", "reporter ask=Which-file?").await;
+    let mut asked = Value::Null;
+    for _ in 0..40 {
+        asked = fleet.wait(&asking, 30).await;
+        if asked["question"]["message"].is_string() {
+            break;
+        }
+    }
+    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message: {asked}")).to_owned();
+    let waiting = fleet.person_inbox().await;
+    let told = waiting.iter().find(|item| format!("{}/message:{}", item.inbox, item.message) == message);
+    assert!(told.is_some_and(|told| told.sender.ends_with("/role:worker")), "the crew's escalation: {waiting:?}");
+
+    let (status, answered) = invoke_verb(&fleet.socket, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
+    assert_eq!((status, &answered["outcomes"][0]["status"]), (200, &json!("done")), "message.answer: {answered}");
+    let answer = fleet.wait_answered(&asking).await;
+    assert!(answer["report"]["text"].as_str().unwrap_or_default().contains("Look in main.rs."), "it heard the answer: {answer}");
 }
 
 /// Two fleets on two homes, `there` started first.
@@ -244,7 +293,8 @@ async fn two_homes() -> (Fleet, Fleet) {
 // answers as it does at the child's home. A person waiting `here` on a convoy started and running
 // `there` is answered its question with the message it waits in, though no copy of the convoy here
 // holds its stalls; their `message.answer` here reaches the stalled seat, which reports what it
-// was told and lands; and the wait here then answers the report's text, as the wait there does.
+// was told and lands, no wait here showing the question from then on (#5152); and the wait here
+// then answers the report's text, as the wait there does.
 #[tokio::test(start_paused = true)]
 async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_report() {
     let (here, there) = two_homes().await;
@@ -276,8 +326,7 @@ async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_rep
     let reply = answered["outcomes"][0]["result"]["reply"].as_str().expect("the reply's address");
     assert!(reply.contains("/role:worker/message:"), "to the stalled seat: {reply}");
 
-    there.fleet.wait("the child Landed there", landed(&record)).await;
-    let answer = here.wait(&asking, 1).await;
+    let answer = here.wait_answered(&asking).await;
     let report = answer["report"]["text"].as_str().unwrap_or_default();
     assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
     assert_eq!(answer, there.wait(&asking, 1).await, "as at its home");
@@ -338,4 +387,61 @@ async fn a_wait_whose_convoys_home_is_unreachable_says_so_and_answers_from_its_c
     // The report's record is held here as a copy; its body is not, and the home that has it is named.
     let error = report["error"].as_str().unwrap_or_default();
     assert!(error.contains("body") && error.contains("there's front door"), "{answer}");
+}
+
+// Behaviour (#5152): a wait takes a duration as people write one, or plain seconds, and refuses
+// anything else naming what it takes; one asked for longer than the longest wait runs that long
+// and says it was cut, also when the convoy is homed elsewhere.
+#[tokio::test(start_paused = true)]
+async fn a_wait_takes_durations_and_says_when_it_cut_one() {
+    let (here, there) = two_homes().await;
+    TestDaemon::trust(&here.fleet, &there.fleet).await;
+    // A crew that waits for turns and never acts: once settled, its convoy stops changing.
+    let quiet = there.start("quiet", "supervisor").await;
+    here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "quiet").await;
+    for (at, timeout, seconds, cut) in [(&there, "90s", 90, false), (&here, "5m", 180, true)] {
+        let mut ran = false;
+        for _ in 0..20 {
+            let began = tokio::time::Instant::now();
+            let outcome = at.wait_for(&[&quiet], timeout).await;
+            assert_eq!(outcome["status"], json!("done"), "{timeout}: {outcome}");
+            assert!(began.elapsed() < Duration::from_secs(seconds + 5), "{timeout}: at most {seconds} s: {:?}", began.elapsed());
+            let said = outcome["result"]["timeout_cut"].as_str().map(|said| said.contains(timeout) && said.contains("180"));
+            assert_eq!(said, cut.then_some(true), "{timeout}: {outcome}");
+            assert!(outcome["result"]["convoys"][0]["unreached"].is_null(), "{timeout}: {outcome}");
+            ran = began.elapsed() >= Duration::from_secs(seconds);
+            if ran {
+                break;
+            }
+        }
+        assert!(ran, "{timeout}: a wait that ran to its timeout");
+        let refused = at.wait_for(&[&quiet], "soon").await;
+        assert_eq!(refused["status"], json!("refused"), "{refused}");
+        assert!(refused["reason"].as_str().unwrap_or_default().contains("`90s`"), "names a form it takes: {refused}");
+    }
+}
+
+// Behaviour (#5152): every answer that says a convoy Failed says why, at the convoy's home and at
+// another alike. (Before its end is recorded: `verbs::wait::tests` in flotilla-crew.)
+#[tokio::test(start_paused = true)]
+async fn a_wait_that_answers_failed_says_why() {
+    let (here, there) = two_homes().await;
+    TestDaemon::trust(&here.fleet, &there.fleet).await;
+    there.fleet.vendor().refuse_provisioning(true);
+    here.fleet.vendor().refuse_provisioning(true);
+    for (at, name) in [(&there, "failing-there"), (&here, "failing-here")] {
+        let failing = there.start(name, "reporter").await;
+        here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await;
+        let mut answer = Value::Null;
+        for _ in 0..40 {
+            answer = at.wait(&failing, 30).await;
+            if answer["phase"] == json!("Failed") {
+                break;
+            }
+        }
+        assert_eq!(answer["phase"], json!("Failed"), "{answer}");
+        assert!(answer["unreached"].is_null(), "{answer}");
+        let why = answer["message"].as_str().unwrap_or_default();
+        assert!(why.contains("dummy vendor refuses to provision"), "the reason its work failed: {answer}");
+    }
 }

@@ -189,7 +189,8 @@ async fn post_invocation(
     stream.write_all(head.as_bytes()).await.expect("send request head");
     stream.write_all(&body).await.expect("send request body");
     let mut response = Vec::new();
-    tokio::time::timeout(std::time::Duration::from_secs(60), stream.read_to_end(&mut response))
+    // Past the longest a verb holds its answer: `convoy.wait`'s 180 seconds.
+    tokio::time::timeout(std::time::Duration::from_secs(240), stream.read_to_end(&mut response))
         .await
         .expect("an answer in time")
         .expect("read the answer");

@@ -17,7 +17,7 @@ fn row(name: &str, picks: &str, effect: &str, idempotent: bool, crew: &[&str], p
 
 // Behaviour (#4201, the issue's example listing): `convoy.abandon` is the tool `convoy_abandon`,
 // titled by its label, described by its help then its `when`, taking `subjects` (it picks
-// `each`), its parameters and an optional `invocation`, with its hints from its effect and
+// `each`), its parameters, each described by its own help then its type (#5152), and an optional `invocation`, with its hints from its effect and
 // declaration. The listing's shape is the contract a harness reads.
 #[test]
 fn a_verb_lists_as_the_example_tool() {
@@ -26,7 +26,10 @@ fn a_verb_lists_as_the_example_tool() {
         "help": "Archive work best-effort and tear the convoy down", "effect": "destructive",
         "idempotent": true, "picks": "each", "when": [".status.phase != Landed", ".status.phase != Failed"],
         "crew": ["started", "supervised"],
-        "params": [{"name": "reason", "type": "string", "required": true}],
+        "params": [
+            {"name": "reason", "help": "Why it is abandoned.", "type": "string", "required": true},
+            {"name": "vessel", "help": "Its vessel.", "type": "vessel", "required": false},
+        ],
     }]});
     let (tools, skipped) = Tools::new(&listing, &Context::default(), false);
     assert!(skipped.is_empty());
@@ -40,7 +43,8 @@ fn a_verb_lists_as_the_example_tool() {
                 "type": "object",
                 "properties": {
                     "subjects": {"type": "array", "minItems": 1, "items": {"type": "string", "description": "convoy address, e.g. convoy:<name>"}},
-                    "reason": {"type": "string"},
+                    "reason": {"type": "string", "description": "Why it is abandoned."},
+                    "vessel": {"type": "string", "description": "Its vessel.\nvessel address, e.g. vessel:<name>"},
                     "invocation": {"type": "string", "description": "client id; a repeat with the same id changes nothing new"},
                 },
                 "required": ["subjects", "reason"],

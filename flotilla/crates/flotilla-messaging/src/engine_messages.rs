@@ -31,6 +31,18 @@ pub struct DeliveryHold {
     pub until: Option<chrono::DateTime<chrono::Utc>>,
 }
 
+/// Where a question a crew asks by stalling stands (#5060, #5152). The stall alone does not say:
+/// an answer sent to its message reaches the crew and leaves the stall as it was.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QuestionStanding {
+    /// It waits in this message, which `message.answer` answers.
+    Waits(flotilla_address::Address),
+    /// This replica holds no message it waits in.
+    Untold,
+    /// It was answered.
+    Answered,
+}
+
 /// What a stalled seat's supervision send is about (#3108): the stalled crew role or canonical
 /// convoy address, and the stall's evidence, which its stall record carries to every home. The
 /// evidence is none for an inferred stall, where no crew declared anything.
