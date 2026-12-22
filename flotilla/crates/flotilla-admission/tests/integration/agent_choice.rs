@@ -9,7 +9,14 @@ use hegel::generators as gs;
 fn builtin<T>(then: impl FnOnce(&AgentDraw<'_>) -> T) -> T {
     let weights = DispatchWeightsSpec::builtin();
     let random = SeededRandom::new(7);
-    then(&AgentDraw { weights: &weights, version: "builtin".into(), features: &[], surface: None, random: &random })
+    then(&AgentDraw {
+        weights: &weights,
+        version: "builtin".into(),
+        features: &[],
+        surface: None,
+        accounts: &Default::default(),
+        random: &random,
+    })
 }
 
 fn workflow(selector: Selector) -> WorkflowTemplateSpec {

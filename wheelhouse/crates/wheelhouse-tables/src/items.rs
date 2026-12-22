@@ -68,6 +68,7 @@ impl Table {
         for (axis, notice) in cells.source.replaced(&cells.rows, None) {
             grid.notify(axis, notice);
         }
+        self.revision += 1;
         true
     }
 }

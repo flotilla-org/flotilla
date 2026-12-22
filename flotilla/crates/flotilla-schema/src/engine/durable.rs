@@ -1,0 +1,360 @@
+//! A log and the state it builds, kept together (#5081): [`Durable`].
+//!
+//! Starting loads each log's newest snapshot that can be read, falling back to the one before it,
+//! and applies the entries after it. A write is appended to the log (flushed, and sharing its flush
+//! with every write waiting with it), then applied to the state in log order, and only then
+//! reported done. A snapshot is due after an amount of log written since the last one, not after
+//! a time: it is taken in memory between two writes, written by the log's writer, read back and
+//! compared, and only then are older snapshots dropped, keeping two.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Condvar, Mutex, MutexGuard, PoisonError},
+};
+
+use crate::{
+    engine::{
+        log::{Batch, Entry, EntryLog, LogError, PageLimit, SnapshotInfo, SnapshotRefusal},
+        state::{EngineState, StateError},
+    },
+    event::ChangeHeader,
+    time::Timestamp,
+    value::Hash,
+};
+
+/// When snapshots are taken and how many are kept.
+#[derive(Debug, Clone, Copy)]
+pub struct DurableOptions {
+    /// Bytes of entries written to a log since its last snapshot after which another is due. The
+    /// load run sets it, so that starting stays quick.
+    pub snapshot_every: u64,
+    /// Snapshots kept per log: the newest, and the one a start falls back to.
+    pub keep: usize,
+    /// How much each read of the log takes while starting.
+    pub page: PageLimit,
+}
+
+impl Default for DurableOptions {
+    fn default() -> Self {
+        Self { snapshot_every: 16 * 1024 * 1024, keep: 2, page: PageLimit::default() }
+    }
+}
+
+/// How one log started.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Started {
+    pub log: String,
+    /// The snapshot it started from; none for a start from its first entry.
+    pub snapshot: Option<u64>,
+    /// Newer snapshots that could not be used, and why: each is reported, and the next older one
+    /// used.
+    pub refused: Vec<(u64, String)>,
+}
+
+/// What a [`Durable`] could not do.
+#[derive(Debug, thiserror::Error)]
+pub enum DurableError {
+    #[error(transparent)]
+    Log(#[from] LogError),
+    #[error(transparent)]
+    State(#[from] StateError),
+    /// A write is on disk but the state refused it: the state no longer follows the log, and
+    /// every later write is refused until the state is rebuilt from the log.
+    #[error("the state no longer follows the log: {0}")]
+    Diverged(String),
+    #[error("log {log}: the snapshot at {position} was not kept: {reason}")]
+    Snapshot { log: String, position: u64, reason: SnapshotRefusal },
+    #[error("log {log} cannot start: {reason}")]
+    Start { log: String, reason: String },
+}
+
+/// Makes an empty state of the same kinds: what a saved snapshot is read back into.
+pub type ScratchState = dyn Fn() -> Box<dyn EngineState> + Send + Sync;
+
+/// Where time comes from for a snapshot's `saved_at`.
+pub type Clock = dyn Fn() -> Timestamp + Send + Sync;
+
+struct Inner<S> {
+    state: S,
+    /// Each log's next position as the state has applied it.
+    next: BTreeMap<String, u64>,
+    /// Batches on disk, waiting for an earlier one to be applied first, by their expected position.
+    pending: BTreeMap<String, BTreeMap<u64, Batch>>,
+    /// Each log's recent changes, for the events that name them.
+    changes: BTreeMap<String, BTreeMap<u64, ChangeHeader>>,
+    /// Bytes written to each log since its last snapshot.
+    written: BTreeMap<String, u64>,
+    diverged: Option<String>,
+}
+
+/// Changes kept per log for the events that follow them; an older one is read from the log.
+const CHANGES_KEPT: usize = 1024;
+
+/// A log and its state: see the module documentation.
+pub struct Durable<L, S> {
+    log: L,
+    inner: Mutex<Inner<S>>,
+    applied: Condvar,
+    options: DurableOptions,
+    scratch: Box<ScratchState>,
+    clock: Box<Clock>,
+}
+
+fn encoded_len(entry: &Entry) -> u64 {
+    let len = match entry {
+        Entry::Change(change) => flotilla_cbor::to_vec(change, &crate::LOG_LIMITS).map(|bytes| bytes.len()).unwrap_or(0),
+        Entry::Event(event) => event.encode().map(|bytes| bytes.len()).unwrap_or(0),
+    };
+    len as u64
+}
+
+/// The change event `change` of `log` names: from `changes`, else read from the log.
+fn change_of<L: EntryLog>(
+    log: &L,
+    changes: &BTreeMap<u64, ChangeHeader>,
+    name: &str,
+    change: u64,
+) -> Result<Option<ChangeHeader>, LogError> {
+    if let Some(found) = changes.get(&change) {
+        return Ok(Some(found.clone()));
+    }
+    Ok(log.entry(name, change)?.and_then(|logged| match logged.entry {
+        Entry::Change(change) => Some(change),
+        Entry::Event(_) => None,
+    }))
+}
+
+fn remember(changes: &mut BTreeMap<u64, ChangeHeader>, change: &ChangeHeader) {
+    changes.insert(change.seq, change.clone());
+    while changes.len() > CHANGES_KEPT {
+        changes.pop_first();
+    }
+}
+
+impl<L: EntryLog, S: EngineState> Durable<L, S> {
+    /// Starts every log `log` holds into `state`: see the module documentation.
+    pub fn open(
+        log: L,
+        mut state: S,
+        options: DurableOptions,
+        scratch: Box<ScratchState>,
+        clock: Box<Clock>,
+    ) -> Result<(Durable<L, S>, Vec<Started>), DurableError> {
+        let mut started = Vec::new();
+        let mut next = BTreeMap::new();
+        let mut changes = BTreeMap::new();
+        let mut written = BTreeMap::new();
+        for info in log.logs()? {
+            let mut kept = BTreeMap::new();
+            let (start, bytes) = start(&log, &mut state, &info.name, options.page, &mut kept)?;
+            next.insert(info.name.clone(), info.next);
+            changes.insert(info.name.clone(), kept);
+            written.insert(info.name.clone(), bytes);
+            started.push(start);
+        }
+        let inner = Inner { state, next, pending: BTreeMap::new(), changes, written, diverged: None };
+        Ok((Durable { log, inner: Mutex::new(inner), applied: Condvar::new(), options, scratch, clock }, started))
+    }
+
+    pub fn log(&self) -> &L {
+        &self.log
+    }
+
+    fn inner(&self) -> MutexGuard<'_, Inner<S>> {
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Reads the state between writes.
+    pub fn read<R>(&self, read: impl FnOnce(&mut S) -> R) -> R {
+        read(&mut self.inner().state)
+    }
+
+    /// Appends `batch`, then applies it to the state once every earlier batch of its log is
+    /// applied. Returns the log's next position once both are done.
+    pub fn commit(&self, batch: Batch) -> Result<u64, DurableError> {
+        if let Some(reason) = &self.inner().diverged {
+            return Err(DurableError::Diverged(reason.clone()));
+        }
+        let name = batch.log.clone();
+        let next = self.log.append(batch.clone())?;
+        let mut inner = self.inner();
+        inner.pending.entry(name.clone()).or_default().insert(batch.expected, batch);
+        let result = self.drain(&mut inner, &name);
+        self.applied.notify_all();
+        result?;
+        while inner.next.get(&name).copied().unwrap_or(1) < next && inner.diverged.is_none() {
+            inner = self.applied.wait(inner).unwrap_or_else(PoisonError::into_inner);
+        }
+        match &inner.diverged {
+            Some(reason) => Err(DurableError::Diverged(reason.clone())),
+            None => Ok(next),
+        }
+    }
+
+    /// Applies every batch of `name` that is next in its log.
+    fn drain(&self, inner: &mut Inner<S>, name: &str) -> Result<(), DurableError> {
+        loop {
+            let expected = inner.next.get(name).copied().unwrap_or(1);
+            let Some(batch) = inner.pending.get_mut(name).and_then(|pending| pending.remove(&expected)) else { return Ok(()) };
+            let mut bytes = 0;
+            let mut next = expected;
+            for entry in &batch.entries {
+                if let Err(error) = self.apply(inner, name, entry) {
+                    let reason = format!("log {name} at {}: {error}", entry.position());
+                    inner.diverged = Some(reason.clone());
+                    return Err(DurableError::Diverged(reason));
+                }
+                bytes += encoded_len(entry);
+                next = entry.position() + 1;
+            }
+            inner.next.insert(name.to_owned(), next);
+            *inner.written.entry(name.to_owned()).or_default() += bytes;
+        }
+    }
+
+    fn apply(&self, inner: &mut Inner<S>, name: &str, entry: &Entry) -> Result<(), DurableError> {
+        let changes = inner.changes.entry(name.to_owned()).or_default();
+        let change = match entry {
+            Entry::Change(change) => {
+                remember(changes, change);
+                None
+            }
+            Entry::Event(event) => change_of(&self.log, changes, name, event.change)?,
+        };
+        inner.state.apply(entry, change.as_ref())?;
+        Ok(())
+    }
+
+    /// The logs whose snapshot is due.
+    pub fn snapshots_due(&self) -> Vec<String> {
+        let inner = self.inner();
+        inner.written.iter().filter(|(_, written)| **written >= self.options.snapshot_every).map(|(log, _)| log.clone()).collect()
+    }
+
+    /// Takes a snapshot of `name`'s state: see the module documentation. None when the log holds
+    /// nothing yet or the newest snapshot already holds the state.
+    pub fn snapshot(&self, name: &str) -> Result<Option<SnapshotInfo>, DurableError> {
+        // Taken between two writes: commits apply under the same lock.
+        let (position, parts) = {
+            let mut inner = self.inner();
+            if let Some(reason) = &inner.diverged {
+                return Err(DurableError::Diverged(reason.clone()));
+            }
+            let position = inner.state.position(name)?;
+            let parts = inner.state.snapshot(name)?;
+            inner.written.insert(name.to_owned(), 0);
+            (position, parts)
+        };
+        if position == 0 || self.log.snapshots(name)?.first().is_some_and(|newest| newest.position >= position) {
+            return Ok(None);
+        }
+        let refused = |reason: SnapshotRefusal| DurableError::Snapshot { log: name.to_owned(), position, reason };
+        let info = self.log.save_snapshot(name, position, (self.clock)(), parts.clone())?;
+        let saved = self.log.load_snapshot(name, position)?;
+        if saved.parts != parts {
+            return Err(refused(SnapshotRefusal::Differs("its parts read back differ from those written".into())));
+        }
+        let mut scratch = (self.scratch)();
+        scratch
+            .restore(name, position, &saved.parts, &self.log)
+            .map_err(|error| refused(SnapshotRefusal::Unreadable(error.to_string())))?;
+        if scratch.snapshot(name)? != parts {
+            return Err(refused(SnapshotRefusal::Differs("read into a state, it does not write back the same".into())));
+        }
+        self.log.retain_snapshots(name, self.options.keep)?;
+        Ok(Some(info))
+    }
+
+    /// Deletes the documents neither an entry, the state nor a kept snapshot names.
+    pub fn collect_documents(&self) -> Result<usize, DurableError> {
+        let mut named: BTreeSet<Hash> = BTreeSet::new();
+        for info in self.log.logs()? {
+            named.extend(self.inner().state.documents(&info.name)?);
+            // A snapshot below the floor is never started from (see `start`): it keeps nothing.
+            for snapshot in self.log.snapshots(&info.name)?.into_iter().filter(|snapshot| snapshot.position + 1 >= info.floor) {
+                let Ok(saved) = self.log.load_snapshot(&info.name, snapshot.position) else { continue };
+                let mut scratch = (self.scratch)();
+                if scratch.restore(&info.name, snapshot.position, &saved.parts, &self.log).is_ok() {
+                    named.extend(scratch.documents(&info.name)?);
+                }
+            }
+        }
+        Ok(self.log.collect_documents(&|hash| named.contains(hash))?)
+    }
+
+    /// The state, once every write is done.
+    pub fn into_state(self) -> S {
+        self.inner.into_inner().unwrap_or_else(PoisonError::into_inner).state
+    }
+}
+
+/// Starts `name`: its newest usable snapshot, then the entries after it. Returns how it started
+/// and the bytes of entries applied after the snapshot.
+fn start<L: EntryLog, S: EngineState>(
+    log: &L,
+    state: &mut S,
+    name: &str,
+    page: PageLimit,
+    changes: &mut BTreeMap<u64, ChangeHeader>,
+) -> Result<(Started, u64), DurableError> {
+    let mut started = Started { log: name.to_owned(), snapshot: None, refused: Vec::new() };
+    // Entries below the floor may have gone: an archived record's, all of them, its expunge among
+    // them. A snapshot older than that may hold the record, and with the entries after it would
+    // bring it back, so it is refused. Starting from no snapshot is still right: the record's
+    // create went with its other entries.
+    let floor = log.info(name)?.map_or(0, |info| info.floor);
+    for info in log.snapshots(name)? {
+        if info.position + 1 < floor {
+            started.refused.push((info.position, format!("it is older than the log's floor at {floor}: entries after it are gone")));
+            continue;
+        }
+        let restored = log
+            .load_snapshot(name, info.position)
+            .map_err(|error| error.to_string())
+            .and_then(|saved| state.restore(name, saved.info.position, &saved.parts, log).map_err(|error| error.to_string()));
+        match restored {
+            Ok(()) => {
+                started.snapshot = Some(info.position);
+                break;
+            }
+            Err(reason) => started.refused.push((info.position, reason)),
+        }
+    }
+    let mut from = state.position(name)? + 1;
+    let mut bytes = 0;
+    loop {
+        let read = log.read(name, from, page)?;
+        for logged in &read.entries {
+            let entry = match state.needs_documents() && !logged.documents.is_empty() {
+                true => {
+                    let documents = log.documents(&logged.documents)?;
+                    logged.with_documents(&documents).ok_or_else(|| DurableError::Start {
+                        log: name.to_owned(),
+                        reason: format!("a document of the entry at {} is missing", logged.position()),
+                    })?
+                }
+                false => logged.entry.clone(),
+            };
+            let change = match &entry {
+                Entry::Change(change) => {
+                    remember(changes, change);
+                    None
+                }
+                Entry::Event(event) => change_of(log, changes, name, event.change)?,
+            };
+            state.apply(&entry, change.as_ref()).map_err(|error| {
+                let mut reason = error.to_string();
+                for (position, refused) in &started.refused {
+                    reason.push_str(&format!("; the snapshot at {position} was refused: {refused}"));
+                }
+                DurableError::Start { log: name.to_owned(), reason }
+            })?;
+            bytes += encoded_len(&entry);
+        }
+        if read.end || read.entries.is_empty() {
+            break;
+        }
+        from = read.next;
+    }
+    Ok((started, bytes))
+}

@@ -97,11 +97,6 @@ pub fn render_section_header(
     frame.render_widget(Paragraph::new(header_line).style(row_style), area);
 }
 
-/// Render a full-width section divider: "── Label ──".
-pub fn render_section_divider(frame: &mut ratatui::Frame, label: &str, theme: &Theme, area: Rect, row_style: Style, label_style: Style) {
-    render_section_header(frame, label, None, theme, area, row_style, label_style);
-}
-
 pub fn bottom_anchored_overlay(frame_area: Rect, reserved_top_rows: u16, requested_body_rows: u16) -> BottomAnchoredOverlayLayout {
     let visible_body_rows = requested_body_rows.min(frame_area.height.saturating_sub(reserved_top_rows.saturating_add(1)));
     let status_row_y = frame_area.y + frame_area.height.saturating_sub(visible_body_rows.saturating_add(1));
@@ -117,17 +112,6 @@ pub fn session_status_display(status: &SessionStatus) -> &'static str {
         SessionStatus::Idle => "◆",
         SessionStatus::Archived => "○",
         SessionStatus::Expired => "⊘",
-    }
-}
-
-/// Return the display string for an agent status.
-pub fn agent_status_display(status: &flotilla_protocol::AgentStatus) -> String {
-    match status {
-        flotilla_protocol::AgentStatus::Active => "▶".to_string(),
-        flotilla_protocol::AgentStatus::Idle => "◆".to_string(),
-        flotilla_protocol::AgentStatus::WaitingForPermission => "⏳".to_string(),
-        flotilla_protocol::AgentStatus::WaitingForInput => "⏳".to_string(),
-        flotilla_protocol::AgentStatus::Errored => "⚠".to_string(),
     }
 }
 

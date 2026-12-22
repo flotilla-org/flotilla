@@ -5,7 +5,9 @@
 //! Clone launch's [`CloneFacts`]. The kind's controller stages a launch's facts here when its
 //! provider work reports them, then steps the launch realised; this log writes the edge and
 //! inserts the staged facts under the launch's name in one change. A Realise with nothing staged
-//! is refused, so a realised launch always has its facts.
+//! is refused, so a realised launch always has its facts. The facts kind must declare itself a
+//! [`Companion`] of the launch's kind, where the kind is declared, which is what the daemon's
+//! archive registers it by (#5055).
 
 use std::{
     collections::BTreeMap,
@@ -13,8 +15,8 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use flotilla_engine_store::StoreLog;
-use flotilla_schema::{ChangeItem, Kind, Timestamp};
+use flotilla_engine_store::{archive::Companion, StoreLog};
+use flotilla_schema::{ChangeItem, Timestamp};
 use flotilla_schema_sqlite::{StoreError, Write};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleLabel},
@@ -109,7 +111,8 @@ where
     K: LifecycleKind,
     StoreLog: Log<Lifecycle<K>>,
     K::Request: flotilla_schema::KindSpec<State = flotilla_state_machines::machines::lifecycle::LifecycleState>,
-    F: Kind,
+    // A launch's facts end with it: the archive ships and removes them with the launch.
+    F: Companion<Owner = Lifecycle<K>>,
 {
     fn get(&self, name: &str) -> Result<Option<Arc<Resource<Lifecycle<K>>>>, LogError> {
         Log::<Lifecycle<K>>::get(&self.inner, name)
@@ -203,7 +206,7 @@ where
     K: LifecycleKind,
     StoreLog: super::LiveLog<K>,
     K::Request: flotilla_schema::KindSpec<State = flotilla_state_machines::machines::lifecycle::LifecycleState>,
-    F: Kind,
+    F: Companion<Owner = Lifecycle<K>>,
 {
     fn live(&self) -> Result<Vec<Arc<Resource<Lifecycle<K>>>>, LogError> {
         super::LiveLog::<K>::live(&self.inner)

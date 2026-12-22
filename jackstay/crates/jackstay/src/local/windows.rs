@@ -1213,7 +1213,7 @@ mod tests {
         let name = render(&endpoint).unwrap();
         let accepting = {
             let listener = Arc::clone(&listener);
-            thread::spawn(move || listener.accept().map(|_| ()))
+            thread::spawn(move || listener.accept())
         };
         let policy = ServerPolicy {
             user: "S-1-5-18".into(),
@@ -1223,7 +1223,7 @@ mod tests {
         // Accept either handed out the connection before the client left, or
         // skipped it and waits for another client until cancelled.
         listener.cancel();
-        assert!(matches!(accepting.join().unwrap(), Ok(()) | Err(Error::Cancelled)));
+        assert!(matches!(accepting.join().unwrap(), Ok(_) | Err(Error::Cancelled)));
     }
 
     #[test]
@@ -1302,7 +1302,7 @@ mod tests {
         let local = render(&endpoint).unwrap();
         let remote = local.replacen(r"\\.\", r"\\127.0.0.1\", 1);
         let policy = ServerPolicy::current(Scope::User).unwrap();
-        let accepting = thread::spawn(move || listener.accept().map(|connection| connection.peer().pid));
+        let accepting = thread::spawn(move || listener.accept());
         let refused = connect_name(&remote, &policy);
         // Control: the same protected DACL without PIPE_REJECT_REMOTE_CLIENTS.
         // Where the loopback SMB path works at all (it needs the Server
@@ -1357,8 +1357,10 @@ mod tests {
             other => panic!("remote client was not refused: {other:?}"),
         }
         // The local path still reaches the same listener.
+        // The accepted end stays open until the client has checked its server.
         let _held = connect_name(&local, &policy).unwrap();
-        assert_eq!(accepting.join().unwrap().unwrap(), std::process::id());
+        let accepted = accepting.join().unwrap().unwrap();
+        assert_eq!(accepted.peer().pid, std::process::id());
     }
 
     #[test]

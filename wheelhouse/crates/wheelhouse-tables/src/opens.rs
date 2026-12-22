@@ -14,7 +14,7 @@
 
 use binnacle_described::{group_by_presentation, Opening, PresentationRoutes, RowFacet, Wire};
 use wheelhouse_core::suggested_layout::{
-    default_primary_role, is_slot_key, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, KEY_PRIMARY_OPENS, PRIMARY_SLOT,
+    default_primary_role, is_slot_key, posix_word, AGENT_VIEW_PUBLICATION_LABEL, CLEAT_PUBLICATION_LABEL, KEY_PRIMARY_OPENS, PRIMARY_SLOT,
 };
 use wheelhouse_core::MetadataValue;
 
@@ -47,7 +47,7 @@ fn route(facet: &RowFacet<'_>) -> Option<Vec<(&'static str, String)>> {
     }
     match (facet.facet.recipe.as_str(), &facet.opening) {
         ("command", Opening::Command(argv)) if !argv.is_empty() => {
-            Some(vec![(KEY_RECIPE, argv.iter().map(|word| shell_word(word)).collect::<Vec<_>>().join(" "))])
+            Some(vec![(KEY_RECIPE, argv.iter().map(|word| posix_word(word)).collect::<Vec<_>>().join(" "))])
         }
         // Opened through the Tender publication of the Cleat daemon serving
         // it; a session in no vessel has only its host's paths, which open
@@ -183,22 +183,13 @@ fn publish_primary(groups: &[PresentationRoutes<'_>], facts: &mut Facts) {
     }
 }
 
-/// `word` as a shell reads it back as one word.
-fn shell_word(word: &str) -> String {
-    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "-_./:=@%+,".contains(c));
-    match plain {
-        true => word.to_owned(),
-        false => format!("'{}'", word.replace('\'', "'\\''")),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn a_command_line_quotes_only_the_words_a_shell_would_split() {
-        let line: Vec<String> = ["flotilla", "attach", "host:a/convoy:b%23c", "it's here"].iter().map(|w| shell_word(w)).collect();
+        let line: Vec<String> = ["flotilla", "attach", "host:a/convoy:b%23c", "it's here"].iter().map(|w| posix_word(w)).collect();
         assert_eq!(line.join(" "), "flotilla attach host:a/convoy:b%23c 'it'\\''s here'");
     }
 }

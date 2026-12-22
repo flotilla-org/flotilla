@@ -277,6 +277,12 @@ async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
     let _serving = fleet.serve_socket(&socket);
     let turns = fleet.counts().turns_received;
 
+    // `convoy.wait` names the escalation as the address `message.answer` takes (#5060).
+    let convoy = flotilla_address::Address::root(flotilla_address::Kind::Convoy, &name).expect("a convoy address").to_string();
+    let waited = verb(&socket, "convoy.wait", &convoy, serde_json::json!({ "timeout": "1" })).await;
+    let waited = &done(&waited)["convoys"][0];
+    assert_eq!(waited["question"]["message"], address(&question).as_str(), "{waited}");
+
     let answer = serde_json::json!({ "text": "Carry on with main." });
     let answered = verb(&socket, "message.answer", &address(&question), answer.clone()).await;
     let reply = done(&answered)["reply"].as_str().expect("the reply's address").to_owned();
@@ -286,7 +292,6 @@ async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
     let again = verb(&socket, "message.answer", &address(&question), answer).await;
     assert_eq!(done(&again)["reply"], reply.as_str(), "one answer per message");
 
-    let convoy = flotilla_address::Address::root(flotilla_address::Kind::Convoy, &name).expect("a convoy address").to_string();
     let sent = verb(&socket, "message.send", &convoy, serde_json::json!({ "text": "One more thing." })).await;
     let message = done(&sent)["message"].as_str().expect("the message's address").to_owned();
     assert!(message.starts_with(&format!("{}/message:", question.sender)), "to the crew's seat: {message}");

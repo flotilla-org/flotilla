@@ -53,7 +53,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     return Err(format!("manifest root `{name}` does not match the declared source"));
                 }
                 let mut reconciler =
-                    ResourceManifestReconciler::new(self.state.daemon.resource_reads(), roots, namespace, manifests.dir.clone())
+                    ResourceManifestReconciler::new(self.state.daemon.resource_reads(), roots, self.state.daemon.charter_authoring(), namespace, manifests.dir.clone())
                         .with_declared_source(manifests.source.clone(), manifests.reconciler_root.clone())
                         .with_binding(manifests.binding.clone())
                         .with_vcs(if manifests.binding.is_some() { self.state.daemon.local_charter_vcs()? }

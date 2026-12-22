@@ -421,10 +421,7 @@ impl DomainCommand {
             DomainCommand::Cr(noun) => noun.resolve(),
             DomainCommand::Issue(noun) => noun.resolve(),
             DomainCommand::Agent(noun) => noun.resolve(),
-            DomainCommand::Host(partial) => {
-                use flotilla_commands::Refinable;
-                partial.refine().and_then(|noun| noun.resolve())
-            }
+            DomainCommand::Host(partial) => partial.refine().and_then(|noun| noun.resolve()),
             DomainCommand::Fulfilment(noun) => noun.resolve(),
             DomainCommand::WorkflowTemplate(noun) => noun.resolve(),
             DomainCommand::Project(noun) => noun.resolve(),

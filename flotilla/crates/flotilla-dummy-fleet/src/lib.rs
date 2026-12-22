@@ -45,7 +45,7 @@ use std::sync::Arc;
 use flotilla_discovery::DiscoveryRuntime;
 
 pub use adapter::{DummyAgentAdapter, DUMMY_AGENT_ADAPTER, DUMMY_SCRIPT_ENV};
-pub use crew::{CrewScript, LAST_TURN_MARKER, SCRIPT_LINE_PREFIX};
+pub use crew::{CrewScript, CHILD_ANSWER, LAST_TURN_MARKER, SCRIPT_LINE_PREFIX};
 pub use fleet::{DummyFleet, DummyFleetSnapshot, DummyVendor};
 pub use flotilla_connector_dummy::VERSION as DUMMY_AGENT_VERSION;
 pub use flotilla_environment::environment::dummy::{DUMMY_CREW_BINARY, DUMMY_ENVIRONMENT_INSTANCE, DUMMY_FLEET_ENV};

@@ -46,6 +46,125 @@ pub struct WheelhouseTable {
     /// What the last wheelhouse_table_menu and wheelhouse_table_chips read.
     menu: Option<MenuView>,
     chips: Vec<Chip>,
+    /// What the last wheelhouse_table_window filled.
+    window: Window,
+}
+
+/// One item a host shows on an axis, as its binnacle Snapshot's strip has
+/// it: has_key is 0 while the Table Source has not filled its Position.
+#[repr(C)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct WheelhouseTableItem {
+    pub key: u64,
+    pub position: u64,
+    pub has_key: u32,
+}
+
+/// A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseTableCell {
+    pub text: Text,
+    pub align: u32,
+}
+
+/// The text of a block of cells and their headers, borrowed from the
+/// table until the next wheelhouse_table_window on it or
+/// wheelhouse_table_free: cells holds rows_len*cols_len cells row by row,
+/// row_headers and col_headers one header per item. An item without a key
+/// has empty text, as does every cell in its row or column.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseTableWindow {
+    pub cells: *const WheelhouseTableCell,
+    pub row_headers: *const Text,
+    pub col_headers: *const Text,
+    pub rows_len: usize,
+    pub cols_len: usize,
+}
+
+/// The block last asked for, its text read once per table revision: an
+/// idle frame finds it as it was and reads and allocates nothing.
+#[derive(Default)]
+struct Window {
+    /// The table's revision the text was read at.
+    revision: Option<u64>,
+    rows: Vec<WheelhouseTableItem>,
+    cols: Vec<WheelhouseTableItem>,
+    text: String,
+    /// Each cell's then each header's text, as a range of text.
+    spans: Vec<(usize, usize, Align)>,
+    cells: Vec<WheelhouseTableCell>,
+    headers: Vec<Text>,
+}
+
+impl Window {
+    fn fill(&mut self, table: &Table, rows: &[WheelhouseTableItem], cols: &[WheelhouseTableItem]) {
+        let revision = table.revision();
+        if self.revision == Some(revision) && self.rows == rows && self.cols == cols {
+            return;
+        }
+        self.revision = Some(revision);
+        self.rows.clear();
+        self.rows.extend_from_slice(rows);
+        self.cols.clear();
+        self.cols.extend_from_slice(cols);
+        self.text.clear();
+        self.spans.clear();
+        for row in rows {
+            for col in cols {
+                let start = self.text.len();
+                let align = if row.has_key != 0 && col.has_key != 0 {
+                    table.cell_into(Key(row.key), Key(col.key), &mut self.text)
+                } else {
+                    Align::Left
+                };
+                self.spans.push((start, self.text.len(), align));
+            }
+        }
+        for (axis, items) in [(Axis::Rows, rows), (Axis::Cols, cols)] {
+            for item in items {
+                let start = self.text.len();
+                if item.has_key != 0 {
+                    table.header_into(axis, Key(item.key), item.position, &mut self.text);
+                }
+                self.spans.push((start, self.text.len(), Align::Left));
+            }
+        }
+        // The text is whole: only now can it be borrowed.
+        let text = self.text.as_str();
+        let cells = rows.len() * cols.len();
+        self.cells.clear();
+        self.cells.extend(self.spans[..cells].iter().map(|&(start, end, align)| WheelhouseTableCell {
+            text: Text::borrowed(&text[start..end]),
+            align: match align {
+                Align::Left => WHEELHOUSE_TABLE_ALIGN_LEFT,
+                Align::Right => WHEELHOUSE_TABLE_ALIGN_RIGHT,
+            },
+        }));
+        self.headers.clear();
+        self.headers.extend(self.spans[cells..].iter().map(|&(start, end, _)| Text::borrowed(&text[start..end])));
+    }
+
+    fn view(&self) -> WheelhouseTableWindow {
+        let (rows, cols) = (self.rows.len(), self.cols.len());
+        WheelhouseTableWindow {
+            cells: nonnull(&self.cells),
+            row_headers: nonnull(&self.headers[..rows]),
+            col_headers: nonnull(&self.headers[rows..]),
+            rows_len: rows,
+            cols_len: cols,
+        }
+    }
+}
+
+/// Non-NULL even when empty, as the header's empty arrays are.
+fn nonnull<T>(items: &[T]) -> *const T {
+    if items.is_empty() {
+        ptr::NonNull::dangling().as_ptr()
+    } else {
+        items.as_ptr()
+    }
 }
 
 /// How many canned tables there are.
@@ -110,7 +229,7 @@ pub unsafe extern "C" fn wheelhouse_table_open(
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new() }))
+    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
 }
 
 /// Opens a table of row_count rows of column_count plain-text cells, row by
@@ -151,7 +270,7 @@ pub unsafe extern "C" fn wheelhouse_table_open_cells(
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new() }))
+    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
 }
 
 /// Opens a debug table of core's workspace subjects (wheelhouse#975), a row
@@ -168,7 +287,7 @@ pub unsafe extern "C" fn wheelhouse_table_open_subjects(core: *mut WheelhouseCor
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new() }))
+    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
 }
 
 /// Brings a subjects table up to core's subjects, before
@@ -296,6 +415,33 @@ pub unsafe extern "C" fn wheelhouse_table_header(table: *mut WheelhouseTable, ax
     let axis = if axis == 0 { Axis::Rows } else { Axis::Cols };
     t.text = t.table.header(axis, Key(key), position);
     Text::borrowed(&t.text)
+}
+
+/// The text of the cells where rows_len rows cross cols_len columns, and
+/// of those items' headers, in one call for a frame: read anew only when
+/// the items or the table's data changed since the last call, so a frame
+/// where nothing changed reads and allocates nothing. Valid until the next
+/// wheelhouse_table_window on table or wheelhouse_table_free; NULL
+/// arrays with zero lengths for a NULL table or NULL items.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_window(
+    table: *mut WheelhouseTable,
+    rows: *const WheelhouseTableItem,
+    rows_len: usize,
+    cols: *const WheelhouseTableItem,
+    cols_len: usize,
+) -> WheelhouseTableWindow {
+    let empty = WheelhouseTableWindow { cells: ptr::null(), row_headers: ptr::null(), col_headers: ptr::null(), rows_len: 0, cols_len: 0 };
+    // SAFETY: the caller's contract.
+    let Some(t) = (unsafe { table.as_mut() }) else {
+        return empty;
+    };
+    // SAFETY: the caller's contract.
+    let (Ok(rows), Ok(cols)) = (unsafe { slice(rows, rows_len) }, unsafe { slice(cols, cols_len) }) else {
+        return empty;
+    };
+    t.window.fill(&t.table, rows, cols);
+    t.window.view()
 }
 
 /// What the find bar says about the Find Query in force: the count, counted

@@ -54,7 +54,9 @@ Every line is one JSON object: a contract event, or a reply.
   lists. A feeder may send it again as they change.
 - **Events** are the contract's (`crates/conversation-events`), each naming
   its `threadId`: runs, messages, tool calls, interrupts, and state documents
-  (`status`, `checklist`, `tasks`, `commands`). The server numbers each
+  (`status`, `checklist`, `tasks`, `commands`, and the Codex feeder's
+  `rate-limits`, the app-server's own report of the account's usage
+  windows). The server numbers each
   thread's events itself, so a `seq` a feeder writes is replaced. A thread is
   served from its first event. Thread ids are one namespace across feeders:
   a thread's controls go to the feeder that wrote to it last.

@@ -1,0 +1,47 @@
+name: 'Tender.app'
+# Tender.app (rigging/apps/macos/Tender, #4989): its Swift tests, then an
+# ad-hoc build with a check of the bundle's layout. Swift and SMAppService
+# exist only on macOS, so neither Buck2 nor the Linux gates cover it.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - 'rigging/apps/macos/Tender/**'
+      - 'rigging/crates/tender/**'
+      - '.github/workflows/tender-app.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'rigging/apps/macos/Tender/**'
+      - 'rigging/crates/tender/**'
+      - '.github/workflows/tender-app.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: tender-app-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  tender-app:
+    name: 'Tender.app (macOS)'
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install the pinned Rust toolchain
+        run: rustc --version
+      - name: Swift tests
+        run: swift test --package-path rigging/apps/macos/Tender
+      - name: Build Tender.app, signed ad hoc
+        run: rigging/apps/macos/Tender/build.sh --adhoc --out "$RUNNER_TEMP/tender-app"
+      - name: Run the launcher and the daemon from the bundle
+        run: |
+          app="$RUNNER_TEMP/tender-app/Tender.app"
+          "$app/Contents/MacOS/tenderctl" status
+          "$app/Contents/MacOS/tender" --help >/dev/null
+          set +e; "$app/Contents/MacOS/tenderctl" bogus; code=$?; set -e
+          [ "$code" = 64 ] || { echo "expected usage exit 64, got $code" >&2; exit 1; }

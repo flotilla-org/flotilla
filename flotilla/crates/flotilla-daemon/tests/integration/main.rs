@@ -6,6 +6,7 @@ mod branch_lookup;
 mod conversations;
 mod convoy_create_cli;
 mod convoy_titles;
+mod crew_away_from_home;
 mod crew_skills;
 mod drydockd;
 mod dummy_fleet;
@@ -33,6 +34,7 @@ mod reconciled_remote_turn;
 mod session_logs;
 mod standing_rolls;
 mod standing_two_homes;
+mod started_convoys;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

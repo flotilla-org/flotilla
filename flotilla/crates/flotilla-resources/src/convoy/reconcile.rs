@@ -12,7 +12,6 @@ use crate::{
     address::leaf_record_name,
     checkout_records::CheckoutRecord,
     resource::ResourceObject,
-    vessel::Vessel,
     vessel_records::VesselRecord,
     workflow_template::{validate, visit_template_tokens, CrewSource, CrewSpec, ExitDeclaration},
     ChangeRequest, ChangeRequestLeafSubject, ForgeSpec, InputValue, ObservedChangeRequestState, RepositoryKey, ThreeValue,
@@ -637,15 +636,6 @@ fn ended_readers(convoy: &ResourceObject<Convoy>, vessels: &[VesselRecord], repo
         }));
     }
     Some(ended)
-}
-
-/// The vessel serving `work`: its newest launch, by when it was requested. Each launch is read
-/// under its own name, so a work replaced at another home has a launch at each.
-pub fn work_vessel<'a>(vessels: &'a BTreeMap<String, ResourceObject<Vessel>>, work: &str) -> Option<&'a ResourceObject<Vessel>> {
-    vessels.values().filter(|vessel| vessel.spec.vessel_name == work).max_by_key(|vessel| {
-        let launch = vessel.metadata.name.rsplit_once('#').and_then(|(_, n)| n.parse::<u64>().ok()).unwrap_or(0);
-        (vessel.metadata.creation_timestamp, launch)
-    })
 }
 
 /// Why a workflow cannot be admitted as a convoy's frozen snapshot.

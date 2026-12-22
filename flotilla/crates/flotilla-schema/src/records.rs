@@ -70,11 +70,6 @@ impl<R> Records<R> {
         }
     }
 
-    /// Whether every position is taken, so the next [`Records::append`] would refuse.
-    pub fn is_full(&self) -> bool {
-        u32::try_from(self.rows.len()).is_err()
-    }
-
     pub fn rows(&self) -> &[RecordRow<R>] {
         &self.rows
     }

@@ -24,10 +24,6 @@ pub async fn reference_clone_available(runner: &dyn CommandRunner) -> bool {
     run!(runner, "git", &["--git-dir", "/ref/repo", "rev-parse", "--git-dir"], Path::new("/")).is_ok()
 }
 
-pub async fn origin_url(runner: &dyn CommandRunner, checkout: &Path) -> Result<String, String> {
-    run!(runner, "git", &["remote", "get-url", "origin"], checkout)
-}
-
 // ---------------------------------------------------------------------------
 // VcsRepoDetector (RepoDetector)
 // ---------------------------------------------------------------------------

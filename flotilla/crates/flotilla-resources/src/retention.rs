@@ -3,9 +3,6 @@ use serde::{Deserialize, Serialize};
 
 use crate::{FieldOwnershipViolation, ResourceError};
 
-pub const MAX_FIELD_OWNERSHIP_VIOLATIONS: usize = 1_024;
-pub const FIELD_OWNERSHIP_VIOLATION_TTL_HOURS: i64 = 24;
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventRetention {
     max_events_per_resource_stream: usize,
@@ -43,16 +40,6 @@ pub enum EventHistory {
     /// Keep only the latest event. For latest-value kinds such as observations
     /// and heartbeats, older events are superseded history nobody replays.
     LatestOnly,
-}
-
-impl EventHistory {
-    /// Events to retain per stream, given the store's configured count.
-    pub const fn retained_events(self, configured: usize) -> usize {
-        match self {
-            Self::Configured => configured,
-            Self::LatestOnly => 1,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -134,10 +121,6 @@ impl ResourceStoreDiagnostics {
             replica_quarantines: Vec::new(),
             field_ownership_violations: Vec::new(),
         }
-    }
-
-    pub fn event_log_within_retention(&self) -> bool {
-        self.event_count <= self.max_retained_events
     }
 }
 

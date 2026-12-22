@@ -737,21 +737,6 @@ uishell_drop_view(RD_ViewAddress view, RD_PanelAddress destination, Dir2 dir, RD
   return drop;
 }
 
-// The tab after or before `tab` in its panel that the current project shows,
-// wrapping; nil when there is none but it.
-internal RD_ViewAddress
-uishell_tab_neighbour(RD_ArrangementPanel *panel, RD_ViewAddress tab, B32 next)
-{
-  RD_ArrangementTab *selected = rd_arrangement_tab_from_view(panel, tab);
-  for(RD_ArrangementTab *t = selected; t != 0;)
-  {
-    t = next ? (t->next ? t->next : panel->first_tab) : (t->prev ? t->prev : panel->last_tab);
-    if(t == selected) { break; }
-    if(!rd_view_is_project_filtered(t->view)) { return t->view; }
-  }
-  return rd_nil_view_address;
-}
-
 internal B32
 uishell_dispatch_tab_command(String8 name)
 {
@@ -773,17 +758,11 @@ uishell_dispatch_tab_command(String8 name)
           str8_match(name, str8_lit("prev_tab"), 0))
   {
     Temp scratch = scratch_begin(0, 0);
-    B32 is_next = str8_match(name, str8_lit("next_tab"), 0);
     UIShell_WorkspaceMount workspace_mount = uishell_workspace_mount_from_current_regs(scratch.arena);
-    RD_ArrangementPanel *focused = rd_arrangement_panel_from_id(workspace_mount.arrangement, workspace_mount.panel_tree.focused->address.id);
-    RD_ViewAddress next_selected_tab = uishell_tab_neighbour(focused, focused->selected, is_next);
-    if(!rd_view_address_is_nil(next_selected_tab))
-    {
-      UIShell_RegsScope(.tab = next_selected_tab)
-      {
-        uishell_push_cmd_current(str8_lit("focus_tab"));
-      }
-    }
+    WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_CYCLE_TAB, workspace_mount.panel_tree.focused->address.owner);
+    intent.panel = workspace_mount.panel_tree.focused->address.id;
+    intent.dir = str8_match(name, str8_lit("next_tab"), 0) ? WHEELHOUSE_DIR_RIGHT : WHEELHOUSE_DIR_LEFT;
+    rd_arrangement_apply_intent(intent);
     scratch_end(scratch);
   }
   else if(str8_match(name, str8_lit("move_tab_right"), 0) ||
@@ -792,55 +771,17 @@ uishell_dispatch_tab_command(String8 name)
     Temp scratch = scratch_begin(0, 0);
     RD_ViewAddress tab = uishell_regs()->tab;
     RD_PanelAddress address = rd_panel_from_view(tab);
-    RD_Arrangement *arrangement = rd_arrangement_from_panel_owner(scratch.arena, address.owner);
-    RD_ArrangementPanel *panel = rd_arrangement_panel_from_id(arrangement, address.id);
-    RD_ViewAddressList filtered_tabs = {0};
-    for(RD_ArrangementTab *n = panel->first_tab; n != 0; n = n->next)
+    if(rd_panel_exists(address) && rd_dock_move_allowed(scratch.arena, "move", tab, address, Dir2_Invalid))
     {
-      if(rd_view_is_project_filtered(n->view))
-      {
-        continue;
-      }
-      rd_view_address_list_push(scratch.arena, &filtered_tabs, n->view);
-    }
-    RD_ViewAddress tab_prev2 = rd_nil_view_address;
-    RD_ViewAddress tab_prev = rd_nil_view_address;
-    RD_ViewAddress tab_next = rd_nil_view_address;
-    {
-      RD_ViewAddress prev2 = rd_nil_view_address;
-      RD_ViewAddress prev = rd_nil_view_address;
-      RD_ViewAddress next = rd_nil_view_address;
-      for(RD_ViewAddressNode *n = filtered_tabs.first; n != 0; (prev2 = prev, prev = n->v, n = n->next))
-      {
-        next = n->next ? n->next->v : rd_nil_view_address;
-        if(rd_view_address_match(n->v, tab))
-        {
-          tab_prev2 = prev2;
-          tab_prev = prev;
-          tab_next = next;
-          break;
-        }
-      }
-    }
-    RD_ViewAddress new_prev = (str8_match(name, str8_lit("move_tab_right"), 0) ? tab_next : tab_prev2);
-    if(rd_view_address_match(new_prev, tab_prev) && filtered_tabs.last)
-    {
-      new_prev = filtered_tabs.last->v;
-    }
-    if(rd_panel_exists(address) && !rd_view_address_match(new_prev, tab) && rd_dock_move_allowed(scratch.arena, "move", tab, address, Dir2_Invalid))
-    {
-      WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_MOVE_TAB, address.owner);
-      intent.panel = address.id;
+      WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_SHIFT_TAB, address.owner);
       rd_arrangement_intent_tab(&intent, tab);
-      rd_arrangement_intent_after(&intent, new_prev);
-      RD_ArrangementIntentResult moved = rd_arrangement_apply_intent(intent);
-      UIShell_RegsScope(.panel = address, .tab = moved.moved)
+      intent.dir = str8_match(name, str8_lit("move_tab_right"), 0) ? WHEELHOUSE_DIR_RIGHT : WHEELHOUSE_DIR_LEFT;
+      if(rd_arrangement_apply_intent(intent).applied)
       {
-        uishell_push_cmd_current(str8_lit("focus_tab"));
-      }
-      UIShell_RegsScope(.panel = address)
-      {
-        uishell_push_cmd_current(str8_lit("focus_panel"));
+        UIShell_RegsScope(.panel = address)
+        {
+          uishell_push_cmd_current(str8_lit("focus_panel"));
+        }
       }
     }
     scratch_end(scratch);
@@ -946,35 +887,10 @@ uishell_dispatch_tab_command(String8 name)
     if(!rd_dock_command_allowed("close", tab->string, rd_dock_closure(rd_dock_view_from_address(closed)))) { scratch_end(scratch); return 1; }
     RD_PanelAddress address = rd_panel_from_view(closed);
     RD_Arrangement *arrangement = rd_arrangement_from_panel_owner(scratch.arena, address.owner);
-    RD_ArrangementPanel *panel = rd_arrangement_panel_from_id(arrangement, address.id);
-    B32 focused = rd_panel_tree_from_arrangement(scratch.arena, address.owner, arrangement).focused->address.id == panel->id;
-    if(rd_view_address_match(panel->selected, closed))
-    {
-      B32 found_selected = 0;
-      RD_ViewAddress next_selected_tab = rd_nil_view_address;
-      for(RD_ArrangementTab *n = panel->first_tab; n != 0; n = n->next)
-      {
-        if(rd_view_address_match(n->view, panel->selected))
-        {
-          found_selected = 1;
-        }
-        else if(!rd_view_is_project_filtered(n->view))
-        {
-          next_selected_tab = n->view;
-          if(found_selected)
-          {
-            break;
-          }
-        }
-      }
-      UIShell_RegsScope(.tab = next_selected_tab)
-      {
-        uishell_push_cmd_current(str8_lit("focus_tab"));
-      }
-    }
-    // A panel left with no tabs goes, and its siblings grow into its space
-    // (#358); a root panel, or one a layout planned, stays. Focus passes to
-    // its heir.
+    B32 focused = rd_panel_tree_from_arrangement(scratch.arena, address.owner, arrangement).focused->address.id == address.id;
+    // The core selects the tab that takes over. A panel left with no tabs
+    // goes, and its siblings grow into its space (#358); a root panel, or
+    // one a layout planned, stays. Focus passes to its heir.
     WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_CLOSE_TAB, address.owner);
     rd_arrangement_intent_tab(&intent, closed);
     RD_ArrangementIntentResult result = rd_arrangement_apply_intent(intent);
@@ -1233,26 +1149,10 @@ uishell_dispatch_panel_command(String8 name)
   }
   else if(str8_match(name, str8_lit("rotate_panel_columns"), 0))
   {
-    Temp scratch = scratch_begin(0, 0);
     RD_PanelAddress panel = uishell_regs()->panel;
-    RD_Arrangement *arrangement = rd_arrangement_from_panel_owner(scratch.arena, panel.owner);
-    RD_ArrangementPanel *parent = &rd_nil_arrangement_panel;
-    for(RD_ArrangementPanel *p = rd_arrangement_panel_from_id(arrangement, panel.id)->parent; p != &rd_nil_arrangement_panel; p = p->parent)
-    {
-      if(rd_arrangement_split_axis(arrangement, p) == Axis2_X)
-      {
-        parent = p;
-        break;
-      }
-    }
-    if(parent->child_count > 1)
-    {
-      WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_REORDER_PANEL, panel.owner);
-      intent.panel = parent->first->id;
-      intent.after_panel = parent->last->id;
-      rd_arrangement_apply_intent(intent);
-    }
-    scratch_end(scratch);
+    WheelhouseArrangementIntent intent = rd_arrangement_intent(WHEELHOUSE_INTENT_ROTATE_COLUMNS, panel.owner);
+    intent.panel = panel.id;
+    rd_arrangement_apply_intent(intent);
   }
   else if(str8_match(name, str8_lit("next_panel"), 0) ||
           str8_match(name, str8_lit("prev_panel"), 0))

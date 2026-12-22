@@ -74,6 +74,11 @@ impl Exposition {
             "flotilla_daemon_start_time_seconds" => "When this daemon started, in Unix seconds.",
             "flotilla_blob_sync_pending" => "Blobs written locally that the fleet tiers do not hold yet.",
             "flotilla_blob_sync_failing" => "1 while the last blob sync pass failed; the error is logged when it changes.",
+            "flotilla_account_usage_used_percent" => {
+                "Share of an account's usage window used, in percent, as its harness last reported it; the account is named by its credential."
+            }
+            "flotilla_account_usage_resets_at_seconds" => "When an account's usage window resets, in Unix seconds, as its harness last reported it.",
+            "flotilla_account_usage_observed_at_seconds" => "When this daemon received an account's usage window reading, in Unix seconds.",
             _ => "Daemon load instrumentation; counters are cumulative and peaks are high-water marks since startup.",
         };
         self.families.entry(self.current.clone()).or_insert_with(|| format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
@@ -133,6 +138,24 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
         out.number("flotilla_blob_sync_failing", "gauge", "", u8::from(sync.last_error.is_some()));
+    }
+    // What this daemon's crews last reported of their accounts' usage windows (#5045), as the
+    // vendor reported them: an unreported window has no sample, never a zero.
+    for (key, reading) in daemon.account_usage().readings() {
+        let mut labels =
+            format!(",credential=\"{}\",source=\"{}\",window=\"{}\"", escaped(&key.credential), escaped(&key.source), escaped(&key.window));
+        for (name, value) in
+            [("limit", key.limit), ("window_minutes", key.window_minutes.map(|minutes| minutes.to_string())), ("model", key.model)]
+        {
+            if let Some(value) = value {
+                write!(labels, ",{name}=\"{}\"", escaped(&value)).unwrap();
+            }
+        }
+        out.number("flotilla_account_usage_used_percent", "gauge", &labels, &reading.used_percent);
+        if let Some(resets_at) = reading.resets_at {
+            out.number("flotilla_account_usage_resets_at_seconds", "gauge", &labels, resets_at);
+        }
+        out.number("flotilla_account_usage_observed_at_seconds", "gauge", &labels, reading.observed_at.timestamp());
     }
     // The decided store's waits and executions are its lock's holds.
     let decided = daemon.decided_store_metrics().snapshot();
@@ -574,6 +597,111 @@ mod tests {
             assert!(text.lines().any(|line| line == sample), "missing {sample}");
         }
         assert!(!text.contains("fleet unreachable"), "the sync error text is not a label");
+    }
+
+    // Behaviour (#5045): a running Claude Code crew's status line, as Claude Code 2.1.337 sent it on
+    // a crew setup token, reaches `/metrics` under the credential its role is bound to: only the
+    // window it reported (`seven_day`), with the share and reset as reported and the time it was
+    // received. A status line from before the first reply, carrying no `rate_limits`, publishes
+    // nothing, and a crew with no bound credential names no account, so publishes nothing either.
+    #[tokio::test]
+    async fn a_crews_reported_usage_windows_are_published_by_its_bound_credential() {
+        use flotilla_protocol::AgentHookTerminalRef;
+        use flotilla_resources::{
+            account_access::{
+                binding_name, requester_address, AccessName, AccountBindingSpec, BindingState, CredentialName, EpochEntry, PendingBinding,
+                Selection,
+            },
+            Selector, TerminalBrief, TerminalCrewContext, TerminalSessionSource, TerminalSessionSpec,
+        };
+        use flotilla_schema::{Records, State, Timestamp};
+
+        use crate::server::{
+            request_dispatch::{handle_agent_hook, HookIdentityPolicy},
+            tests::empty_daemon,
+        };
+        use crate::testkits::engine::{engine, run_session};
+
+        const NAMESPACE: &str = "flotilla";
+        let (_tmp, daemon) = empty_daemon().await;
+        let host = daemon.local_host_id().expect("local host").as_str().to_owned();
+        let crew = |session: &str, convoy: &str| {
+            // Aboard a ready vessel of `convoy`, as a crew is.
+            let vessel = engine(&daemon).vessels.request(convoy, "work", &host);
+            engine(&daemon).vessels.ready(&vessel, "host-direct");
+            let spec = TerminalSessionSpec {
+                env_ref: "host-direct".into(),
+                role: "coder".into(),
+                source: TerminalSessionSource::Agent {
+                    selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
+                    brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: "work".into(), copies: Vec::new() },
+                    context: Box::new(TerminalCrewContext { namespace: NAMESPACE.into(), convoy: convoy.into(), vessel_ref: vessel }),
+                },
+                cwd: "/workspace".into(),
+                env: Default::default(),
+                pool: "test".into(),
+            };
+            run_session(&daemon, session, &spec, &Default::default());
+        };
+        crew("terminal-bound-coder", "bound");
+        crew("terminal-unbound-coder", "unbound");
+        let access = AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into());
+        let opened = Timestamp::from_micros(0);
+        let mut epochs = Records::new();
+        epochs.append(1, EpochEntry { epoch: "1".into(), observed_at: opened }).unwrap();
+        let binding = PendingBinding {
+            name: binding_name("bound", "coder", &access),
+            spec: AccountBindingSpec {
+                requester: requester_address(Some("demo"), "bound", "coder").unwrap(),
+                item: "claude-code".into(),
+                requirement: access,
+                credential: CredentialName("claude-work-oauth".into()),
+                account: Some("ada@example.com".into()),
+                grants: Default::default(),
+                candidates: [CredentialName("claude-work-oauth".into())].into(),
+                exclusions: Default::default(),
+                selection: Selection::Draw { index: 0 },
+                epochs,
+                opened_at: opened,
+                state: State::new(BindingState::Open, opened),
+            },
+        };
+        daemon.account_records().open(NAMESPACE, vec![binding]).await.unwrap();
+
+        let agents = flotilla_agent::shared_in_memory_agent_state_store();
+        let hook = |session: &str, event: &str, payload: &str| {
+            let terminal = AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: session.into() };
+            // As `flotilla hook claude-code <event>` builds it from its stdin.
+            flotilla_agent::hook_event("claude-code", event, payload.as_bytes(), Some(terminal), None).unwrap()
+        };
+        let policy = HookIdentityPolicy::PlacedTerminal;
+        let before = include_str!("../../../../flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json");
+        let after = include_str!("../../../../flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json");
+        for session in ["terminal-bound-coder", "terminal-unbound-coder"] {
+            let start = serde_json::json!({ "session_id": session, "cwd": "/workspace", "hook_event_name": "SessionStart" }).to_string();
+            for (event, payload) in [("session-start", start.as_str()), ("status-line", before), ("status-line", after)] {
+                handle_agent_hook(&agents, policy, Some(Arc::clone(&daemon)), hook(session, event, payload)).await.unwrap();
+            }
+        }
+
+        let logins = Arc::new(super::super::LoginStore::new(daemon.clock_for_scenarios()));
+        let router = HttpRouter::for_daemon(daemon.clone(), logins, Default::default())
+            .with_load_metrics(Arc::new(LoadMetrics::default()), true)
+            .into_router();
+        let response = router.oneshot(Request::builder().uri("/metrics").body(Body::empty()).unwrap()).await.unwrap();
+        let bytes = to_bytes(response.into_body(), 8_000_000).await.unwrap();
+        let text = std::str::from_utf8(&bytes).unwrap();
+        prometheus_parse::Scrape::parse(text.lines().map(|line| Ok(line.to_owned()))).unwrap();
+        let usage = text.lines().filter(|line| line.starts_with("flotilla_account_usage_")).collect::<Vec<_>>();
+        let labels = "host=\"local\",credential=\"claude-work-oauth\",source=\"claude-code-status-line\",window=\"seven_day\"";
+        let [observed, resets, used] = usage.as_slice() else { panic!("one window's three samples: {usage:#?}") };
+        assert_eq!(*used, format!("flotilla_account_usage_used_percent{{{labels}}} 3"));
+        assert_eq!(*resets, format!("flotilla_account_usage_resets_at_seconds{{{labels}}} 1798268400"));
+        let (series, at) = observed.rsplit_once(' ').unwrap();
+        assert_eq!(series, format!("flotilla_account_usage_observed_at_seconds{{{labels}}}"));
+        let at: i64 = at.parse().unwrap();
+        assert!((flotilla_resources::clock::now().timestamp() - at).abs() < 60, "received now: {observed}");
+        assert!(!text.contains("ada@example.com"), "no account email is published");
     }
 
     // Behaviour: a value above a histogram's last bound reaches only +Inf, and the

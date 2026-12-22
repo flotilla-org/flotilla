@@ -7,7 +7,7 @@ use flotilla_resources::{
     ApiPaths, Convoy as RealConvoy, ConvoySpec as RealConvoySpec, ConvoyStatus as RealConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase,
     CrewWorkState, ExitDeclaration, InputDefinition, InputMeta, ObjectMeta, OwnerReference, Project, ProjectRepositorySpec, ProjectSpec,
     Repository, RepositoryKey, RepositorySpec, Resource, ResourceObject, Selector, StatusPatch, VesselRequirement, WorkCompletionAuthority,
-    WorkPhase, WorkState, WorkflowTemplate, WorkflowTemplateSpec,
+    WorkPhase, WorkState, WorkflowTemplateSpec,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use serde::{Deserialize, Serialize};
@@ -62,10 +62,6 @@ pub fn resource_meta(
         .finalizers(finalizers)
         .maybe_deletion_timestamp(deletion_timestamp)
         .build()
-}
-
-pub fn owner_reference(name: &str, kind: &str) -> OwnerReference {
-    OwnerReference { api_version: "flotilla.work/v1".to_string(), kind: kind.to_string(), name: name.to_string(), controller: true }
 }
 
 pub fn input_meta(name: &str) -> InputMeta {
@@ -153,14 +149,6 @@ pub fn convoy_status(phase: flotilla_resources::ConvoyPhase) -> RealConvoyStatus
     }
 }
 
-pub fn workflow_template_meta(name: &str) -> InputMeta {
-    resource_meta()
-        .name(name)
-        .labels([("app".to_string(), "flotilla".to_string())].into_iter().collect())
-        .annotations([("note".to_string(), "workflow-template-test".to_string())].into_iter().collect())
-        .call()
-}
-
 pub fn valid_workflow_template_spec() -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder()
         .exit(ExitDeclaration::standard_table())
@@ -208,14 +196,6 @@ pub fn valid_workflow_template_spec() -> WorkflowTemplateSpec {
                 .build(),
         ])
         .build()
-}
-
-pub fn updated_workflow_template_spec() -> WorkflowTemplateSpec {
-    let mut spec = valid_workflow_template_spec();
-    if let CrewSource::Tool { command } = &mut spec.vessels[0].crew[1].source {
-        *command = "cargo check --all-targets".to_string();
-    }
-    spec
 }
 
 pub fn valid_workflow_template_yaml() -> &'static str {
@@ -301,49 +281,8 @@ pub fn pending_crew_work_state() -> CrewWorkState {
     CrewWorkState::builder().phase(CrewWorkPhase::Pending).build()
 }
 
-pub fn valid_workflow_template_object(name: &str) -> ResourceObject<WorkflowTemplate> {
-    ResourceObject { metadata: object_meta(name, "flotilla", "42"), spec: valid_workflow_template_spec(), status: None }
-}
-
 pub fn convoy_object(name: &str, spec: RealConvoySpec, status: Option<RealConvoyStatus>) -> ResourceObject<RealConvoy> {
     ResourceObject { metadata: object_meta(name, "flotilla", "7"), spec, status }
-}
-
-pub fn tool_only_workflow_template_spec() -> WorkflowTemplateSpec {
-    WorkflowTemplateSpec::builder()
-        .exit(ExitDeclaration::standard_table())
-        .inputs(vec![
-            InputDefinition { name: "feature".to_string(), description: Some("Brief description of the feature to implement".to_string()) },
-            InputDefinition { name: "branch".to_string(), description: Some("Target git branch".to_string()) },
-        ])
-        .vessels(vec![
-            VesselRequirement::builder()
-                .name("implement".to_string())
-                .crew(vec![
-                    CrewSpec::builder().role("coder".to_string()).source(CrewSource::Tool { command: "cargo check".to_string() }).build(),
-                    CrewSpec::builder()
-                        .role("build".to_string())
-                        .source(CrewSource::Tool { command: "cargo test --no-run".to_string() })
-                        .build(),
-                ])
-                .build(),
-            VesselRequirement::builder()
-                .name("review".to_string())
-                .depends_on(vec!["implement".to_string()])
-                .crew(vec![
-                    CrewSpec::builder().role("review".to_string()).source(CrewSource::Tool { command: "cargo test".to_string() }).build(),
-                    CrewSpec::builder()
-                        .role("lint".to_string())
-                        .source(CrewSource::Tool { command: "cargo clippy --no-deps".to_string() })
-                        .build(),
-                ])
-                .build(),
-        ])
-        .build()
-}
-
-pub fn tool_only_workflow_template_object(name: &str) -> ResourceObject<WorkflowTemplate> {
-    ResourceObject { metadata: object_meta(name, "flotilla", "42"), spec: tool_only_workflow_template_spec(), status: None }
 }
 
 pub fn bootstrapped_convoy_status() -> RealConvoyStatus {
@@ -452,62 +391,4 @@ where
         sleep(Duration::from_millis(20)).await;
     }
     panic!("condition was not satisfied within {:?}", timeout);
-}
-
-pub fn bootstrapped_tool_only_convoy_status() -> RealConvoyStatus {
-    let workflow = tool_only_workflow_template_spec();
-    let snapshot = flotilla_resources::WorkflowSnapshot {
-        cascade: None,
-        stall_nudges: Default::default(),
-        supervision: None,
-        exit: workflow.exit,
-        turn_delivery: workflow.turn_delivery,
-        vessels: workflow
-            .vessels
-            .into_iter()
-            .map(|task| flotilla_resources::VesselRequirement {
-                name: task.name,
-                depends_on: task.depends_on,
-                repository_refs: task.repository_refs,
-                credential_refs: Default::default(),
-                credential_scopes: Default::default(),
-                credential_permissions: Default::default(),
-                crew: task.crew,
-                needs: task.needs,
-            })
-            .collect(),
-    };
-    let work = [("implement".to_string(), pending_task_state()), ("review".to_string(), pending_task_state())].into_iter().collect();
-    let crew_work = BTreeMap::from([("implement".to_string(), BTreeMap::new()), ("review".to_string(), BTreeMap::new())]);
-
-    RealConvoyStatus {
-        naming: None,
-        landing_entry: None,
-        landing_settlement: None,
-        ensure_admission: None,
-        unlinked_subjects: Vec::new(),
-        subjects: Vec::new(),
-        branch_subject_scan_at: None,
-        branch_subject_scan_error: None,
-        stalled: None,
-        stalls: Default::default(),
-        nudge_obligations: Vec::new(),
-        provisioning: None,
-        placement_decision: None,
-        phase: flotilla_resources::ConvoyPhase::Pending,
-        workflow_snapshot: Some(snapshot),
-        work,
-        promises: Default::default(),
-        crew_work,
-        engine_launch: None,
-        message: None,
-        started_at: None,
-        finished_at: None,
-        observed_workflow_ref: Some("review-and-fix".to_string()),
-        observed_workflows: Some([("review-and-fix".to_string(), "42".to_string())].into_iter().collect()),
-        disposition: None,
-        target_mismatches: Vec::new(),
-        turn_deliveries: BTreeMap::new(),
-        attention: None,
-    }
 }

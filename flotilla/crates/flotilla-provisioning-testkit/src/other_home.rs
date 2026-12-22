@@ -19,8 +19,6 @@ use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::stream::{Follower, Service};
 use flotilla_store_testkit::PausedClock;
 
-type BoxFuture<T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send>>;
-
 /// A decided store homed at `home`, in its own temporary directory or beside the store it writes for.
 pub struct OtherHome {
     home: String,
@@ -237,62 +235,6 @@ pub async fn put_host_at_its_home_heard(
     let home = other_home_for(target, &format!("node-of-{name}"));
     home.host(name, spec, status).await;
     home.replicate_to_at(target, at);
-}
-
-/// The ports a [`Seed`] writes through.
-pub struct SeedPorts {
-    definitions: EngineDefinitions,
-    repositories: EngineRepositories,
-}
-
-/// One declaration [`seed_home`] writes: a definition kind's, through the definitions port, or a
-/// Repository, through the repository port.
-pub struct Seed(Box<SeedWrite>);
-
-/// A [`Seed`]'s write through the ports.
-type SeedWrite = dyn FnOnce(Arc<SeedPorts>) -> BoxFuture<Result<(), String>> + Send;
-
-impl Seed {
-    /// Definition `name` of kind `R`.
-    pub fn definition<R: Resource>(name: impl Into<String>, spec: R::Spec) -> Self
-    where
-        EngineDefinitions: KindRecords<R>,
-    {
-        let name = name.into();
-        Self(Box::new(move |ports| {
-            Box::pin(async move {
-                KindRecords::<R>::apply(&ports.definitions, &name, None, &Default::default(), &Default::default(), &spec)
-                    .await
-                    .map(drop)
-                    .map_err(String::from)
-            })
-        }))
-    }
-
-    /// Repository `name`.
-    pub fn repository(name: impl Into<String>, spec: RepositorySpec) -> Self {
-        let name = name.into();
-        Self(Box::new(move |ports| {
-            Box::pin(async move {
-                ports.repositories.apply(&name, None, &Default::default(), &Default::default(), &spec).await.map(drop).map_err(String::from)
-            })
-        }))
-    }
-}
-
-/// Writes `seed` into the decided store at `path` homed at `home`, as that home's own
-/// declarations, before its daemon opens it: the records a daemon reads while it composes.
-pub async fn seed_home(path: &std::path::Path, home: &str, seed: Vec<Seed>) -> Result<(), String> {
-    let registry = flotilla_provisioning::stored::decided_registry().map_err(|error| format!("{error:?}"))?;
-    let service = Arc::new(Service::open(path, home, registry).map_err(|error| error.to_string())?);
-    let ports = Arc::new(SeedPorts {
-        definitions: EngineDefinitions::open(Arc::clone(&service), Arc::new(PausedClock::start()))?,
-        repositories: EngineRepositories::open(Arc::clone(&service), Arc::new(PausedClock::start()))?,
-    });
-    for Seed(write) in seed {
-        write(Arc::clone(&ports)).await?;
-    }
-    Ok(())
 }
 
 #[cfg(test)]

@@ -1003,6 +1003,7 @@ impl ReconcilerWake {
             self.judge_convoy_stall(StallTick { waits: &waits, first, ..tick }, convoy).await?;
             schedule.waits(&convoy.metadata.name, waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         }
+        self.tell_starters(namespace, now, convoys, available_convoys, &namespace_waits).await;
         schedule.namespace_waits(namespace_waits.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         schedule.hold_readings(readings.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()));
         Ok(())

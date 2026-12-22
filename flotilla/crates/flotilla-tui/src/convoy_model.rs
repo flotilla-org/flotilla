@@ -306,23 +306,6 @@ fn vessel_address(row: &wire::ConvoyRow, vessel: &str) -> Option<String> {
 }
 
 #[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ConvoyFixtureSnapshot {
-    pub seq: u64,
-    pub namespace: String,
-    pub convoys: Vec<ConvoySummary>,
-}
-
-#[cfg(test)]
-#[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
-pub struct ConvoyFixtureDelta {
-    pub seq: u64,
-    pub namespace: String,
-    pub changed: Vec<ConvoySummary>,
-    pub removed: Vec<ConvoyId>,
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
 

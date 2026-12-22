@@ -6,7 +6,10 @@
 //! record, as the Clone controller reads its environment's), and progress, liveness and screen
 //! readings (in memory at the adapter, traced).
 
+use flotilla_engine_store::archive::Companion;
 use flotilla_schema::{Stored, Text};
+
+use super::terminal_session::TerminalSession;
 
 /// What one launch of a TerminalSession was given, fixed when it was realised: kind code `tf`, a
 /// plain record named and homed as the launch it describes (`name#n` at its environment's
@@ -34,6 +37,10 @@ pub struct TerminalLaunchFacts {
     /// The Rust build and linker parallelism a host-direct launch was given, shown on its vessel;
     /// absent for a launch that was given none.
     pub build_jobs: Option<u64>,
+}
+
+impl Companion for TerminalLaunchFacts {
+    type Owner = TerminalSession;
 }
 
 /// Where a cleat session runs.

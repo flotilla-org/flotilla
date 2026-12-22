@@ -22,15 +22,6 @@ use crate::{
     CONVOY_LABEL, MANAGED_BY_LABEL, PREPARED_SNAPSHOT_LABEL, WORKFLOW_SNAPSHOT_KIND,
 };
 
-/// The kinds the engine's definition records serve, by their resource kind names.
-pub const DEFINITION_KINDS: [&str; 8] =
-    ["Forge", "FleetDesignation", "CredentialSpec", "CredentialGrant", "CrewDefaults", "ImageLayer", "WorkflowTemplate", "ConvoyEnsure"];
-
-/// Whether `kind` is one of [`DEFINITION_KINDS`].
-pub fn is_definition_kind(kind: &str) -> bool {
-    DEFINITION_KINDS.contains(&kind)
-}
-
 /// Where a definition came from, as its writer's stamps say it: the one writer that declared it,
 /// with what that writer needs to find its own definitions again. Not stored: the engine writes it
 /// as its change's items and rebuilds it from them, so a value a change cannot hold is optional.

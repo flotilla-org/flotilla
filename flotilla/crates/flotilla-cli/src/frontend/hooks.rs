@@ -27,13 +27,39 @@ pub async fn run_hook(cli: &Cli, harness: &str, event_type: &str, argument_paylo
     let explicit_id = std::env::var("FLOTILLA_ATTACHABLE_ID").ok();
 
     // 3. Parse and build the event.
-    let event = agents::hook_event(harness, event_type, &payload, terminal, explicit_id.as_deref())
+    let mut event = agents::hook_event(harness, event_type, &payload, terminal, explicit_id.as_deref())
         .map_err(|e| color_eyre::eyre::eyre!("hook event: {e}"))?;
+    // A Codex turn's end carries the usage windows its session log last reported (#5045), read
+    // here, inside the session's own place, from the log the hook names.
+    if harness == "codex" && event_type == "stop" {
+        if let Some(path) = event.transcript_path.as_deref() {
+            event.usage = agents::usage::codex_session_log_usage(&session_log_tail(std::path::Path::new(path)));
+        }
+    }
 
     // 4. Send to daemon via socket. The daemon owns agent state as a single
     // actor — no file-level races between concurrent hook processes.
     send_hook_event(&cli.socket_path(), event).await
 }
+
+/// The end of a session log, where its latest token count is: at most
+/// [`SESSION_LOG_TAIL_BYTES`], or nothing when it cannot be read.
+fn session_log_tail(path: &std::path::Path) -> Vec<u8> {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(path) else { return Vec::new() };
+    let length = file.metadata().map(|metadata| metadata.len()).unwrap_or_default();
+    if file.seek(SeekFrom::Start(length.saturating_sub(SESSION_LOG_TAIL_BYTES))).is_err() {
+        return Vec::new();
+    }
+    let mut tail = Vec::new();
+    match file.read_to_end(&mut tail) {
+        Ok(_) => tail,
+        Err(_) => Vec::new(),
+    }
+}
+
+/// How much of a session log's end a turn's hook reads for its last token count.
+const SESSION_LOG_TAIL_BYTES: u64 = 256 * 1024;
 
 /// One-shot client: connect to daemon, send an AgentHook request, read one response, exit.
 async fn send_hook_event(socket_path: &std::path::Path, event: AgentHookEvent) -> Result<()> {
@@ -294,6 +320,24 @@ fn uninstall_claude_code_hooks(path: &std::path::Path) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Behaviour (#5045): a Codex turn's end reads its session log's latest token count from the
+    // log's end, however long the log has grown before it, and a log it cannot read reports
+    // nothing rather than failing the hook.
+    #[test]
+    fn a_codex_turns_end_reads_the_latest_rate_limits_from_its_session_logs_end() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("rollout.jsonl");
+        // openai/codex's own token-count line (see the fixture's README), after a log longer than
+        // the tail, so the read begins mid-line.
+        let line = include_str!("../../../flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl");
+        let earlier = "{\"type\":\"event_msg\",\"payload\":{\"type\":\"agent_message\",\"message\":\"working\"}}\n";
+        let filler = earlier.repeat(usize::try_from(SESSION_LOG_TAIL_BYTES).expect("fits") / earlier.len() + 2);
+        std::fs::write(&path, format!("{filler}{line}")).expect("log");
+        let reported = agents::usage::codex_session_log_usage(&session_log_tail(&path));
+        assert_eq!(reported.iter().map(|report| report.window.as_str()).collect::<Vec<_>>(), ["primary", "secondary"]);
+        assert!(session_log_tail(&dir.path().join("absent.jsonl")).is_empty());
+    }
 
     #[test]
     fn codex_hook_install_preserves_other_config_and_uninstalls_only_its_command() {

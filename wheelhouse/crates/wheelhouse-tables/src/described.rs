@@ -9,6 +9,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime};
 
 use std::borrow::Cow;
+use std::fmt::Write;
 
 use binnacle_core::{Axis, Grid, Key, ParamValue};
 use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status, Verbs};
@@ -19,7 +20,7 @@ use binnacle_layout::{JsonId, Layout};
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
 use crate::watcher::{Came, Watcher};
-use crate::{Align, Cell};
+use crate::Align;
 
 /// The watcher's slots: the rows' watch, each verbs table's, then one per
 /// verb request from [`FIRST_RUN`] on.
@@ -311,25 +312,27 @@ impl Described {
         status_line(&self.connection, self.source.status(), self.source.row_count())
     }
 
-    pub fn cell(&self, row: Key, col: Key) -> Cell {
+    pub fn cell_into(&self, row: Key, col: Key, out: &mut String) -> Align {
         let Some(column) = self.source.column(col) else {
-            return Cell { text: String::new(), align: Align::Left };
+            return Align::Left;
         };
         let value = self.source.cell(row, col).unwrap_or(&Value::Null);
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
         let ctx = FormatContext::new(Timestamp::from_unix_nanos(now.as_nanos() as i128), &self.zone);
         let formatted = format(value, column.unit(), column.role(), &FormatOptions::default(), &ctx);
-        let align = match formatted.align {
+        out.push_str(&formatted.text);
+        match formatted.align {
             binnacle_format::Align::Start => Align::Left,
             binnacle_format::Align::End => Align::Right,
-        };
-        Cell { text: formatted.text, align }
+        }
     }
 
-    pub fn header(&self, axis: Axis, key: Key, position: u64) -> String {
+    pub fn header_into(&self, axis: Axis, key: Key, position: u64, out: &mut String) {
         match axis {
-            Axis::Cols => self.source.column(key).map(|c| c.header().to_owned()).unwrap_or_default(),
-            Axis::Rows => position.saturating_add(1).to_string(),
+            Axis::Cols => out.push_str(self.source.column(key).map_or("", |c| c.header())),
+            Axis::Rows => {
+                let _ = write!(out, "{}", position.saturating_add(1));
+            }
         }
     }
 }

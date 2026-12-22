@@ -40,27 +40,6 @@ impl DispatchNoun {
     }
 }
 
-impl std::fmt::Display for DispatchNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match &self.verb {
-            DispatchVerb::Board { project } => {
-                f.write_str("dispatch board")?;
-                if let Some(project) = project {
-                    write!(f, " --project {}", crate::quote_value(project))?;
-                }
-                Ok(())
-            }
-            DispatchVerb::Queue { project } => {
-                f.write_str("dispatch ready")?;
-                if let Some(project) = project {
-                    write!(f, " --project {}", crate::quote_value(project))?;
-                }
-                Ok(())
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
