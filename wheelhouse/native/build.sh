@@ -93,6 +93,17 @@ if [ -n "${wheelhouse+x}" ]; then
   if [ "${WHEELHOUSE_ACCESSKIT:-1}" != "0" ]; then accesskit_package='-p wheelhouse-accesskit'; fi
   cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
+  if [ "$(uname -s)" = Darwin ]; then
+    # Cargo passes Jackstay's cdylib install name (@rpath/libjackstay.dylib)
+    # to every cdylib that depends on it (cargo#9562), the core included;
+    # name the core after itself so the loader looks for the file we ship.
+    # Re-sign: changing the name invalidates the linker's ad-hoc signature.
+    core_dylib="$core_lib_dir/libwheelhouse_ffi.dylib"
+    if [ "$(otool -D "$core_dylib" | tail -1)" != "@rpath/libwheelhouse_ffi.dylib" ]; then
+      install_name_tool -id @rpath/libwheelhouse_ffi.dylib "$core_dylib"
+      codesign --force --sign - "$core_dylib"
+    fi
+  fi
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")
   auto_compile_flags="$auto_compile_flags -I$repo_root/crates/wheelhouse-ffi/include -I$repo_root/crates/wheelhouse-ingress/include -I$binnacle_include"
