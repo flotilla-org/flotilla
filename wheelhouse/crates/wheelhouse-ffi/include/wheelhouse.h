@@ -1724,6 +1724,19 @@ typedef struct {
   size_t order_count;
 } WheelhouseDashboard;
 
+// A row dropped in its sibling run (the run `loop_key` names, a node's
+// loop_key): beside `anchor` (after it when `after`), or, with
+// `has_index`, at `index` among the run counting the row itself where it
+// is. The row may be new to the run.
+typedef struct {
+  WheelhouseText loop_key;
+  WheelhouseEntity entity;
+  WheelhouseEntity anchor;
+  uint32_t after;
+  uint32_t has_index;
+  size_t index;
+} WheelhouseRowPlace;
+
 // A View kind as the host's Renderers declare it.
 typedef struct {
   WheelhouseText name;
@@ -3380,6 +3393,13 @@ void wheelhouse_snapshot_release(WheelhouseSnapshot *s);
 
 void wheelhouse_effects_release(WheelhouseEffects *e);
 
+// Keep a workspace open: when a close or a removal leaves none open, its
+// receipt also opens `spare` (OPEN_WORKSPACE), a new subjectless workspace
+// in the default group. Once used, none is opened until another is set.
+uint32_t wheelhouse_set_spare_workspace(WheelhouseCore *h,
+                                        WheelhouseWorkspaceId spare,
+                                        char **error_out);
+
 // The thread's state documents, unknown keys included; none for markdown.
 // Free them with wheelhouse_agent_documents_free.
 WheelhouseAgentDocuments *wheelhouse_rich_text_conversation_documents(WheelhouseRichText *h,
@@ -3720,6 +3740,13 @@ WheelhouseDashboard *wheelhouse_dashboard_get(WheelhouseCore *h, char **error_ou
 
 void wheelhouse_dashboard_free(WheelhouseDashboard *dashboard);
 
+// Place a dropped row and save its run's order (the core's place-row
+// intent): WHEELHOUSE_INTENT_*, its request in `request_out`.
+uint32_t wheelhouse_place_row(WheelhouseCore *h,
+                              const WheelhouseRowPlace *row,
+                              uint64_t *request_out,
+                              char **error_out);
+
 // The rule's verdict (WHEELHOUSE_DOCK_*) for a proposal; `view` NULL is
 // unregistered content. A malformed registration is RegisteredView with
 // an error.
@@ -3970,6 +3997,15 @@ const WheelhouseLocals *wheelhouse_locals_get(WheelhouseCore *h, char **error_ou
 // after restoring records, after an edit), the core makes the default
 // section and group, "workspaces", named Workspaces.
 uint32_t wheelhouse_set_keeps_default_group(WheelhouseCore *h, uint32_t keep, char **error_out);
+
+// Publish each open local workspace as `provider`'s `.workspace` entity
+// (its ID the Workspace ID), placed by its one home and ordered by its tab,
+// and name it on its tab (.host.kind/.host.id); the core republishes as
+// the tabs, the Lives and the local groups change, and retracts what
+// closes. `provider` is not "local"; the host calls this once.
+uint32_t wheelhouse_publish_local_workspaces(WheelhouseCore *h,
+                                             WheelhouseText provider,
+                                             char **error_out);
 
 // Apply a local edit as one intent: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED
 // (the reason in `error_out`; nothing changed) or _INVALID. The core

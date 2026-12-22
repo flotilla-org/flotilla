@@ -702,55 +702,33 @@ uishell_sidebar_groups_drop(UIShell_SidebarState *state, CFG_Node *window, Strin
   return 1;
 }
 
-// Saves the claimed group's item order with `placed` at the claimed index.
-// An empty group has no run yet, and its first item needs no order.
+// Places `placed` at the claimed index of the claimed group's items (the
+// core's place-row, at the end of render). An empty group has no run yet,
+// and its first item needs no order.
 internal void
 uishell_sidebar_group_order(UIShell_SidebarState *state, WheelhouseEntity placed)
 {
   if(!state->group_claim_loop.size) { return; }
   Arena *arena = ui_build_arena();
-  WheelhouseEntity *all = 0;
-  U64 total = uishell_sidebar_siblings(arena, state, state->group_claim_loop, &all);
-  U64 index = state->group_claim_index;
-  WheelhouseEntity *order = push_array(arena, WheelhouseEntity, total+1);
-  U64 n = 0;
-  for(U64 k = 0; k < total; k++)
-  {
-    // The index counts the item itself where it is, as the line does.
-    if(uishell_sidebar_card_entity_match(all[k], placed)) { if(k < index) { index--; } continue; }
-    order[n++] = uishell_sidebar_card_entity_copy(arena, all[k]);
-  }
-  index = Min(index, n);
-  for(U64 k = n; k > index; k--) { order[k] = order[k-1]; }
-  order[index] = uishell_sidebar_card_entity_copy(arena, placed);
   state->order_pending = 1;
   state->order_loop = push_str8_copy(arena, state->group_claim_loop);
-  state->order = order; state->order_count = n+1;
+  state->order_row = uishell_sidebar_card_entity_copy(arena, placed);
+  state->order_at = 1;
+  state->order_index = state->group_claim_index;
 }
 
-// A row's release in its sibling run saves the run's full new order, which
-// render applies (it reads the model).
+// A row's release in its sibling run places it beside the anchor the line
+// showed (the core's place-row, at the end of render).
 internal void
 uishell_sidebar_reorder_commit(UIShell_SidebarState *state)
 {
   Arena *arena = ui_build_arena();
-  WheelhouseEntity *all = 0;
-  U64 total = uishell_sidebar_siblings(arena, state, state->row_drag_loop, &all);
-  WheelhouseEntity *order = push_array(arena, WheelhouseEntity, total+1);
-  U64 n = 0;
-  for(U64 k = 0; k < total; k++)
-  {
-    if(uishell_sidebar_card_entity_match(all[k], state->row_drag_entity)) { continue; }
-    B32 here = uishell_sidebar_card_entity_match(all[k], state->reorder_anchor);
-    if(here && !state->reorder_after) { order[n++] = state->row_drag_entity; }
-    order[n++] = all[k];
-    if(here && state->reorder_after) { order[n++] = state->row_drag_entity; }
-  }
-  if(n < total) { order[n++] = state->row_drag_entity; }
-  for(U64 k = 0; k < n; k++) { order[k] = uishell_sidebar_card_entity_copy(arena, order[k]); }
   state->order_pending = 1;
   state->order_loop = push_str8_copy(arena, state->row_drag_loop);
-  state->order = order; state->order_count = n;
+  state->order_row = uishell_sidebar_card_entity_copy(arena, state->row_drag_entity);
+  state->order_anchor = uishell_sidebar_card_entity_copy(arena, state->reorder_anchor);
+  state->order_after = state->reorder_after;
+  state->order_at = 0;
 }
 
 // Resolves a sidebar drag's release, of a card or a row, against one set of
