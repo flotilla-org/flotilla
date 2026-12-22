@@ -52,6 +52,16 @@ impl Fleet {
         one
     }
 
+    /// The messages waiting in the person roles' inboxes.
+    async fn person_inbox(&self) -> Vec<flotilla_protocol::PersonInboxItem> {
+        let listing = self
+            .fleet
+            .execute(flotilla_protocol::CommandAction::PersonInbox { namespace: Some(flotilla_daemon_testkit::daemon::NAMESPACE.into()) })
+            .await;
+        let flotilla_protocol::commands::CommandValue::PersonInbox(listing) = listing else { panic!("a person inbox: {listing:?}") };
+        listing.items
+    }
+
     /// The convoy record of task `name`.
     async fn convoy(&self, name: &str) -> ResourceObject<Convoy> {
         let convoys = self.fleet.list::<Convoy>().await;
@@ -157,4 +167,103 @@ async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
     let answer = timed_out.expect("a wait that ran to its timeout");
     assert!(answer["error"].is_null() && answer["question"].is_null(), "the current state, without error: {answer}");
     assert!(!["Landed", "Failed", "Abandoned"].contains(&answer["phase"].as_str().unwrap_or_default()), "{answer}");
+}
+
+// Behaviour (#5060): an outside caller answers a started convoy's question with `message.answer`
+// on the `question.message` that `convoy.wait` answered with. A wait answers a question only with
+// the message it waits in, by the address `message.answer` takes, so the caller never holds a
+// question it cannot answer. The convoy was started by the person, and no one is named to
+// supervise it, so the stall-judge told the person; the answer goes to the stalled seat, which
+// reports what it was told and lands, and the answered message waits no more.
+#[tokio::test(start_paused = true)]
+async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it() {
+    let fleet = fleet().await;
+    let asking = fleet.start("asking", "reporter ask=Which-file?").await;
+    let record = fleet.convoy("asking").await.metadata.name;
+    let mut asked = Value::Null;
+    for _ in 0..40 {
+        let began = tokio::time::Instant::now();
+        asked = fleet.wait(&asking, 30).await;
+        let timed_out = began.elapsed() >= Duration::from_secs(30);
+        if !asked["question"].is_null() {
+            assert!(timed_out || asked["question"]["message"].is_string(), "a question answered early carries its message: {asked}");
+            if asked["question"]["message"].is_string() {
+                break;
+            }
+        }
+    }
+    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message: {asked}")).to_owned();
+    let address: flotilla_address::Address = message.parse().expect("the message's address");
+    assert_eq!(address.kind(), flotilla_address::Kind::Message, "{message}");
+    assert_eq!(address.parent().map(|inbox| inbox.to_string()).as_deref(), Some("fleet:lab/role:operator"), "in the person's inbox");
+    let waiting = fleet.person_inbox().await;
+    let told = waiting.iter().find(|item| format!("{}/message:{}", item.inbox, item.message) == message);
+    let told = told.unwrap_or_else(|| panic!("{message} waits for the person: {waiting:?}"));
+    assert_eq!(told.sender, "fleet:lab/role:stall-judge", "the stall was told by the stall-judge: {told:?}");
+
+    let (status, answered) = invoke_verb(&fleet.socket, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
+    assert_eq!((status, &answered["outcomes"][0]["status"]), (200, &json!("done")), "message.answer: {answered}");
+    let reply = answered["outcomes"][0]["result"]["reply"].as_str().expect("the reply's address").to_owned();
+    let seat = flotilla_resources::convoy::engine::seat_address(
+        &flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project"),
+        &record,
+        "worker",
+    )
+    .expect("the seat");
+    assert!(reply.starts_with(&format!("{seat}/message:")), "to the stalled seat {seat}: {reply}");
+
+    fleet.fleet.wait("the child Landed", landed(&record)).await;
+    let answer = fleet.wait(&asking, 1).await;
+    let report = answer["report"]["text"].as_str().unwrap_or_default();
+    assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
+    let waiting = fleet.person_inbox().await;
+    assert!(waiting.iter().all(|item| format!("{}/message:{}", item.inbox, item.message) != message), "answered, it waits no more");
+}
+
+// Behaviour (#5060): across two homes, a person at one answers the question of a convoy started
+// and running at the other. `convoy.wait` at the child's home names the question's message by its
+// address; the person's `message.answer` at their own home runs at the message's home and reaches
+// the stalled seat, which reports what it was told and lands.
+#[tokio::test(start_paused = true)]
+async fn a_person_at_another_home_answers_a_waited_question() {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    TestDaemon::trust(&here, &there).await;
+    let directory = tempfile::Builder::new().prefix("fh-").tempdir_in("/tmp").expect("socket directory");
+    let (socket_there, socket_here) = (directory.path().join("there.sock"), directory.path().join("here.sock"));
+    let serving_there = there.serve_socket(&socket_there);
+    let _serving_here = here.serve_socket(&socket_here);
+    let there = Fleet { fleet: there, socket: socket_there, _serving: serving_there, _directory: directory };
+    let asking = there.start("asking", "reporter ask=Which-file?").await;
+    let record = there.convoy("asking").await.metadata.name;
+    // The child asks at its own home, where the stall-judge tells the person.
+    let mut asked = Value::Null;
+    for _ in 0..40 {
+        asked = there.wait(&asking, 30).await;
+        if asked["question"]["message"].is_string() {
+            break;
+        }
+    }
+    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message, there: {asked}")).to_owned();
+
+    // Until the message replicates here, here knows no message at its address.
+    let until = tokio::time::Instant::now() + Duration::from_secs(5 * 60);
+    let answered = loop {
+        let (status, answered) = invoke_verb(&socket_here, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
+        assert_eq!(status, 200, "message.answer here: {answered}");
+        if answered["outcomes"][0]["status"] == json!("done") {
+            break answered;
+        }
+        let unknown = answered["outcomes"][0]["error"].as_str().is_some_and(|error| error.starts_with("no message at"));
+        assert!(unknown && tokio::time::Instant::now() < until, "message.answer here: {answered}");
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    let reply = answered["outcomes"][0]["result"]["reply"].as_str().expect("the reply's address");
+    assert!(reply.contains("/role:worker/message:"), "to the stalled seat: {reply}");
+
+    there.fleet.wait("the child Landed there", landed(&record)).await;
+    let answer = there.wait(&asking, 1).await;
+    let report = answer["report"]["text"].as_str().unwrap_or_default();
+    assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
 }
