@@ -423,6 +423,72 @@ pub enum CommandLine {
     Shell(String),
 }
 
+impl CommandLine {
+    /// The line for the shell Cleat runs a terminal's command in, each
+    /// argument reaching the program as it is: `$SHELL -lc <line>` on POSIX,
+    /// `cmd.exe /D /C <line>` on Windows ([`windows_word`]).
+    pub fn shell_line(&self) -> String {
+        match self {
+            Self::Shell(line) => line.clone(),
+            #[cfg(windows)]
+            Self::Argv(argv) => argv.iter().map(|word| windows_word(word)).collect::<Vec<_>>().join(" "),
+            #[cfg(not(windows))]
+            Self::Argv(argv) => argv.iter().map(|word| posix_word(word)).collect::<Vec<_>>().join(" "),
+        }
+    }
+}
+
+/// `word` as a POSIX shell reads it back as one word: as it is when every
+/// character is one no shell treats specially, else single-quoted (a `'`
+/// inside as `'\''`; sh, bash, zsh and fish read it alike, though fish also
+/// unescapes `\\` inside).
+pub fn posix_word(word: &str) -> String {
+    let plain = !word.is_empty() && word.chars().all(|c| c.is_ascii_alphanumeric() || "_-+=@%:,./".contains(c));
+    match plain {
+        true => word.to_owned(),
+        false => format!("'{}'", word.replace('\'', "'\\''")),
+    }
+}
+
+/// `word` for `cmd.exe /D /C`: quoted as the C runtime parses argv when it
+/// needs it, and every cmd.exe metacharacter, quotes included, escaped with
+/// `^` so that cmd.exe passes the quoting through. (Cleat itself quotes the
+/// line for cmd.exe as if for the C runtime, `\"` for each quote, which
+/// cmd.exe doesn't undo: until it passes the line as is, a Windows argument
+/// that needs quoting doesn't arrive intact.)
+pub fn windows_word(word: &str) -> String {
+    let quote = word.is_empty() || word.contains([' ', '\t', '"']);
+    let mut quoted = String::new();
+    if quote {
+        quoted.push('"');
+    }
+    let mut backslashes = 0;
+    for c in word.chars() {
+        if c == '\\' {
+            backslashes += 1;
+            continue;
+        }
+        // Backslashes before a quote are doubled, and the quote escaped.
+        let n = if c == '"' { backslashes * 2 + 1 } else { backslashes };
+        quoted.extend(std::iter::repeat_n('\\', n));
+        quoted.push(c);
+        backslashes = 0;
+    }
+    // ... as are those before the closing quote.
+    quoted.extend(std::iter::repeat_n('\\', if quote { backslashes * 2 } else { backslashes }));
+    if quote {
+        quoted.push('"');
+    }
+    let mut out = String::with_capacity(quoted.len());
+    for c in quoted.chars() {
+        if "()%!^\"<>&|".contains(c) {
+            out.push('^');
+        }
+        out.push(c);
+    }
+    out
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum RebindPolicy {
     #[default]

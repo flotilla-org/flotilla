@@ -13,6 +13,7 @@ use wheelhouse_core::{
     slots::{ArrangementDoc, ArrangementView, Panel, PanelNode, Resolve, ViewDock},
     suggested_layout::Axis,
     versioned::CommitError,
+    workspace_sync::{Follows, SyncTab, WorkspaceSync},
 };
 
 /// A split panel: its children are the panels that name it as their parent,
@@ -498,6 +499,132 @@ pub unsafe extern "C" fn wheelhouse_arrangement_free(arrangement: *mut Wheelhous
     take::<_, WorkspaceKeep>(arrangement)
 }
 
+/// One of a workspace's tabs, for wheelhouse_workspace_sync.
+#[repr(C)]
+pub struct WheelhouseSyncTab {
+    pub key: Text,
+    /// The View shows a spec a slot can hold: spec. A placeholder shows
+    /// none, and its slot keeps the spec it was made from.
+    pub has_spec: u32,
+    pub spec: ViewSpecView,
+    /// Its panel is a View Dock's.
+    pub docked: u32,
+    /// The user changed what the View shows since it applied the
+    /// provider's: an override, which detaches its slot.
+    pub overridden: u32,
+}
+
+/// A tab's View shows no slot's spec now, or pinning it failed: its mark
+/// stays as it is.
+pub const WHEELHOUSE_FOLLOWS_UNCHANGED: u32 = 0;
+/// A tab's View shows its own spec.
+pub const WHEELHOUSE_FOLLOWS_NO: u32 = 1;
+/// A tab's View shows its provider's, or what its plan resolves.
+pub const WHEELHOUSE_FOLLOWS_YES: u32 = 2;
+
+/// What wheelhouse_workspace_sync did. Free it with
+/// wheelhouse_workspace_synced_free.
+#[repr(C)]
+pub struct WheelhouseWorkspaceSynced {
+    /// The document was sent to commit: no slot edit failed first.
+    pub tried: u32,
+    /// It was committed, at generation.
+    pub committed: u32,
+    pub generation: u64,
+    /// The core placed slots, or shows a panel with other space than the
+    /// host gave it: the host follows the arrangement.
+    pub follow: u32,
+    /// WHEELHOUSE_FOLLOWS_*, by tab.
+    pub follows: *const u32,
+    pub follow_count: usize,
+    /// Errors to show, in order.
+    pub errors: *const Text,
+    pub error_count: usize,
+}
+
+type SyncedKeep = (Vec<u32>, Vec<String>, Vec<Text>);
+
+/// Commit a changed workspace in one call: each tab's View spec to its
+/// slot (a host's document out of its dock pinned; a provider's slot, or
+/// one its plan resolves, left to follow unless overridden), the slots of
+/// tabs in the stored document that are in seen but no longer in doc
+/// removed (not in a Workspace Layout), then doc over a stale generation,
+/// at expected_generation when has_expected, else the stored one. A slot
+/// edit that fails stops before the commit. NULL, with an error, only for
+/// a workspace the core doesn't know or input it can't read.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_workspace_sync(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    tabs: *const WheelhouseSyncTab,
+    tab_count: usize,
+    seen: *const Text,
+    seen_count: usize,
+    doc: *const WheelhouseArrangementDoc,
+    has_expected: u32,
+    expected_generation: u64,
+    error_out: *mut *mut c_char,
+) -> *mut WheelhouseWorkspaceSynced {
+    run(h, error_out, |h| {
+        let tabs = slice(tabs, tab_count)?
+            .iter()
+            .map(|tab| {
+                Ok(SyncTab {
+                    key: tab.key.read()?,
+                    spec: (tab.has_spec != 0).then(|| tab.spec.read()),
+                    docked: tab.docked != 0,
+                    overridden: tab.overridden != 0,
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        let seen = slice(seen, seen_count)?.iter().map(|key| key.read()).collect::<Result<_, _>>()?;
+        let doc = read_workspace_doc(doc.as_ref().ok_or("null document")?)?;
+        let sync = WorkspaceSync { tabs, seen, doc, expected: (has_expected != 0).then_some(expected_generation) };
+        let synced = h.sidebar.sync_workspace(workspace.into(), &sync, &binding_socket)?;
+        let mut errors = synced.errors;
+        let tried = synced.commit.is_some();
+        let committed = match synced.commit {
+            Some(Ok(_)) => true,
+            Some(Err(CommitError::Invalid(error))) => {
+                errors.push(error);
+                false
+            }
+            Some(Err(CommitError::Stale { .. })) => {
+                errors.push("The workspace's arrangement was not committed".into());
+                false
+            }
+            None => false,
+        };
+        let follows: Vec<u32> = synced
+            .follows
+            .iter()
+            .map(|follows| match follows {
+                Follows::Unchanged => WHEELHOUSE_FOLLOWS_UNCHANGED,
+                Follows::No => WHEELHOUSE_FOLLOWS_NO,
+                Follows::Yes => WHEELHOUSE_FOLLOWS_YES,
+            })
+            .collect();
+        let error_texts: Vec<Text> = errors.iter().map(|error| Text::borrowed(error)).collect();
+        let value = WheelhouseWorkspaceSynced {
+            tried: tried as u32,
+            committed: committed as u32,
+            generation: synced.generation,
+            follow: synced.follow as u32,
+            follows: follows.as_ptr(),
+            follow_count: follows.len(),
+            errors: error_texts.as_ptr(),
+            error_count: error_texts.len(),
+        };
+        Ok(give::<_, SyncedKeep>(value, (follows, errors, error_texts)))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_workspace_synced_free(synced: *mut WheelhouseWorkspaceSynced) {
+    take::<_, SyncedKeep>(synced)
+}
+
 /// The layout a workspace shows when the user chose none.
 pub const WHEELHOUSE_LAYOUT_DEFAULT: u32 = 1;
 /// The layout a workspace shows now.
@@ -844,6 +971,52 @@ mod tests {
             let current = (*again).generation;
             let once = wheelhouse_arrangement_commit_over_stale(h, ws, &doc(&edited), current, ptr::null_mut());
             assert_eq!(((*once).status, (*once).generation), (WHEELHOUSE_COMMITTED, current));
+            // A sync sets what the Views show, removes the closed tab's slot
+            // and commits, in one call.
+            let url = |url: &str| {
+                let mut spec: ViewSpecView = std::mem::zeroed();
+                spec.content = WHEELHOUSE_SLOT_URL;
+                spec.url = text(url);
+                spec
+            };
+            let sync_tab = |key: &str, spec: Option<ViewSpecView>| WheelhouseSyncTab {
+                key: text(key),
+                has_spec: spec.is_some() as u32,
+                spec: spec.unwrap_or_else(|| url("")),
+                docked: 0,
+                overridden: 0,
+            };
+            let sync_tabs = [sync_tab("u:2", Some(url("https://example.org"))), sync_tab("u:1", None)];
+            let seen = [text("u:1"), text("u:2"), text("u:3")];
+            let closed = [panel(NONE, "root", &[], NONE), panel(0, "1", &[], NONE), panel(1, "2", &swapped[..2], 0)];
+            let synced = wheelhouse_workspace_sync(h, ws, sync_tabs.as_ptr(), 2, seen.as_ptr(), 3, &doc(&closed), 0, 0, ptr::null_mut());
+            let s = &*synced;
+            assert_eq!((s.tried, s.committed, s.follow, s.error_count), (1, 1, 0, 0));
+            assert_eq!(slice(s.follows, s.follow_count).unwrap(), [WHEELHOUSE_FOLLOWS_NO, WHEELHOUSE_FOLLOWS_UNCHANGED]);
+            let after = wheelhouse_arrangement_get(h, ws, ptr::null_mut());
+            assert_eq!((*after).generation, s.generation);
+            assert_eq!(shape((*after).doc), ["root(-1):<-1>", "1(0):<-1>", "2(1):u:2,u:1<0>"]);
+            wheelhouse_arrangement_free(after);
+            let slots = wheelhouse_slots_get(h, ws, ptr::null_mut());
+            let keys: Vec<String> =
+                slice((*slots).slots, (*slots).slot_count).unwrap().iter().map(|slot| slot.key.read().unwrap()).collect();
+            assert_eq!(keys, ["u:1", "u:2"]);
+            let u2 = &slice((*slots).slots, (*slots).slot_count).unwrap()[1];
+            assert_eq!(u2.spec.url.read().unwrap(), "https://example.org");
+            assert_eq!(wheelhouse_slot_follows_provider(u2), 0);
+            wheelhouse_slots_free(slots);
+            wheelhouse_workspace_synced_free(synced);
+            // A spec the core can't take stops it before the commit.
+            let mut bad = url("");
+            bad.content = 99;
+            let sync_tabs = [sync_tab("u:2", Some(bad))];
+            let synced = wheelhouse_workspace_sync(h, ws, sync_tabs.as_ptr(), 1, seen.as_ptr(), 0, &doc(&closed), 0, 0, ptr::null_mut());
+            let s = &*synced;
+            assert_eq!((s.tried, s.committed, s.error_count), (0, 0, 1));
+            assert!(slice(s.errors, 1).unwrap()[0].read().unwrap().contains("unknown slot content kind"));
+            wheelhouse_workspace_synced_free(synced);
+            wheelhouse_arrangement_free(again);
+            wheelhouse_arrangement_free(once);
             // Malformed documents are invalid, with a reason.
             let two_roots = [panel(NONE, "a", &tabs, 0), panel(NONE, "b", &tabs[..1], 0)];
             let later_parent = [panel(1, "a", &tabs, 0), panel(NONE, "b", &[], NONE)];

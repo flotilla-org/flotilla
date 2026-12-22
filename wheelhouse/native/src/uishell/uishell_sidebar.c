@@ -474,6 +474,8 @@ struct UIShell_SidebarState
   // Calls to the core, commits, and full syncs of every workspace (the
   // frames whose skip test failed), which the behaviour harness counts.
   U64 store_calls, store_commits, store_syncs;
+  // Of store_calls, those committing workspaces (uishell_store_sync_owner).
+  U64 store_owner_calls;
   // Workspace Lives read (wheelhouse_workspace_life), which the behaviour
   // harness counts across frames.
   U64 life_calls;
