@@ -1,6 +1,7 @@
 //! Project registration, refresh, and operational entry materialization.
 
 use crate::convoy_admission::{project_not_ready_error, ConvoyStartTask};
+use crate::reconcilers::convoy_ensure::reap_ensured_convoy;
 use flotilla_resources::convoy_address::convoy_ensure_name;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -1246,14 +1247,7 @@ impl ProjectService<'_> {
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {
-                crate::reconcilers::convoy_ensure::reap_ensured_convoy(
-                    &*self.kinds.convoys,
-                    self.teardown,
-                    &namespace,
-                    &stale.metadata.name,
-                    &convoy.metadata.name,
-                )
-                .await?;
+                reap_ensured_convoy(&*self.kinds.convoys, self.teardown, &namespace, &stale.metadata.name, &convoy.metadata.name).await?;
             }
             convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));
