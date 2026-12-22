@@ -367,7 +367,7 @@ and save none, as the repository's caches share 10 GB, and build only the target
 can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
 main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
 test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
-keeps a `//...` build's cache to about CACHE_GIB.
+keeps a `//...` build's cache to about 3.6 GiB (3.3 GiB in the Actions cache).
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's
