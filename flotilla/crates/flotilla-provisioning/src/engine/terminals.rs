@@ -16,9 +16,10 @@ use std::{
 
 use chrono::{DateTime, Utc};
 use flotilla_resources::{
+    lifecycle_reads::RecordChange,
     terminal_records::{
-        launched, AgentLaunch, TerminalChange, TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource,
-        TerminalObservations, TerminalRecord, TerminalRecords, TerminalRenewal,
+        launched, AgentLaunch, TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations,
+        TerminalRecord, TerminalRecords, TerminalRenewal,
     },
     TerminalSession as OldTerminalSession, TerminalSessionSource,
 };
@@ -28,6 +29,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, latest, view, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     EngineError, Lifecycles,
 };
 use crate::stored::{
@@ -204,14 +206,11 @@ pub struct EngineTerminals {
     lifecycles: Arc<dyn Lifecycles<TerminalSessionKind>>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<TerminalChange>,
+    feed: RecordFeed,
     observations: TerminalObservations,
     /// Launches read into records by listing, index and scan reads, the cost of those reads.
     launches_read: AtomicU64,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 /// How often a request that loses a race to another requester of the same session reads again.
 const REQUEST_ATTEMPTS: usize = 3;
@@ -227,7 +226,7 @@ impl EngineTerminals {
             lifecycles,
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            feed: RecordFeed::new([<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE]),
             observations: TerminalObservations::default(),
             launches_read: AtomicU64::new(0),
         }
@@ -247,16 +246,7 @@ impl EngineTerminals {
     /// Follows the sessions' records and facts in `service`'s log, at every home, telling
     /// [`TerminalRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = super::watch::EngineWatch::start(service, [<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE])
-            .map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(terminal_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn now() -> Timestamp {
@@ -305,48 +295,34 @@ impl EngineTerminals {
     /// One try at the launch that serves `request` for its session.
     fn serve(&self, request: &TerminalSessionRequest) -> Result<String, EngineError> {
         let session = &request.launch_of;
-        match self.lifecycles.newest_launch(session)? {
-            Some(held) if held.spec().environment != request.environment || held.spec().holder != request.holder => {
-                Err(EngineError::Failed(format!(
-                    "terminal session {session} is held in environment {} for {:?}",
-                    held.spec().environment.name,
-                    held.spec().holder
-                )))
-            }
-            Some(held) if held.state().accepting() => Ok(held.name().to_owned()),
-            Some(held) if held.state().releasing() => Err(super::releasing("terminal session", session, held.name())),
-            Some(held) => self.lifecycles.replace_launch(session, held.name(), request.clone(), Self::now()),
-            None => self.lifecycles.request(session, request.clone(), Self::now()).map(|created| created.name().to_owned()),
-        }
+        super::serve_launch(
+            &*self.lifecycles,
+            session,
+            request,
+            |held| {
+                (held.environment != request.environment || held.holder != request.holder)
+                    .then(|| format!("terminal session {session} is held in environment {} for {:?}", held.environment.name, held.holder))
+            },
+            "terminal session",
+        )
     }
 }
 
 impl TerminalRecords for EngineTerminals {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE]
+        self.feed.codes()
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<TerminalChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(
-            &self.reads,
-            [<Resource<TerminalSession> as Kind>::CODE, TerminalLaunchFacts::CODE],
-            terminal_change,
-        );
-        match cursor {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn home(&self) -> &str {
         self.lifecycles.home()
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<TerminalChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
     fn observations(&self) -> &TerminalObservations {
@@ -472,13 +448,5 @@ impl TerminalRecords for EngineTerminals {
             .replace_launch(session, &newest, held.spec().clone(), Self::now())
             .map(TerminalRenewal::Started)
             .map_err(|error| format!("renew terminal session {session}: {error}"))
-    }
-}
-
-/// What a followed write of the kinds tells readers.
-fn terminal_change(followed: flotilla_engine_store::follow::Followed) -> TerminalChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => TerminalChange::Changed { name: identity.name, home: identity.home },
-        flotilla_engine_store::follow::Followed::Rescan(_) => TerminalChange::Rescanned,
     }
 }

@@ -2360,7 +2360,7 @@ impl InProcessDaemon {
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.of_repository(&repository)))
             .await
             .map_err(|error| error.to_string())??;
-        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.ended()))
+        Ok(flotilla_resources::checkout_records::latest_launches(launches).values().any(|checkout| !checkout.reading.ended()))
     }
 
     async fn resolve_declared_repository(&self, observed: RepositorySpec) -> Result<RepositorySpec, String> {
@@ -4801,7 +4801,7 @@ impl InProcessDaemon {
             .map_err(|error| error.to_string())??;
         let worked_in = flotilla_resources::checkout_records::latest_launches(launches)
             .into_values()
-            .filter(|checkout| checkout.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
+            .filter(|checkout| checkout.reading.is_ready() && checkout.ready_path().is_some_and(|path| cwd.starts_with(path)));
         for checkout in worked_in {
             primitives
                 .inspect_checkout(namespace, &checkout.home, checkout.checkout_name())

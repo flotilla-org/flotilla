@@ -1843,7 +1843,7 @@ impl AdmissionReadContext<'_> {
             live.extend(
                 flotilla_resources::checkout_records::latest_launches(launches)
                     .into_values()
-                    .filter(|checkout| !checkout.ended() && checkout.branch() == branch)
+                    .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
                     .map(|checkout| (*key, checkout)),
             );
         }

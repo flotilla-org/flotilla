@@ -44,7 +44,7 @@ impl InProcessDaemon {
             .await
             .map_err(|error| format!("find environment {name}: {error}"))??
             .ok_or_else(|| format!("environment {name} not found"))?;
-        if !record.is_ready() {
+        if !record.reading.is_ready() {
             let reading = &record.reading;
             return Err(format!("environment {name} is not live: {} ({})", reading.label(), reading.reason().unwrap_or_default()));
         }

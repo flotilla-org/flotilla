@@ -286,7 +286,7 @@ pub(super) async fn redeliver_codex_credentials(state: &ControllerRuntimeState) 
         let Some(spec) = environment.spec.docker.as_ref() else {
             continue;
         };
-        if !spec.required_agent_adapters.contains("codex") || spec.env.contains_key("CODEX_HOME") || !environment.is_ready() {
+        if !spec.required_agent_adapters.contains("codex") || spec.env.contains_key("CODEX_HOME") || !environment.reading.is_ready() {
             continue;
         }
         // A redelivery failure is never fatal to the environment: the crew keeps

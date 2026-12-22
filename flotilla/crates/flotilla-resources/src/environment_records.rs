@@ -5,6 +5,7 @@
 //! [`EnvironmentSpec`] vocabulary its providers take), who holds it, its lifecycle reading, and
 //! the facts fixed when its current launch was realised. Nothing here is stored in this shape.
 
+use crate::lifecycle_reads::RecordChange;
 use std::{
     collections::HashMap,
     sync::{Mutex, PoisonError},
@@ -35,18 +36,6 @@ pub struct EnvironmentRecord {
 }
 
 impl EnvironmentRecord {
-    pub fn is_ready(&self) -> bool {
-        matches!(self.reading, LifecycleReading::Ready { .. })
-    }
-
-    /// Whether it has ended: released, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
-    }
-
     /// The identity it is realised under: its container, cloud backing or host-direct root.
     pub fn identity(&self) -> Option<&str> {
         match &self.reading {
@@ -64,15 +53,6 @@ pub struct LaunchFacts {
     pub registry_digest: Option<String>,
     pub configured_limits: Option<ConfiguredResourceLimits>,
     pub provider_descriptor: Option<EnvironmentProviderDescriptor>,
-}
-
-/// What changed among the environments, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum EnvironmentChange {
-    /// The record of the environment of this name changed.
-    Changed(String),
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
 }
 
 /// The environment port, served by the engine's [`crate::lifecycle_reads::LifecycleReads`]. Each
@@ -97,12 +77,12 @@ pub trait EnvironmentRecords: Send + Sync {
     fn request(&self, name: &str, spec: &EnvironmentSpec, vessel: Option<&str>) -> Result<bool, String>;
     /// The environments' changes from now on, as their records are written or replicated here.
     /// Where none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<EnvironmentChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the environments' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<EnvironmentChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
     /// What this home observes of its environments' runtimes, in memory.

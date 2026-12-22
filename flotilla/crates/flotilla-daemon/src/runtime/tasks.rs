@@ -15,8 +15,8 @@ use chrono::Utc;
 use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
 use flotilla_provisioning::engine::controller::Runner;
-use flotilla_resources::convoy_records::ConvoyChange;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::lifecycle_reads::RecordChange;
 
 use super::vessel_requests_controller::VesselRequestsPolicy;
 use flotilla_core::in_process::InProcessDaemon;
@@ -1201,11 +1201,11 @@ pub(super) async fn convoy_ensure_dependency_watches(
             let changed = futures::stream::unfold(convoys.changes(), |mut changes| async move {
                 loop {
                     let wake = match changes.recv().await {
-                        Ok(ConvoyChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
+                        Ok(RecordChange::Changed { name, .. }) => match flotilla_resources::convoy::engine::standing_role_of(&name) {
                             Some((project, role)) => EnsureWake::Standing(project, role),
                             None => continue,
                         },
-                        Ok(ConvoyChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
+                        Ok(RecordChange::Rescanned) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => EnsureWake::Every,
                         Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
                     };
                     return Some((wake, changes));

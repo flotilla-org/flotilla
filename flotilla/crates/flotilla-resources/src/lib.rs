@@ -87,6 +87,7 @@ pub mod host_records;
 pub mod image_build_records;
 mod issue;
 pub mod labels;
+pub mod launch_name;
 mod leaf;
 pub mod lifecycle_reads;
 mod manifest_root;

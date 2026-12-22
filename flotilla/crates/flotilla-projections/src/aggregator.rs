@@ -28,7 +28,7 @@ use flotilla_protocol::{
 use flotilla_resources::agent_activity::{self, AgentActivityView};
 use flotilla_resources::attentions::{Attentions, OpenAttention, Sender, Subject as AttentionSubject, HOLD_ESCALATES_AFTER};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
-use flotilla_resources::environment_records::EnvironmentChange;
+use flotilla_resources::lifecycle_reads::RecordChange;
 use flotilla_resources::{
     api_version, convoy_subject_rows, repository_display_labels, subject_relationship_conflicts, Checkout, CheckoutSpec, Convoy,
     ConvoyEnsure, ConvoyPhase as ResourceConvoyPhase, ConvoyStatus, CrewSource, FulfilmentKind, FulfilmentRealisation, Project,
@@ -55,7 +55,7 @@ use convoy_inputs::ConvoyInputs;
 mod held_launches;
 use held_launches::HeldLaunches;
 mod readiness;
-use flotilla_resources::checkout_records::{latest_launches, CheckoutChange, CheckoutHolder};
+use flotilla_resources::checkout_records::{latest_launches, CheckoutHolder};
 use readiness::{apply_readiness_event, engine_origin, next_checkout_change, readiness_resources, HeldCheckouts};
 
 type RepositorySourceKey = (String, String, Option<flotilla_protocol::NodeId>);
@@ -848,17 +848,17 @@ impl Aggregator {
         self.engine_checkouts = by_home
             .into_values()
             .flat_map(|records| latest_launches(records).into_values())
-            .filter(|record| matches!(record.spec, CheckoutSpec::Observed(_)) && !record.ended())
+            .filter(|record| matches!(record.spec, CheckoutSpec::Observed(_)) && !record.reading.ended())
             .collect();
     }
 
     /// After a commit of the engine's checkouts: a changed launch is read alone, and only the
     /// convoys it was or is held for are projected again; a rescan, or a launch that did not read,
     /// reads them all and projects every convoy.
-    async fn engine_checkout_changed(&mut self, change: CheckoutChange) -> Result<(), ResourceError> {
+    async fn engine_checkout_changed(&mut self, change: RecordChange) -> Result<(), ResourceError> {
         let reads = Arc::clone(&self.lifecycle_reads);
         let holders = match change {
-            CheckoutChange::Changed { name, home } if self.held_launches.current() => {
+            RecordChange::Changed { name, home } if self.held_launches.current() => {
                 match reads.checkouts().and_then(|checkouts| self.held_launches.read_one(checkouts, &name, &home)) {
                     Ok(holders) => Some((holders, home)),
                     Err(error) => {
@@ -867,7 +867,7 @@ impl Aggregator {
                     }
                 }
             }
-            CheckoutChange::Changed { .. } | CheckoutChange::Rescanned => None,
+            RecordChange::Changed { .. } | RecordChange::Rescanned => None,
         };
         let Some((holders, home)) = holders else {
             self.read_engine_checkouts();
@@ -1442,10 +1442,10 @@ impl Aggregator {
     /// An environment's engine record changed, or any of them may have (`None` or a rescan).
     /// Only the convoys crewed in a changed environment are projected again; a rescan projects
     /// every convoy.
-    async fn environment_changed(&mut self, change: Option<EnvironmentChange>) {
+    async fn environment_changed(&mut self, change: Option<RecordChange>) {
         let changed = match change {
-            Some(EnvironmentChange::Changed(name)) => Some(name),
-            Some(EnvironmentChange::Rescanned) | None => None,
+            Some(RecordChange::Changed { name, .. }) => Some(name),
+            Some(RecordChange::Rescanned) | None => None,
         };
         let hosts = self.origin_hosts.clone();
         self.rebuild_independents_projection().await;
@@ -3462,7 +3462,7 @@ mod tests {
             let convoy = before.rows.as_convoys().expect("convoy rows").first().expect("convoy row");
             assert_eq!(convoy.surface_state, SurfaceState::Available, "availability dropped at observation age {age}s");
             assert_eq!(convoy.vessels[0].surface_state, SurfaceState::Available);
-            aggregator.environment_changed(Some(EnvironmentChange::Changed("unrelated".into()))).await;
+            aggregator.environment_changed(Some(RecordChange::Changed { name: "unrelated".into(), home: "home".into() })).await;
             let after = state.result_set().await;
             assert_eq!(after.seq, before.seq, "unrelated rebuild changed attention at observation age {age}s");
         }
@@ -5665,7 +5665,7 @@ mod tests {
     // only the convoys they touch, and read the engine as much at 16 convoys as at 2.
     #[tokio::test(start_paused = true)]
     async fn one_change_reads_the_engine_flat_as_convoys_grow() {
-        use flotilla_resources::{checkout_records::CheckoutChange, VesselPhase, VesselSpec, VesselStatus};
+        use flotilla_resources::{lifecycle_reads::RecordChange, VesselPhase, VesselSpec, VesselStatus};
         use flotilla_store::load_metrics::{measure, ReadCounts};
 
         /// Every engine read made, whatever its shape, and the records they decoded.
@@ -5721,7 +5721,7 @@ mod tests {
             assert!(!vessel_reads.keys().any(|kind| kind.starts_with("Checkout")), "checkouts are held, not read: {vessel_reads:?}");
 
             let launch = engine.request("checkout-more", &spec("more"), Some(&engine.holder("convoy-1")));
-            let change = CheckoutChange::Changed { name: launch, home: OWN_HOME.into() };
+            let change = RecordChange::Changed { name: launch, home: OWN_HOME.into() };
             let (changed, checkout_reads) = measure(aggregator.engine_checkout_changed(change)).await;
             changed.expect("checkout change applied");
             assert_eq!(aggregator.summarized_convoys.load(Ordering::Relaxed) - summarized, 2, "only the holder's convoy is projected");
@@ -5769,7 +5769,8 @@ mod tests {
             assert_eq!(summarized(&aggregator) - before, 1, "a session's change projects its convoy alone");
 
             let before = summarized(&aggregator);
-            let ((), environment_reads) = measure(aggregator.environment_changed(Some(EnvironmentChange::Changed("env-0".into())))).await;
+            let ((), environment_reads) =
+                measure(aggregator.environment_changed(Some(RecordChange::Changed { name: "env-0".into(), home: "home".into() }))).await;
             assert_eq!(summarized(&aggregator) - before, 1, "an environment's change projects the convoy crewed in it alone");
 
             for index in 0..convoys {

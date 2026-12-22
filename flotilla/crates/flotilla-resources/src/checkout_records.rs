@@ -8,6 +8,7 @@
 //! when an inspected value changes; when the values were last confirmed is judged at read time.
 //! Nothing here is stored in this shape.
 
+use crate::lifecycle_reads::RecordChange;
 use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
@@ -80,18 +81,6 @@ impl<I> CheckoutRecord<I> {
         launched(&self.name)
     }
 
-    pub fn is_ready(&self) -> bool {
-        matches!(self.reading, LifecycleReading::Ready { .. })
-    }
-
-    /// Whether it has ended: released, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
-    }
-
     /// The path it is checked out at.
     pub fn path(&self) -> Option<&str> {
         match &self.spec {
@@ -104,7 +93,7 @@ impl<I> CheckoutRecord<I> {
 /// Each checkout's latest launch among `records`, by checkout name: later launches of a checkout
 /// replace earlier ones.
 pub fn latest_launches<I>(records: impl IntoIterator<Item = CheckoutRecord<I>>) -> std::collections::BTreeMap<String, CheckoutRecord<I>> {
-    let number = |record: &CheckoutRecord<I>| record.name.rsplit_once('#').and_then(|(_, n)| n.parse::<u32>().ok()).unwrap_or(0);
+    let number = |record: &CheckoutRecord<I>| crate::launch_name::LaunchName::number_of(&record.name);
     let mut latest = std::collections::BTreeMap::<String, CheckoutRecord<I>>::new();
     for record in records {
         match latest.get(record.checkout_name()) {
@@ -268,15 +257,6 @@ impl Integration {
     }
 }
 
-/// What changed among the checkouts, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum CheckoutChange {
-    /// The launch `name` at `home` changed: its lifecycle, its facts or its integration.
-    Changed { name: String, home: String },
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
-}
-
 /// Which launches [`CheckoutRecords::launches`] reads.
 #[derive(Clone, Copy, Debug)]
 pub enum Launches<'a> {
@@ -327,12 +307,12 @@ pub trait CheckoutRecords: Send + Sync {
     fn inspection_failed(&self, launch: &str) -> Result<(), String>;
     /// The checkouts' changes from now on, as their records are written or replicated here.
     /// Where none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<CheckoutChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the checkouts' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<CheckoutChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
 }

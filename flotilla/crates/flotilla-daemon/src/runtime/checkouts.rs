@@ -277,7 +277,7 @@ async fn recheck_launches(state: &super::state::ControllerRuntimeState, path: Op
     };
     let launches = flotilla_resources::checkout_records::latest_launches(here)
         .into_values()
-        .filter(|checkout| checkout.is_ready() && path.is_none_or(|path| checkout.ready_path() == Some(path)))
+        .filter(|checkout| checkout.reading.is_ready() && path.is_none_or(|path| checkout.ready_path() == Some(path)))
         .map(|checkout| checkout.name);
     for launch in launches {
         if state.checkout_rechecks.send(launch).await.is_err() {

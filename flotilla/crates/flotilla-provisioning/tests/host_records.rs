@@ -443,7 +443,7 @@ async fn the_image_inventory_and_a_fulfilment_fact_written_together_both_stand()
 // each change of a Host, its deletion among them, lands on the port's followers by name.
 #[tokio::test(start_paused = true)]
 async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
-    use flotilla_resources::host_records::{HostChange, HostRecords};
+    use flotilla_resources::{host_records::HostRecords, lifecycle_reads::RecordChange};
     let directory = tempfile::tempdir().expect("temp dir");
     let mut kinds = flotilla_schema::KindRegistry::new();
     flotilla_provisioning::stored::host::register(&mut kinds).expect("register");
@@ -462,7 +462,7 @@ async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
         let records = Arc::clone(&records);
         async move { records.apply("b1", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("apply") }
     };
-    let changed = HostChange::Changed { name: "b1".into() };
+    let changed = RecordChange::Changed { name: "b1".into(), home: "kiwi".into() };
     let cap = || HostRecords::get(records.as_ref(), "b1").expect("read").map(|host| host.max_vessels);
 
     assert_eq!(cap(), None);
@@ -483,7 +483,7 @@ async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
 /// The next Host change the port tells, within a virtual minute: one that never comes fails the
 /// test rather than hanging it.
 async fn heard(
-    changes: &mut tokio::sync::broadcast::Receiver<flotilla_resources::host_records::HostChange>,
-) -> flotilla_resources::host_records::HostChange {
+    changes: &mut tokio::sync::broadcast::Receiver<flotilla_resources::lifecycle_reads::RecordChange>,
+) -> flotilla_resources::lifecycle_reads::RecordChange {
     tokio::time::timeout(std::time::Duration::from_secs(60), changes.recv()).await.expect("a change within the bound").expect("a change")
 }

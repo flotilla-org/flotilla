@@ -1,3 +1,4 @@
+use flotilla_resources::launch_name::LaunchName;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     marker::PhantomData,
@@ -11,10 +12,10 @@ use flotilla_resources::convoy::engine::OldPromises;
 use flotilla_resources::{
     actor_obligation,
     address::{leaf_address, leaf_for, record_name, subject_address},
-    checkout_records::{latest_launches, CheckoutChange},
-    clone_records::{launched, CloneChange, CloneRecord},
-    feeder_records::FeederChange,
+    checkout_records::latest_launches,
+    clone_records::{launched, CloneRecord},
     instantiate_exit, instantiate_turn_delivery,
+    lifecycle_reads::RecordChange,
     promises::{PromiseKind, PromiseState},
     select_convoy_children, subject_relationship_conflicts, ChangeRequest, CheckoutSpec, ControllerRetry, ControllerRetryDisposition,
     Convoy, ConvoyPhase, CrewWorkPhase, Forge, InstantiatedExit, LeafMaker, ResourceError, ResourceObject, RetryCeiling, StatusPatch,
@@ -390,10 +391,10 @@ impl ReconcilerWake {
                     }
                 } => {
                     let selected = match change {
-                        Ok(CheckoutChange::Changed { name, .. }) => Some(
+                        Ok(RecordChange::Changed { name, .. }) => Some(
                             views.row_dependencies.lock().await.by_record.get(&checkout_dependency(launched(&name))).cloned().unwrap_or_default(),
                         ),
-                        Ok(CheckoutChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
                         Err(broadcast::error::RecvError::Closed) => {
                             checkout_changes = None;
                             continue;
@@ -441,7 +442,7 @@ impl ReconcilerWake {
                     }
                 } => {
                     let selected = match change {
-                        Ok(FeederChange::Changed { name, .. }) => {
+                        Ok(RecordChange::Changed { name, .. }) => {
                             let reads = Arc::clone(&self.subscriptions.inner.lifecycle_reads);
                             let read = tokio::task::spawn_blocking(carry(move || reads.feeders()?.get(&name)))
                                 .await
@@ -455,7 +456,7 @@ impl ReconcilerWake {
                                 Ok(None) | Err(_) => None,
                             }
                         }
-                        Ok(FeederChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
                         Err(broadcast::error::RecvError::Closed) => {
                             feeder_changes = None;
                             continue;
@@ -478,10 +479,10 @@ impl ReconcilerWake {
                     }
                 } => {
                     let selected = match change {
-                        Ok(CloneChange::Changed(name)) => Some(
+                        Ok(RecordChange::Changed { name, .. }) => Some(
                             views.row_dependencies.lock().await.by_record.get(&clone_dependency(launched(&name))).cloned().unwrap_or_default(),
                         ),
-                        Ok(CloneChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
+                        Ok(RecordChange::Rescanned) | Err(broadcast::error::RecvError::Lagged(_)) => None,
                         // Where clones are not followed, their channel is closed: nothing wakes on them.
                         Err(broadcast::error::RecvError::Closed) => {
                             clone_changes = None;
@@ -723,7 +724,7 @@ impl ReconcilerWake {
                 let Some(retry) = clone_readings[&spec.repo_ref]
                     .iter()
                     .filter(|record| record.name == spec.clone_ref || record.clone_name() == spec.clone_ref)
-                    .max_by_key(|record| launch_number(&record.name))
+                    .max_by_key(|record| LaunchName::number_of(&record.name))
                     .and_then(|record| clone_retry(&record.reading, record.requested_at))
                 else {
                     continue;
@@ -995,7 +996,7 @@ impl ReconcilerWake {
                     Unmet::MissingObservedRef { reference } | Unmet::StaleObservedRef { reference, .. } => checkouts
                         .values()
                         // An ended checkout is no longer inspected: it produces no evidence.
-                        .find(|checkout| !checkout.ended() && remote_ref_for_branch(checkout.branch()) == *reference)
+                        .find(|checkout| !checkout.reading.ended() && remote_ref_for_branch(checkout.branch()) == *reference)
                         .map(|checkout| LeafMaker::Observed {
                             refresher: "checkout_integration".into(),
                             external_party: format!("Checkout/{}", checkout.checkout_name()),
@@ -1461,11 +1462,6 @@ fn clone_dependency(clone: &str) -> String {
 /// stored records a row reads.
 fn checkout_dependency(checkout: &str) -> String {
     format!("Checkout/{checkout}")
-}
-
-/// The launch number of `<clone>#<n>`; a name without one sorts first.
-fn launch_number(name: &str) -> u32 {
-    name.rsplit_once('#').and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
 }
 
 /// A clone's engine reading as a controller row's retry, while it is a failure. The engine's own

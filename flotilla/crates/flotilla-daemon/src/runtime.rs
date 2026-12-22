@@ -33,6 +33,7 @@ mod tender_events;
 pub(crate) mod tender_link;
 mod terminal;
 mod vessel_requests_controller;
+use flotilla_resources::launch_name::LaunchName;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
@@ -1839,7 +1840,7 @@ async fn open_provisioning_lifecycles(
 /// launches, oldest first: its session, `<..>-<vessel>-<role>`, as named aboard each launch of its
 /// work in its convoy held here up to `vessel`. Its own session alone where those cannot be read.
 fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleReads, launch: &str, vessel: &str) -> Vec<String> {
-    let Some((session, _)) = launch.rsplit_once('#') else { return Vec::new() };
+    let Some(LaunchName { of: session, .. }) = LaunchName::parse(launch) else { return Vec::new() };
     let own = vec![session.to_owned()];
     if vessel.is_empty() || !session.contains(vessel) {
         return own;
