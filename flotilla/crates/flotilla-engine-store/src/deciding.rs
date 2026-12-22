@@ -11,7 +11,7 @@ use std::{
 };
 
 use flotilla_schema::{Cbor, IndexQuery, Kind, KindSpec, Labelled, StateData, Timestamp};
-use flotilla_schema_sqlite::{StoreError, Write};
+use flotilla_schema_sqlite::{ChangeId, StoreError, Write};
 use flotilla_state_machines::{
     EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, Resource, StoredState, StoredWrite, Version,
 };
@@ -28,6 +28,13 @@ pub trait Decide<M: Machine>: Clone + Send + Sync {
 
     /// Refuses `resource`'s create at `home`, reading through `write`.
     fn decide(&self, write: &mut Write<'_>, home: &str, resource: &Resource<M>) -> Result<(), LogError>;
+
+    /// Writes what commits with a reserved launch's create, in its transaction and `change`, once
+    /// it is inserted: a refusal commits neither. Nothing, unless the rule carries such writes.
+    fn also(&self, write: &mut Write<'_>, change: ChangeId) -> Result<(), LogError> {
+        let _ = (write, change);
+        Ok(())
+    }
 }
 
 type Armory<M, R> = Arc<Mutex<BTreeMap<<R as Decide<M>>::Key, R>>>;
@@ -134,7 +141,15 @@ where
             return Log::<M>::create_reserved(&self.log, writer, at, resource, n, reads);
         };
         let (home, armed) = (self.log.home().to_owned(), resource.clone());
-        self.log.create_reserved_and(writer, at, resource, n, reads, |write| rule.decide(write, &home, &armed))
+        self.log.create_reserved_and(
+            writer,
+            at,
+            resource,
+            n,
+            reads,
+            |write| rule.decide(write, &home, &armed),
+            |write, change| rule.also(write, change),
+        )
     }
 
     fn edge(&self, writer: &str, previous: &StoredState<M>, next: &Resource<M>, event: &EdgeEventOf<M>) -> Result<Version, LogError> {

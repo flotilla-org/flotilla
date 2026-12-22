@@ -171,6 +171,7 @@ async fn remote_placement_resolves_replicated_credentials_before_admission() {
 
     let intent = flotilla_protocol::ConvoyStartIntent::builder().project_ref("andamento".to_string()).build();
     let (_, mut resolved_workflow) = daemon
+        .admission
         .resolve_workflow(
             "flotilla",
             "andamento",
@@ -690,19 +691,35 @@ async fn fleet_list_scopes_rows_to_the_live_convoy_project() {
         }
     }
 
-    let fleet = daemon.scoped_fleet_list(None, None, None).await.expect("fleet");
+    let fleet = daemon.read_projections().fleet_request(&daemon.provisioning_namespace().await, None, None, None).await.expect("fleet");
     assert_eq!(fleet.rows.len(), 2);
     let (one, two) = (launches["convoy-one"].as_str(), launches["convoy-two"].as_str());
-    let scoped = daemon.scoped_fleet_list(None, None, Some(one)).await.expect("crew convoy scope");
+    let scoped = daemon
+        .read_projections()
+        .fleet_request(&daemon.provisioning_namespace().await, None, None, Some(one))
+        .await
+        .expect("crew convoy scope");
     assert_eq!(scoped.rows.len(), 1);
     assert_eq!(scoped.rows[0].convoy_ref.as_deref(), Some(one));
-    let by_crew = daemon.scoped_fleet_list(None, Some(&crew_one), None).await.expect("crew identity scope");
+    let by_crew = daemon
+        .read_projections()
+        .fleet_request(&daemon.provisioning_namespace().await, None, Some(&crew_one), None)
+        .await
+        .expect("crew identity scope");
     assert_eq!(by_crew.rows.len(), 1);
     assert_eq!(by_crew.rows[0].convoy_ref.as_deref(), Some(one));
-    assert!(daemon.scoped_fleet_list(None, Some("missing"), None).await.is_err());
-    let explicit = daemon.scoped_fleet_list(Some("island-two"), None, Some(one)).await.expect("explicit scope");
+    assert!(daemon.read_projections().fleet_request(&daemon.provisioning_namespace().await, None, Some("missing"), None).await.is_err());
+    let explicit = daemon
+        .read_projections()
+        .fleet_request(&daemon.provisioning_namespace().await, Some("island-two"), None, Some(one))
+        .await
+        .expect("explicit scope");
     assert_eq!(explicit.rows.len(), 1);
     assert_eq!(explicit.rows[0].convoy_ref.as_deref(), Some(two));
-    let explicit_with_stale_crew = daemon.scoped_fleet_list(Some("island-two"), Some("missing"), None).await.expect("explicit scope wins");
+    let explicit_with_stale_crew = daemon
+        .read_projections()
+        .fleet_request(&daemon.provisioning_namespace().await, Some("island-two"), Some("missing"), None)
+        .await
+        .expect("explicit scope wins");
     assert_eq!(explicit_with_stale_crew.rows.len(), 1);
 }

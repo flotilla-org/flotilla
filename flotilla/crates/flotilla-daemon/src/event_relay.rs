@@ -58,7 +58,7 @@ impl RefreshTarget for DaemonRefreshTarget {
     }
 
     async fn resync(&self) -> Result<(), String> {
-        self.daemon.refresh_demanded_owned_change_requests().await
+        self.daemon.crew().refresh_demanded_owned_change_requests().await
     }
     fn healthy(&self, healthy: bool) {
         self.daemon.set_change_request_relay_healthy(healthy);

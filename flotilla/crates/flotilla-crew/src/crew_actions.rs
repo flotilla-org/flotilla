@@ -1,22 +1,24 @@
 //! Crew lifecycle, convoy supervision, and crew delivery commands.
 //!
-//! Handlers use the capability-owned port below; the composition root supplies
-//! orchestration collaborators and shares their existing state.
+//! Handlers use the shared CrewService and the read ports the composition root hands them.
 use flotilla_resources::ResumeIntent;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use flotilla_protocol::Command;
 use flotilla_protocol::CommandAction;
 use flotilla_protocol::CommandCaller;
 use flotilla_protocol::CommandValue;
 use flotilla_protocol::PrincipalRef;
+use flotilla_protocol::ReferenceContext;
+use flotilla_resources::convoy::engine::EngineConvoyPath;
 use flotilla_resources::Clock;
 use flotilla_resources::Convoy as ResourceConvoy;
 use flotilla_resources::ResourceError;
 use flotilla_resources::ResourceObject;
 use flotilla_resources::WorkPhase;
-use flotilla_store::kind_ports::KindQueried;
+use flotilla_resources::{Forge, Project, Repository};
+use flotilla_store::kind_ports::{KindKeyed, KindListed, KindQueried};
+use std::collections::HashMap;
 
 use crate::crew_ops;
 use crate::crew_ops::resolve_convoy_record;
@@ -24,19 +26,84 @@ use crate::crew_ops::ConvoyResumeOutcome;
 use crate::crew_ops::CrewSupervisionRequest;
 use flotilla_daemon_api::action_events::ActionEvents;
 
-/// Subject reference resolution requires host repository context. Lifecycle,
-/// routing, message admission and audit mutations use the shared CrewService
-/// directly rather than calling back through the composition root.
-#[async_trait]
-pub trait CrewActionPort: Send + Sync {
-    async fn link_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
-    async fn unlink_convoy_subject(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String>;
-    /// Renames the convoy in place on behalf of `principal` (#4959).
-    async fn rename_convoy(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String>;
+/// An operator's edits of a convoy's subjects and title, on the engine at the convoy's home. A
+/// subject reference resolves against the convoy's repositories, project and the forges.
+pub struct ConvoySubjects {
+    pub convoys: Arc<dyn KindKeyed<ResourceConvoy>>,
+    pub forges: Arc<dyn KindListed<Forge>>,
+    pub projects: Arc<dyn KindKeyed<Project>>,
+    pub repositories: Arc<dyn KindListed<Repository>>,
+    pub engine: EngineConvoyPath,
+}
+
+impl ConvoySubjects {
+    /// The context subject references in convoy `convoy` resolve in.
+    async fn reference_context(&self, namespace: &str, convoy: &ResourceObject<ResourceConvoy>) -> Result<ReferenceContext, String> {
+        let forges = self
+            .forges
+            .definitions(namespace)
+            .await
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|forge| forge.spec)
+            .collect::<Vec<_>>();
+        let project = self.projects.get_read(namespace, &convoy.spec.project_ref).await.ok().map(|project| project.object);
+        let repositories = self.repositories.listed(namespace).await.map_err(|error| error.to_string())?;
+        let repository_specs = repositories.iter().map(|record| (record.object.spec.key(), &record.object.spec)).collect::<HashMap<_, _>>();
+        Ok(flotilla_resources::convoy_reference_context(
+            &convoy.spec.repositories,
+            Some(&convoy.spec.project_ref),
+            project.as_ref().map(|project| &project.spec),
+            &forges,
+            |key| repository_specs.get(key).copied(),
+        ))
+    }
+
+    /// Links the subject `reference` names to convoy `convoy_name`, as an operator. How it relates
+    /// to the convoy follows from its kind: an issue is worked on, anything else produced.
+    pub async fn link(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
+        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        let context = self.reference_context(namespace, &convoy).await?;
+        let subject = context.parse(reference)?;
+        // Produced and adopted PRs participate in settlement. Reject a
+        // mistyped repository instead of adding an unobservable terminal leaf.
+        if subject.kind == flotilla_protocol::SubjectKind::ChangeRequest
+            && !context.repositories.iter().any(|repository| repository.source == subject.source)
+        {
+            return Err(format!("change request `{reference}` is outside this convoy's repositories"));
+        }
+        flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
+            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
+            .link(&convoy, &subject, flotilla_resources::SubjectDiscoverySource::Operator, "operator")
+            .await
+    }
+
+    /// Unlinks the subject `reference` names from convoy `convoy_name`, as an operator.
+    pub async fn unlink(&self, namespace: &str, convoy_name: &str, reference: &str) -> Result<(), String> {
+        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        let subject = self.reference_context(namespace, &convoy).await?.parse(reference)?;
+        if convoy.spec.subjects.iter().any(|entry| entry.subject == subject) {
+            return Err("declared convoy subjects cannot be unlinked; change the convoy spec".to_string());
+        }
+        flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
+            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
+            .unlink(&convoy, &subject, "operator")
+            .await
+    }
+
+    /// Renames convoy `convoy_name` in place, on behalf of `principal` (#4959): an empty `title`
+    /// removes its title. Renaming to the title it has changes nothing.
+    pub async fn rename(&self, namespace: &str, convoy_name: &str, title: &str, principal: &str) -> Result<(), String> {
+        let convoy = self.convoys.get(namespace, convoy_name).await.map_err(|error| error.to_string())?;
+        flotilla_resources::convoy::engine::deciding(&self.engine, &convoy)
+            .ok_or_else(|| format!("convoy `{convoy_name}` is not held at this home"))?
+            .rename(&convoy, title, principal)
+            .await
+    }
 }
 
 pub struct CrewActions<'a> {
-    pub port: &'a dyn CrewActionPort,
+    pub subjects: ConvoySubjects,
     pub crew: &'a crew_ops::CrewService,
     /// Convoys, selected to resolve the convoy an operator names.
     pub convoys: &'a dyn KindQueried<ResourceConvoy>,
@@ -272,7 +339,7 @@ impl CrewActions<'_> {
                 None => self.crew.provisioning_namespace().await,
             };
             let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => self.port.link_convoy_subject(&namespace, &record_name, reference).await,
+                Ok(record_name) => self.subjects.link(&namespace, &record_name, reference).await,
                 Err(error) => Err(error),
             };
             self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));
@@ -289,7 +356,7 @@ impl CrewActions<'_> {
                 None => self.crew.provisioning_namespace().await,
             };
             let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => self.port.unlink_convoy_subject(&namespace, &record_name, reference).await,
+                Ok(record_name) => self.subjects.unlink(&namespace, &record_name, reference).await,
                 Err(error) => Err(error),
             };
             self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));
@@ -309,7 +376,7 @@ impl CrewActions<'_> {
             };
             let principal = caller.as_ref().map_or_else(|| "operator".to_owned(), ToString::to_string);
             let result = match resolve_convoy_record(self.convoys, &namespace, name).await {
-                Ok(record_name) => self.port.rename_convoy(&namespace, &record_name, title, &principal).await,
+                Ok(record_name) => self.subjects.rename(&namespace, &record_name, title, &principal).await,
                 Err(error) => Err(error),
             };
             self.events.finish(id, empty_identity, result.map_or_else(|message| CommandValue::Error { message }, |()| CommandValue::Ok));

@@ -1,34 +1,15 @@
 //! Query conversion, enrichment, and resource watch commands.
 //!
-//! Handlers use the capability-owned port below; the composition root supplies
-//! orchestration collaborators and shares their existing state.
+//! Handlers read the read models and resource surface the composition root hands them.
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
 use flotilla_config::ConfigStore;
-use flotilla_protocol::CliListKind;
-use flotilla_protocol::CliListResponse;
 use flotilla_protocol::Command;
 use flotilla_protocol::CommandAction;
 use flotilla_protocol::CommandValue;
-use flotilla_protocol::ConvoyExplanation;
 use flotilla_protocol::DaemonEvent;
-use flotilla_protocol::DispatchBoardResponse;
-use flotilla_protocol::DispatchQueueResponse;
-use flotilla_protocol::EnvironmentId;
-use flotilla_protocol::FleetHealthResponse;
-use flotilla_protocol::FleetListResponse;
-use flotilla_protocol::FulfilmentListResponse;
-use flotilla_protocol::HostListResponse;
-use flotilla_protocol::HostProvidersResponse;
-use flotilla_protocol::HostStatusResponse;
-use flotilla_protocol::IssueRef;
-use flotilla_protocol::IssueSource;
 use flotilla_protocol::NodeId;
-use flotilla_protocol::ProjectListResponse;
-use flotilla_protocol::RepoProvidersResponse;
-use flotilla_protocol::RepoSelector;
 use flotilla_protocol::ResourceCursor;
 use flotilla_protocol::ResourceRecordType;
 use flotilla_resources::Clock;
@@ -36,7 +17,6 @@ use flotilla_resources::IssueSourceResolution;
 use flotilla_resources::IssueSourceUnavailable;
 use flotilla_resources::ProjectSpec;
 use flotilla_resources::Repository;
-use flotilla_resources::RepositoryKey;
 use flotilla_resources::ResourceError;
 use flotilla_store::resolve_project_issue_sources;
 use tokio::sync::Mutex;
@@ -53,49 +33,14 @@ use crate::resource_explain::resource_record;
 use crate::resource_explain::run_resource_watch_command;
 use crate::resource_explain::ResourceWatchCommandContext;
 use flotilla_daemon_api::event_sink::EventSink;
-use flotilla_issue_tracker::IssueProvider;
 
-/// Host-specific read and attach orchestration. Store reads, clock, cancellation
-/// registration and crew queries use directly supplied collaborators instead of
-/// requiring the host port to expose its state.
-#[async_trait]
-pub trait ProjectionsActionPort: Send + Sync {
-    async fn image_build_report(&self, name: &str) -> Result<flotilla_protocol::image_check::ImageBuildReport, String>;
-    async fn crew_capability_card(&self, context: &flotilla_protocol::CrewCommandContext) -> Result<String, String>;
-    async fn message_contacts_internal(
-        &self,
-        context: &flotilla_protocol::CrewCommandContext,
-        title: Option<&str>,
-    ) -> Result<(String, serde_json::Value), String>;
-    async fn crew_list_internal(
-        &self,
-        context: &flotilla_protocol::CrewCommandContext,
-    ) -> Result<flotilla_protocol::CrewListResponse, String>;
-    async fn scoped_fleet_list(
-        &self,
-        project: Option<&str>,
-        crew_id: Option<&str>,
-        convoy: Option<&str>,
-    ) -> Result<FleetListResponse, String>;
-    async fn resolve_repository_selector(&self, selector: &RepoSelector) -> Result<Option<RepositoryKey>, String>;
-    async fn list_projects_internal(&self) -> Result<ProjectListResponse, String>;
-    async fn list_hosts_internal(&self) -> Result<HostListResponse, String>;
-    async fn list_cli_items_internal(&self, kind: CliListKind) -> Result<CliListResponse, String>;
-    async fn get_repo_providers_internal(&self, repo: &RepoSelector) -> Result<RepoProvidersResponse, String>;
-    async fn get_issue_provider_for_repository(&self, selector: &RepoSelector) -> Result<(Arc<dyn IssueProvider>, IssueSource), String>;
-    async fn get_host_status_internal(&self, environment_id: &EnvironmentId) -> Result<HostStatusResponse, String>;
-    async fn get_host_providers_internal(&self, environment_id: &EnvironmentId) -> Result<HostProvidersResponse, String>;
-    async fn fulfilment_list_internal(&self) -> Result<FulfilmentListResponse, String>;
-    async fn provisioning_namespace(&self) -> String;
-    async fn fleet_health_internal(&self) -> Result<FleetHealthResponse, String>;
-    async fn explain_project_internal(&self, name: &str) -> Result<serde_json::Value, String>;
-    async fn explain_convoy_internal(&self, requested_namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String>;
-    async fn dispatch_queue_internal(&self, project_filter: Option<&str>) -> Result<DispatchQueueResponse, String>;
-    async fn dispatch_board_internal(&self, project_filter: Option<&str>) -> Result<DispatchBoardResponse, String>;
-}
-
+/// The queries answered from the read models alone, and the resource watch. The composition root
+/// answers the queries that need its host facts, providers or crew itself.
 pub struct ProjectionsActions<'a> {
-    pub port: &'a dyn ProjectionsActionPort,
+    /// The read models the queries answer from.
+    pub read: read_projections::ReadProjections<'a>,
+    /// The provisioning namespace the queries read.
+    pub namespace: String,
     /// The open attentions crew stalls read.
     pub attentions: &'a dyn flotilla_resources::attentions::Attentions,
     /// The generic resource read surface the resource verbs and views read.
@@ -165,93 +110,71 @@ impl ProjectionsActions<'_> {
 }
 
 impl ProjectionsActions<'_> {
+    /// The cascade project `name` resolves its crew through.
+    async fn explain_project(&self, name: &str) -> Result<serde_json::Value, String> {
+        let project = self
+            .resource_reads
+            .keyed::<flotilla_resources::Project>()
+            .get(&self.namespace, name)
+            .await
+            .map_err(|error| error.to_string())?;
+        let sources = flotilla_store::CascadeSources {
+            projects: self.resource_reads.keyed(),
+            designations: self.resource_reads.keyed(),
+            crew_defaults: self.resource_reads.queried(),
+        };
+        let cascade = sources.cascade(&self.namespace, name, &project.spec).await.map_err(|error| error.to_string())?;
+        Ok(serde_json::json!({ "namespace": self.namespace, "project": name, "cascade": cascade }))
+    }
+
     pub async fn execute_query(&self, command: Command) -> Result<CommandValue, String> {
         use CommandAction;
         match &command.action {
-            CommandAction::QueryResolveRepository { repo } => {
-                let key = self.port.resolve_repository_selector(repo).await?;
-                Ok(CommandValue::RepositoryResolved { key })
-            }
-            CommandAction::QueryRepoProviders { repo } => match self.port.get_repo_providers_internal(repo).await {
-                Ok(v) => Ok(CommandValue::RepoProviders(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryHostList {} => match self.port.list_hosts_internal().await {
-                Ok(v) => Ok(CommandValue::HostList(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryExplainProject { name } => match self.port.explain_project_internal(name).await {
+            CommandAction::QueryExplainProject { name } => match self.explain_project(name).await {
                 Ok(explanation) => Ok(CommandValue::ProjectExplanation(explanation)),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
-            CommandAction::QueryProjectList {} => match self.port.list_projects_internal().await {
-                Ok(v) => Ok(CommandValue::ProjectList(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryCliList { kind } => match self.port.list_cli_items_internal(*kind).await {
-                Ok(v) => Ok(CommandValue::CliList(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryDispatchBoard { project } => match self.port.dispatch_board_internal(project.as_deref()).await {
-                Ok(board) => Ok(CommandValue::DispatchBoard(Box::new(board))),
-                Err(error) => Ok(CommandValue::Error { message: error }),
-            },
-            CommandAction::QueryDispatchQueue { project } => match self.port.dispatch_queue_internal(project.as_deref()).await {
+            CommandAction::QueryProjectList {} => {
+                match read_projections::ReadProjections::list_projects(&self.read.reads, &self.namespace, self.clock.now()).await {
+                    Ok(v) => Ok(CommandValue::ProjectList(Box::new(v))),
+                    Err(message) => Ok(CommandValue::Error { message }),
+                }
+            }
+            CommandAction::QueryDispatchQueue { project } => match read_projections::ReadProjections::dispatch_queue(
+                &*self.resource_reads.listed::<flotilla_resources::Project>(),
+                &self.namespace,
+                project.as_deref(),
+                flotilla_resources::clock::now(),
+            )
+            .await
+            {
                 Ok(v) => Ok(CommandValue::DispatchQueue(Box::new(v))),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
-            CommandAction::QueryHostStatus { target_environment_id } => {
-                match self.port.get_host_status_internal(target_environment_id).await {
-                    Ok(v) => Ok(CommandValue::HostStatus(Box::new(v))),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
-            CommandAction::QueryHostProviders { target_environment_id } => {
-                match self.port.get_host_providers_internal(target_environment_id).await {
-                    Ok(v) => Ok(CommandValue::HostProviders(Box::new(v))),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
-            CommandAction::QueryFleetHealth {} => match self.port.fleet_health_internal().await {
-                Ok(v) => Ok(CommandValue::FleetHealth(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryFulfilmentList {} => match self.port.fulfilment_list_internal().await {
+            CommandAction::QueryFulfilmentList {} => match self.read.fulfilment_list(&self.namespace).await {
                 Ok(v) => Ok(CommandValue::FulfilmentList(Box::new(v))),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
-            CommandAction::QueryImageBuild { name } => match self.port.image_build_report(name).await {
-                Ok(report) => Ok(CommandValue::ImageBuild(Box::new(report))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
             CommandAction::QueryFleetList { project, crew_id, convoy } => {
-                match self.port.scoped_fleet_list(project.as_deref(), crew_id.as_deref(), convoy.as_deref()).await {
+                match self.read.fleet_request(&self.namespace, project.as_deref(), crew_id.as_deref(), convoy.as_deref()).await {
                     Ok(v) => Ok(CommandValue::FleetList(Box::new(v))),
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
             CommandAction::QueryCrewStalls { full } => {
-                let reads = read_projections::ProjectionReads::live(self.resource_reads);
-                let namespace = self.port.provisioning_namespace().await;
-                match read_projections::ReadProjections::crew_stalls(&reads, self.attentions, &namespace, *full, self.clock.now()).await {
+                match read_projections::ReadProjections::crew_stalls(
+                    &self.read.reads,
+                    self.attentions,
+                    &self.namespace,
+                    *full,
+                    self.clock.now(),
+                )
+                .await
+                {
                     Ok(value) => Ok(CommandValue::CrewStalls(Box::new(value))),
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
-            CommandAction::QueryCrewCapabilities { context } => match self.port.crew_capability_card(context).await {
-                Ok(card) => Ok(CommandValue::CrewCapabilities { card }),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
-            CommandAction::QueryMessageContacts { context, title } => {
-                match self.port.message_contacts_internal(context, title.as_deref()).await {
-                    Ok((text, book)) => Ok(CommandValue::MessageContacts { text, book }),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
-            CommandAction::QueryCrewList { context } => match self.port.crew_list_internal(context).await {
-                Ok(v) => Ok(CommandValue::CrewList(Box::new(v))),
-                Err(message) => Ok(CommandValue::Error { message }),
-            },
             CommandAction::QueryDaemonLogs { query } => {
                 let generations = self.config.load_daemon_config()?.logging.generations;
                 let state_dir = self.config.state_dir().as_path().to_path_buf();
@@ -262,12 +185,6 @@ impl ProjectionsActions<'_> {
                         .map_err(|error| format!("daemon log reader task failed: {error}"))?;
                 match read_result {
                     Ok(lines) => Ok(CommandValue::DaemonLogs { lines }),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
-            CommandAction::QueryExplainConvoy { namespace, name } => {
-                match self.port.explain_convoy_internal(namespace.as_deref(), name).await {
-                    Ok(explanation) => Ok(CommandValue::ConvoyExplanation(Box::new(explanation))),
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
@@ -386,21 +303,6 @@ impl ProjectionsActions<'_> {
                     ResourceCursor::from_position(resource_version, generation),
                     vec![record],
                 ))))
-            }
-            CommandAction::QueryIssues { repo, params, page, count } => {
-                let (provider, source) = self.port.get_issue_provider_for_repository(repo).await?;
-                let page = provider.query(&source, params, *page, *count).await?;
-                Ok(CommandValue::IssuePage(page))
-            }
-            CommandAction::QueryIssueFetchByIds { repo, ids } => {
-                let (provider, source) = self.port.get_issue_provider_for_repository(repo).await?;
-                let items = provider.fetch_by_ids(&source, ids).await?;
-                Ok(CommandValue::IssuesByIds { items })
-            }
-            CommandAction::QueryIssueOpenInBrowser { repo, id } => {
-                let (provider, source) = self.port.get_issue_provider_for_repository(repo).await?;
-                provider.open_in_browser(&IssueRef { source, id: id.clone() }).await?;
-                Ok(CommandValue::Ok)
             }
             other => Err(format!("execute_query not implemented for this command type: {:?}", std::mem::discriminant(other))),
         }

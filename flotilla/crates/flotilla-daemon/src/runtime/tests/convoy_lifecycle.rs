@@ -640,7 +640,7 @@ async fn checkout_authority_observes_replicated_landing_and_convoy_authority_set
     )
     .with_change_requests(
         authority_daemon.resource_reads().keyed::<flotilla_resources::ChangeRequest>(),
-        authority_daemon.change_request_stale_after(),
+        authority_daemon.crew().change_request_stale_after(),
     );
     // Fresh replicated evidence settles it: the reconciler observes the branch's change request,
     // one edge a pass as the controller runs it, then delivers the launch.

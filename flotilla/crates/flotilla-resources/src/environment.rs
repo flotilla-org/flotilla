@@ -1,29 +1,8 @@
-use std::{
-    borrow::Cow,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
-use flotilla_protocol::ConfiguredResourceLimits;
 use serde::{Deserialize, Serialize};
 
-use crate::{placement::DockerImagePullPolicy, resource::define_resource, status_patch::StatusPatch, ResourceError};
-
-define_resource!(
-    Environment,
-    "environments",
-    EnvironmentSpec,
-    EnvironmentStatus,
-    EnvironmentStatusPatch,
-    replication = crate::ReplicationClass::None,
-    canonicalize_spec = canonicalize_environment_spec,
-    queryable = &[
-        "metadata.name",
-        "spec.provider_address",
-        "spec.host_direct",
-        "spec.host_direct.host_ref",
-        "status.runtime_observation.container_id"
-    ]
-);
+use crate::placement::DockerImagePullPolicy;
 
 /// Shared namespace for host-direct Environments and seeded PlacementPolicies.
 /// Name construction and placement field ownership must use the same prefix.
@@ -40,22 +19,6 @@ pub struct EnvironmentSpec {
     pub host_direct: Option<HostDirectEnvironmentSpec>,
     pub docker: Option<DockerEnvironmentSpec>,
     pub cloud_sandbox: Option<CloudSandboxEnvironmentSpec>,
-}
-
-// A preceding-generation Environment can bind a non-default instance in its
-// metadata. Resolve it while that context is present, before Serialize could
-// select a built-in default. Explicit addresses always remain authoritative.
-fn canonicalize_environment_spec<'a>(
-    labels: &BTreeMap<String, String>,
-    mut spec: Cow<'a, EnvironmentSpec>,
-) -> Result<Cow<'a, EnvironmentSpec>, ResourceError> {
-    if spec.provider_address.is_none() {
-        if let Some(instance) = labels.get("flotilla.work/environment-provider-instance") {
-            let address = spec.resolved_provider_address(Some(instance)).map_err(ResourceError::invalid)?;
-            spec.to_mut().provider_address = address;
-        }
-    }
-    Ok(spec)
 }
 
 /// Only host/account places followed by one provider instance name are valid.
@@ -319,134 +282,6 @@ pub enum EnvironmentMountMode {
     Rw,
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum EnvironmentPhase {
-    #[default]
-    Pending,
-    Provisioning,
-    Ready,
-    // Shim `environment-terminating-as-lost`: the retired, unwritten `Terminating` reads as Lost,
-    // the nearest unavailable backing state, not a semantic rename. Retires when no stored
-    // environment holds it.
-    #[serde(alias = "Terminating")]
-    Lost,
-    Failed,
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-// The retired `image_build_refs` list and `survivors` record are dropped by this type's tolerant
-// decoding; `DockerEnvironmentSpec.image_build_ref` names the single per-identity build.
-pub struct EnvironmentStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub backing_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub provider_descriptor: Option<EnvironmentProviderDescriptor>,
-    /// Configured limits, not usage. Remove the decoder default one fleet roll
-    /// after this field lands (ADR 0047).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub configured_limits: Option<ConfiguredResourceLimits>,
-    pub phase: EnvironmentPhase,
-    /// ADR 0047: absent in old records; keep default for one fleet roll.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub runtime_observation: Option<flotilla_protocol::EnvironmentRuntimeObservation>,
-    #[serde(default)]
-    pub ready: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub docker_container_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_ref: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    // Shim `image-digest-alias`: reads the old name `image_digest`.
-    #[serde(alias = "image_digest")]
-    pub local_image_id: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub registry_digest: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub message: Option<String>,
-    // Retired with credential delivery's controller (#3108): `credential_delivery_retry` and
-    // `credential_refresh_retry`. Earlier records carrying them still decode, as the struct
-    // accepts and drops unknown fields.
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum EnvironmentStatusPatch {
-    MarkCloudReady {
-        backing_id: String,
-        image_ref: String,
-        provider_descriptor: Box<EnvironmentProviderDescriptor>,
-    },
-    ObserveRuntime {
-        observation: flotilla_protocol::EnvironmentRuntimeObservation,
-    },
-    MarkReady {
-        configured_limits: Option<ConfiguredResourceLimits>,
-        docker_container_id: Option<String>,
-        image_ref: Option<String>,
-        local_image_id: Option<String>,
-        registry_digest: Option<String>,
-    },
-    WaitForImageBuild {
-        message: String,
-    },
-    MarkLost {
-        message: String,
-    },
-    MarkFailed {
-        message: String,
-    },
-}
-
-impl StatusPatch<EnvironmentStatus> for EnvironmentStatusPatch {
-    fn apply(&self, status: &mut EnvironmentStatus) {
-        match self {
-            Self::MarkCloudReady { backing_id, image_ref, provider_descriptor } => {
-                status.phase = EnvironmentPhase::Ready;
-                status.ready = true;
-                status.backing_id = Some(backing_id.clone());
-                status.image_ref = Some(image_ref.clone());
-                status.local_image_id = image_ref.rsplit_once('@').map(|(_, digest)| digest.to_owned());
-                status.registry_digest = Some(image_ref.clone());
-                status.provider_descriptor = Some((**provider_descriptor).clone());
-                status.message = None;
-            }
-            Self::ObserveRuntime { observation } => {
-                if let Some(inspected) = &observation.configured_limits {
-                    let limits = status.configured_limits.get_or_insert_with(Default::default);
-                    // Inspection is authoritative, including removal of an old quota.
-                    limits.cpus = inspected.cpus;
-                    limits.cpu_shares = inspected.cpu_shares;
-                }
-                status.runtime_observation.get_or_insert_with(Default::default).merge(observation);
-            }
-            Self::MarkReady { configured_limits, docker_container_id, image_ref, local_image_id, registry_digest } => {
-                status.configured_limits = configured_limits.clone();
-                status.phase = EnvironmentPhase::Ready;
-                status.ready = true;
-                status.docker_container_id = docker_container_id.clone();
-                status.image_ref = image_ref.clone();
-                status.local_image_id = local_image_id.clone();
-                status.registry_digest = registry_digest.clone();
-                status.message = None;
-            }
-            Self::WaitForImageBuild { message } => {
-                status.phase = EnvironmentPhase::Provisioning;
-                status.ready = false;
-                status.message = Some(message.clone());
-            }
-            Self::MarkLost { message } => {
-                status.phase = EnvironmentPhase::Lost;
-                status.ready = false;
-                status.message = Some(message.clone());
-            }
-            Self::MarkFailed { message } => {
-                status.phase = EnvironmentPhase::Failed;
-                status.ready = false;
-                status.message = Some(message.clone());
-            }
-        }
-    }
-}
-
 /// Placement-authored budget. 80% of host RAM is divided by four for each
 /// crew's cap (about 12 GiB on a 61 GiB host). Caps are limits, not
 /// reservations: a 7.7 GiB cap OOM-killed workspace test builds (#2751).
@@ -499,16 +334,6 @@ mod retired_image_field_tests {
         let encoded = serde_json::to_value(&spec).expect("encode");
         assert!(encoded["docker"].get("image_composition").is_none());
         assert_eq!(encoded["docker"]["image_build_ref"], "image-abc-amd64");
-        let status: EnvironmentStatus =
-            serde_json::from_value(serde_json::json!({"phase": "Provisioning", "image_build_refs": ["a", "b"]})).expect("old status");
-        assert_eq!(status.phase, EnvironmentPhase::Provisioning);
-        assert!(serde_json::to_value(&status).expect("encode").get("image_build_refs").is_none());
-        // #4163: the retired survivors record decodes and is dropped.
-        let status: EnvironmentStatus = serde_json::from_value(
-            serde_json::json!({"phase": "Ready", "survivors": {"host_checkpoint": "/state/checkpoint.tar", "pushed_branch": "b"}}),
-        )
-        .expect("old survivors");
-        assert!(serde_json::to_value(&status).expect("encode").get("survivors").is_none());
     }
 }
 
@@ -552,91 +377,6 @@ mod memory_tests {
         let policy = EnvironmentMemoryPolicy { host_memory_percent: 100, expected_concurrent_crews: 1, swap_bytes: 0 };
         assert!(policy.resolve(6 * 1024 * 1024 - 1).is_err());
         assert_eq!(policy.resolve(6 * 1024 * 1024).expect("minimum").memory_bytes, 6 * 1024 * 1024);
-    }
-}
-
-#[cfg(test)]
-mod observation_tests {
-    use flotilla_protocol::{EnvironmentExitCause, EnvironmentRuntimeObservation, EnvironmentTermination};
-    use hegel::generators as gs;
-
-    use super::*;
-
-    // Adoption replaces CPU configuration facts but preserves launch parallelism.
-    #[test]
-    fn inspected_cpu_settings_replace_quota_without_erasing_build_jobs() {
-        let mut status = EnvironmentStatus {
-            configured_limits: Some(flotilla_protocol::ConfiguredResourceLimits {
-                cpus: Some(8),
-                build_jobs: Some(32),
-                linker_threads: Some(32),
-                ..Default::default()
-            }),
-            ..Default::default()
-        };
-        for (cpus, shares) in [(Some(8), None), (None, Some(1024)), (None, None)] {
-            EnvironmentStatusPatch::ObserveRuntime {
-                observation: EnvironmentRuntimeObservation {
-                    configured_limits: Some(flotilla_protocol::ConfiguredResourceLimits { cpus, cpu_shares: shares, ..Default::default() }),
-                    ..Default::default()
-                },
-            }
-            .apply(&mut status);
-            let limits = status.configured_limits.as_ref().expect("configured settings");
-            assert_eq!((limits.cpus, limits.cpu_shares, limits.build_jobs, limits.linker_threads), (cpus, shares, Some(32), Some(32)));
-        }
-    }
-
-    // Runtime observations preserve the last successful sample when later reads
-    // are unavailable or backing has died. Generate empty/sample/death histories
-    // with repeated observations; assert the invariant after every step.
-    #[hegel::test]
-    fn observations_retain_evidence_when_backing_disappears(tc: hegel::TestCase) {
-        let steps = tc.draw(gs::integers::<usize>().min_value(1).max_value(12));
-        let mut status = EnvironmentStatus::default();
-        let mut last = None;
-        let mut terminated = false;
-        for _ in 0..steps {
-            let operation = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let observation = match operation {
-                0 => EnvironmentRuntimeObservation::default(),
-                1 => {
-                    let bytes = tc.draw(gs::integers::<u64>().min_value(0).max_value(u64::MAX));
-                    last = Some(bytes);
-                    EnvironmentRuntimeObservation {
-                        memory_usage_bytes: Some(bytes),
-                        memory_observed_at: Some("sample time".into()),
-                        ..Default::default()
-                    }
-                }
-                _ => {
-                    terminated = true;
-                    EnvironmentRuntimeObservation {
-                        termination: Some(
-                            EnvironmentTermination::builder()
-                                .exit_code(137)
-                                .signal(9)
-                                .oom_killed(true)
-                                .cause(EnvironmentExitCause::CgroupOom)
-                                .finished_at("finish time".into())
-                                .build(),
-                        ),
-                        ..Default::default()
-                    }
-                }
-            };
-            let patch = EnvironmentStatusPatch::ObserveRuntime { observation };
-            patch.apply(&mut status);
-            let after = status.clone();
-            patch.apply(&mut status);
-            assert_eq!(status, after, "duplicate observations are idempotent");
-            let evidence = status.runtime_observation.as_ref().expect("observation");
-            assert_eq!(evidence.memory_usage_bytes, last);
-            assert_eq!(evidence.termination.is_some(), terminated);
-            if last.is_some() {
-                assert_eq!(evidence.memory_observed_at.as_deref(), Some("sample time"));
-            }
-        }
     }
 }
 
@@ -762,9 +502,5 @@ mod cloud_schema_tests {
         assert_eq!(serde_json::from_value::<EnvironmentSpec>(encoded).unwrap(), spec);
         let old: EnvironmentSpec = serde_json::from_value(serde_json::json!({"docker":{"image":"previous-image"}})).unwrap();
         assert!(old.cloud_sandbox.is_none());
-        let old_status: EnvironmentStatus =
-            serde_json::from_value(serde_json::json!({"phase":"Ready","docker_container_id":"previous-backing"})).unwrap();
-        assert_eq!(old_status.docker_container_id.as_deref(), Some("previous-backing"));
-        assert!(old_status.backing_id.is_none() && old_status.provider_descriptor.is_none());
     }
 }

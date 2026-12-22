@@ -116,7 +116,7 @@ async fn convoy_write_path_at_the_ceiling() {
     for convoy in &mut local {
         // Each convoy is admitted as its reserved launch, and read by it from then on.
         convoy.metadata.name = engine.reserve(&convoy.metadata.name).await.expect("reserve");
-        engine.admit_reserved(convoy).await.expect("admit");
+        engine.admit_reserved(convoy, &[]).await.expect("admit");
     }
     report("admit", started, local.len());
 

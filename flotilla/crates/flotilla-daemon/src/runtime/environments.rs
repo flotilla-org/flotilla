@@ -538,7 +538,7 @@ pub(super) async fn mark_unavailable_environment(
         debug!(environment = %env_id, cause = message, "backing gone while the environment is released; not judged");
         return Ok(());
     }
-    let registered_container = state.daemon.environment_container_name(env_id);
+    let registered_container = state.daemon.environment_manager().environment_container_name(env_id);
     state.daemon.remove_provisioned_environment(env_id);
     state.provisioned_environments.lock().await.retain(|_, active| active.handle.id() != env_id);
     if let Some(container_id) = registered_container {

@@ -7,16 +7,23 @@
 //! holds them: one admitted elsewhere, before convoys met at their project's home, or before the
 //! project's home moved, still holds what it held.
 
-use std::ops::ControlFlow;
+use std::{
+    ops::ControlFlow,
+    sync::{Arc, Mutex, PoisonError},
+};
 
 use flotilla_address::Address;
-use flotilla_engine_store::deciding::{self, walk_every, Decide, DecidingLog};
+use flotilla_engine_store::{
+    deciding::{self, walk_every, Decide, DecidingLog},
+    StoreLog,
+};
+use flotilla_provisioning::engine::account::{HeldBinding, LaunchBindings};
 use flotilla_resources::convoy::admission::AdmissionDocument;
-use flotilla_schema::{IndexQuery, Text};
-use flotilla_schema_sqlite::{StoreError, Write};
+use flotilla_schema::{IndexQuery, Text, Timestamp};
+use flotilla_schema_sqlite::{ChangeId, StoreError, Write};
 use flotilla_state_machines::{
     machines::convoy::{Convoy, ConvoyLabel, ConvoySpec, HeldBranch},
-    LogError, Resource,
+    EdgeEventOf, InputRead, Log, LogError, Machine, Resource, StoredState, Version,
 };
 
 /// What a launch must hold alone among the open convoys.
@@ -62,13 +69,22 @@ impl std::fmt::Display for Held {
 
 impl std::error::Error for Held {}
 
-/// The store's log, with each reserved launch's [`Uniqueness`] decided in its create.
-pub type AdmittingLog = DecidingLog<Convoy, Uniqueness>;
+/// What a reserved launch's create decides and writes beside it: what it must hold alone, and the
+/// account bindings admission chose for its requesters, which open in the create's own write
+/// (#5052).
+#[derive(Clone, Debug)]
+pub struct Admitting {
+    pub uniqueness: Uniqueness,
+    pub bindings: LaunchBindings,
+}
+
+/// The store's log, with each reserved launch's [`Admitting`] decided and written in its create.
+pub type AdmittingLog = DecidingLog<Convoy, Admitting>;
 
 /// Arms a launch number's rule for its create; one never created leaves nothing armed.
-pub type Rules = deciding::Rules<Convoy, Uniqueness>;
+pub type Rules = deciding::Rules<Convoy, Admitting>;
 
-impl Decide<Convoy> for Uniqueness {
+impl Decide<Convoy> for Admitting {
     type Key = u64;
 
     fn key(_: &Resource<Convoy>, n: Option<u64>) -> Option<u64> {
@@ -76,7 +92,12 @@ impl Decide<Convoy> for Uniqueness {
     }
 
     fn decide(&self, write: &mut Write<'_>, _: &str, _: &Resource<Convoy>) -> Result<(), LogError> {
-        decide(write, self)
+        decide(write, &self.uniqueness)
+    }
+
+    /// A new launch's requesters hold no binding yet: one found open refuses the launch.
+    fn also(&self, write: &mut Write<'_>, change: ChangeId) -> Result<(), LogError> {
+        self.bindings.open_in(write, change, HeldBinding::Refused)
     }
 }
 
@@ -180,4 +201,72 @@ fn open(
         ControlFlow::Continue(())
     })?;
     Ok(found)
+}
+
+/// The log a roll's edit writes through (#5052): the store's, with the account bindings admission
+/// chose opened in the first edge's own transaction and change. Each roll writes through a home of
+/// its own over one.
+pub struct OpeningLog {
+    log: StoreLog,
+    bindings: LaunchBindings,
+    /// Whether an edge committed with the bindings.
+    opened: Mutex<bool>,
+}
+
+impl OpeningLog {
+    pub(crate) fn new(log: StoreLog, bindings: LaunchBindings) -> Self {
+        Self { log, bindings, opened: Mutex::new(false) }
+    }
+
+    /// Whether an edge committed with the bindings.
+    pub(crate) fn opened(&self) -> bool {
+        *self.opened.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+impl Log<Convoy> for OpeningLog {
+    fn get(&self, name: &str) -> Result<Option<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::get(&self.log, name)
+    }
+
+    fn newest_launch(&self, of: &str, before: Option<u64>) -> Result<Option<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::newest_launch(&self.log, of, before)
+    }
+
+    fn resources(&self) -> Result<Vec<Arc<Resource<Convoy>>>, LogError> {
+        Log::<Convoy>::resources(&self.log)
+    }
+
+    fn create(&self, writer: &str, at: Timestamp, resource: &Resource<Convoy>, reads: &[InputRead]) -> Result<Version, LogError> {
+        Log::<Convoy>::create(&self.log, writer, at, resource, reads)
+    }
+
+    fn edge(
+        &self,
+        writer: &str,
+        previous: &StoredState<Convoy>,
+        next: &Resource<Convoy>,
+        event: &EdgeEventOf<Convoy>,
+    ) -> Result<Version, LogError> {
+        self.edge_with_writes(writer, previous, next, event, &[])
+    }
+
+    fn edge_with_writes(
+        &self,
+        writer: &str,
+        previous: &StoredState<Convoy>,
+        next: &Resource<Convoy>,
+        event: &EdgeEventOf<Convoy>,
+        writes: &[<Convoy as Machine>::Write],
+    ) -> Result<Version, LogError> {
+        let mut opened = self.opened.lock().unwrap_or_else(PoisonError::into_inner);
+        if *opened {
+            return Log::<Convoy>::edge_with_writes(&self.log, writer, previous, next, event, writes);
+        }
+        let version = self
+            .log
+            .edge_and(writer, previous, next, event, writes, |write, change| self.bindings.open_in(write, change, HeldBinding::Kept))?;
+        *opened = true;
+        Ok(version)
+    }
 }

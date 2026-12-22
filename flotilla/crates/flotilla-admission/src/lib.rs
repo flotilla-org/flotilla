@@ -24,6 +24,8 @@ pub mod surfaces;
 pub mod weights_verbs;
 
 #[cfg(test)]
+mod account_pin_tests;
+#[cfg(test)]
 mod draw_tests;
 #[cfg(test)]
 mod test_support;

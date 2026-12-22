@@ -54,18 +54,4 @@ impl RepoModel {
         }
         names
     }
-
-    pub fn new_virtual() -> Self {
-        Self {
-            registry: Arc::new(ProviderRegistry::new()),
-            labels: RepoLabels {
-                checkouts: CategoryLabels::new("Checkouts", "checkout", "CO"),
-                change_requests: CategoryLabels::new("Change Requests", "CR", "CR"),
-                issues: CategoryLabels::new("Issues", "issue", "I"),
-                cloud_agents: CategoryLabels::new("Sessions", "session", "S"),
-            },
-            environment_id: None,
-            checkout_names: Vec::new(),
-        }
-    }
 }

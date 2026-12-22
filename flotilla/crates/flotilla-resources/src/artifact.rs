@@ -4,7 +4,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::LeafAddress;
 use serde::{Deserialize, Serialize};
 
-use crate::{ApiPaths, ReplicationClass, Resource, ResourceError, StatusPatch};
+use crate::{ApiPaths, NoStatusPatch, ReplicationClass, Resource, ResourceError};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Artifact;
@@ -12,7 +12,7 @@ pub struct Artifact;
 impl Resource for Artifact {
     type Spec = ArtifactSpec;
     type Status = ArtifactStatus;
-    type StatusPatch = ArtifactStatusPatch;
+    type StatusPatch = NoStatusPatch;
 
     const API_PATHS: ApiPaths =
         ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "artifacts", kind: "Artifact" };
@@ -48,14 +48,6 @@ pub struct ArtifactStatus {
     // this default after the next fleet roll.
     #[serde(default)]
     pub ledger_comment_creations: Vec<LeafAddress>,
-}
-
-pub enum ArtifactStatusPatch {}
-
-impl StatusPatch<ArtifactStatus> for ArtifactStatusPatch {
-    fn apply(&self, _: &mut ArtifactStatus) {
-        match *self {}
-    }
 }
 
 /// What a blob digest is, as a refusal names it.
