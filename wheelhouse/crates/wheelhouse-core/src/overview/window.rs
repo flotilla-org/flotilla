@@ -261,6 +261,9 @@ impl OverviewWindow {
     /// cut.
     pub fn set_view_mode(&mut self, mode: ViewMode, now_ms: f64) {
         if self.options.mode != mode {
+            if self.document.is_some() {
+                self.views.clear();
+            }
             self.options.mode = mode;
             self.relayout(now_ms);
         }
@@ -679,20 +682,31 @@ impl OverviewWindow {
         }
     }
 
+    // A saved two-level preset belongs to the fallback inspector. Only one
+    // inspector owns layout, detail limits and size hysteresis at a time.
+    fn active_document(&self) -> Option<&Document> {
+        self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid)
+    }
+
     pub fn present(&mut self, grouping: Grouping, detail: ItemView, now_ms: f64) {
         if self.grouping != grouping || self.detail != detail {
             self.grouping = grouping;
             self.detail = detail;
-            self.relayout(now_ms);
+            if self.active_document().is_none() {
+                self.relayout(now_ms);
+            }
         }
     }
 
     pub fn detail_override(&self, group: u64) -> Option<ItemView> {
+        if self.active_document().is_some() {
+            return None;
+        }
         self.local_detail.get(&group).copied()
     }
 
     pub fn override_detail(&mut self, group: u64, detail: Option<ItemView>, now_ms: f64) {
-        if self.detail_override(group) == detail || !self.layout.groups.iter().any(|g| g.id == group) {
+        if self.active_document().is_some() || self.detail_override(group) == detail || !self.layout.groups.iter().any(|g| g.id == group) {
             return;
         }
         if let Some(value) = detail {
@@ -705,6 +719,9 @@ impl OverviewWindow {
 
     pub fn set_document(&mut self, document: Option<Document>, now_ms: f64) {
         if self.document != document {
+            if self.options.mode == ViewMode::Grid && self.document.is_some() != document.is_some() {
+                self.views.clear();
+            }
             self.document = document;
             self.content_version += 1;
             self.relayout(now_ms);
@@ -716,7 +733,7 @@ impl OverviewWindow {
     /// Ordinary groups have no document captions. Preserve each child
     /// occurrence for spatial navigation, including collapsed children.
     pub fn plain_branches(&self) -> impl Iterator<Item = (usize, u64, u64, &str)> {
-        let ordinary = self.document.is_none() || self.options.mode != ViewMode::Grid;
+        let ordinary = self.active_document().is_none();
         let groups = if ordinary { self.layout.groups.as_slice() } else { &[] };
         groups.iter().enumerate().flat_map(|(index, group)| {
             group.clusters.iter().filter_map(move |c| (c.id.0 != group.id).then_some((index, group.id, c.id.0, c.label.as_str())))
@@ -728,7 +745,7 @@ impl OverviewWindow {
     }
     fn rebuild(&mut self) {
         self.captions.clear();
-        let (mut layout, mut tree) = if let Some(doc) = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid) {
+        let (mut layout, mut tree) = if let Some(doc) = self.active_document() {
             let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
             (layout, Some(tree))
         } else {
@@ -1159,11 +1176,12 @@ impl OverviewWindow {
             _ => None,
         };
         let mut views = BTreeMap::new();
+        let active = self.active_document();
+        let document = active.filter(|d| d.catalog.is_some());
         for cell in &placed.clusters {
             let group = layout.groups[cell.group].id;
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
-            let cap = self.detail_override(group).unwrap_or(self.detail);
-            let document = self.document.as_ref().filter(|d| d.catalog.is_some() && self.options.mode == ViewMode::Grid);
+            let cap = active.is_none().then(|| self.detail_override(group).unwrap_or(self.detail));
             let area = Setting {
                 profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
                 ..Default::default()
@@ -1175,7 +1193,9 @@ impl OverviewWindow {
                     None => ItemView::LivePreview,
                 };
                 if !tile.current {
-                    tile.view = std::cmp::min(tile.view, cap);
+                    if let Some(cap) = cap {
+                        tile.view = std::cmp::min(tile.view, cap);
+                    }
                     if let Some(d) = document {
                         let item = d.catalog.as_ref().unwrap().resolve(
                             "item",

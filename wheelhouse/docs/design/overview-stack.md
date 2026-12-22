@@ -19,9 +19,31 @@ The combined trial is on `codex/overview-976-stack`. Review the portable stack i
 
 Retarget and recheck each dependent draft after its base lands. The grouping and profile changes can proceed before Prism. At `5f72d3f` the generator exercises Binnacle category order with repeated and missing ranks. All 67 grouping tests and Clippy passed. The profile draft now runs the HTML placement reference in ordinary Rust tests. At `5fba27e` core passed 575 tests with six skipped. After moving spatial bindings to the navigation draft, `5cc26e6` passed all 55 overview tests, four allocation tests, Clippy and 186 browser comparisons. Profile load and open measured 3,859 allocations and 1,000 steady scene reads measured zero. These are local checks. The nested item profile regression also passed in the combined trial at `56f7a42` (65 overview tests). See the [signed leaf replay](#signed-leaf-replay) for the corresponding native check.
 
-Keep navigation `c682cb4` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. Resolve the native fallback controls that still call the facet and detail APIs, plus the remaining private and ancestry-based presentation formats, before replacing the broader trial implementation. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
+Keep navigation `c682cb4` with its first reader before landing. Its 62 overview tests and five allocation tests passed. The [combined adapter](#flat-and-spatial-tile-ownership) now consumes the narrower tile. The [fallback inspector](#fallback-inspector) now keeps its detail limits separate. Its native controls still need the facet and detail APIs. Preserve those and the remaining private and ancestry-based presentation formats when porting the host. [Shared catalogue saves](#shared-catalogue-saves) now interoperate with the portable reader. Keep the older reader available for the other cases. Keep summary layouts with the hosts that use them. Do not replace the trial core wholesale.
 
 The combined branch includes main `c5d7dc8` at `f853075`. The independent reassembly at `3f750f2` matches that tree. All three refreshed drafts merge cleanly in memory against that main. The combined host still uses its own broader facts and projection records. The leaf fix matches independent reassembly `5fb454f`. Earlier cuts below are local rehearsals.
+
+### Fallback inspector
+
+In Grid with a document open, the document owns grouping and preview detail.
+The older two-level inspector retains its preset and group limits for Rows or
+for returning to the ordinary Grid. Changing the inactive preset cannot trigger
+a new layout. Crossing that boundary resets the previous item sizes used near
+preview thresholds. The portable profile draft never needs the preset API.
+
+Reproduce in a signed optional fleet build from `wheelhouse` with
+`WH_PRISM_PREPARE=1 python3 -B tools/prism-overview/fleet.py "$(mktemp -d)" isolation --phase-frames 40`.
+The replay opens the same Projects document over Live and Chip presets and
+checks both visits for preview work and identical images. The separate
+`profiles` replay changes and restores the two-level controls.
+
+At the signed `f5d5732` baseline the old Chip limit suppressed the document
+previews on both visits. Frame 38 drew zero cells instead of 2,048. After
+isolation both document runs matched all eight full-detail baseline phase
+captures byte for byte. Editing and restoring the older inspector matched
+another 16 of 16 baseline captures. These are scripted 1540 × 980 fleet
+runs with animation disabled. All 66 overview tests and seven allocation
+tests passed. The per-group return to Rows was exercised in Rust.
 
 ### Flat and spatial tile ownership
 

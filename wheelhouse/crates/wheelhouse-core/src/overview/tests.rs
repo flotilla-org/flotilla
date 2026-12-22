@@ -2305,3 +2305,34 @@ fn saving_upgrades_only_books_with_a_shared_catalogue() {
         }
     }
 }
+
+#[test]
+fn fallback_detail_is_suspended_in_a_document_and_restored_on_exit() {
+    let book = document::Book::read(include_str!("../../../../tools/prism-overview/presentations.json")).unwrap();
+    let mut window = long_row();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 5100.);
+    let mut reference = window.clone();
+    reference.set_document(Some(book.draft().clone()), 5200.);
+    let peers = |w: &OverviewWindow| {
+        w.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().filter(|t| !t.current).map(|t| (t.item, t.view))).collect::<Vec<_>>()
+    };
+    let expected = peers(&reference);
+    assert!(expected.iter().any(|(_, view)| *view > ItemView::Chip));
+    let group = window.layout().groups[0].id;
+    window.present(Grouping::default(), ItemView::Chip, 5150.);
+    window.set_document(Some(book.draft().clone()), 5200.);
+    assert_eq!(peers(&window), expected);
+    let version = window.content_version();
+    window.present(Grouping::default(), ItemView::Card, 5300.);
+    assert_eq!(window.content_version(), version);
+    window.set_document(None, 5400.);
+    assert!(peers(&window).iter().any(|(_, v)| *v == ItemView::Card));
+    window.override_detail(group, Some(ItemView::Chip), 5500.);
+    window.set_document(Some(book.draft().clone()), 5600.);
+    assert_eq!(window.detail_override(group), None);
+    assert_eq!(peers(&window), expected);
+    window.set_view_mode(ViewMode::Rows, 5700.);
+    assert_eq!(window.detail_override(group), Some(ItemView::Chip));
+    assert!(peers(&window).iter().all(|(_, v)| *v == ItemView::Chip));
+}

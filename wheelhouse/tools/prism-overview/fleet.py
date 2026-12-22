@@ -1,5 +1,6 @@
 """Exercise the original HTML fleet through the native overview and audit its rendered frames."""
 import ast
+import csv
 from collections import Counter
 import json
 import os
@@ -202,6 +203,23 @@ if __name__ == '__main__':
         assert saved_book(root / 'restored/user') == [index, documents]
         log = (root / 'restored/output.log').read_text()
         assert 'Invalid Wheelhouse' not in log and 'Fleet cluster 0 12 wheelhouse ' in log
+    elif sys.argv[2] == 'isolation':
+        # Load the same document over both extremes of the saved fallback ceiling.
+        os.environ.update(WH_PRESENTATIONS=Path('tools/prism-overview/presentations.json').read_text(), WH_BENCH_CUTS='1')
+        root.mkdir(parents=True, exist_ok=True)
+        for detail in (2, 0):
+            user = root / str(detail)
+            user.write_text('overview_view_mode: grid\noverview_grid_packing: shelves\noverview_readable_tile_width: 0\n'
+                            f'overview_presentation: {detail}\nworkspace_animations: 0\n')
+            replay(f'doc{detail}', 'grid', 'shelves', set(), surface='flat', restore=user)
+            with (root / f'doc{detail}/frames.csv').open() as log:
+                visits = {row['phase'] for row in csv.DictReader(log) if int(row['cells_built']) > 0}
+            for phase in ('1', '4'):
+                assert phase in visits, (detail, phase, visits)
+        for phase in (1, 4):
+            name = f'phase-{phase}.ppm'
+            assert (root / 'doc2' / name).read_bytes() == (root / 'doc0' / name).read_bytes(), name
+        print('Both overview visits retained the same live previews with Chip and Live presets')
     elif sys.argv[2] == 'profiles':
         clicks = [(105, 1380, 94), (125, 1300, 485), (141, 1460, 536), (375, 1500, 485), (395, 1489, 94)]
         events = ';'.join(f'{frame+d} {kind} {x} {y} 0' for frame, x, y in clicks for d, kind in [(0, 'p'), (2, 'r')])
@@ -212,4 +230,4 @@ if __name__ == '__main__':
         replay(mode, 'grid', 'shelves', packed, surface=mode, interactive='--interactive' in sys.argv,
                events=os.environ.get('WH_SPATIAL_INPUT'))
     else:
-        raise SystemExit('expected OUTPUT [documents|profiles|flat|wall|globe [--interactive]]')
+        raise SystemExit('expected OUTPUT [documents|profiles|isolation|flat|wall|globe [--interactive]]')
