@@ -136,6 +136,7 @@ impl InProcessDaemon {
             | A::QuerySessionLogs { .. }
             | A::QuerySessionLog { .. }
             | A::QueryExplainConvoy { .. }
+            | A::QueryDecisionDocument { .. }
             | A::QueryResourceList { .. }
             | A::QueryManifestRoots { .. }
             | A::QueryResourceGet { .. }

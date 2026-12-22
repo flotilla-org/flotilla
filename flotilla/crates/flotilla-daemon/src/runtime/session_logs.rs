@@ -84,6 +84,10 @@ pub(super) fn spawn_session_logs(
         ..Settings::default()
     };
     state.daemon.install_session_logs(Arc::new(SessionLogReader::new(&state, stores.clone())));
+    // Each launch's decision document is kept beside the session logs (#5047).
+    if !stores.is_empty() {
+        state.daemon.admission().set_decision_documents(Arc::new(super::decisions::FleetDecisions::new(stores.clone())));
+    }
     let logs = Shippers::new(state, stores, settings);
     if logs.stores.is_empty() {
         info!("no [[blob_stores]] to ship to: session logs stay in their vessels");
