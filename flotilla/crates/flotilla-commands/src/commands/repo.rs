@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use flotilla_protocol::{CheckoutTarget, Command, CommandAction, RepoSelector};
@@ -91,29 +91,6 @@ impl RepoNoun {
     }
 }
 
-impl fmt::Display for RepoNoun {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "repo")?;
-        self.subjects.write(f)?;
-        if let Some(verb) = &self.verb {
-            match verb {
-                RepoVerb::Add { path } => write!(f, " add {}", path.display())?,
-                RepoVerb::Remove { repo } => write!(f, " remove {repo}")?,
-                RepoVerb::Refresh => write!(f, " refresh")?,
-                RepoVerb::Checkout { branch, fresh } => {
-                    write!(f, " checkout")?;
-                    if *fresh {
-                        write!(f, " --fresh")?;
-                    }
-                    write!(f, " {branch}")?;
-                }
-                RepoVerb::Providers => write!(f, " providers")?,
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -122,7 +99,7 @@ mod tests {
     use flotilla_protocol::{CheckoutTarget, CommandAction, RepoSelector};
 
     use super::RepoNoun;
-    use crate::{test_utils::assert_round_trip, Resolved};
+    use crate::Resolved;
 
     fn parse(args: &[&str]) -> RepoNoun {
         RepoNoun::try_parse_from(args).expect("should parse")
@@ -223,51 +200,5 @@ mod tests {
         // `repo refresh` with no subject means refresh all (shorthand for `repo all refresh`)
         let resolved = parse(&["repo", "refresh"]).resolve().unwrap();
         crate::test_utils::assert_ready(resolved, CommandAction::Refresh { repo: None });
-    }
-
-    #[test]
-    fn round_trip_checkout_main() {
-        assert_round_trip::<RepoNoun>(&["repo", "myslug", "checkout", "main"]);
-    }
-
-    #[test]
-    fn round_trip_checkout_fresh() {
-        assert_round_trip::<RepoNoun>(&["repo", "myslug", "checkout", "--fresh", "main"]);
-    }
-
-    #[test]
-    fn round_trip_add() {
-        assert_round_trip::<RepoNoun>(&["repo", "add", "/tmp/test"]);
-    }
-
-    #[test]
-    fn round_trip_providers() {
-        assert_round_trip::<RepoNoun>(&["repo", "myslug", "providers"]);
-    }
-
-    #[test]
-    fn marked_and_explicit_subjects_round_trip() {
-        assert_round_trip::<RepoNoun>(&["repo", "@refresh", "providers"]);
-        assert_round_trip::<RepoNoun>(&["repo", "--subject", "@refresh", "providers"]);
-    }
-
-    #[test]
-    fn round_trip_remove() {
-        assert_round_trip::<RepoNoun>(&["repo", "remove", "org/repo"]);
-    }
-
-    #[test]
-    fn round_trip_refresh_all() {
-        assert_round_trip::<RepoNoun>(&["repo", "refresh"]);
-    }
-
-    #[test]
-    fn round_trip_refresh_specific() {
-        assert_round_trip::<RepoNoun>(&["repo", "org/repo", "refresh"]);
-    }
-
-    #[test]
-    fn round_trip_all_refresh() {
-        assert_round_trip::<RepoNoun>(&["repo", "all", "refresh"]);
     }
 }

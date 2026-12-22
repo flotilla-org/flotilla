@@ -562,12 +562,6 @@ impl Joins<'_> {
         }
     }
 
-    /// Every session launch held for Vessel launch `vessel`, at every home.
-    pub fn sessions_of(&self, vessel: &str) -> Vec<TerminalRecord> {
-        let keys = self.held.by_vessel.get(vessel).map(Vec::as_slice).unwrap_or_default();
-        keys.iter().filter_map(|key| self.held.terminals.get(key).map(|launch| launch.record.clone())).collect()
-    }
-
     /// Vessel launch `name` held at `home`.
     pub fn vessel(&self, name: &str, home: &str) -> Option<&VesselRecord> {
         self.held.vessels.get(&(name.to_owned(), home.to_owned())).map(|launch| &launch.record)

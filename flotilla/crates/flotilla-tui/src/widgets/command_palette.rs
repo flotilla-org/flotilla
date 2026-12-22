@@ -74,19 +74,6 @@ impl CommandPaletteWidget {
         }
     }
 
-    pub fn with_prefill_on_node(text: impl AsRef<str>, target_node_id: Option<NodeId>) -> Self {
-        Self {
-            input: Input::from(text.as_ref()),
-            selected: 0,
-            scroll_top: 0,
-            target_node_id,
-            overlay: None,
-            project_load_requested: false,
-            completion_rows: MAX_PALETTE_ROWS,
-            hint_rows: 0,
-        }
-    }
-
     fn request_project_addresses(&mut self, ctx: &mut WidgetContext<'_>) {
         if palette::is_open_address_completion(self.input.value())
             && !self.project_load_requested

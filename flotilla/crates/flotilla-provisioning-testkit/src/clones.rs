@@ -182,44 +182,6 @@ impl RunningClones {
         Self::started(home, runtime)
     }
 
-    /// Starts the Clone controller over `runtime` and the Checkout controller over `provider`,
-    /// each checkout's inputs only its holder's name. Must be called within a Tokio runtime.
-    pub fn start_with_checkouts<R, P>(home: &str, runtime: Arc<R>, provider: Arc<P>) -> Self
-    where
-        R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,
-        P: flotilla_provisioning::engine::checkout_actuator::CheckoutProvider,
-    {
-        use flotilla_provisioning::engine::{
-            checkout_actuator::{CheckoutActuator, NamedHolderInputs},
-            controller::Controller,
-        };
-        let mut running = Self::started(home, runtime);
-        let actuator = Arc::new(CheckoutActuator::new(
-            provider,
-            Arc::new(NamedHolderInputs),
-            Arc::clone(&running.checkouts.checkouts) as Arc<dyn flotilla_resources::checkout_records::CheckoutRecords>,
-            StoreReads::new(running.service.store()),
-            home,
-            running.checkouts.staged.clone(),
-        ));
-        let controller = Controller::start(
-            Arc::clone(&running.checkouts.lifecycles),
-            actuator,
-            Arc::new(flotilla_store_testkit::PausedClock::start()),
-            Arc::clone(&running.service),
-            &flotilla_provisioning::engine::controller::DoorChanges::default(),
-        )
-        .expect("checkout controller");
-        let (backing, backings) = tokio::sync::mpsc::channel(1);
-        let (rechecks, recheck_receiver) = tokio::sync::mpsc::channel::<String>(1);
-        // The senders are kept by the controller's task: nothing is pushed to it.
-        running.controllers.push(tokio::spawn(async move {
-            let _senders = (backing, rechecks);
-            controller.run_with(backings, recheck_receiver).await.expect("the controller runs");
-        }));
-        running
-    }
-
     fn started<R>(home: &str, runtime: Arc<R>) -> Self
     where
         R: flotilla_provisioning::reconcilers::CloneRuntime + 'static,

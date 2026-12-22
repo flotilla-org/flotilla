@@ -168,36 +168,3 @@ pub fn source_status(mut status: ManifestRootStatus, revision: Option<String>, e
     }
     status
 }
-
-/// The status a pass leaves over `previous`: its documents (and, for an incomplete pass, the
-/// documents it did not reach, kept as they were: the ManifestRoot spec's rule), the applied
-/// revision when complete, the source error cleared, and the stall its refusals amount to (kept
-/// from `previous` while its evidence stands).
-pub fn pass_status(previous: Option<&ManifestRootStatus>, pass: &PassReport, name: &str) -> ManifestRootStatus {
-    let mut documents = pass.documents.clone();
-    if !pass.complete {
-        for (key, document) in previous.into_iter().flat_map(|status| &status.documents) {
-            documents.entry(key.clone()).or_insert_with(|| document.clone());
-        }
-    }
-    let refused: BTreeMap<_, _> = documents
-        .iter()
-        .filter(|(_, document)| awaits_operator(document))
-        .map(|(key, document)| (key.clone(), document.reason.clone().unwrap_or_else(|| "manifest document refused".to_owned())))
-        .collect();
-    let evidence = refusal_evidence(refused.iter().map(|(key, reason)| (key, reason.as_str())));
-    let stalled = evidence.map(|evidence| match previous.and_then(|status| status.stalled.as_ref()) {
-        Some(stall) if stall.evidence == evidence => stall.clone(),
-        _ => root_stall(name, evidence, pass.at),
-    });
-    ManifestRootStatus {
-        applied_revision: if pass.complete {
-            Some(pass.revision.clone())
-        } else {
-            previous.and_then(|status| status.applied_revision.clone())
-        },
-        source_error: None,
-        documents,
-        stalled,
-    }
-}
