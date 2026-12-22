@@ -54,16 +54,20 @@ pub(crate) async fn record_session_usage(
     Ok(())
 }
 
-/// [`record_session_usage`] for the crew in terminal session `session_name`.
+/// [`record_session_usage`] for the crew in terminal session `session_name`, whose item is the
+/// adapter its launch runs, a harness may report over another's hooks, or `item`, the hook's own
+/// harness, when its launch recorded none.
 pub(crate) async fn record_terminal_usage(
     daemon: &InProcessDaemon,
     namespace: &str,
     session_name: &str,
-    item: &str,
+    item: Option<&str>,
     usage: &[UsageWindowReport],
 ) -> Result<(), String> {
     let launch = crate::agent_attention::current_launch(daemon.lifecycle_reads(), session_name).await?;
-    let Some(session) = launch.as_ref().and_then(|launch| launch.crew_id()) else { return Ok(()) };
+    let Some(launch) = launch.as_ref() else { return Ok(()) };
+    let item = launch.agent().map(|agent| agent.adapter.as_str()).or(item);
+    let Some((session, item)) = launch.crew_id().zip(item) else { return Ok(()) };
     record_session_usage(daemon, namespace, session, item, usage).await
 }
 

@@ -330,7 +330,7 @@ mod tests {
             .pool("cleat".into())
             .realisation(FulfilmentRealisation::HostDirect)
             .build();
-        let contributed = Harness { adapter: "contributed", binary: "contributed-crew" };
+        let contributed = Harness { adapter: "contributed", binary: "contributed-crew", account_access: None };
         for harnesses in [
             built_in_harnesses(&TestEnvVars::default()).collect::<Vec<_>>(),
             built_in_harnesses(&TestEnvVars::default()).chain([contributed]).collect(),
