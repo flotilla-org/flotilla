@@ -45,6 +45,14 @@ user the "Create symbolic links" right (`SeCreateSymbolicLinkPrivilege`, in Loca
 Policy) also works, but takes administrator rights to grant and a sign-out to take effect.
 Restart the Buck2 daemon (`buck2 kill`) after turning either on.
 
+### Windows: files in use
+
+A file Python has open can't be replaced on Windows, and Buck2 replaces some: two configurations
+of a target that write the same bytes share one content-based path, and the second renames its
+copy over the first's while a tool may be reading it. That failed builds with "Binary being
+executed, please close the process first" (#5156). So the prelude's Python tools run through
+`toolchains/share_delete.py` there, which opens what they read so that it can be replaced.
+
 ## Layout
 
 | Path | What |
