@@ -7111,8 +7111,8 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           // is over its header, or the panel has focus. A bare panel's floats
           // over its View, so it shows only while the pointer is over the
           // panel, and is built first, so it takes presses before the View.
-          B32 bare_actions = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0 &&
-                             chrome_plan->actions_rect.x1 > chrome_plan->actions_rect.x0;
+          B32 bare = chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0;
+          B32 bare_actions = bare && chrome_plan->actions_rect.x1 > chrome_plan->actions_rect.x0;
           UI_Key menu_key = rd_panel_menu_key(panel->address);
           B32 actions_shown = str8_match(rd_setting_from_name(str8_lit("panel_actions")), str8_lit("always"), StringMatchFlag_CaseInsensitive) ||
             ui_ctx_menu_is_open(menu_key) ||
@@ -7540,7 +7540,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 rd_cmd_list_menu_buttons(ArrayCount(view_cmds), view_cmds, view_codepoints);
               }
               // Every edge but the strip's own, when it has a strip.
-              B32 has_tab_bar = !(chrome_plan->presentation == RD_DockPresentation_Bare && chrome_plan->tab_bar_vheight == 0);
               String8 edge_cmds[RD_TabEdge_COUNT] = {str8_lit("tab_bar_top"), str8_lit("tab_bar_bottom"), str8_lit("tab_bar_left"), str8_lit("tab_bar_right")};
               U32 edge_codepoints[RD_TabEdge_COUNT] = {'t', 'b', 'l', 'i'};
               String8 panel_cmds[2 + RD_TabEdge_COUNT] = {str8_lit("new_panel_right"), str8_lit("new_panel_down")};
@@ -7548,7 +7547,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
               U64 panel_cmd_count = 2;
               for EachIndex(e, RD_TabEdge_COUNT)
               {
-                if(!has_tab_bar || e == panel->tab_edge) { continue; }
+                if(bare || e == panel->tab_edge) { continue; }
                 panel_codepoints[panel_cmd_count] = edge_codepoints[e];
                 panel_cmds[panel_cmd_count++] = edge_cmds[e];
               }
