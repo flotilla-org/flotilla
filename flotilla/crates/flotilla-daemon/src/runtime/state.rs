@@ -273,7 +273,7 @@ impl ControllerRuntimeState {
         } else {
             self.daemon
                 .resolve_environment_ref(env_ref)
-                .and_then(|environment| self.daemon.environment_bag_for_environment(&environment.id))
+                .and_then(|environment| self.daemon.environment_manager().environment_bag(&environment.id))
         };
         harness_home(&|key| {
             env.iter()

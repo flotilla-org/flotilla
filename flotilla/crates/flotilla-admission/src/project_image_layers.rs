@@ -768,6 +768,7 @@ mod tests {
                 host: "local-host",
             },
             operations,
+            teardown: &crate::test_support::UnexpectedTeardown,
         }
     }
 

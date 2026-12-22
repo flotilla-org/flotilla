@@ -28,15 +28,6 @@ pub(crate) struct TestProjectOperations {
 }
 #[async_trait]
 impl crate::project_ops::ProjectOperations for TestProjectOperations {
-    async fn project_add(&self, _: &str, _: Option<&str>, _: Option<&str>, _: Option<&str>) -> Result<String, String> {
-        panic!("no project edits")
-    }
-    async fn project_refresh(&self, _: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
-        panic!("no project edits")
-    }
-    async fn project_register(&self, _: &str) -> Result<crate::project_ops::ProjectRegistration, String> {
-        panic!("no project edits")
-    }
     async fn image_check(
         &self,
         _: &flotilla_protocol::image_check::ImageCheckRequest,
@@ -48,9 +39,6 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
     }
     async fn resolve_repository_remote(&self, remote: &str) -> Result<RepositorySpec, String> {
         RepositorySpec::remote(remote)
-    }
-    async fn roll_convoy_ensure(&self, _: &str, _: &str) -> Result<String, String> {
-        panic!("no ensure roll")
     }
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
         if !self.available.load(Ordering::SeqCst) {
@@ -102,7 +90,17 @@ impl crate::project_ops::ProjectOperations for TestProjectOperations {
         self.identity_resolutions.fetch_add(1, Ordering::SeqCst);
         Ok(spec)
     }
-    async fn reap_ensured_convoy(&self, _namespace: &str, _ensure_name: &str, _convoy_name: &str) -> Result<(), String> {
+}
+
+/// Teardown for project operations that reap no standing convoy.
+pub(crate) struct UnexpectedTeardown;
+
+#[async_trait]
+impl crate::ports::ConvoyTeardown for UnexpectedTeardown {
+    async fn abandon(&self, _: &str, _: &str, _: &str, _: Option<&flotilla_protocol::PrincipalRef>) -> Result<(), String> {
+        Err("unexpected convoy abandon".into())
+    }
+    async fn reap(&self, _: &str, _: &str) -> Result<(), String> {
         Err("unexpected reap_ensured_convoy".into())
     }
 }

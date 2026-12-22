@@ -153,7 +153,7 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
             std::collections::HashMap::new(),
         )) as Arc<dyn EnvironmentProvider>,
     );
-    daemon.set_direct_environment_registry(&environment_id, Arc::new(registry)).expect("register SSH providers");
+    daemon.environment_manager().set_direct_environment_registry(&environment_id, Arc::new(registry)).expect("register SSH providers");
     let profile = SshHostProfile {
         provisioning: LocalProvisioningProfile {
             repo_default_dir: temp.path().join("ssh-repos").display().to_string(),

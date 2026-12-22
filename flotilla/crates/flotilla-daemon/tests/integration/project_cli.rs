@@ -30,6 +30,7 @@ use flotilla_discovery_testkit::fake_discovery;
 use flotilla_discovery_testkit::fake_discovery_on_host_os;
 use flotilla_discovery_testkit::git_process_discovery;
 use flotilla_discovery_testkit::init_git_repo_with_remote;
+use flotilla_orchestration_testkit::EnsurePasses;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, AgentOverride, Command, CommandAction, CommandValue, DaemonEvent, HostName, RepoSelector,
 };

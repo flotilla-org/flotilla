@@ -1,6 +1,7 @@
 //! Project registration, refresh, and operational entry materialization.
 
 use crate::convoy_admission::{project_not_ready_error, ConvoyStartTask};
+use crate::reconcilers::convoy_ensure::reap_ensured_convoy;
 use flotilla_resources::convoy_address::convoy_ensure_name;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -324,23 +325,12 @@ pub trait ProjectOperations: Send + Sync {
     async fn resolve_forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String>;
     /// `spec` on its Forge, as [`Self::resolve_forge_identity_in`] resolves it, writing nothing.
     async fn forge_identity_in(&self, namespace: &str, spec: RepositorySpec) -> Result<RepositorySpec, String>;
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String>;
-    async fn project_add(
-        &self,
-        target: &str,
-        explicit_name: Option<&str>,
-        explicit_display_name: Option<&str>,
-        remote: Option<&str>,
-    ) -> Result<String, String>;
-    async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String>;
     async fn image_check(
         &self,
         request: &flotilla_protocol::image_check::ImageCheckRequest,
     ) -> Result<flotilla_protocol::image_check::ImageCheckReport, String>;
     /// Launches given-up image build `name` again here, its builder, returning the launch.
     async fn image_build_retry(&self, name: &str) -> Result<String, String>;
-    async fn project_register(&self, target: &str) -> Result<ProjectRegistration, String>;
-    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String>;
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool;
 }
 
@@ -364,6 +354,8 @@ pub struct ProjectService<'a> {
     pub authoring: flotilla_charter::charter_store::AuthoringLocks,
     pub repository_index: RepositoryIndex<'a>,
     pub operations: &'a dyn ProjectOperations,
+    /// Reaps the standing convoys of the ensures a refresh no longer declares.
+    pub teardown: &'a dyn crate::ports::ConvoyTeardown,
 }
 
 impl ProjectService<'_> {
@@ -1255,7 +1247,7 @@ impl ProjectService<'_> {
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(convoy) = current.get(&stale.metadata.name) {
-                self.operations.reap_ensured_convoy(&namespace, &stale.metadata.name, &convoy.metadata.name).await?;
+                reap_ensured_convoy(&*self.kinds.convoys, self.teardown, &namespace, &stale.metadata.name, &convoy.metadata.name).await?;
             }
             convoy_ensures.delete(&namespace, &stale.metadata.name).await.map(drop).map_err(|error| error.to_string())?;
             changes.push(format!("deleted ConvoyEnsure/{}", stale.metadata.name));
@@ -1988,6 +1980,7 @@ mod tests {
                     host: "local-host",
                 },
                 operations: &operations,
+                teardown: &crate::test_support::UnexpectedTeardown,
             };
             let repository = RepositorySpec::remote("https://github.com/example/ops").expect("repository");
             engine
@@ -2202,6 +2195,7 @@ mod tests {
                 host: "local-host",
             },
             operations: &operations,
+            teardown: &crate::test_support::UnexpectedTeardown,
         };
 
         // #2777 review: exercise bootstrap's handoff to ops materialization
