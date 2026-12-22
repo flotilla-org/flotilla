@@ -4,7 +4,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, TimeZone, Utc};
+use chrono::{TimeZone, Utc};
 use flotilla_protocol::{
     provider::{EnvironmentClass, ProviderAdvertisement, ProviderKind, ProviderReadiness},
     HostSummary,
@@ -13,26 +13,11 @@ use flotilla_provisioning::{
     engine::host_observation::observation,
     stored::host::{self as host_kinds, Class, Readiness, Value},
 };
-use flotilla_resources::{ConditionValue, Host, HostCondition, HostConnection, HostSpec, HostStatus, ObjectMeta, ResourceObject};
+use flotilla_provisioning_testkit::served_corpus::{self, Checked};
+use flotilla_resources::{ConditionValue, HostCondition, HostConnection, HostSpec, HostStatus};
 use flotilla_schema::Timestamp;
 use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
 use serde_json::json;
-
-fn object(name: &str, spec: HostSpec, status: Option<HostStatus>) -> ResourceObject<Host> {
-    let metadata = ObjectMeta {
-        name: name.into(),
-        namespace: "flotilla".into(),
-        resource_version: "1".into(),
-        labels: BTreeMap::new(),
-        annotations: BTreeMap::new(),
-        owner_references: Vec::new(),
-        finalizers: Vec::new(),
-        deletion_timestamp: None,
-        creation_timestamp: DateTime::UNIX_EPOCH,
-        merge: None,
-    };
-    ResourceObject { metadata, spec, status }
-}
 
 fn ssh(owner: &str) -> HostSpec {
     HostSpec {
@@ -64,8 +49,8 @@ fn provider(instance: &str) -> ProviderAdvertisement {
     }
 }
 
-/// The Hosts of the newest stored-record generation (ADR 0047), each named as the host it describes.
-fn corpus() -> Vec<ResourceObject<Host>> {
+/// The Host documents of the newest stored-record generation (ADR 0047).
+fn corpus() -> Vec<serde_json::Value> {
     let generations = concat!(env!("CARGO_MANIFEST_DIR"), "/../flotilla-store-testkit/tests/fixtures/stored-records");
     let newest = std::fs::read_dir(generations)
         .expect("corpus generations")
@@ -73,16 +58,7 @@ fn corpus() -> Vec<ResourceObject<Host>> {
         .filter(|path| path.is_dir())
         .max_by_key(|path| path.file_name().and_then(|name| name.to_str()).and_then(|name| name[1..].parse::<u64>().ok()))
         .expect("a corpus generation");
-    let records: Vec<serde_json::Value> =
-        serde_json::from_str(&std::fs::read_to_string(newest.join("Host.json")).expect("corpus")).expect("corpus json");
-    records
-        .into_iter()
-        .map(|record| {
-            let spec: HostSpec = serde_json::from_value(record["spec"].clone()).expect("corpus spec");
-            let status = record.get("status").map(|status| serde_json::from_value(status.clone()).expect("corpus status"));
-            object(&spec.display_name.clone(), spec, status)
-        })
-        .collect()
+    serde_json::from_str(&std::fs::read_to_string(newest.join("Host.json")).expect("corpus")).expect("corpus json")
 }
 
 /// The record and observation a Host's status maps to.
@@ -92,40 +68,16 @@ fn observed(spec: HostSpec, status: HostStatus) -> (host_kinds::HostRecord, Opti
 }
 
 // Behaviour (#3824 layer 4c): every corpus Host's status maps to its observation, which keeps the
-// agent adapters, held credentials and credential expiries the status reports.
+// agent adapters, held credentials and credential expiries the status reports
+// (`served_corpus::check`, which the capture checks each record it keeps with).
 #[test]
 fn the_corpus_status_maps_to_an_observation() {
     let mut observed_any = false;
-    for host in corpus() {
-        let Some(status) = host.status.clone() else { continue };
-        let (_, observation) = observed(host.spec.clone(), status.clone());
-        let observation = observation.expect("observed");
-        let reported = |field: &str| -> BTreeSet<String> {
-            status
-                .capabilities
-                .get(field)
-                .and_then(|value| value.as_array())
-                .into_iter()
-                .flatten()
-                .filter_map(|v| v.as_str().map(String::from))
-                .collect()
-        };
-        let texts = |set: &BTreeSet<_>| set.iter().map(|text: &_| format!("{text}")).collect::<BTreeSet<String>>();
-        assert_eq!(texts(&observation.agent_adapters), reported("agent_adapters"), "{}", host.metadata.name);
-        assert_eq!(texts(&observation.held_credentials), reported("held_credentials"), "{}", host.metadata.name);
-        let expiries = status
-            .capabilities
-            .get("credential_expiry")
-            .and_then(|value| value.as_object())
-            .map(|map| map.keys().cloned().collect())
-            .unwrap_or_default();
-        assert_eq!(
-            observation.credential_expiry.keys().map(|key| format!("{key}")).collect::<BTreeSet<String>>(),
-            expiries,
-            "{}",
-            host.metadata.name
-        );
-        observed_any = true;
+    for (index, host) in corpus().iter().enumerate() {
+        match served_corpus::check(host).unwrap_or_else(|error| panic!("Host record {index}: {error}")) {
+            Checked::Read(report) => observed_any |= report.observed,
+            Checked::Unregistered => panic!("Host is registered"),
+        }
     }
     assert!(observed_any, "the corpus holds a Host with a status");
 }

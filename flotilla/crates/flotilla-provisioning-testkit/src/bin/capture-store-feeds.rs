@@ -55,7 +55,7 @@ fn replay() {
         let verdict = serde_json::from_str::<serde_json::Value>(&line).map_err(|error| error.to_string()).and_then(|value| {
             if value.get("apiVersion").is_some() {
                 flotilla_provisioning_testkit::served_corpus::check(&value).map(|checked| match checked {
-                    Checked::Read => "ok",
+                    Checked::Read(_) => "ok",
                     Checked::Unregistered => "unregistered",
                 })
             } else {
