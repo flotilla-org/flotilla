@@ -1,9 +1,7 @@
 use chrono::{TimeZone, Utc};
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
-    CheckoutBranchProvenance, CheckoutIntegrationStatus, CheckoutPhase, CheckoutStatus, CheckoutStatusPatch, ClonePhase, CloneStatus,
-    CloneStatusPatch, ConditionValue, EnvironmentPhase, EnvironmentStatus, EnvironmentStatusPatch, FreeSpace, HostCondition, HostStatus,
-    HostStatusPatch, IntegrationCondition, LandedEvidence, StatusPatch, TerminalSessionStatus, VesselStatus,
+    ConditionValue, FreeSpace, HostCondition, HostStatus, HostStatusPatch, StatusPatch, TerminalSessionStatus, VesselStatus,
 };
 
 #[test]
@@ -98,127 +96,6 @@ fn heartbeat_patch_preserves_independent_status_written_by_another_writer() {
     assert!(matches!(status.sleep_inhibition, SleepInhibitionHealth::Failed { .. }));
 }
 
-#[test]
-fn environment_status_patch_marks_ready_and_failed() {
-    let mut status = EnvironmentStatus::default();
-    EnvironmentStatusPatch::MarkReady {
-        configured_limits: None,
-        docker_container_id: Some("container-123".to_string()),
-        image_ref: Some("registry.example/crew:latest".to_string()),
-        local_image_id: Some("sha256:first".to_string()),
-        registry_digest: None,
-    }
-    .apply(&mut status);
-    assert_eq!(status.phase, EnvironmentPhase::Ready);
-    assert!(status.ready);
-    assert_eq!(status.docker_container_id.as_deref(), Some("container-123"));
-    assert_eq!(status.image_ref.as_deref(), Some("registry.example/crew:latest"));
-    assert_eq!(status.local_image_id.as_deref(), Some("sha256:first"));
-
-    EnvironmentStatusPatch::MarkFailed { message: "docker run failed".to_string() }.apply(&mut status);
-    assert_eq!(status.phase, EnvironmentPhase::Failed);
-    assert_eq!(status.message.as_deref(), Some("docker run failed"));
-}
-
-#[test]
-fn clone_status_patch_marks_cloning_and_ready() {
-    let mut status = CloneStatus::default();
-    CloneStatusPatch::MarkCloning.apply(&mut status);
-    assert_eq!(status.phase, ClonePhase::Cloning);
-
-    CloneStatusPatch::MarkRetrying { message: "clone interrupted".to_string() }.apply(&mut status);
-    assert_eq!(status.phase, ClonePhase::Cloning);
-    assert_eq!(status.message.as_deref(), Some("clone interrupted"));
-
-    CloneStatusPatch::MarkReady { default_branch: Some("main".to_string()) }.apply(&mut status);
-    assert_eq!(status.phase, ClonePhase::Ready);
-    assert_eq!(status.default_branch.as_deref(), Some("main"));
-}
-
-#[test]
-fn checkout_status_patch_marks_ready_and_failed() {
-    let mut status = CheckoutStatus::default();
-
-    CheckoutStatusPatch::MarkReady {
-        path: "/workspace".to_string(),
-        commit: Some("44982740".to_string()),
-        branch_provenance: CheckoutBranchProvenance::CreatedForConvoy,
-    }
-    .apply(&mut status);
-    assert_eq!(status.phase, CheckoutPhase::Ready);
-    assert_eq!(status.path.as_deref(), Some("/workspace"));
-    assert_eq!(status.commit.as_deref(), Some("44982740"));
-    assert_eq!(status.branch_provenance, CheckoutBranchProvenance::CreatedForConvoy);
-
-    CheckoutStatusPatch::MarkFailed { message: "worktree add failed".to_string() }.apply(&mut status);
-    assert_eq!(status.phase, CheckoutPhase::Failed);
-}
-
-#[test]
-fn checkout_integration_patch_replaces_conditions_without_latching() {
-    let mut status = CheckoutStatus::default();
-
-    CheckoutStatusPatch::UpdateIntegration {
-        integration: Box::new(CheckoutIntegrationStatus {
-            head_revision: None,
-            clean: IntegrationCondition::builder().value(ConditionValue::True).build(),
-            pushed: IntegrationCondition::builder().value(ConditionValue::False).details(vec!["2 unpushed commits".to_string()]).build(),
-            landed: IntegrationCondition::builder().value(ConditionValue::True).build(),
-            landed_evidence: Some(
-                LandedEvidence::builder().change_request_id("815".to_string()).merged_at("2026-07-21T23:15:00Z".to_string()).build(),
-            ),
-            change_request: None,
-            remote_refs: Default::default(),
-        }),
-    }
-    .apply(&mut status);
-
-    assert_eq!(status.integration.clean.value, ConditionValue::True);
-    assert_eq!(status.integration.pushed.value, ConditionValue::False);
-    assert_eq!(status.integration.landed.value, ConditionValue::True);
-    assert_eq!(status.integration.landed_evidence.as_ref().map(|evidence| evidence.change_request_id.as_str()), Some("815"));
-
-    CheckoutStatusPatch::UpdateIntegration {
-        integration: Box::new(CheckoutIntegrationStatus {
-            head_revision: None,
-            clean: IntegrationCondition::builder().value(ConditionValue::True).build(),
-            pushed: IntegrationCondition::builder().value(ConditionValue::True).build(),
-            landed: IntegrationCondition::builder().value(ConditionValue::False).details(vec!["no PR found".to_string()]).build(),
-            landed_evidence: None,
-            change_request: None,
-            remote_refs: Default::default(),
-        }),
-    }
-    .apply(&mut status);
-
-    assert_eq!(status.integration.landed.value, ConditionValue::False);
-    assert_eq!(status.integration.landed_evidence, None);
-}
-
-#[test]
-fn checkout_integration_patch_absorbs_unknown_with_landed_evidence() {
-    let evidence = LandedEvidence::builder().change_request_id("815".to_string()).build();
-    let mut status = CheckoutStatus {
-        integration: CheckoutIntegrationStatus {
-            landed: IntegrationCondition::builder().value(ConditionValue::True).build(),
-            landed_evidence: Some(evidence.clone()),
-            ..Default::default()
-        },
-        ..Default::default()
-    };
-
-    CheckoutStatusPatch::UpdateIntegration {
-        integration: Box::new(CheckoutIntegrationStatus {
-            landed: IntegrationCondition::builder().value(ConditionValue::Unknown).build(),
-            ..Default::default()
-        }),
-    }
-    .apply(&mut status);
-
-    assert_eq!(status.integration.landed.value, ConditionValue::True);
-    assert_eq!(status.integration.landed_evidence, Some(evidence));
-}
-
 // The vessel status patches went with the vessel's move onto the engine (#3108): a launch's
 // provisioning, readiness and failure are its lifecycle edges, tested in flotilla-provisioning.
 
@@ -290,12 +167,9 @@ fn heartbeat_description_has_one_availability_authority(tc: hegel::TestCase) {
 // as unknown. Exercise each stored owner without changing the golden corpus.
 #[test]
 fn previous_generation_statuses_decode_without_configured_limits() {
-    let environment: EnvironmentStatus =
-        serde_json::from_value(serde_json::json!({"phase": "Ready"})).expect("previous-generation status decodes");
     let vessel: VesselStatus = serde_json::from_value(serde_json::json!({"phase": "Ready"})).expect("previous-generation status decodes");
     let terminal: TerminalSessionStatus =
         serde_json::from_value(serde_json::json!({"phase": "Running"})).expect("previous-generation status decodes");
-    assert_eq!(environment.configured_limits, None);
     assert_eq!(vessel.configured_limits, None);
     assert_eq!(terminal.configured_limits, None);
 }

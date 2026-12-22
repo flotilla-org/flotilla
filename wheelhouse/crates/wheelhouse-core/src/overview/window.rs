@@ -8,9 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use binnacle_group::items::ItemId;
 
 use super::camera::{ease_out, Camera, CameraRig, FlightTiming};
-use super::items::{OverviewItems, Subject};
+use super::document::{Caption, Document, Metrics, Tree};
+use super::items::{Facts, OverviewItems, Subject};
 use super::logical::{closed_layout, Cluster, GroupKey, LogicalLayout, OverviewEntry, Tile};
 use super::morph::{morph, MORPH_MS};
+use super::profiles::Setting;
 use super::scene::{scene, GridPacking, Scene, SceneOptions, SceneRect, ViewMode, Zoom};
 use super::scroller::{Extent, Range, Scroller};
 use super::views::ItemView;
@@ -63,6 +65,11 @@ pub struct OverviewWindow {
     subjects_changed: bool,
     /// The items of `entries` and `subjects`.
     items: OverviewItems,
+    facts: BTreeMap<String, Facts>,
+    document: Option<Document>,
+    captions: Vec<Caption>,
+    metrics: Vec<Metrics>,
+
     /// How much of the window's overview is opened, and the clusters it
     /// opened last, by group and cluster key, with the camera and region
     /// width it chose for.
@@ -207,6 +214,11 @@ impl OverviewWindow {
             subjects: vec![],
             subjects_changed: false,
             items: OverviewItems::default(),
+            facts: Default::default(),
+            document: None,
+            captions: vec![],
+            metrics: vec![],
+
             budget: Budget::default(),
             opened: BTreeSet::new(),
             views: BTreeMap::new(),
@@ -342,14 +354,26 @@ impl OverviewWindow {
         let changed = entries != self.entries || self.subjects_changed;
         if changed {
             self.entries = entries;
-            self.subjects_changed = false;
-            self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
+            self.refresh_items();
         }
         self.follow(changed, current, aspect, now_ms);
     }
 
-    /// The workspace subjects, for the next `update`: the items the
-    /// sidebar doesn't place.
+    fn refresh_items(&mut self) {
+        self.subjects_changed = false;
+        self.items = OverviewItems::from_entries(&self.entries, &self.subjects);
+        if !self.facts.is_empty() {
+            self.items.enrich(&self.facts);
+        }
+    }
+
+    pub fn set_facts(&mut self, facts: Vec<Facts>) {
+        let map = facts.into_iter().map(|f| (f.id.clone(), f)).collect();
+        if self.facts != map {
+            self.facts = map;
+            self.subjects_changed = true;
+        }
+    }
     pub fn set_subjects(&mut self, subjects: Vec<Subject>) {
         if subjects != self.subjects {
             self.subjects = subjects;
@@ -360,7 +384,11 @@ impl OverviewWindow {
     /// `update` with the workspaces it was last given, for a host that
     /// knows the sidebar has not changed since.
     pub fn update_unchanged(&mut self, current: Option<WorkspaceId>, aspect: f64, now_ms: f64) {
-        self.follow(false, current, aspect, now_ms);
+        let changed = self.subjects_changed;
+        if changed {
+            self.refresh_items();
+        }
+        self.follow(changed, current, aspect, now_ms);
     }
 
     fn follow(&mut self, changed: bool, current: Option<WorkspaceId>, aspect: f64, now_ms: f64) {
@@ -639,21 +667,44 @@ impl OverviewWindow {
         }
     }
 
+    pub fn set_document(&mut self, document: Option<Document>, now_ms: f64) {
+        if self.document != document {
+            self.document = document;
+            self.content_version += 1;
+            self.relayout(now_ms);
+        }
+    }
+    pub fn metrics(&self) -> &[Metrics] {
+        &self.metrics
+    }
+    pub fn captions(&self) -> &[Caption] {
+        &self.captions
+    }
     fn rebuild(&mut self) {
-        let mut layout = closed_layout(&self.items, self.current, &self.collapsed);
+        self.captions.clear();
+        let (mut layout, mut tree) = if let Some(doc) = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid) {
+            let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
+            (layout, Some(tree))
+        } else {
+            (closed_layout(&self.items, self.current, &self.collapsed), None)
+        };
+        let metrics = tree.as_mut().map(|t| std::mem::take(&mut t.metrics)).unwrap_or_default();
         // Opening moves nothing, so the scene with the current cluster open
         // places every cell where it ends up.
         let current = layout.clusters().find(|(_, _, cluster)| cluster.current).map(|(g, c, _)| (g, c));
         if let Some((g, c)) = current {
             layout.open(&self.items, g, c, self.current);
         }
-        let placed = scene(&layout, &self.options, &self.slides);
+        let placed = match &mut tree {
+            Some(t) => t.place(&layout, self.options, &mut self.captions),
+            None => scene(&layout, &self.options, &self.slides),
+        };
         let camera = self.aim().camera(&placed);
         for (g, c) in self.choose(&layout, &placed, camera) {
             layout.open(&self.items, g, c, self.current);
         }
         self.choose_views(&mut layout, &placed, camera);
-        if layout != self.layout {
+        if layout != self.layout || self.metrics != metrics {
             self.content_version += 1;
         }
         self.opened = layout
@@ -662,8 +713,12 @@ impl OverviewWindow {
             .map(|(g, _, cluster)| (layout.groups[g].key.clone(), cluster.key.clone()))
             .collect();
         self.chosen_for = (camera, self.region_width);
+        self.metrics = metrics;
         self.layout = layout;
-        self.scene = scene(&self.layout, &self.options, &self.slides);
+        self.scene = match &mut tree {
+            Some(t) => t.place(&self.layout, self.options, &mut self.captions),
+            None => scene(&self.layout, &self.options, &self.slides),
+        };
         // Keep each row's slide as the scene clamped it.
         for group in &self.scene.groups {
             if self.slides.contains_key(&group.key) {
@@ -1058,12 +1113,43 @@ impl OverviewWindow {
         let mut views = BTreeMap::new();
         for cell in &placed.clusters {
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
+            let document = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid);
+            let area = Setting {
+                profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
+                ..Default::default()
+            };
             for (tile, rect) in cluster.tiles.iter_mut().zip(&cell.cells) {
                 tile.view = match scale {
                     _ if tile.current => ItemView::LivePreview,
                     Some(scale) => ItemView::fitting(rect.width() * scale, rect.height() * scale, self.views.get(&tile.item).copied()),
                     None => ItemView::LivePreview,
                 };
+                if !tile.current {
+                    if let Some(d) = document {
+                        let item = d.catalog.resolve(
+                            "item",
+                            &tile.kind,
+                            &area,
+                            d.item_overrides.get(&tile.entity.id).unwrap_or(&Setting::default()),
+                        );
+                        tile.show_label = item.values.get("labels").and_then(|v| v.as_bool()).unwrap_or(true);
+                        let rank = item.text("rank").unwrap_or("chip");
+                        tile.view = rank
+                            .split('>')
+                            .find_map(|v| match v {
+                                "live-preview"
+                                    if tile.view == ItemView::LivePreview
+                                        && item.values.get("preview").and_then(|v| v.as_bool()) == Some(true) =>
+                                {
+                                    Some(ItemView::LivePreview)
+                                }
+                                "tile" | "card" if tile.view >= ItemView::Card => Some(ItemView::Card),
+                                "chip" => Some(ItemView::Chip),
+                                _ => None,
+                            })
+                            .unwrap_or(ItemView::Chip);
+                    }
+                }
                 views.insert(tile.item, tile.view);
             }
         }

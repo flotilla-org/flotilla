@@ -100,10 +100,11 @@ exit 1
                 assert len(convoys) == 1, convoys
                 # The container's discovery offers the canary adapter only from its env; the
                 # requested Environment is the last evidence before the fake Docker refuses it.
+                # Its row's recipe is the Docker provider's, the only one naming a pull policy.
                 docker = gate.wait('vessel environment requested', lambda: [
-                    item['spec']['docker'] for item in gate.list('environments') if (item.get('spec') or {}).get('docker')])
+                    row['recipe'] for row in gate.rows('environment') if 'pull_policy' in (row.get('recipe') or {})])
                 assert len(docker) == 1, docker
-                assert docker[0]['required_agent_adapters'] == ['fleet-canary'], docker
+                assert docker[0]['required_adapters'] == ['fleet-canary'], docker
                 assert docker[0]['env'].get('FLOTILLA_FLEET_CANARY') == '1', docker
                 # A real clone proves the recorded transport is usable, not just syntactically accepted.
                 remote = commands.run(['git', '-C', str(probe / 'repository'),

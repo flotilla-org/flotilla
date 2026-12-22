@@ -10,17 +10,19 @@
 //! [`Scene::group_camera`]). All three are pure; a host draws the scene
 //! through the camera.
 mod camera;
+pub mod document;
 mod grid;
 mod items;
 mod logical;
 mod morph;
+pub mod profiles;
 mod scene;
 pub mod scroller;
 mod views;
 mod window;
 
 pub use camera::{ease_out, Camera, CameraRig, Flight, FlightTiming, ZoomPath};
-pub use items::{default_structure, OverviewItem, OverviewItems, Subject};
+pub use items::{default_structure, Facts, OverviewItem, OverviewItems, Subject};
 pub use logical::{
     closed_layout, entries, logical_layout, Cluster, Group, GroupKey, LogicalLayout, OverviewEntry, OverviewStep, Tile, LOCAL_SECTION_KIND,
     OTHER_GROUP_ID, OTHER_WORKSPACES,

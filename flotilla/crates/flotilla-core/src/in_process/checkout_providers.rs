@@ -12,7 +12,7 @@ use flotilla_config::ConfigStore;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_protocol::EnvironmentId;
 use flotilla_resources::checkout_path::checkout_path;
-use flotilla_resources::checkout_records::{latest_launches, Launches};
+use flotilla_resources::checkout_records::{latest_launches, CheckoutLaunch, Launches};
 use flotilla_resources::discovered_checkouts::DiscoveredCheckouts;
 use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::{
@@ -65,6 +65,41 @@ pub(super) struct CheckoutProviders {
     checkout_vcs: tokio::sync::Mutex<CheckoutVcsCache>,
 }
 
+/// A checkout as its cached provider's lifetime reads it: this host's discovery of it, or the
+/// engine's launch of it.
+struct LiveCheckout {
+    name: String,
+    created_at: DateTime<Utc>,
+    /// Where it stands while it is ready; none otherwise.
+    ready_path: Option<String>,
+    spec: ResourceCheckoutSpec,
+}
+
+impl LiveCheckout {
+    /// A discovered checkout is ready unless its status says otherwise, at its status's path or
+    /// else its spec's.
+    fn discovered(checkout: ResourceObject<ResourceCheckout>) -> Self {
+        let ready = checkout.metadata.deletion_timestamp.is_none()
+            && checkout.status.as_ref().is_none_or(|status| status.phase == CheckoutPhase::Ready);
+        let ready_path = ready
+            .then(|| {
+                checkout.status.as_ref().and_then(|status| status.path.clone()).or_else(|| checkout_path(&checkout).map(str::to_owned))
+            })
+            .flatten();
+        Self { name: checkout.metadata.name, created_at: checkout.metadata.creation_timestamp, ready_path, spec: checkout.spec }
+    }
+
+    /// The engine's launch is ready while its lifecycle reads Ready, at the path it realised.
+    fn launched(record: CheckoutLaunch) -> Self {
+        Self {
+            name: record.checkout_name().to_owned(),
+            created_at: record.requested_at,
+            ready_path: record.ready_path().map(str::to_owned),
+            spec: record.spec,
+        }
+    }
+}
+
 impl CheckoutProviders {
     /// Observed Checkouts own cached providers. Before observation, inspection
     /// uses a transient discovered provider that is never retained by the daemon.
@@ -74,8 +109,7 @@ impl CheckoutProviders {
             return Ok(provider);
         }
         let checkouts = self.checkout_provider_facts(&namespace).await?;
-        let observed = checkouts.iter().find(|(_, key)| key.path == path && key.environment == *env_id);
-        let Some((observed, key)) = observed else {
+        let Some(key) = checkouts.iter().find(|key| key.path == path && key.environment == *env_id) else {
             let clone_url = self.clone_url(&namespace, env_id, path).await?;
             return discover_vcs_for_checkout(
                 &self.environment_manager,
@@ -103,12 +137,8 @@ impl CheckoutProviders {
         let discover = || async {
             // Isolate Repository settings from identical paths in other environments.
             let scoped_config = ConfigStore::with_base(self.config.base_path().as_path());
-            let repository = self
-                .repositories
-                .get_read(&namespace, &observed.spec.repo_ref().to_string())
-                .await
-                .map_err(|error| error.to_string())?
-                .object;
+            let repository =
+                self.repositories.get_read(&namespace, &key.repository.to_string()).await.map_err(|error| error.to_string())?.object;
             scoped_config.set_checkout_config(&ExecutionEnvironmentPath::new(path), repository.spec.vcs().clone());
             discover_vcs_for_checkout(
                 &self.environment_manager,
@@ -167,17 +197,17 @@ impl CheckoutProviders {
         // Validate the checkout instance synchronously: change delivery may lag behind its
         // release and a new launch. The engine's checkouts here take precedence.
         let checkout = match self.lifecycle_reads.checkouts()?.launches(Launches::Named { name: &key.name, home: None })?.pop() {
-            Some(record) => record.read_view(),
+            Some(record) => LiveCheckout::launched(record),
             None => match self.discovered_checkouts.view(namespace, &key.name) {
-                Some(checkout) => checkout,
+                Some(checkout) => LiveCheckout::discovered(checkout),
                 None => return Ok(None),
             },
         };
-        Ok((self.checkout_lifetime_key(namespace, &checkout).as_ref() == Some(&key)).then_some(provider))
+        Ok((self.checkout_lifetime_key(namespace, checkout).as_ref() == Some(&key)).then_some(provider))
     }
 
-    fn checkout_environment(&self, checkout: &ResourceObject<ResourceCheckout>) -> Option<EnvironmentId> {
-        match &checkout.spec {
+    fn checkout_environment(&self, spec: &ResourceCheckoutSpec) -> Option<EnvironmentId> {
+        match spec {
             ResourceCheckoutSpec::Observed(spec) if spec.host_ref == self.environment_manager.local_host_id().as_str() => {
                 Some(self.local_environment_id.clone())
             }
@@ -196,53 +226,38 @@ impl CheckoutProviders {
         }
     }
 
-    async fn checkout_provider_facts(
-        &self,
-        namespace: &str,
-    ) -> Result<Vec<(ResourceObject<ResourceCheckout>, CheckoutLifetimeKey)>, String> {
+    /// The lifetimes of the ready checkouts here: this host's discovered checkouts, each
+    /// overridden by the engine's checkout of its name.
+    async fn checkout_provider_facts(&self, namespace: &str) -> Result<Vec<CheckoutLifetimeKey>, String> {
         let mut checkouts = self
             .discovered_checkouts
             .views(namespace)
             .into_iter()
-            .map(|checkout| (checkout.metadata.name.clone(), checkout))
+            .map(|checkout| (checkout.metadata.name.clone(), LiveCheckout::discovered(checkout)))
             .collect::<BTreeMap<_, _>>();
         // The engine's checkouts here override the discovered ones by name (#3108).
         for (name, record) in latest_launches(self.lifecycle_reads.checkouts()?.launches(Launches::Here)?) {
-            checkouts.insert(name, record.read_view());
+            checkouts.insert(name, LiveCheckout::launched(record));
         }
-        Ok(checkouts
-            .into_values()
-            .filter_map(|checkout| self.checkout_lifetime_key(namespace, &checkout).map(|key| (checkout, key)))
-            .collect())
+        Ok(checkouts.into_values().filter_map(|checkout| self.checkout_lifetime_key(namespace, checkout)).collect())
     }
 
     /// The lifetime a checkout's cached provider belongs to: a ready checkout at its path in an
     /// environment of this host, as that instance.
-    pub(super) fn checkout_lifetime_key(
-        &self,
-        namespace: &str,
-        checkout: &ResourceObject<ResourceCheckout>,
-    ) -> Option<CheckoutLifetimeKey> {
-        if checkout.metadata.deletion_timestamp.is_some() {
-            return None;
-        }
-        if checkout.status.as_ref().is_some_and(|status| status.phase != CheckoutPhase::Ready) {
-            return None;
-        }
-        let path =
-            checkout.status.as_ref().and_then(|status| status.path.clone()).or_else(|| checkout_path(checkout).map(str::to_owned))?;
-        self.checkout_environment(checkout).map(|environment| CheckoutLifetimeKey {
+    fn checkout_lifetime_key(&self, namespace: &str, checkout: LiveCheckout) -> Option<CheckoutLifetimeKey> {
+        let path = checkout.ready_path?;
+        self.checkout_environment(&checkout.spec).map(|environment| CheckoutLifetimeKey {
             namespace: namespace.into(),
             environment,
-            name: checkout.metadata.name.clone(),
-            created_at: checkout.metadata.creation_timestamp,
+            name: checkout.name,
+            created_at: checkout.created_at,
             path: PathBuf::from(path),
             repository: checkout.spec.repo_ref().clone(),
         })
     }
 
-    fn retain_checkout_providers(cache: &mut CheckoutVcsCache, checkouts: &[(ResourceObject<ResourceCheckout>, CheckoutLifetimeKey)]) {
-        let live: HashSet<_> = checkouts.iter().map(|(_, key)| key).collect();
+    fn retain_checkout_providers(cache: &mut CheckoutVcsCache, checkouts: &[CheckoutLifetimeKey]) {
+        let live: HashSet<_> = checkouts.iter().collect();
         cache.retain(|key, _| live.contains(key));
     }
 
@@ -387,7 +402,7 @@ mod lifecycle_contract {
         engine.finish(&launch, Ending::Ready("/engine-path"));
         let facts = daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("ready");
         assert_eq!(facts.len(), 1);
-        assert_eq!(facts[0].1.path, PathBuf::from("/engine-path"));
+        assert_eq!(facts[0].path, PathBuf::from("/engine-path"));
         engine.finish(&launch, Ending::Lost("/engine-path"));
         assert!(daemon.checkout_providers.checkout_provider_facts("flotilla").await.expect("lost").is_empty());
     }

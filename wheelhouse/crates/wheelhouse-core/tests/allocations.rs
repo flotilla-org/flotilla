@@ -169,3 +169,33 @@ fn the_subjects_delta_path_allocates_nothing_when_idle() {
     eprintln!("subjects: a busy frame (one label changed): {min} to {max} allocations over {} frames", per_frame.len());
     assert_eq!(min, max, "{per_frame:?}");
 }
+
+#[test]
+fn opening_a_profile_pays_once_for_the_document_and_reuses_the_scene() {
+    use wheelhouse_core::overview::{document::Book, entries, OverviewWindow, ViewMode};
+
+    let sidebar = session();
+    let current = Some(local());
+    let rows = entries(&sidebar.snapshot_shared().surface);
+    let mut window = OverviewWindow::default();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 0.);
+    window.update(rows, current, 1.6, 1.);
+    let busy = allocations(|| {
+        let book = Book::read(include_str!("../examples/fourth.json")).unwrap();
+        window.set_document(Some(book.draft().clone()), 2.);
+        window.open(3.);
+    });
+    window.update_unchanged(current, 1.6, 4.);
+    assert!(!window.metrics().is_empty());
+    let version = window.content_version();
+    let idle = allocations(|| {
+        for tick in 5..1005 {
+            window.update_unchanged(current, 1.6, f64::from(tick));
+            black_box((window.metrics(), window.captions(), window.scene_at(f64::from(tick))));
+        }
+    });
+    eprintln!("profile load and open {busy}, 1000 idle scene reads {idle}");
+    assert_eq!(version, window.content_version());
+    assert_eq!(idle, 0);
+}

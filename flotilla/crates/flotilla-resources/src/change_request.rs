@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     address::{record_name, stored_change_request_address, Address},
-    ApiPaths, ForgeSpec, ReplicationClass, Resource, ResourceError, ResourceObject, StatusPatch,
+    ApiPaths, ForgeSpec, NoStatusPatch, ReplicationClass, Resource, ResourceError, ResourceObject,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -15,7 +15,7 @@ pub struct ChangeRequest;
 impl Resource for ChangeRequest {
     type Spec = ChangeRequestSpec;
     type Status = ChangeRequestStatus;
-    type StatusPatch = ChangeRequestStatusPatch;
+    type StatusPatch = NoStatusPatch;
 
     const API_PATHS: ApiPaths =
         ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "changerequests", kind: "ChangeRequest" };
@@ -240,19 +240,6 @@ pub struct ChangeRequestStatus {
     pub failing_checks: Vec<FailingCheck>,
     pub review: ChangeRequestReviewObservation,
     pub mergeable: Observation<ObservedMergeability>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ChangeRequestStatusPatch {
-    Observed(ChangeRequestStatus),
-}
-
-impl StatusPatch<ChangeRequestStatus> for ChangeRequestStatusPatch {
-    fn apply(&self, status: &mut ChangeRequestStatus) {
-        match self {
-            Self::Observed(observation) => *status = observation.clone(),
-        }
-    }
 }
 
 #[cfg(test)]
