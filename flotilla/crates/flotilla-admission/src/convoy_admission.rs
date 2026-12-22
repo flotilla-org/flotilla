@@ -1730,7 +1730,7 @@ impl ConvoyAdmission {
         let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         let pins = account_pins(&intent.account_pins)?;
         let (alternatives, judged) = crate::account_access::account_alternatives(
-            &self.kinds.account_access(),
+            &self.account_access(),
             &*self.accounts,
             namespace,
             Some(&admission.spec.project_ref),
