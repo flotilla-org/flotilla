@@ -390,6 +390,8 @@ struct UIShell_SidebarState
   B32 book_active, book_workspace;
   U32 book_menu;
   U64 book_level;
+  U64 book_revision;
+  B32 book_deferred;
   U32 book_pending;
   U64 book_row, book_first, book_local;
   U32 adjust_outer, adjust_inner, adjust_detail;

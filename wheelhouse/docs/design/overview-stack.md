@@ -1833,6 +1833,38 @@ From Wheelhouse run `python3 -B tools/prism-overview/verify-preview-demand.py NE
 
 Signed host `352f26926c45` replayed both lenses with all previews, filtered previews and the removal control. At frame 179 each lens kept all three partially covered rear tiles and dropped eight fully covered requests (19 → 11). At frame 449 all five rear requests dropped (19 → 14). Per lens the picker recorded 270 partly covered tile frames and 1,020 fully sampled as covered and culled. The 16 reference and filtered capture pairs matched byte for byte, as did both fully covered versus absent captures. With the fixture off, all 32 ordinary phase captures matched host `9d754c2aec67`. The checker rejected an ordinary trace lacking overlap. These results cover a single opaque occluder. Keep joint occlusion, depth ties and uncertain edges conservative. Do not infer a timing gain from instrumented picks.
 
+## Following saves in an idle window
+
+From wheelhouse, after the optional Prism + fleet release build, run
+`python3 -B tools/prism-overview/verify-peers.py "$(mktemp -d)"`.
+The UI thread increments a revision on a successful in-process write
+to the shared user configuration. Windows check the revision before
+borrowing a frame. Queued operations run on the catalogue they saw.
+Clean readers take the new book at their own index. A dirty draft keeps
+its original base for the existing conflict check and retries after a
+local edit. The plain workspace mode waits until resuming presentations.
+An unchanged frame does no document comparison or parsing.
+
+The native check exercises independent saves and conflicting updates,
+then compares a reader receiving no input with two additional launches.
+One starts with the saved three-level document. The other keeps the
+two-level original. The opening frame can look identical in both
+layouts. Compare phases 4–7 against both controls to require a visible
+change and agreement with a restart. Phase 1 can still be in transition.
+
+Signed build `26843ce53113` passed all five launches. All four late
+900×600 peer frames matched the saved launch byte for byte and differed
+from the unchanged launch. Independent updates kept both edits. Conflicting
+updates retained the second draft in a seventh slot. The Rust overview
+suite passed 61 tests with two opt-in checks skipped and the FFI allocation
+suite passed all six tests.
+
+The setup uses the generated fleet in two benchmark windows. A reader
+is idle in the sense of receiving no input. This does not measure
+waking a sleeping process or a minimized window. The editor updates or
+appends in place. External file changes, reordering and coordinating
+multiple processes remain outside the revision signal.
+
 ## Closed copies and downstream consumers
 
 On the portable merge of navigation with main `9ee00e6`, enumerate direct
@@ -1887,13 +1919,24 @@ placements through the expected world renderer. These observations measure
 drawn placement records, not Metal presentation times.
 
 The producer and sidebar relation are scripted. The host case uses an
-explicit host subject in the sidebar path. A Flotilla `flotilla.host`
-[pane fact](../../../flotilla/crates/flotilla-manifest/src/wire.rs)
-does not establish a workspace owner. The [native sidebar](../../native/src/uishell/uishell_sidebar.c)
-currently calls `wheelhouse_observe` with no pane observations. A real
-pane adapter needs a trustworthy identity join, support for multiple
-hosts in one workspace and withdrawal on detach. Do not guess the host
-from a display name or parse an attach command.
+explicit host subject in the sidebar path. The [old pane fixture](../../../flotilla/crates/flotilla-manifest/fixtures/patch_pane_stamp.json)
+includes `flotilla.host`. The [current stamp](../../../flotilla/crates/flotilla-manifest/src/stamp.rs)
+sends the source, facet kind and address instead. The address's host
+segment can identify a [convoy home](../../../flotilla/crates/flotilla-manifest/src/entity.rs).
+It cannot establish where a vessel runs. The [PM detector](../../../flotilla/crates/flotilla-manifest/src/pm.rs)
+calls the integer pane ID provisional. Native Wheelhouse does not export
+it. The [sidebar](../../native/src/uishell/uishell_sidebar.c) passes no
+pane observations to `wheelhouse_observe`.
+
+A native observation can follow the workdir collector's traversal of
+workspace → live arrangement → tab → view, independently of whether a
+terminal reports a directory. Use the workspace ID and the current
+binding's lifetime. Distinguish attachment, convoy home and execution
+host. Require explicit evidence of the last before grouping by it.
+A view can reattach and an endpoint can be a Tender publication or an
+SSH alias. Test duplicate views of one session, two execution hosts in
+one workspace, replacement under a reused view and withdrawal on detach.
+Do not infer execution from command text, the title or the address prefix.
 
 To test a press spanning the entire round trip, build a disposable signed
 client from wheelhouse and run the same script with the extra flag.

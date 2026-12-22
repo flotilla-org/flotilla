@@ -754,6 +754,7 @@ pub struct WheelhouseCaption {
     pub group: usize,
 }
 
+pub const WHEELHOUSE_PRESENTATION_FOLLOW: u32 = 19;
 pub const WHEELHOUSE_PRESENTATION_WORKSPACES: u32 = 15;
 pub const WHEELHOUSE_PRESENTATION_RESUME: u32 = 16;
 pub const WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL: u32 = 18;
@@ -791,6 +792,11 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
         let b = h.presentation_book.as_mut().ok_or("No presentation")?;
         match op {
             WHEELHOUSE_PRESENTATION_LOAD | WHEELHOUSE_PRESENTATION_RESUME => {}
+            WHEELHOUSE_PRESENTATION_FOLLOW => {
+                if !b.follow_saved(json.borrow()?)? {
+                    return Ok(0);
+                }
+            }
             WHEELHOUSE_PRESENTATION_WORKSPACES => {
                 h.overview.set_document(None, now);
                 return Ok(1);
@@ -825,7 +831,10 @@ pub unsafe extern "C" fn wheelhouse_presentation_edit(
         // A layout edit can change all positions without changing the inspected placement.
         let focus = match (op, h.overview.mode()) {
             (
-                WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE | WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL | WHEELHOUSE_PRESENTATION_INHERIT,
+                WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE
+                | WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL
+                | WHEELHOUSE_PRESENTATION_INHERIT
+                | WHEELHOUSE_PRESENTATION_FOLLOW,
                 OverviewMode::Group(key),
             ) => Some(key.clone()),
             _ => None,

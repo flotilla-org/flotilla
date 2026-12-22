@@ -162,6 +162,11 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
   }
 }
 
+#if WH_PRISM
+// All windows read the same user configuration on the UI thread.
+global U64 wh_saved_book_revision;
+#endif
+
 // `motion` is uishell_overview_motion(), read in the window's frame.
 internal UIShell_Overview
 uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B32 motion)
@@ -179,6 +184,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && state->prism_requested)
   {
     state->adjust_init=1;
+    state->book_revision=wh_saved_book_revision;
     state->adjust_open=getenv("WH_OVERVIEW_ADJUST")!=0;
     CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
     char *documents=getenv("WH_PRESENTATIONS");
@@ -195,7 +201,8 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     state->adjust_outer=preset/100;state->adjust_inner=(preset/10)%10;state->adjust_detail=preset%10;
     wheelhouse_overview_present(state->core,state->adjust_outer,state->adjust_inner,state->adjust_detail,o.now_ms,0);
   }
-  if(state->book_pending)
+  B32 had_edit=state->book_pending!=0;
+  if(had_edit)
   {
     U32 op=state->book_pending;
     state->book_pending=0;
@@ -221,9 +228,32 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
     if(applied && saving)
     {
       WheelhouseText book=wheelhouse_presentation_json(state->core);
-      if(user!=&cfg_nil_node){cfg_node_new_replace(rd_state->cfg,cfg_node_child_from_string_or_alloc(rd_state->cfg,user,str8_lit("overview_documents")),str8((U8 *)book.data,book.len));}
+      if(user!=&cfg_nil_node)
+      {
+        cfg_node_new_replace(rd_state->cfg,cfg_node_child_from_string_or_alloc(rd_state->cfg,user,str8_lit("overview_documents")),str8((U8 *)book.data,book.len));
+        state->book_revision=++wh_saved_book_revision;
+        state->book_deferred=0;
+        rd_request_frame();
+      }
     }
     if(state->prism_trace){fprintf(stderr,"Presentation op=%u row=%llu applied=%d\n",op,(unsigned long long)state->book_row,applied);}
+  }
+  // Consume queued edits against the catalogue that displayed them. A dirty
+  // draft waits for the next local edit, including revert, before retrying.
+  if(state->book_active && !state->book_workspace &&
+     (state->book_revision!=wh_saved_book_revision || (state->book_deferred && had_edit)))
+  {
+    CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
+    String8 saved=cfg_node_child_from_string(user,str8_lit("overview_documents"))->first->string;
+    WheelhousePresentationRow row={0};
+    state->book_revision=wh_saved_book_revision;
+    state->book_deferred=wheelhouse_presentation_row(state->core,max_U64,0,&row) && row.edited;
+    if(!state->book_deferred && saved.size &&
+       wheelhouse_presentation_edit(state->core,WHEELHOUSE_PRESENTATION_FOLLOW,0,0,uishell_sidebar_text(saved),o.now_ms,0))
+    {
+      if(state->prism_trace && wheelhouse_presentation_row(state->core,max_U64,0,&row))
+      {fprintf(stderr,"Presentation followed revision=%llu levels=%llu\n",(unsigned long long)state->book_revision,(unsigned long long)row.count);}
+    }
   }
   o.catalog=ws->workspace_zoom_open && state->book_active && wheelhouse_presentation_style(state->core,&o.style);
 

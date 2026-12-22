@@ -2138,6 +2138,37 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
 }
 
 #[test]
+fn peer_saves_follow_clean_documents_without_moving_selection_or_rebasing_edits() {
+    use super::document::Book;
+    let original = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    let mut writer = original.clone();
+    writer.add();
+    writer.save(false);
+    let mut reader = original.clone();
+    reader.jump(1);
+    let selected = reader.draft().clone();
+    assert!(reader.follow_saved(writer.encoded()).unwrap());
+    assert_eq!(reader.index(), 1);
+    assert_eq!(reader.draft(), &selected);
+    assert!(!reader.follow_saved(writer.encoded()).unwrap());
+    reader.jump(0);
+    assert_eq!(reader.draft(), writer.draft());
+
+    reader.add();
+    writer.remove(0);
+    writer.save(false);
+    let edited = reader.draft().clone();
+    assert!(!reader.follow_saved(writer.encoded()).unwrap());
+    assert_eq!(reader.draft(), &edited);
+    assert!(reader.changed());
+    reader.revert();
+    assert!(reader.follow_saved(writer.encoded()).unwrap());
+    assert_eq!(reader.draft(), writer.draft());
+    assert!(reader.follow_saved("invalid").is_err());
+    assert_eq!(reader.draft(), writer.draft());
+}
+
+#[test]
 fn concurrent_edits_preserve_other_documents_and_conflicting_drafts() {
     use super::document::Book;
     let original = Book::read(include_str!("../../examples/fourth.json")).unwrap();

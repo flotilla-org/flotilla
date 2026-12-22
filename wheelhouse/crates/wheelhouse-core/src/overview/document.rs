@@ -452,6 +452,20 @@ impl Book {
     pub fn revert(&mut self) {
         self.draft = self.saved[self.index].clone();
     }
+    /// Follow an append or update without importing the writer's selection.
+    /// Keep the original base of a dirty draft for conflict detection at save.
+    pub fn follow_saved(&mut self, current: &str) -> Result<bool, String> {
+        if self.changed() || self.encoded == current {
+            return Ok(false);
+        }
+        let mut latest = Self::read(current)?;
+        if self.index >= latest.len() {
+            return Err("Missing local presentation".into());
+        }
+        latest.jump(self.index);
+        *self = latest;
+        Ok(true)
+    }
     /// Other windows can update or append entries while this one edits a draft.
     /// The native editor never reorders or removes saved documents. If the slot
     /// changed under an edit, preserve the local version as a separate copy.
