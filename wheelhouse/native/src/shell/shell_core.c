@@ -7116,6 +7116,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             (bare_actions ? contains_2f32(panel_rect, ui_mouse()) : panel_tree.focused == panel || contains_2f32(chrome_plan->header_rect, ui_mouse()));
           F32 actions_shown_t = ui_anim(ui_key_from_stringf(menu_key, "shown_t"), (F32)!!actions_shown, .rate = rd_state->menu_animation_rate);
           UI_Box *bare_actions_box = &ui_nil_box;
+          UI_Signal bare_actions_sig = {0};
           if(build_panel && bare_actions)
           {
             UIShell_Look look = uishell_look();
@@ -7133,6 +7134,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                                                        ui_key_from_stringf(menu_key, "button"));
               ui_box_equip_display_string(bare_actions_box, str8_lit("⋯"));
             }
+            // Its signal is taken here, before the panel's, so it gets the
+            // press over the View.
+            bare_actions_sig = ui_signal_from_box(bare_actions_box);
           }
           UI_Box *panel_box = &ui_nil_box;
           if(build_panel) UI_Rect(content_rect) UI_ChildLayoutAxis(Axis2_Y) UI_CornerRadius(0) UI_Focus(UI_FocusKind_On)
@@ -7486,7 +7490,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                   ui_box_equip_display_string(actions_box, str8_lit("⋯"));
                 }
               }
-              UI_Signal sig = ui_signal_from_box(actions_box);
+              UI_Signal sig = bare_actions ? bare_actions_sig : ui_signal_from_box(actions_box);
               // With no tab to drag, a bare panel's ⋯ is its View's handle:
               // dragged, it moves the View; clicked, it opens the menu.
               B32 handle_dragged = bare_actions && ui_dragging(sig) && !rd_drag_is_active() && length_2f32(ui_drag_delta()) > UIShell_DragThresholdPT;
