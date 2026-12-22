@@ -151,7 +151,7 @@ class Memory implements Provider {
       provider: this.name,
       id: `${this.name}-${++this.next}`,
       label: request.label,
-      ...(request.caller !== undefined && { caller: request.caller }),
+      ...(request.caller != null && { caller: request.caller }),
       granted_size: structuredClone(request.size),
       platform: request.prepared.platform,
       state: { state: "running" },

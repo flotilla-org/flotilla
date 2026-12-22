@@ -4096,6 +4096,109 @@ rustfmt_check(
 )
 
 rust_library(
+    name = "tender-client",
+    srcs = glob(["crates/tender-client/**"], exclude = ["crates/tender-client/target/**", "crates/tender-client/**/node_modules/**", "crates/tender-client/tests/**", "crates/tender-client/benches/**"]),
+    crate = "tender_client",
+    crate_root = "crates/tender-client/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "tender_client",
+        "CARGO_MANIFEST_DIR": "crates/tender-client",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "tender-client",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-http-client",
+        "//rigging:rigging-http-wire",
+        "//rigging:rigging-process",
+        "//rigging:tender-types",
+        "//third-party:reqwest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "tender-client-unittest",
+    srcs = glob(["crates/tender-client/**"], exclude = ["crates/tender-client/target/**", "crates/tender-client/**/node_modules/**"]),
+    crate = "tender_client",
+    crate_root = "crates/tender-client/src/lib.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "tender_client",
+        "CARGO_MANIFEST_DIR": "crates/tender-client",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "tender-client",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-http-client",
+        "//rigging:rigging-http-wire",
+        "//rigging:rigging-process",
+        "//rigging:tender-types",
+        "//third-party:reqwest",
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/tender-client",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "tender-client-rustfmt",
+    srcs = glob(["crates/tender-client/**"], exclude = ["crates/tender-client/target/**", "crates/tender-client/**/node_modules/**"]),
+    roots = {
+        "2024": ["crates/tender-client/src/lib.rs"],
+    },
+    config = "rustfmt.toml",
+)
+
+rust_library(
     name = "tender-types",
     srcs = glob(["crates/tender-types/**"], exclude = ["crates/tender-types/target/**", "crates/tender-types/**/node_modules/**", "crates/tender-types/tests/**", "crates/tender-types/benches/**"]),
     crate = "tender_types",
@@ -4563,6 +4666,12 @@ filegroup(
 filegroup(
     name = "rigging-verbs-srcs",
     srcs = glob(["crates/rigging-verbs/Cargo.toml", "crates/rigging-verbs/build.rs", "crates/rigging-verbs/src/**"]),
+    visibility = ["//flotilla/..."],
+)
+
+filegroup(
+    name = "tender-client-srcs",
+    srcs = glob(["crates/tender-client/Cargo.toml", "crates/tender-client/build.rs", "crates/tender-client/src/**"]),
     visibility = ["//flotilla/..."],
 )
 

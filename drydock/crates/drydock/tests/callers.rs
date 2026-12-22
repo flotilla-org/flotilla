@@ -3,6 +3,12 @@
 //! daemons in this process, the vendor the reference module, whose instances
 //! model a machine and the engines on it.
 #![cfg(unix)]
+use axum::{
+    Json,
+    extract::{Request, State},
+    http::StatusCode,
+    response::{IntoResponse, Response},
+};
 use drydock::{
     HostConnection,
     client::{Client, Error, ProvisionError},
@@ -14,7 +20,12 @@ use drydock_protocol::*;
 use futures::StreamExt;
 use hegel::generators as gs;
 use rigging_http_client::{ChannelLabel, HttpClient, ReqwestHttpClient};
-use std::{path::PathBuf, sync::Arc, time::Duration};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 use tender::{
     api::{PeerRoute, TRUSTED, TrustedInstance},
     daemon::Paths,
@@ -121,6 +132,7 @@ impl Drydock {
             requires: vec![],
             endpoint: Carried::Unix("/run/engine.sock".into()),
         };
+        registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule));
         registry.insert("engine".into(), Arc::new(drydock_host::reference::CarriedReference(recipe)));
         let (served, at) = (drydock_host::Host::new(registry), host.clone());
         tokio::spawn(async move { served.serve_unix(at, std::future::pending()).await.unwrap() });
@@ -183,7 +195,7 @@ fn machine(gib: u64) -> String {
 }
 
 async fn prepared(client: &Client, provider: &str) -> Prepared {
-    let request = serde_json::json!({"image_digest": "sha256:i", "tools_digest": "sha256:t", "size": size(GIB)});
+    let request = json!({"image_digest": "sha256:i", "tools_digest": "sha256:t", "size": size(GIB)});
     let request: PrepareRequest = serde_json::from_value(request).unwrap();
     ProviderApi::prepare(client, provider, &request).await.unwrap()
 }
@@ -290,22 +302,21 @@ async fn each_caller_has_its_own_environments() {
 }
 /// Every route that takes an environment answers for `id` as for an absent one.
 async fn refused_everywhere(client: &Client, p: &str, id: &str) {
-    let command: ExecRequest = serde_json::from_value(serde_json::json!({"command": ["true"]})).unwrap();
-    let mount: Mount = serde_json::from_value(serde_json::json!({"storage": {"kind": "volume", "name": "v"}, "target": "/v"})).unwrap();
-    let file: GuestFile = serde_json::from_value(serde_json::json!({"path": "/f", "mode": 420})).unwrap();
+    let command: ExecRequest = serde_json::from_value(json!({"command": ["true"]})).unwrap();
+    let mount: Mount = serde_json::from_value(json!({"storage": {"kind": "volume", "name": "v"}, "target": "/v"})).unwrap();
+    let file: GuestFile = serde_json::from_value(json!({"path": "/f", "mode": 420})).unwrap();
     let service = service::Service { program: "s".into(), ..Default::default() };
-    let inward: InwardRequest = serde_json::from_value(serde_json::json!({"target": {"unix": "/s"}})).unwrap();
-    let outward: OutwardRequest =
-        serde_json::from_value(serde_json::json!({"guest": {"unix": "/s"}, "destination": {"unix": "/d"}})).unwrap();
+    let inward: InwardRequest = serde_json::from_value(json!({"target": {"unix": "/s"}})).unwrap();
+    let outward: OutwardRequest = serde_json::from_value(json!({"guest": {"unix": "/s"}, "destination": {"unix": "/d"}})).unwrap();
     let capture: EgressCaptureRequest =
-        serde_json::from_value(serde_json::json!({"upstream": {"unix": "/p"}, "ca_pem": "x", "proxy_authorization": "u:s"})).unwrap();
+        serde_json::from_value(json!({"upstream": {"unix": "/p"}, "ca_pem": "x", "proxy_authorization": "u:s"})).unwrap();
     let api: &dyn ProviderApi = client;
     assert_missing("inspect", api.inspect(p, id).await);
     assert_missing("destroy", api.destroy(p, id).await);
     assert_missing("reach", api.reach(p, id).await);
     assert_missing("suspend", api.suspend(p, id).await);
     assert_missing("pause", api.pause(p, id).await);
-    assert_missing("resume", api.resume(p, id, &serde_json::from_value(serde_json::json!({"token": "t"})).unwrap()).await);
+    assert_missing("resume", api.resume(p, id, &serde_json::from_value(json!({"token": "t"})).unwrap()).await);
     assert_missing("export", api.export(p, id).await);
     assert_missing("relay", api.relay(p, id).await.map(drop));
     assert_missing("exec", api.exec(p, id, &command).await.map(drop));
@@ -554,4 +565,124 @@ fn a_publication_names_its_audience_by_fingerprint() {
         assert!(parse(audience).is_err(), "{audience}");
     }
     assert!(Config::parse("[publication]\n").is_err());
+}
+
+/// A Docker Engine's API, as far as making, listing and removing containers:
+/// it stands in for the engine process. Its list states no limits, as Docker's
+/// does not.
+#[derive(Clone, Default)]
+struct Engine(Arc<Mutex<Vec<Value>>>);
+impl Engine {
+    fn serve(&self, socket: &Path) {
+        let app =
+            axum::Router::new().fallback(|State(engine): State<Engine>, request: Request| engine.answer(request)).with_state(self.clone());
+        let listener = tokio::net::UnixListener::bind(socket).unwrap();
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    }
+    async fn answer(self, request: Request) -> Response {
+        let (parts, body) = request.into_parts();
+        let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
+        let path: Vec<&str> = parts.uri.path().trim_start_matches("/v1.44/").split('/').collect();
+        let mut held = self.0.lock().unwrap();
+        let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
+        let missing = || (StatusCode::NOT_FOUND, Json(json!({"message": "No such container"}))).into_response();
+        match (parts.method.as_str(), &path[..]) {
+            ("GET", ["version"]) => Json(json!({"Os": "linux", "Arch": "amd64"})).into_response(),
+            ("GET", ["info"]) => {
+                let limits = json!({"MemoryLimit": true, "CpuCfsQuota": true, "SwapLimit": true});
+                let mut info = json!({"NCPU": 8, "MemTotal": 10 * GIB, "ContainersRunning": held.len(), "SecurityOptions": []});
+                info.as_object_mut().unwrap().extend(limits.as_object().unwrap().clone());
+                Json(info).into_response()
+            }
+            ("GET", ["images", ..]) => Json(json!({"Id": "sha256:i", "Os": "linux", "Architecture": "amd64"})).into_response(),
+            ("GET", ["containers", "json"]) => {
+                let row = |c: &Value| {
+                    json!({"Id": c["Id"], "ImageID": "sha256:i", "State": "running", "Labels": c["Config"]["Labels"],
+                        "HostConfig": {"NetworkMode": "bridge"}})
+                };
+                Json(held.iter().map(row).collect::<Vec<_>>()).into_response()
+            }
+            ("POST", ["containers", "create"]) => {
+                let query = parts.uri.query().unwrap();
+                let name = query.split('&').find_map(|pair| pair.strip_prefix("name=")).unwrap();
+                if at(&held, name).is_some() {
+                    return (StatusCode::CONFLICT, Json(json!({"message": "name in use"}))).into_response();
+                }
+                let asked: Value = serde_json::from_slice(&body).unwrap();
+                let id = format!("c{}", held.len());
+                held.push(json!({"Id": id, "Name": name, "Image": "sha256:i", "State": {"Status": "running"},
+                    "Config": {"Labels": asked["Labels"]}, "HostConfig": asked["HostConfig"]}));
+                (StatusCode::CREATED, Json(json!({"Id": id, "Warnings": []}))).into_response()
+            }
+            ("POST", ["containers", _, "start"]) => StatusCode::NO_CONTENT.into_response(),
+            ("GET", ["containers", id, "json"]) => at(&held, id).map_or_else(missing, |n| Json(held[n].clone()).into_response()),
+            ("DELETE", ["containers", id]) => match at(&held, id) {
+                Some(n) => {
+                    held.remove(n);
+                    StatusCode::NO_CONTENT.into_response()
+                }
+                None => missing(),
+            },
+            // The agent's upload, which ends the provision with its container made.
+            ("POST", ["containers", _, "exec"]) => {
+                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"message": "no exec here"}))).into_response()
+            }
+            other => panic!("the engine was asked {other:?}"),
+        }
+    }
+}
+
+// #4982, on an engine: the caller, and the memory each container holds, are
+// what the engine keeps, so a drydockd and a host that never saw them made
+// read them back. A container without a limit holds an amount nobody knows.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_engine_keeps_who_has_what() {
+    let (home, away) = (Tender::start().await, Tender::start().await);
+    home.trust(&away).await;
+    away.trust(&home).await;
+    let dir = private_dir();
+    let engine = Engine::default();
+    engine.serve(&dir.path().join("engine.sock"));
+    let config = format!(
+        "[publication]\naudience=['{}']\n[providers.engine]\nmodule='docker_engine'\nsettings={{endpoint='unix://{}'}}\n",
+        away.fingerprint(),
+        dir.path().join("engine.sock").display()
+    );
+    let asks = |label: &str, gib: u64| {
+        let image = json!({"provider": "engine", "id": "sha256:i", "platform": {"os": "linux", "architecture": "amd64"},
+            "image_digest": "i", "tools_digest": "t"});
+        let ask = json!({"label": label, "prepared": image, "size": size(gib * GIB), "ssh_public_key": "ssh-ed25519 AAAA"});
+        serde_json::from_value::<ProvisionRequest>(ask).unwrap()
+    };
+    let mut made = vec![];
+    for restarted in [false, true] {
+        let mut drydock = Drydock::start(&config, Some(&home)).await;
+        let clients = [drydock.local(), away.client(&home).await];
+        if !restarted {
+            for (client, gib) in clients.iter().zip([3, 4]) {
+                // Launching the agent is another test's: what the vendor keeps is this one's.
+                let _ = ProviderApi::provision(client, "engine", &asks("crew", gib)).await;
+                made.push(listed(client, "engine").await);
+            }
+        }
+        for ((client, own), gib) in clients.iter().zip(&made).zip([3, 4]) {
+            assert_eq!(&listed(client, "engine").await, own);
+            assert_eq!(client.inspect("engine", &own[0]).await.unwrap().granted_size, Some(size(gib * GIB)));
+        }
+        let quota = clients[0].quota("engine").await.unwrap();
+        let memory = quota.resources.iter().find(|r| r.key.resource == ResourceKind::Memory).unwrap();
+        assert_eq!((memory.in_use, memory.limit), (Some((7 * GIB) as f64), Some((10 * GIB) as f64)));
+        for client in &clients {
+            let said = reason(ProviderApi::provision(client, "engine", &asks("more", 4)).await.unwrap_err().error);
+            assert!(said.contains("3 GiB") && said.contains("4 GiB"), "{said}");
+        }
+        drydock.stop().await;
+    }
+    assert!(made.iter().all(|own| own.len() == 1) && made[0] != made[1], "{made:?}");
+
+    engine.0.lock().unwrap()[1]["HostConfig"]["Memory"] = json!(0);
+    let drydock = Drydock::start(&config, Some(&home)).await;
+    let said = reason(ProviderApi::provision(&drydock.local(), "engine", &asks("more", 1)).await.unwrap_err().error);
+    // It is another caller's, whose environments are not named.
+    assert!(!said.contains(&made[1][0]) && said.contains("another caller's"), "{said}");
 }

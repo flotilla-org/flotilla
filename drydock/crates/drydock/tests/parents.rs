@@ -85,7 +85,11 @@ fn docker(path: &Path) {
                     }
                     request.push(byte[0]);
                 }
-                let body = if request.starts_with(b"GET /v1.44/containers/json") { "[]" } else { r#"{"Os":"linux","Arch":"amd64"}"# };
+                let body = if request.starts_with(b"GET /v1.44/containers/json") {
+                    "[]"
+                } else {
+                    r#"{"Os":"linux","Arch":"amd64","MemTotal":8589934592}"#
+                };
                 let answer = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
                     body.len()
@@ -137,7 +141,7 @@ async fn a_child_configured_at_start_reaches_its_endpoint_on_its_first_connectio
 }
 
 // Docker Engine sets no per-container disk, so any stated disk is refused,
-// 0 included, before the engine is asked anything.
+// 0 included, before anything is asked of the engine for it.
 #[tokio::test]
 async fn a_docker_engine_provision_stating_a_disk_is_refused() {
     let dir = tempfile::tempdir().unwrap();

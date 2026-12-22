@@ -499,7 +499,7 @@ class Modal implements Provider {
     const { cpu, memoryMiB } = resources(request.size);
     const network = networkFields(request.egress);
     const tags: Record<string, string> = { [TAGS.label]: request.label };
-    if (request.caller !== undefined) tags[TAGS.caller] = request.caller;
+    if (request.caller != null) tags[TAGS.caller] = request.caller;
     if (this.shared) tags[TAGS.provider] = this.name;
     return this.using(credential, async (client) => {
       const app = await this.app(client);
@@ -539,7 +539,7 @@ class Modal implements Provider {
         environment: {
           ...this.row(sandbox.sandboxId, undefined),
           label: request.label,
-          ...(request.caller !== undefined && { caller: request.caller }),
+          ...(request.caller != null && { caller: request.caller }),
         },
       };
     });

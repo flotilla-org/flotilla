@@ -116,6 +116,14 @@ struct SshHost {
     stated: Mutex<(Option<Readiness>, Option<Facts>)>,
 }
 
+/// The least of the machine's memory and the `memory_max=` lines the probe
+/// printed, one for each cgroup from the user manager's up: a number, or `max`
+/// where nothing is set.
+fn memory_limit(machine: u64, probed: &str) -> u64 {
+    let set = probed.lines().filter_map(|line| line.strip_prefix("memory_max=")?.trim().parse().ok());
+    set.chain([machine]).min().unwrap_or(machine)
+}
+
 /// A failed command, its stderr as the provider's words.
 fn failed(doing: &str, output: &std::process::Output) -> ProtocolError {
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -216,14 +224,12 @@ printf 'linger=%s\n' "$(loginctl show-user "$(id -u)" --value -p Linger 2>/dev/n
         };
         let controllers: Vec<&str> = value("controllers").split_whitespace().collect();
         let memory_bytes = value("memory_kib").parse::<u64>().unwrap_or(0).saturating_mul(1024);
-        // `max` where a slice sets no limit.
-        let limits = text.lines().filter_map(|line| line.strip_prefix("memory_max=")?.trim().parse::<u64>().ok());
         let facts = Facts {
             platform,
             root,
             cpus: value("cpus").parse().unwrap_or(0.0),
             memory_bytes,
-            memory_limit: limits.chain([memory_bytes]).min().unwrap_or(0),
+            memory_limit: memory_limit(memory_bytes, &text),
             disk_bytes: value("disk_kib").parse::<u64>().ok().map(|kib| kib.saturating_mul(1024)),
             manager: !value("manager").is_empty(),
             lingering: value("linger") == "yes",
@@ -455,5 +461,30 @@ systemctl --user reset-failed "$u" 2>/dev/null
             return Err(unavailable(format!("{} did not state its CPUs and memory", self.machine())));
         }
         Ok(Capacity { cpus: facts.cpus, memory: MachineMemory { limit_bytes: facts.memory_limit, whole: !facts.enforced } })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hegel::generators as gs;
+
+    // The ceiling is the tightest limit on the way up, wherever it is set, and
+    // the machine's own memory when none is set or one is set above it.
+    // Up to four cgroups, each unset or 0..=20 on a machine of 10.
+    #[hegel::test]
+    fn the_tightest_limit_above_the_manager_is_the_ceiling(tc: hegel::TestCase) {
+        let mut probed = String::from("cpus=8\nmemory_kib=1\n");
+        let mut least = 10;
+        for _ in 0..tc.draw(gs::integers::<usize>().min_value(0).max_value(4)) {
+            if tc.draw(gs::booleans()) {
+                let limit = tc.draw(gs::integers::<u64>().min_value(0).max_value(20));
+                least = least.min(limit);
+                probed.push_str(&format!("memory_max={limit}\n"));
+            } else {
+                probed.push_str("memory_max=max\n");
+            }
+        }
+        assert_eq!(memory_limit(10, &probed), least);
     }
 }

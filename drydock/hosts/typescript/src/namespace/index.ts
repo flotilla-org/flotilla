@@ -523,7 +523,7 @@ class Namespace implements Provider {
       [LABEL]: request.label,
       [POLICY]: policyIdentity(policy),
     };
-    if (request.caller !== undefined) labels[CALLER] = request.caller;
+    if (request.caller != null) labels[CALLER] = request.caller;
     if (this.ownership === "shared_account") labels[OWNER] = this.name;
     // Namespace names must be unique, and a label may be provisioned again.
     const name = `drydock-${randomBytes(12).toString("hex")}`;
