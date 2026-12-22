@@ -16,6 +16,7 @@ pub mod awaiting;
 pub mod framing;
 pub mod held_roles;
 pub mod keyed_reads;
+mod moot;
 pub mod ports;
 mod principal_roles;
 pub mod records;

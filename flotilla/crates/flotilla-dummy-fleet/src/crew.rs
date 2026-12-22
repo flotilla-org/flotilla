@@ -78,8 +78,8 @@ pub enum CrewScript {
     /// until its convoy is stopped.
     Supervisor,
     /// A task's worker (#4968): it puts a Markdown report and submits it to its `report` promise.
-    /// With a question to `ask`, it first stalls asking it, and reports the answer it is given
-    /// (#4969); dashes in the question are spaces.
+    /// With questions to `ask`, separated by commas, it first stalls asking each in turn, and
+    /// reports the answers it is given (#4969); dashes in a question are spaces.
     Reporter {
         ask: Option<String>,
     },
@@ -619,11 +619,11 @@ impl Crew {
         self.settle_promises().await
     }
 
-    /// Put the task's report and submit it; the daemon keeps the promise. With a question to ask,
-    /// first stall asking it, and report the guidance it is given.
+    /// Put the task's report and submit it; the daemon keeps the promise. With questions to ask,
+    /// first stall asking each, and report the guidance it is given.
     async fn report_findings(&mut self, ask: Option<&str>) -> Option<Ending> {
         let mut answer = String::new();
-        if let Some(ask) = ask {
+        for ask in ask.into_iter().flat_map(|ask| ask.split(',')) {
             let action = CommandAction::CrewStall {
                 context: self.identity.context(),
                 reason: StallReason::Decision,
@@ -632,7 +632,7 @@ impl Crew {
             };
             self.persist(action).await?;
             let guidance = self.await_guidance().await?;
-            answer = format!("\nAsked, it was told:\n\n{guidance}\n");
+            answer.push_str(&format!("\nAsked, it was told:\n\n{guidance}\n"));
         }
         let body =
             format!("# Report\n\nThe dummy script for {} found what it was asked to find at `src/lib.rs:1`.\n{answer}", self.identity.role);

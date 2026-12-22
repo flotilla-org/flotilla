@@ -85,6 +85,12 @@ fn address(item: &PersonInboxItem) -> String {
     format!("{}/message:{}", item.inbox, item.message)
 }
 
+/// The seat of convoy `name`'s coder.
+fn coder(name: &str) -> String {
+    let project = flotilla_address::Address::project("unheld").expect("project");
+    flotilla_resources::convoy::engine::seat_address(&project, name, "coder").expect("the seat").to_string()
+}
+
 /// `form` posted to `path` on the main socket served at `socket`: the status and the page.
 async fn post_form(socket: &std::path::Path, path: &str, form: &str) -> (hyper::StatusCode, String) {
     use http_body_util::BodyExt;
@@ -136,8 +142,8 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
             convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
         })
         .await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
-    assert!(question.sender.ends_with("/role:coder"), "{question:?}");
+    let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
+    assert_eq!(question.sender, "fleet:lab/role:stall-judge", "{question:?}");
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["topic"], "robert-attention");
     assert_eq!(push["title"], name.as_str(), "titled with the conversation's name: {push}");
@@ -151,7 +157,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
         "kind": "Message",
         "metadata": { "name": "which-branch", "namespace": NAMESPACE },
         "spec": {
-            "sender": question.sender,
+            "sender": coder(&name),
             "inbox": question.inbox,
             "relation": "supervisor",
             "body": "Which branch should this land on?\nmain or next.",
@@ -197,7 +203,7 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
 async fn the_answer_page_shows_the_conversations_last_turns() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").session_log_store(true).start().await;
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "turns-to-the-person").await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
+    let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     let sockets = tempfile::Builder::new().prefix("pt-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -237,7 +243,7 @@ async fn a_push_is_titled_with_its_conversations_title() {
         TestDaemon::builder().agent("stall_rate = 1.0").settings(&settings).http(Arc::clone(&ntfy) as Arc<dyn HttpClient>).start().await;
     std::fs::write(fleet.config_dir().join("ntfy-robert-token"), format!("{TOKEN}\n")).expect("the publishing token");
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "titled").await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
+    let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     let [push] = ntfy.wait_for(1).await.try_into().expect("one push");
     assert_eq!(push["title"], name.as_str(), "an untitled convoy's push is titled with its name: {push}");
 
@@ -248,7 +254,7 @@ async fn a_push_is_titled_with_its_conversations_title() {
         "kind": "Message",
         "metadata": { "name": "which-parser", "namespace": NAMESPACE },
         "spec": {
-            "sender": question.sender,
+            "sender": coder(&name),
             "inbox": question.inbox,
             "relation": "supervisor",
             "body": "Which parser?",
@@ -271,7 +277,7 @@ async fn a_push_is_titled_with_its_conversations_title() {
 async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = crate::dummy_fleet::stalling_convoy_in(&fleet, "unheld", &[], "verbs-to-the-person").await;
-    let question = waiting_with(&fleet, "the coder's stall", "Escalated from coder@").await;
+    let question = waiting_with(&fleet, "the coder's stall", "Supervise stalled crew coder@").await;
     let sockets = tempfile::Builder::new().prefix("pv-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);
@@ -286,7 +292,7 @@ async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
     let answer = serde_json::json!({ "text": "Carry on with main." });
     let answered = verb(&socket, "message.answer", &address(&question), answer.clone()).await;
     let reply = done(&answered)["reply"].as_str().expect("the reply's address").to_owned();
-    assert!(reply.starts_with(&format!("{}/message:", question.sender)), "back to the crew's seat: {reply}");
+    assert!(reply.starts_with(&format!("{}/message:", coder(&name))), "back to the crew's seat: {reply}");
     assert!(person_inbox(&fleet).await.iter().all(|left| left.message != question.message), "the answered question waits no more");
     fleet.wait("the answer delivered to the crew", |_: &ResourceObject<Message>| fleet.counts().turns_received > turns).await;
     let again = verb(&socket, "message.answer", &address(&question), answer).await;
@@ -294,7 +300,7 @@ async fn the_user_answers_and_sends_through_the_message_verbs_as_the_person() {
 
     let sent = verb(&socket, "message.send", &convoy, serde_json::json!({ "text": "One more thing." })).await;
     let message = done(&sent)["message"].as_str().expect("the message's address").to_owned();
-    assert!(message.starts_with(&format!("{}/message:", question.sender)), "to the crew's seat: {message}");
+    assert!(message.starts_with(&format!("{}/message:", coder(&name))), "to the crew's seat: {message}");
     let held = fleet.wait("the user's message", |message: &ResourceObject<Message>| message.spec.body == "One more thing.").await;
     assert!(!held.spec.sender.contains("convoy:"), "from a person's role, not a seat: {}", held.spec.sender);
 

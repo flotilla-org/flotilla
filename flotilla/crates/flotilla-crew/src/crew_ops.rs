@@ -1355,7 +1355,16 @@ impl CrewService {
                 off_frame(|| engine.fail_seat(&convoy, vessel, role, &sender, message)).await?;
             }
             SupervisorRuling::Escalate { receiver, condition } => {
-                return off_frame(|| self.record_escalation(namespace, convoy_name, vessel, role, status, receiver, condition)).await;
+                let escalated = condition.clone();
+                let recorded =
+                    off_frame(|| self.record_escalation(namespace, convoy_name, vessel, role, status, receiver, condition)).await;
+                if escalated.rung == flotilla_resources::StallRung::Operator {
+                    match &recorded {
+                        Ok(_) => self.leaf_subscriptions.person_told(namespace, convoy_name, &escalated).await,
+                        Err(_) => self.leaf_subscriptions.untell_person(namespace, convoy_name, &escalated).await,
+                    }
+                }
+                return recorded;
             }
         }
         Ok(CommandValue::Ok)
@@ -1574,9 +1583,8 @@ impl CrewService {
     }
 
     async fn cascade_convoy_children(&self, namespace: &str, name: &str) -> Result<(), String> {
-        // Every attention about the convoy and the records under it ends with them, acknowledged or
-        // not; first, while the records still name what each is about.
-        self.reads.attentions.clear_within(namespace, &Subject::convoy(name)).await?;
+        // The role's hold on this generation ends with it.
+        self.reads.attentions.clear(namespace, Sender::Standing, &Subject::convoy(name)).await?;
         // The convoy's vessels, checkouts and terminal sessions are the engine's: the vessel
         // requester releases each live launch once its convoy is gone, and their controllers release
         // what was held for the engine Convoy and the launches once those have ended.

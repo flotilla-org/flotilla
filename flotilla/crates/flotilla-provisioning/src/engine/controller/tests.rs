@@ -304,10 +304,6 @@ impl Attentions for Told {
         Ok(())
     }
 
-    async fn clear_within(&self, _: &str, _: &Subject) -> Result<(), String> {
-        unreachable!("a controller clears what it raised")
-    }
-
     async fn open(&self, _: &str, from: Option<Sender>, scope: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
         assert_eq!(from, Some(Sender::Teardown));
         let open = self.open.lock().expect("open");
