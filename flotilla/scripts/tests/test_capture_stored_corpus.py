@@ -291,6 +291,28 @@ class StoreReplayTest(unittest.TestCase):
         ((_, (documents, records, _)),) = capture.capture_store(lines, self.masker, lambda feed: True).items()
         self.assertEqual((records, [len(document["events"]) for document in documents]), (2, [2]))
 
+    def test_a_kinds_later_shapes_try_the_strings_already_kept_before_searching(self):
+        other = json.loads(json.dumps(FEED))
+        other["events"][1]["cause"]["to"] = "dn"
+        other["events"][1]["arguments"][1]["Deliver"]["retry"] = 2
+        lines = self.lines + [json.dumps({"kind": "Message", "feed": other})]
+        calls = []
+
+        def counting(feed):
+            calls.append(needs_turn(feed))
+            return calls[-1]
+
+        lines_seen = []
+        ((_, (documents, records, kept)),) = capture.capture_store(lines, self.masker, counting, lines_seen.append).items()
+        self.assertEqual((records, len(documents), kept), (2, 2, ["Turn"]))
+        self.assertTrue(all(needs_turn(document) for document in documents))
+        # The second shape: masked, unmasked, then with `Turn` kept; no search.
+        first = len(calls) - 3
+        self.assertEqual(calls[first:], [False, True, True])
+        self.assertGreater(first, 3)
+        self.assertEqual(lines_seen[0], "store/Message: 2 resources")
+        self.assertIn("2 shapes, 1 searched, 1 kept", lines_seen[-1])
+
     def test_a_feed_that_replays_masked_keeps_nothing(self):
         ((_, (documents, _, kept)),) = capture.capture_store(self.lines, self.masker, lambda feed: True).items()
         self.assertEqual((documents, kept), ([capture.FeedMasker(capture.store_masker(self.masker.salt)).feed(FEED)], []))
@@ -338,6 +360,9 @@ class StoreReplayTest(unittest.TestCase):
         units = list("abcdefgh")
         self.assertEqual(capture.needed(units, lambda keep: {"c", "f"} <= set(keep)), ["c", "f"])
         self.assertEqual(capture.needed(units, lambda keep: True), [])
+        # Beside strings already kept, only what they lack is searched for.
+        self.assertEqual(capture.needed(units, lambda keep: {"c", "f"} <= set(keep), {"c"}), ["f"])
+        self.assertEqual(capture.needed(units, lambda keep: {"c", "f"} <= set(keep), {"c", "f"}), [])
         # Kept strings are kept wherever they appear: equal strings mask as one unit.
         masked = capture.FeedMasker(capture.store_masker(b"salt-for-tests!!", {"secret-message"})).feed(FEED)
         self.assertEqual({masked["identity"]["name"], masked["snapshot"]["name"], masked["events"][0]["name"]}, {"secret-message"})
