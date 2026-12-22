@@ -1452,6 +1452,10 @@ impl ConvoyAdmission {
             Ok(address) => address.to_string(),
             Err(message) => return CommandValue::Error { message },
         };
+        let inputs = match admitted_inputs(workflow, inputs) {
+            Ok(inputs) => inputs,
+            Err(message) => return CommandValue::Error { message },
+        };
         let spec = ConvoySpec {
             started_by: None,
             title: None,
@@ -1460,7 +1464,7 @@ impl ConvoyAdmission {
             role: role.to_string(),
             generation: 0,
             dispatching_principal_ref: dispatching_principal_ref.unwrap_or_else(|| PrincipalRef::implicit_for_namespace(namespace)),
-            inputs: inputs.iter().map(|(key, value)| (key.clone(), InputValue::String(value.clone()))).collect(),
+            inputs,
             placement_policy: placement.selected.as_ref().map(|placement| placement.metadata.name.clone()),
             repositories,
             r#ref: source_ref,
@@ -3488,6 +3492,7 @@ impl AdmissionReadContext<'_> {
         let labels = issue_labels(&issues);
         let (workflow_ref, mut workflow) =
             self.resolve_workflow(namespace, project_ref, &project.spec, &repositories_snapshot, intent, &labels).await?;
+        let inputs = admitted_inputs(&workflow, &intent.inputs)?;
         let exclusions = intent
             .promise_exclusions
             .iter()
@@ -3636,7 +3641,7 @@ impl AdmissionReadContext<'_> {
             role,
             generation: 0,
             dispatching_principal_ref: dispatching_principal_ref.clone(),
-            inputs: intent.inputs.iter().map(|(key, value)| (key.clone(), InputValue::String(value.clone()))).collect(),
+            inputs,
             placement_policy,
             repositories: repositories_snapshot,
             r#ref: Some(branch),
@@ -5097,6 +5102,16 @@ fn feature_source(source: flotilla_resources::FeatureSource) -> &'static str {
         flotilla_resources::FeatureSource::Label => "issue label",
         flotilla_resources::FeatureSource::Dispatcher => "convoy start --feature",
     }
+}
+
+/// The inputs a convoy is admitted with: each declared input's value, given or defaulted. A start
+/// whose inputs the workflow refuses is refused, naming each.
+fn admitted_inputs(workflow: &WorkflowTemplateSpec, given: &[(String, String)]) -> Result<BTreeMap<String, InputValue>, String> {
+    let (values, refusals) = flotilla_resources::resolve_inputs(workflow, given);
+    if !refusals.is_empty() {
+        return Err(refusals.iter().map(ToString::to_string).collect::<Vec<_>>().join("; "));
+    }
+    Ok(values.into_iter().map(|(name, value)| (name, InputValue::String(value))).collect())
 }
 
 /// The labels of a convoy's issues at dispatch, each once, in order: its label features (#4783).
