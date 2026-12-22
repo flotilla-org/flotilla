@@ -1188,7 +1188,7 @@ rustfmt_check(
 
 rust_library(
     name = "flotilla-agent",
-    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/adapter/templates/conversation.md", "crates/flotilla-agent/src/adapter/templates/crew.md", "crates/flotilla-agent/src/adapter/templates/diff-review.md", "crates/flotilla-agent/src/adapter/templates/fork-stance.md", "crates/flotilla-agent/src/adapter/templates/interactive-session.md", "crates/flotilla-agent/src/adapter/templates/shepherd.md", "crates/flotilla-agent/src/adapter/templates/task.md", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**", "crates/flotilla-agent/tests/**", "crates/flotilla-agent/benches/**"]),
+    srcs = glob(["crates/flotilla-agent/**", "ci/crew-image/prelude.sh", "crates/flotilla-agent/src/adapter/templates/conversation.md", "crates/flotilla-agent/src/adapter/templates/crew.md", "crates/flotilla-agent/src/adapter/templates/diff-review.md", "crates/flotilla-agent/src/adapter/templates/fork-stance.md", "crates/flotilla-agent/src/adapter/templates/interactive-session.md", "crates/flotilla-agent/src/adapter/templates/shepherd.md", "crates/flotilla-agent/src/adapter/templates/task.md", "crates/flotilla-agent/src/fixtures/codex-2927/scrolled-back.txt", "crates/flotilla-agent/src/fixtures/codex-2927/working-after-release.txt", "crates/flotilla-agent/src/fixtures/codex-3460/scrolled-back-composer-hidden.txt", "crates/flotilla-agent/src/fixtures/codex-3460/stray-cell-size-reply.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-handler.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-managed.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-modified.txt", "crates/flotilla-agent/src/fixtures/codex-3724/review-untrusted.txt", "crates/flotilla-agent/src/fixtures/codex-3724/trust-dialog.txt", "crates/flotilla-agent/src/fixtures/codex-3823/hooks-list.json", "crates/flotilla-agent/src/fixtures/codex-hooks-list.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-apikey.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-today.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.354/stop-failure-weekly.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-updated.json", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "docs/agents/decision-ledger.md"], exclude = ["crates/flotilla-agent/target/**", "crates/flotilla-agent/**/node_modules/**", "crates/flotilla-agent/tests/**", "crates/flotilla-agent/benches/**"]),
     crate = "flotilla_agent",
     crate_root = "crates/flotilla-agent/src/lib.rs",
     edition = "2021",
@@ -3875,7 +3875,7 @@ rustfmt_check(
 
 rust_library(
     name = "flotilla-cli",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
     crate = "flotilla_cli",
     crate_root = "crates/flotilla-cli/src/lib.rs",
     edition = "2021",
@@ -3973,7 +3973,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-cli-unittest",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "flotilla_cli",
     crate_root = "crates/flotilla-cli/src/lib.rs",
     edition = "2021",
@@ -4087,7 +4087,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-cli-bin-flotilla-vessel",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
     crate = "flotilla_vessel",
     crate_root = "crates/flotilla-cli/src/bin/flotilla-vessel.rs",
     edition = "2021",
@@ -4187,7 +4187,7 @@ rust_binary(
 
 rust_test(
     name = "flotilla-cli-bin-flotilla-vessel-unittest",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "flotilla_vessel",
     crate_root = "crates/flotilla-cli/src/bin/flotilla-vessel.rs",
     edition = "2021",
@@ -4304,7 +4304,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-cli-test-attach",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "attach",
     crate_root = "crates/flotilla-cli/tests/attach.rs",
     edition = "2021",
@@ -4421,7 +4421,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-cli-test-vessel_cli",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "vessel_cli",
     crate_root = "crates/flotilla-cli/tests/vessel_cli.rs",
     edition = "2021",
@@ -4538,7 +4538,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-cli-rustfmt",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-cli/src/bin/flotilla-vessel.rs", "crates/flotilla-cli/src/lib.rs", "crates/flotilla-cli/tests/attach.rs", "crates/flotilla-cli/tests/vessel_cli.rs"],
     },
@@ -7881,7 +7881,7 @@ rustfmt_check(
 
 rust_library(
     name = "flotilla-daemon",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**", "crates/flotilla-daemon/tests/**", "crates/flotilla-daemon/benches/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**", "crates/flotilla-daemon/tests/**", "crates/flotilla-daemon/benches/**"]),
     crate = "flotilla_daemon",
     crate_root = "crates/flotilla-daemon/src/lib.rs",
     edition = "2021",
@@ -8031,7 +8031,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-daemon-unittest",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "flotilla_daemon",
     crate_root = "crates/flotilla-daemon/src/lib.rs",
     edition = "2021",
@@ -8237,7 +8237,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-daemon_allocations",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "daemon_allocations",
     crate_root = "crates/flotilla-daemon/tests/daemon_allocations.rs",
     edition = "2021",
@@ -8445,7 +8445,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-dummy_fleet_load",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "dummy_fleet_load",
     crate_root = "crates/flotilla-daemon/tests/dummy_fleet_load.rs",
     edition = "2021",
@@ -8653,7 +8653,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-integration",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "integration",
     crate_root = "crates/flotilla-daemon/tests/integration/main.rs",
     edition = "2021",
@@ -8861,7 +8861,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-otel_trace",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "otel_trace",
     crate_root = "crates/flotilla-daemon/tests/otel_trace.rs",
     edition = "2021",
@@ -9069,7 +9069,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-request_session_pair",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "request_session_pair",
     crate_root = "crates/flotilla-daemon/tests/request_session_pair/main.rs",
     edition = "2021",
@@ -9277,7 +9277,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-daemon-test-stdlib_image_build",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     crate = "stdlib_image_build",
     crate_root = "crates/flotilla-daemon/tests/stdlib_image_build.rs",
     edition = "2021",
@@ -9485,7 +9485,7 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-daemon-rustfmt",
-    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-daemon/**", "Cargo.toml", "ci/fleet-candidates/fixtures/guest-tools.json", "ci/fleet-candidates/fixtures/guest_tools.rs", "crates/flotilla-agent/src/fixtures/codex-3724/review-events.txt", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json", "crates/flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json", "crates/flotilla-agent/tests/fixtures/codex-published/app-server-rate-limits-read.json", "crates/flotilla-daemon-testkit/src/**", "crates/flotilla-daemon-testkit/src/lib.rs", "crates/flotilla-daemon/src/runtime/ssh_host_vessels/tests.rs", "crates/flotilla-daemon/src/server/http/**", "crates/flotilla-daemon/src/server/http/mod.rs", "crates/flotilla-environment/src/environment/fixtures/oomd-exit137.json", "crates/flotilla-environment/src/environment/fixtures/oomd-journal.txt", "crates/flotilla-fake-forge/tests/fixtures/**", "docs/tables.md", "tests/support/integration_modules.rs", "tests/support/span_exporter.rs"], exclude = ["crates/flotilla-daemon/target/**", "crates/flotilla-daemon/**/node_modules/**"]),
     roots = {
         "2021": ["crates/flotilla-daemon/src/lib.rs", "crates/flotilla-daemon/tests/daemon_allocations.rs", "crates/flotilla-daemon/tests/dummy_fleet_load.rs", "crates/flotilla-daemon/tests/integration/main.rs", "crates/flotilla-daemon/tests/otel_trace.rs", "crates/flotilla-daemon/tests/request_session_pair/main.rs", "crates/flotilla-daemon/tests/stdlib_image_build.rs"],
     },
