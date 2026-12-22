@@ -1,0 +1,5 @@
+[
+{"apiVersion":"flotilla.work/v1","kind":"FulfilmentKind","spec":{"cost_class":"owned_idle","grants":["network:scoped","platform:linux"],"host_ref":"e763896d-3cf2-5ce9-9927-c46846d46173","image":"mc2d3a654","pool":"md41974f6","realisation":"docker_per_vessel"}},
+{"apiVersion":"flotilla.work/v1","kind":"FulfilmentKind","spec":{"cost_class":"owned_idle","grants":["account:m5ca2694e","display:gui-session","network:host","platform:linux"],"host_ref":"e763896d-3cf2-5ce9-9927-c46846d46173","pool":"md41974f6","realisation":"host_direct"}},
+{"apiVersion":"flotilla.work/v1","kind":"FulfilmentKind","spec":{"cost_class":"owned_idle","grants":["network:scoped","platform:linux"],"host_ref":"e763896d-3cf2-5ce9-9927-c46846d46173","image":{"identity":"sha256:a5dd163c4d7f31dea7819a05dbbe618b65532af6253a2d4e2857225adee7e319","image_build_ref":"m28053424"},"pool":"md41974f6","realisation":"docker_per_vessel"}}
+]
