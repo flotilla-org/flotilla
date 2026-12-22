@@ -196,6 +196,8 @@ struct Candidate {
     starting: bool,
     /// The names of its session: its record's, the launch it is of, its agent session's.
     names: Vec<String>,
+    /// Whether an agent session holds it, and so names it.
+    held: bool,
     role: String,
     vessel: Option<String>,
     convoy: Option<Convoy>,
@@ -239,6 +241,7 @@ impl Candidate {
             };
             let mut names = vec![name.clone()];
             names.extend(text(terminals, row, "launch_of"));
+            let held = agent.is_some();
             names.extend(agent.map(|(_, session)| session));
             candidates.push(Candidate {
                 facet: Facet {
@@ -251,6 +254,7 @@ impl Candidate {
                 starting: !offered.reachable && matches!(text(terminals, row, "state").as_deref(), Some("Requested" | "Realised")),
                 reason: offered.reason.map(str::to_owned),
                 names,
+                held,
                 role: text(terminals, row, "role").unwrap_or_default(),
                 vessel: work.clone(),
                 convoy: convoy.clone(),
@@ -394,11 +398,16 @@ impl Selection {
     }
 }
 
-/// Why `facet` is not open now in `tables`, or none while it is.
-pub fn ended(tables: &Tables, facet: &Facet) -> Option<String> {
+/// Why `facet` is not open now in `tables`, or none while it is. An agent session's row can land
+/// after its terminal's, so the facet takes the session's address once the tables have it.
+pub fn ended(tables: &Tables, facet: &mut Facet) -> Option<String> {
     let convoys = convoys(tables);
     let candidates = candidates(tables, &convoys);
-    match candidates.iter().find(|candidate| candidate.facet.terminal == facet.terminal && candidate.facet.recipe == facet.recipe) {
+    let current = candidates.iter().find(|candidate| candidate.facet.terminal == facet.terminal && candidate.facet.recipe == facet.recipe);
+    if let Some(candidate) = current.filter(|candidate| candidate.held) {
+        facet.address.clone_from(&candidate.facet.address);
+    }
+    match current {
         None => Some(format!("{} ended: its terminal session is gone", facet.address)),
         Some(candidate) if !candidate.reachable => {
             Some(format!("{} ended: {}", facet.address, candidate.listed().reason.unwrap_or_default()))
@@ -430,5 +439,77 @@ fn nested(source: &DescribedSource, row: Key, field: &str) -> Option<serde_json:
     match source.cell(row, source.column_key(field)?)? {
         Value::Nested(value) => Some(value.clone()),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{
+        super::tables::{Tables, AGENTS, CONVOYS, TERMINALS},
+        *,
+    };
+
+    /// The tables of a home whose terminal `t` runs, with no agent session's row yet: the columns
+    /// selection reads, related as the daemon's schemas relate them.
+    fn tables() -> Tables {
+        let columns = |names: &[&str]| names.iter().map(|name| json!({"name": name, "type": "string"})).collect::<Vec<_>>();
+        let mut tables = Tables::fed();
+        let terminals = json!({
+            "fields": columns(&["resource.home", "resource.name", "agent_session", "role", "state", "openable", "session"]),
+            "primaryKey": ["resource.home", "resource.name"],
+            "foreignKeys": [{
+                "fields": ["resource.home", "agent_session"],
+                "reference": {"resource": AGENTS, "fields": ["resource.home", "resource.name"]},
+                "relation": "facet-of",
+            }],
+            "facets": [{
+                "recipe": "cleat-session",
+                "endpoint": {"session": "session", "host": "resource.home"},
+                "state": "openable",
+                "reachable": ["Realised"],
+                "reason": "openable",
+            }],
+        });
+        let agents = json!({
+            "fields": columns(&["resource.home", "resource.name", "address"]),
+            "primaryKey": ["resource.home", "resource.name"],
+            "subject": {"kind": "agent_session", "field": "address"},
+        });
+        let convoys = json!({"fields": columns(&["metadata.name"]), "primaryKey": ["metadata.name"]});
+        for (table, schema) in [(TERMINALS, terminals), (AGENTS, agents), (CONVOYS, convoys)] {
+            tables.receive(table, json!({"type": "table", "schema": schema}));
+        }
+        terminal(&mut tables, "Realised");
+        tables
+    }
+
+    fn terminal(tables: &mut Tables, state: &str) {
+        let row = json!({
+            "resource.home": "kiwi", "resource.name": "t", "agent_session": "s", "role": "coder",
+            "state": state, "openable": state, "session": "cleat-7",
+        });
+        tables.receive(TERMINALS, json!({"type": "rows", "rows": [row]}));
+    }
+
+    // A terminal's row can land before its agent session's, on another watch. A facet selected
+    // between the two ends under the session's address, not the terminal's it was selected by, and
+    // keeps it should the session's row go first (#5171).
+    #[test]
+    fn a_facet_selected_before_its_agent_session_lands_ends_under_the_sessions_address() {
+        let session = "host:kiwi/convoy:c/role:coder/session:s";
+        let mut tables = tables();
+        let mut facet = Selection::new("coder").expect("a reference").select(&tables).expect("one facet");
+        assert_eq!(facet.address, "host:kiwi/terminal:t");
+        assert_eq!(ended(&tables, &mut facet), None);
+
+        let row = json!({"resource.home": "kiwi", "resource.name": "s", "address": session});
+        tables.receive(AGENTS, json!({"type": "rows", "rows": [row]}));
+        assert_eq!(ended(&tables, &mut facet), None);
+
+        tables.receive(AGENTS, json!({"type": "delete", "key": ["kiwi", "s"]}));
+        terminal(&mut tables, "Lost");
+        assert_eq!(ended(&tables, &mut facet), Some(format!("{session} ended: Lost")));
     }
 }

@@ -222,11 +222,12 @@ async fn changed(tables: &mut Tables, notes: &Notes<'_, '_>) -> Result<(), Strin
 /// Resolves, saying why, once `facet` is no longer open in the tables; an error once they cannot
 /// be read.
 async fn facet_end(tables: &mut Tables, facet: &Facet, notes: &Notes<'_, '_>) -> Result<String, String> {
+    let mut facet = facet.clone();
     loop {
-        changed(tables, notes).await?;
-        if let Some(why) = ended(tables, facet) {
+        if let Some(why) = ended(tables, &mut facet) {
             return Ok(why);
         }
+        changed(tables, notes).await?;
     }
 }
 
