@@ -9,6 +9,55 @@ pub struct CompletionItem {
     pub description: Option<String>,
 }
 
+/// Where the cursor stands on a flag's value: the subcommands walked to reach the flag, the flag's
+/// long name, the value's typed prefix, and the tokens before the flag.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ValuePosition {
+    pub path: Vec<String>,
+    pub flag: String,
+    pub partial: String,
+    pub before: Vec<String>,
+}
+
+/// The flag whose value the cursor is on in `line`, when it is on one.
+pub fn value_position(root: &Command, line: &str, cursor_pos: usize) -> Option<ValuePosition> {
+    let (tokens, partial) = split(line, cursor_pos);
+    let (mut cmd, mut path, mut pos) = (root.clone(), Vec::new(), 0);
+    while pos < tokens.len() {
+        let token = tokens[pos];
+        if let Some(sub) = cmd.find_subcommand(token).cloned() {
+            path.push(sub.get_name().to_owned());
+            cmd = sub;
+        } else if let Some(flag) = value_flag(&cmd, token) {
+            if pos + 1 == tokens.len() {
+                let before = tokens[..pos].iter().map(|token| (*token).to_owned()).collect();
+                return Some(ValuePosition { path, flag, partial: partial.to_owned(), before });
+            }
+            pos += 1;
+        }
+        pos += 1;
+    }
+    None
+}
+
+/// The long name of `token` when it is a flag of `cmd` that takes its value from the next token.
+fn value_flag(cmd: &Command, token: &str) -> Option<String> {
+    let long = token.strip_prefix("--").filter(|long| !long.contains('='))?;
+    let arg = cmd.get_arguments().find(|arg| arg.get_long() == Some(long))?;
+    arg.get_action().takes_values().then(|| long.to_owned())
+}
+
+/// `line` up to the cursor as its whole tokens and the partial token the cursor is in.
+fn split(line: &str, cursor_pos: usize) -> (Vec<&str>, &str) {
+    let input = &line[..cursor_pos.min(line.len())];
+    let mut tokens: Vec<&str> = input.split_whitespace().collect();
+    if input.ends_with(' ') || input.is_empty() {
+        return (tokens, "");
+    }
+    let partial = tokens.pop().unwrap_or("");
+    (tokens, partial)
+}
+
 /// Produce completions for a CLI input line at the given cursor position.
 ///
 /// `root` is the full clap `Command` tree (e.g. from `Cli::command()`).
@@ -17,19 +66,8 @@ pub struct CompletionItem {
 /// The command tree must be built (via `Command::build`) before calling this
 /// so that derived flags like `allow_external_subcommands` are propagated.
 pub fn complete(root: &Command, line: &str, cursor_pos: usize) -> Vec<CompletionItem> {
-    let input = &line[..cursor_pos.min(line.len())];
-    let tokens: Vec<&str> = input.split_whitespace().collect();
-    let trailing_space = input.ends_with(' ') || input.is_empty();
-
-    if trailing_space {
-        // Cursor is after a space — complete from scratch at this position.
-        walk_for_completions(&tokens, root, 0, "")
-    } else {
-        // Cursor is mid-token — the last token is a partial prefix.
-        let (prefix_tokens, partial_slice) = tokens.split_at(tokens.len().saturating_sub(1));
-        let partial = partial_slice.first().copied().unwrap_or("");
-        walk_for_completions(prefix_tokens, root, 0, partial)
-    }
+    let (tokens, partial) = split(line, cursor_pos);
+    walk_for_completions(&tokens, root, 0, partial)
 }
 
 /// Recursively walk consumed tokens through the command tree, then return
@@ -54,12 +92,13 @@ fn walk_for_completions(tokens: &[&str], cmd: &Command, pos: usize, partial: &st
         }
     }
 
+    // A flag that takes a value consumes the token after it.
+    if value_flag(cmd, token).is_some() && pos + 1 < tokens.len() {
+        return walk_for_completions(tokens, cmd, pos + 2, partial);
+    }
+
     // Otherwise treat the token as a positional argument (e.g. a subject slug)
     // and keep walking.
-    // TODO: flags that take a value (e.g. --branch feat) consume two tokens, but
-    // this advances by one. The value token gets treated as a positional on the
-    // next iteration. Works accidentally for static completions but breaks
-    // mid-token value completion for value-accepting flags.
     walk_for_completions(tokens, cmd, pos + 1, partial)
 }
 

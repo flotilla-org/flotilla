@@ -50,7 +50,7 @@ async fn run() -> Result<()> {
         Some(SubCommand::SessionLog { command }) => frontend::session_log::run_session_log_command(&cli, command, format).await,
         Some(SubCommand::Verb { command }) => frontend::verbs::run_verb_command(&cli, command, format).await,
         Some(SubCommand::Complete(args)) => {
-            frontend::hooks::run_complete(&args.line, args.cursor_pos);
+            frontend::hooks::run_complete(&cli, &args.line, args.cursor_pos).await;
             Ok(())
         }
         Some(SubCommand::Completions(args)) => {

@@ -15,6 +15,23 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// error naming `what` was asked for, its status and the daemon's message.
 #[cfg(unix)]
 pub async fn request_json(socket: &Path, method: Method, path: &str, what: &str) -> Result<Json, String> {
+    let body = request(socket, method, path, what).await?;
+    serde_json::from_slice(&body).map_err(|error| format!("daemon answer to {what} is not JSON: {error}"))
+}
+
+/// Sends `method path` to the daemon on `socket` and returns its answer's lines, each a JSON
+/// message, as a table's rows are streamed; refused as [`request_json`] is.
+#[cfg(unix)]
+pub async fn request_lines(socket: &Path, method: Method, path: &str, what: &str) -> Result<Vec<Json>, String> {
+    let body = request(socket, method, path, what).await?;
+    body.split(|byte| *byte == b'\n')
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .map(|line| serde_json::from_slice(line).map_err(|error| format!("daemon answer to {what} is not JSON lines: {error}")))
+        .collect()
+}
+
+#[cfg(unix)]
+async fn request(socket: &Path, method: Method, path: &str, what: &str) -> Result<bytes::Bytes, String> {
     let client = rigging_tls::client_builder()
         .unix_socket(socket)
         .timeout(REQUEST_TIMEOUT)
@@ -33,7 +50,7 @@ pub async fn request_json(socket: &Path, method: Method, path: &str, what: &str)
         let message = if message.is_empty() { "no reason given" } else { &message };
         return Err(format!("daemon refused {what} ({status}): {message}"));
     }
-    serde_json::from_slice(&body).map_err(|error| format!("daemon answer to {what} is not JSON: {error}"))
+    Ok(body)
 }
 
 /// Posts `body` to `path` on the daemon on `socket` and returns its JSON answer, refusing as
