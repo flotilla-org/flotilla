@@ -340,9 +340,18 @@ pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&Age
 }
 
 /// Why [`crew_attention`] says a person is needed, where the session itself says why: its launch
-/// failed.
-pub fn crew_attention_reason(status: Option<&TerminalSessionStatus>) -> Option<String> {
-    status.filter(|status| status.phase == TerminalSessionPhase::Failed)?.message.clone()
+/// failed, or its terminal keeps refusing the turns offered it (#5167). `session` is the name its
+/// recovery commands use when the pool gave it none.
+pub fn crew_attention_reason(status: Option<&TerminalSessionStatus>, session: &str) -> Option<String> {
+    let status = status?;
+    match status.phase {
+        TerminalSessionPhase::Failed => status.message.clone(),
+        TerminalSessionPhase::Running if status.delivery_unconfirmed_since.is_none() => {
+            let refusals = status.delivery_refusals.as_ref().filter(|refusals| refusals.need_attention())?;
+            Some(refusals.describe(status.session_id.as_deref().unwrap_or(session)))
+        }
+        _ => None,
+    }
 }
 
 #[cfg(test)]
