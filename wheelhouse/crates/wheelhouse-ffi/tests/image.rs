@@ -2,13 +2,13 @@
 //! pixels for every PNG in the corpus, and for damaged ones nothing but a
 //! clean refusal within the stated limits.
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     ffi::c_void,
     fs,
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     ptr, slice,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::Once,
 };
 
 use hegel::generators as gs;
@@ -194,7 +194,23 @@ fn bad_arguments_are_refused() {
     assert_eq!(unsafe { wh_image_decode(png.as_ptr(), png.len(), alloc, &mut out) }, 0);
 }
 
-static PANICS: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    static PANICS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Panics on this thread so far, counted by a hook installed once; the
+/// decoder's own catch_unwind would otherwise hide them.
+fn panics() -> u64 {
+    static HOOK: Once = Once::new();
+    HOOK.call_once(|| {
+        let default = panic::take_hook();
+        panic::set_hook(Box::new(move |info| {
+            PANICS.with(|n| n.set(n.get() + 1));
+            default(info)
+        }));
+    });
+    PANICS.with(Cell::get)
+}
 
 thread_local! {
     static SEEDS: RefCell<Vec<Vec<u8>>> = RefCell::new(
@@ -238,15 +254,10 @@ fn a_damaged_png_is_decoded_or_refused_cleanly(tc: hegel::TestCase) {
             }
         }
     }
-    let before = PANICS.load(Ordering::SeqCst);
-    let hook = panic::take_hook();
-    panic::set_hook(Box::new(|_| {
-        PANICS.fetch_add(1, Ordering::SeqCst);
-    }));
+    let before = panics();
     let mut arena = Arena::default();
     let result = panic::catch_unwind(AssertUnwindSafe(|| decode(&png, &mut arena)));
-    panic::set_hook(hook);
-    assert_eq!(PANICS.load(Ordering::SeqCst), before, "the decoder panicked");
+    assert_eq!(panics(), before, "the decoder panicked");
     let result = result.unwrap();
     assert!(arena.requests.len() <= 1);
     if let Some(&size) = arena.requests.first() {
@@ -285,4 +296,24 @@ fn a_default_frame_smaller_than_the_header_is_refused() {
     apng.extend(chunk(b"fcTL", &fctl));
     apng.extend_from_slice(&png[idat..]);
     assert!(decode(&apng, &mut Arena::default()).is_none());
+}
+
+/// A palette of part entries, which panicked png 0.18.1 (found by fuzzing
+/// against stb, which refused it).
+#[test]
+fn a_palette_of_part_entries_is_refused() {
+    let png = fs::read(wheelhouse().join("crates/wheelhouse-ffi/tests/image/pngsuite/basn3p02.png")).unwrap();
+    let plte = png.windows(4).position(|w| w == b"PLTE").unwrap() - 4;
+    let len = u32::from_be_bytes(png[plte..plte + 4].try_into().unwrap()) as usize;
+    for extra in [1u8, 2] {
+        let mut body = png[plte + 8..plte + 8 + len].to_vec();
+        body.extend(std::iter::repeat_n(0x40, extra as usize));
+        let mut bad = png[..plte].to_vec();
+        bad.extend(chunk(b"PLTE", &body));
+        bad.extend_from_slice(&png[plte + 12 + len..]);
+        let before = panics();
+        let result = decode(&bad, &mut Arena::default());
+        assert_eq!(panics(), before, "the decoder panicked");
+        assert!(result.is_none());
+    }
 }

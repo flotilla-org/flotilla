@@ -67,7 +67,7 @@ fn decode<'a>(data: &[u8], alloc: impl FnOnce(usize) -> Option<&'a mut [u8]>) ->
         return None;
     }
     let pixels = u64::from(width) * u64::from(height);
-    if pixels > WH_IMAGE_MAX_PIXELS {
+    if pixels > WH_IMAGE_MAX_PIXELS || !palettes_whole(data) {
         return None;
     }
     let mut decoder = Decoder::new(Cursor::new(data));
@@ -98,4 +98,20 @@ fn header_size(data: &[u8]) -> Option<(u32, u32)> {
     }
     let be32 = |at: usize| u32::from_be_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]]);
     Some((be32(16), be32(20)))
+}
+
+/// Whether every whole PLTE chunk holds whole entries. png 0.18.1 panics
+/// expanding one that does not; stb refused it.
+fn palettes_whole(data: &[u8]) -> bool {
+    let mut pos = 8;
+    while let Some(head) = data.get(pos..pos + 8) {
+        let len = u32::from_be_bytes([head[0], head[1], head[2], head[3]]) as usize;
+        match &head[4..8] {
+            b"PLTE" if !len.is_multiple_of(3) => return false,
+            b"IEND" => break,
+            _ => {}
+        }
+        pos = pos.saturating_add(12).saturating_add(len);
+    }
+    true
 }
