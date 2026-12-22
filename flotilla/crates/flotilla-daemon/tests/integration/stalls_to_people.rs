@@ -309,7 +309,7 @@ async fn what_an_ended_convoy_could_not_release_still_waits() {
             "inbox": "fleet:lab/role:operator",
             "relation": "system",
             "body": "Its environment could not be removed.",
-            "subject": { "address": format!("{about}/vessel:work"), "revision": "1" },
+            "references": [{ "address": format!("{about}/vessel:work"), "revision": "1", "subject": true }],
         },
     });
     let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
