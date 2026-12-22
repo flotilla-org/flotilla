@@ -1,6 +1,8 @@
 //! Accounts on a dummy fleet (#5140): dummy crews that need an account are bound, delivered,
 //! limited and rebound as a real harness's are, with placeholder credentials.
 
+use std::collections::BTreeSet;
+
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_protocol::{
@@ -74,6 +76,18 @@ async fn start(fleet: &TestDaemon, name: &str, pin: Option<&str>) -> String {
     convoy_named(fleet, name).await
 }
 
+/// `flotilla convoy rebind`, to `account` when it names one.
+async fn rebind(fleet: &TestDaemon, convoy: &str, account: Option<&str>) {
+    let action = CommandAction::ConvoyRebind {
+        namespace: Some(NAMESPACE.into()),
+        name: convoy.to_owned(),
+        role: "coder".into(),
+        account: account.map(str::to_owned),
+    };
+    let rebound = fleet.execute(action).await;
+    assert!(!matches!(rebound, CommandValue::Error { .. }), "rebind {convoy}: {rebound:?}");
+}
+
 /// The coder's bindings, as `flotilla convoy explain` shows them.
 async fn bindings(fleet: &TestDaemon, convoy: &str) -> Vec<ExplainedAccountBinding> {
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.to_owned() };
@@ -134,6 +148,34 @@ async fn a_dummy_crew_works_on_an_account_it_was_granted() {
     }
 }
 
+// Behaviour (#5140, #5139): under `ask` a crew stopped at its account's limit stays stopped and a
+// person is told once, with the accounts usable now and the command that moves it. That command
+// moves the crew, which starts again on the new account; at that account's limit the person is told
+// again, though its notice and reset are the first's. Limited accounts are not drawn again, and
+// the crew carries on once on an account that is not limited.
+#[tokio::test(start_paused = true)]
+async fn asked_at_each_limit_a_person_moves_the_crew_until_it_carries_on() {
+    let fleet = fleet(&(limited("claude-a") + &limited("claude-b")), weights(AtLimit::Ask)).await;
+    let convoy = start(&fleet, "asked", Some("claude-a")).await;
+    let asked = told(&fleet, "claude-a").await;
+    assert!(asked.contains("Usable accounts now: `claude-b`, `claude-c`"), "{asked}");
+    assert!(asked.contains(&format!("flotilla convoy rebind {convoy} --role coder")), "{asked}");
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!((account(&fleet, &convoy).await.as_str(), limit_messages(&fleet).await), ("claude-a", 1), "it waits, and asks once");
+
+    rebind(&fleet, &convoy, Some("claude-b")).await;
+    let asked = told(&fleet, "claude-b").await;
+    assert!(asked.contains("Usable accounts now: `claude-c`."), "{asked}");
+    assert_eq!(limit_messages(&fleet).await, 2);
+
+    rebind(&fleet, &convoy, None).await;
+    assert_eq!(account(&fleet, &convoy).await, "claude-c", "the draw leaves out both limited accounts");
+    landed(&fleet, &convoy).await;
+    assert_eq!(limit_messages(&fleet).await, 2, "nothing more is asked");
+    let next = start(&fleet, "next", None).await;
+    assert_eq!(account(&fleet, &next).await, "claude-c", "a new crew's draw leaves them out too");
+}
+
 // Behaviour (#5140): under `move` a crew at its account's limit moves by itself to a usable account
 // and carries on, asking no one. One whose account a person pinned is not moved: it asks.
 #[tokio::test(start_paused = true)]
@@ -154,6 +196,21 @@ async fn a_crew_moves_by_itself_unless_its_account_is_pinned() {
     let asked = told(&fleet, "claude-a").await;
     assert!(asked.contains("the role's account is pinned to `claude-a`") && asked.contains(&pinned), "{asked}");
     assert_eq!((account(&fleet, &pinned).await.as_str(), limit_messages(&fleet).await), ("claude-a", 1));
+}
+
+// Behaviour (#5139): under `move` a crew moves at each account's limit, though every account gives
+// the same notice and reset, and a person is asked once when no account is left.
+#[tokio::test(start_paused = true)]
+async fn a_crew_moves_at_each_limit_and_asks_once_no_account_is_left() {
+    let accounts = ACCOUNTS.map(limited).concat();
+    let fleet = fleet(&accounts, weights(AtLimit::Move)).await;
+    let convoy = start(&fleet, "everywhere", None).await;
+    fleet.wait("the person asked", |message: &ResourceObject<Message>| message.spec.body.contains("No other account is usable")).await;
+    let bound = bindings(&fleet, &convoy).await;
+    let tried = bound.iter().map(|binding| binding.credential.as_str()).collect::<BTreeSet<_>>();
+    assert_eq!((bound.len(), tried), (3, ACCOUNTS.into()), "it was on each account once: {bound:?}");
+    tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+    assert_eq!(limit_messages(&fleet).await, 1, "it asks once");
 }
 
 /// `/metrics`, as a scraper on this host reads it.
