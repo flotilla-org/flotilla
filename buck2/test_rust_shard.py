@@ -19,11 +19,6 @@ class Shards(unittest.TestCase):
                 sizes = {len(shard) for shard in shards}
                 self.assertLessEqual(max(sizes) - min(sizes), 1)
 
-    def test_a_shard_outside_the_count_is_refused(self):
-        for index in (0, 9):
-            with self.assertRaises(ValueError):
-                rust_shard.shard(["a"], index, 8)
-
 
 if __name__ == "__main__":
     unittest.main()

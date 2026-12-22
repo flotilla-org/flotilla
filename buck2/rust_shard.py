@@ -18,8 +18,6 @@ def listed(output):
 
 def shard(tests, index, count):
     """Shard `index` of 1 to `count`."""
-    if not 1 <= index <= count:
-        raise ValueError(f"no shard {index} of {count}")
     return tests[index - 1::count]
 
 

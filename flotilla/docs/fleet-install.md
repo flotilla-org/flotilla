@@ -654,15 +654,14 @@ home as its `originRoot`.
 `fleet-install --canary <generation>` stages and probes a named generation
 without activation, for an operator. Rollback does not run a canary. The real-Codex optional probe is not implemented.
 
-`scripts/test-fleet-install.sh` drives the canary runner through
+`buck2 test //flotilla:fleet-install` drives the canary runner through
 `fleet-install follow`, and includes `scripts/test-fleet-canary.sh`, which
 covers the probe's lifecycle scenarios through injected subprocess seams. It
 also runs the production setup through convoy admission against the CLI and
 daemon Buck builds (`FLEET_CANARY_FLOTILLA` and `FLEET_CANARY_FLOTILLAD`), then
-stops without waiting for Docker. `buck2 test //flotilla:fleet-install` builds
-both and runs the suite: each part in `scripts/fleet-install-tests/` as a test
+stops without waiting for Docker. The suite is each part in `scripts/fleet-install-tests/` as a test
 of its own (`//flotilla:fleet-install-linux` and so on), side by side, and a new
-part without being listed. `scripts/test-fleet-install.sh linux` runs one part
+part without being listed. `scripts/fleet-install-tests/linux.sh` runs one part
 by hand. Real
 Docker runs on the canary runner are the operator's acceptance after merge. This gate replaces the manual
 post-roll "does a fresh crew launch" check.
@@ -705,7 +704,7 @@ post-install Cleat turnover already delegate to the selected generation's CLI.
 The shell retains download, verification, selection, service control and handoff.
 
 Run `ci/fleet-candidates/test-generation-validation.sh` and
-`buck2 test //flotilla:fleet-install` (`scripts/test-fleet-install.sh`) for local acceptance. The helper unit tests
+`buck2 test //flotilla:fleet-install` for local acceptance. The helper unit tests
 inject filesystem and entropy boundaries; the shell suite exercises bootstrap
 and handoff with fixture commands, and includes the canary contracts. For live
 operator acceptance on the canary runner after merge, run:
@@ -790,7 +789,7 @@ and rerun. Then run `scripts/fleet-bootstrap-acceptance.sh` on the canary runner
 normal installation.
 
 Local coverage is `python3 scripts/test-fleet-preroll-checks.py`, also included
-in `scripts/test-fleet-install.sh`. `--host-command /path/to/executable` injects
+in `buck2 test //flotilla:fleet-install`. `--host-command /path/to/executable` injects
 the process boundary: it receives `HOST COMMAND` as two arguments, a Python
 program on stdin, and returns a JSON array of hashes on stdout. Production
 uses batch-mode SSH and Proxmox guest-exec; tests use no SSH or live fleet.
@@ -820,7 +819,7 @@ Promote, sign and finalize need no leg of their own here: they run from the
 run's own commit through `lab-release-bootstrap`. `FLEET_INSTALL_ROOT` and
 `XDG_CONFIG_HOME` select the fleet root and daemon configuration as for
 `fleet-install`. Local coverage is `python3 scripts/test-rehearse-release-chain.py`,
-also included in `scripts/test-fleet-install.sh`.
+also included in `buck2 test //flotilla:fleet-install`.
 
 ## Declared-query SQLite indexes and rollback (#3057)
 

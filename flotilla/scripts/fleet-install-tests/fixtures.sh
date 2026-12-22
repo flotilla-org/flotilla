@@ -1,4 +1,4 @@
-# What each part of the fleet installer's contract (scripts/test-fleet-install.sh) installs from
+# What each part of the fleet installer's contract (//flotilla:fleet-install) installs from
 # and with: two generations and one whose installer refuses, the doubles at the installer's
 # process boundaries (curl, systemctl, launchctl, codesign, git, ...), and the ways to run it. A
 # part sources this file, and so has a temporary root of its own.
