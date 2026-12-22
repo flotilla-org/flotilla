@@ -6,7 +6,9 @@ own user service and installs each generation the channel moves to (see
 installs what a channel names once, and `scripts/fleet-install <generation>`
 installs a named generation by hand, using the configured fleet reader
 credential. `scripts/fleet-install rollback` restores the previous verified
-generation. `status` reports the current generation, what the followed channel
+generation and confirms its daemon's health as an install does; a daemon that
+fails the confirmation leaves the rollback in place and exits non-zero, naming
+the refusal. `status` reports the current generation, what the followed channel
 names, and each host's interface versions.
 
 ## Release channels

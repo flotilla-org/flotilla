@@ -1742,6 +1742,8 @@ async fn list_backings_rejects_incomplete_identity() {
 async fn docker_provisions_prepared_digest_and_refuses_another_instance() {
     let runner = Arc::new(QueuedRunner::new([
         Ok("held".into()),
+        // No interrupted launch's container under the name.
+        Ok(String::new()),
         Ok("container-id".into()),
         Ok(format!("sha256:{}", "a".repeat(64))),
         Ok(r#"["HOME=/tmp","PATH=/usr/bin:/bin"]"#.into()),

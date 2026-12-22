@@ -2,7 +2,9 @@
 //! each Binding of a home's front door that appears, changes state or goes tells what waits on that
 //! home to try again, and starts or stops following the home's log through the door. One feed per
 //! daemon, read again when Tender's control socket comes back; what it says is held only for the
-//! feed that says it.
+//! feed that says it. A home is followed only through a door its fleet's designation lists the
+//! publisher of among its homes (#5116), and the doors are weighed again when the designation
+//! changes.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -10,6 +12,9 @@ use std::{
     sync::Arc,
 };
 
+use futures::StreamExt;
+
+use crate::fleet_members::FleetMembers;
 use flotilla_protocol::result_set::front_door;
 use flotilla_provider_runtime::{http_channel_label, HttpClient, ReqwestHttpClient};
 use flotilla_provisioning::engine::controller::DoorChanges;
@@ -28,17 +33,24 @@ use super::tender_link::TenderWatch;
 use crate::server::change_stream::Replication;
 
 /// Follows the feed of the Tender whose runtime directory is `runtime`, telling `doors` and
-/// `replication` of the front doors of `fleet`, this host's, until the task is aborted.
-pub(super) fn spawn_door_changes(runtime: PathBuf, fleet: String, doors: DoorChanges, replication: Arc<Replication>) -> JoinHandle<()> {
-    tokio::spawn(attributed(caller("tender change feed"), follow(runtime, fleet, doors, replication)))
+/// `replication` of the front doors of `fleet`, this host's, whose publishers `members` lists as
+/// the fleet's homes, until the task is aborted.
+pub(super) fn spawn_door_changes(
+    runtime: PathBuf,
+    fleet: String,
+    members: FleetMembers,
+    doors: DoorChanges,
+    replication: Arc<Replication>,
+) -> JoinHandle<()> {
+    tokio::spawn(attributed(caller("tender change feed"), follow(runtime, fleet, members, doors, replication)))
 }
 
-async fn follow(runtime: PathBuf, fleet: String, doors: DoorChanges, replication: Arc<Replication>) {
+async fn follow(runtime: PathBuf, fleet: String, members: FleetMembers, doors: DoorChanges, replication: Arc<Replication>) {
     let (wake, mut woken) = mpsc::unbounded_channel();
     let mut watch = TenderWatch::new(runtime.clone(), wake);
     loop {
         watch.arm();
-        match read(&runtime, &fleet, &doors, &replication).await {
+        match read(&runtime, &fleet, &members, &doors, &replication).await {
             Ok(()) => info!("Tender's change feed ended; following it again when Tender starts"),
             Err(reason) => warn!(%reason, "Tender's change feed is not followed until Tender's control socket changes"),
         }
@@ -56,11 +68,34 @@ struct Doors {
     doors: BTreeMap<PublicationId, (String, Option<PathBuf>)>,
     /// Another fleet's doors, told of once each.
     ignored: BTreeSet<PublicationId>,
+    /// The Tender instances the fleet's designation lists as its homes; `None` while it lists none
+    /// (shim `undesignated-front-door`, `fleet_members`), when every door of the fleet is followed.
+    homes: Option<BTreeSet<String>>,
+    /// Doors of the fleet whose publisher the designation does not list, told of once each.
+    unlisted: BTreeSet<PublicationId>,
 }
 
 impl Doors {
     fn new(fleet: &str) -> Self {
-        Self { fleet: fleet.to_owned(), doors: BTreeMap::new(), ignored: BTreeSet::new() }
+        Self { fleet: fleet.to_owned(), doors: BTreeMap::new(), ignored: BTreeSet::new(), homes: None, unlisted: BTreeSet::new() }
+    }
+
+    /// Takes the designation's homes as they are now, answering every home a door was told of, so
+    /// each is weighed again: a home newly listed is followed, one no longer listed is not.
+    fn designated(&mut self, homes: Option<BTreeSet<String>>) -> BTreeSet<String> {
+        if self.homes != homes {
+            self.homes = homes;
+            self.unlisted.clear();
+        }
+        self.doors.values().map(|(home, _)| home.clone()).collect()
+    }
+
+    /// Whether the designation lists the publisher of `publication` among the fleet's homes.
+    fn listed(&self, publication: &PublicationId) -> bool {
+        match &self.homes {
+            None => true,
+            Some(homes) => publication.scope.owner().is_some_and(|publisher| homes.contains(&publisher.0)),
+        }
     }
 
     /// Records `binding`, returning the home whose door it is, when it is a door of this fleet. A
@@ -81,16 +116,28 @@ impl Doors {
 
     fn removed(&mut self, publication: &PublicationId) -> Option<String> {
         self.ignored.remove(publication);
+        self.unlisted.remove(publication);
         self.doors.remove(publication).map(|(home, _)| home)
     }
 
-    /// An available door of `home`.
-    fn door(&self, home: &str) -> Option<PathBuf> {
-        self.doors.values().find(|(of, door)| of == home && door.is_some()).and_then(|(_, door)| door.clone())
+    /// An available door of `home` whose publisher the designation lists among the fleet's homes.
+    fn door(&mut self, home: &str) -> Option<PathBuf> {
+        let mut found = None;
+        for (publication, (of, door)) in &self.doors {
+            let Some(door) = door.as_ref().filter(|_| of == home) else { continue };
+            if !self.listed(publication) {
+                if self.unlisted.insert(publication.clone()) {
+                    info!(%publication, %home, "not following a home whose Tender instance the fleet's designation does not list among its homes");
+                }
+                continue;
+            }
+            found.get_or_insert_with(|| door.clone());
+        }
+        found
     }
 
     /// Follows `home` through an available door of it, or stops following it when it has none.
-    async fn settle(&self, home: &str, replication: &Replication) {
+    async fn settle(&mut self, home: &str, replication: &Replication) {
         match self.door(home) {
             Some(door) => replication.follow(home, door).await,
             None => replication.unfollow(home).await,
@@ -100,7 +147,7 @@ impl Doors {
 
 /// Reads the feed until it ends, telling `doors` of each home whose front door's Binding changed
 /// and `replication` where each home's available door is.
-async fn read(runtime: &Path, fleet: &str, doors: &DoorChanges, replication: &Replication) -> Result<(), String> {
+async fn read(runtime: &Path, fleet: &str, members: &FleetMembers, doors: &DoorChanges, replication: &Replication) -> Result<(), String> {
     let client = ReqwestHttpClient::local(&control_socket(runtime))?;
     let url = Url::parse(&format!("http://tender{EVENTS}")).map_err(|error| error.to_string())?;
     let mut request = Request::new(Method::GET, url);
@@ -111,6 +158,9 @@ async fn read(runtime: &Path, fleet: &str, doors: &DoorChanges, replication: &Re
     }
     let (mut body, mut items) = (response.into_body(), Items::new(Encoding::Json));
     let mut bound = Doors::new(fleet);
+    // Followed from before the first reading, so a change between them is not missed.
+    let mut designations = members.changes().await?;
+    bound.designated(designated_homes(members, None).await);
     loop {
         while let Some(event) = items.take::<Event>()? {
             let home = match &event {
@@ -130,9 +180,34 @@ async fn read(runtime: &Path, fleet: &str, doors: &DoorChanges, replication: &Re
                 doors.changed(&home);
             }
         }
-        match body.chunk().await? {
-            Some(bytes) => items.push(&bytes),
-            None => return Ok(()),
+        tokio::select! {
+            chunk = body.chunk() => match chunk? {
+                Some(bytes) => items.push(&bytes),
+                None => return Ok(()),
+            },
+            changed = designations.next() => {
+                if changed.is_none() {
+                    return Err("this host's FleetDesignation is no longer followed".into());
+                }
+                let current = bound.homes.clone();
+                let homes = bound.designated(designated_homes(members, current).await);
+                for home in homes.into_iter().chain(replication.followed()).collect::<BTreeSet<_>>() {
+                    bound.settle(&home, replication).await;
+                    doors.changed(&home);
+                }
+            }
+        }
+    }
+}
+
+/// The Tender instances the designation lists as the fleet's homes, or `None` while it lists none.
+/// An unreadable designation keeps `previous`.
+async fn designated_homes(members: &FleetMembers, previous: Option<BTreeSet<String>>) -> Option<BTreeSet<String>> {
+    match members.designation().await {
+        Ok(designation) => designation.map(|spec| spec.homes.into_iter().collect()),
+        Err(reason) => {
+            warn!(%reason, "keeping the fleet's homes as last read");
+            previous
         }
     }
 }
