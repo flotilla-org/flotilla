@@ -413,7 +413,9 @@ uishell_local_groups_diagnostics(CFG_Node *window)
   GroupsCheck(state && state->core, "sidebar fixture core");
   if(!ok) { scratch_end(scratch); return 0; }
 
-  //- One group: the section borrows its name, and renaming either renames both.
+  //- One group: the section shows its name through the core's view. The
+  //  title, rename and delete rules are the core's (locals/tests.rs); these
+  //  edits set up what the UI checks below read.
   UIShell_LocalGroup *made_builds = uishell_sidebar_local_new_group(window, str8_lit("Builds"));
   String8 section_id = push_str8_copy(arena, made_builds->section->id);
   String8 builds_id = push_str8_copy(arena, made_builds->id);
@@ -421,9 +423,6 @@ uishell_local_groups_diagnostics(CFG_Node *window)
   GroupsCheck(str8_match(uishell_local_groups_label(arena, state, str8_lit(".section"), section_id), str8_lit("Builds"), 0),
               "a section with one group and no name of its own shows the group's name");
   uishell_sidebar_local_rename_section(window, section_id, str8_lit("Nightly"));
-  GroupsCheck(str8_match(uishell_local_groups_label_of(window, builds_id), str8_lit("Nightly"), 0) &&
-              !uishell_sidebar_local_section(window, section_id)->named,
-              "renaming a section that borrows its only group's name renames the group");
 
   //- A second group: the section shows both groups' names, and groups show their own.
   UIShell_LocalGroup *made_tests = uishell_sidebar_local_add_group(window, section_id, str8_lit("Tests"));
@@ -433,13 +432,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
               str8_match(uishell_local_groups_label(arena, state, str8_lit(".group"), tests_id), str8_lit("Tests"), 0),
               "with several groups and no name of its own, a section shows their names, joined");
   uishell_sidebar_local_rename_section(window, section_id, str8_zero());
-  GroupsCheck(str8_match(uishell_local_groups_title(arena, window, section_id), str8_lit("Nightly, Tests"), 0) &&
-              !uishell_sidebar_local_section(window, section_id)->named,
-              "clearing the name of a section showing its groups' names changes nothing");
   uishell_sidebar_local_rename_section(window, section_id, str8_lit("CI"));
-  GroupsCheck(str8_match(uishell_local_groups_title(arena, window, section_id), str8_lit("CI"), 0) &&
-              str8_match(uishell_local_groups_label_of(window, builds_id), str8_lit("Nightly"), 0),
-              "with several groups, renaming the section names the section only");
 
   //- New workspace here lives in the group; deleting the group moves it home.
   CFG_Node *made = &cfg_nil_node;
@@ -467,19 +460,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     retracted &= !str8_match(uishell_sidebar_string(n.entity.id), tests_id, 0);
   }
   GroupsCheck(retracted, "a deleted group's entity leaves the core's view");
-  GroupsCheck(str8_match(uishell_local_groups_title(arena, window, section_id), str8_lit("CI"), 0), "a name you gave the section sticks with one group again");
   uishell_sidebar_local_rename_section(window, section_id, str8_zero());
-  GroupsCheck(str8_match(uishell_local_groups_title(arena, window, section_id), str8_lit("Nightly"), 0), "clearing the section's name makes it show its group's again");
-
-  //- The default section and group can't be deleted.
-  String8 workspaces_section = push_str8_copy(arena, uishell_local_groups_section_of(window, uishell_sidebar_default_local_id));
-  uishell_sidebar_local_delete_group(window, uishell_sidebar_default_local_id);
-  uishell_sidebar_local_delete_section(window, workspaces_section);
-  GroupsCheck(uishell_sidebar_local_group(window, uishell_sidebar_default_local_id) && uishell_sidebar_local_section(window, workspaces_section),
-              "the default section and group stay");
-  uishell_sidebar_local_move_group(window, uishell_sidebar_default_local_id, section_id, str8_zero());
-  GroupsCheck(str8_match(uishell_local_groups_section_of(window, uishell_sidebar_default_local_id), workspaces_section, 0),
-              "the default group stays in its section: it can't be moved out");
 
   //- The section menu: right-click its title. New group adds a group and
   //  opens its rename; Enter applies the name typed.
@@ -1364,7 +1345,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
     GroupsCheck(seen && none && filled, "the leftover section, standing aside, takes no share of the sidebar");
   }
 
-  fprintf(stderr, "Local groups diagnostics: %s (borrowed titles, rename, second group, new workspace here, delete group, delete section, default kept, rename in place, Esc, section menu, new group renamed in its header, group menu, make footers, header click, count, rename and ⋯, group drag between sections from the header edge, group to a docking site, one-group section title drag, default group stays, View label follows, New section, header holds its panel's Views through the tab list renderer, collapsed count beside the title, one +N chip for the hidden, +N menu selects, list ends before the header controls, rename among several, right click on a tab, section collapse, × and drag, collapse gives space back, hidden leftover takes no space)\n",
+  fprintf(stderr, "Local groups diagnostics: %s (published titles, new workspace here, delete group, delete section, rename in place, Esc, section menu, new group renamed in its header, group menu, make footers, header click, count, rename and ⋯, group drag between sections from the header edge, group to a docking site, one-group section title drag, default group stays, View label follows, New section, header holds its panel's Views through the tab list renderer, collapsed count beside the title, one +N chip for the hidden, +N menu selects, list ends before the header controls, rename among several, right click on a tab, section collapse, × and drag, collapse gives space back, hidden leftover takes no space)\n",
           ok ? "passed" : "FAILED");
   scratch_end(scratch);
   return ok;
