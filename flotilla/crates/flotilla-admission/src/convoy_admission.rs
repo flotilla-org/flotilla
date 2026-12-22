@@ -26,8 +26,9 @@ use flotilla_protocol::agent_choice::{fed_shape, segments_of, FEARNOUGHT_NEED};
 use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::{
-    CanonicalHostId, CommandValue, ConvoyNaming, EnvironmentId, FulfilmentAllocation, FulfilmentAllocationCandidate, PlacementDecision,
-    PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
+    AgentOverride, CanonicalHostId, CommandValue, ConvoyNaming, ConvoyStartIntent, EnvironmentId, FulfilmentAllocation,
+    FulfilmentAllocationCandidate, PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef,
+    SourceKind, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::account_access::PendingBinding;
@@ -60,6 +61,7 @@ use tracing::{debug, info, warn};
 
 use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
+use crate::preview::{Machine, MachineClashes, PreviewLog};
 use crate::project_ops;
 use crate::support::{
     authoritative_placement_host, ensure_prepared_placement_snapshot, ensure_prepared_workflow_snapshot, home_copy_wins_by_name,
@@ -711,23 +713,39 @@ impl ConvoyAdmission {
         intent: &flotilla_protocol::ConvoyStartIntent,
         dispatching_principal_ref: &PrincipalRef,
     ) -> flotilla_protocol::ConvoyPreview {
-        let reads = match AdmissionReadContext::load(self, namespace, intent, None, true).await {
-            Ok(reads) => reads,
-            Err(reason) => return crate::preview::refused(reason),
-        };
-        let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
-        let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
-        let log =
-            reads.preview.expect("a preview's resolution keeps its log").into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
-        let (accounts, open) = match &prepared {
-            Ok(admission) => (
-                Some(self.preview_accounts(namespace, intent, admission).await),
-                self.judge_open_harnesses(namespace, intent, dispatching_principal_ref, &log, admission).await,
-            ),
-            Err(_) => (None, Vec::new()),
-        };
+        let projects = flotilla_store::read_definition_catalog(&*self.kinds.projects, namespace).await.unwrap_or_default();
+        let mut project_source = SourceKind::Request;
+        let mut named = intent.clone();
+        if named.project_ref.trim().is_empty() {
+            project_source = SourceKind::Unset;
+            if let Some(fleet) = fleet_designations(&*self.kinds.designations, namespace).await.unwrap_or_default().first() {
+                named.project_ref.clone_from(&fleet.spec.project);
+                project_source = SourceKind::Fleet;
+            }
+        }
+        let intent = &named;
+        let (log, notes, prepared) = self.resolve_preview(namespace, intent, dispatching_principal_ref, None).await;
+        let mut accounts = None;
+        let mut open = Vec::new();
+        match &prepared {
+            Ok(admission) => {
+                accounts = Some(self.preview_accounts(namespace, intent, admission).await);
+                open = self.judge_open_harnesses(namespace, intent, dispatching_principal_ref, &log, admission).await;
+            }
+            // Resolved without its account pins, a start they refuse still shows the accounts there are.
+            Err(_) if !intent.account_pins.is_empty() => {
+                let unpinned = ConvoyStartIntent { account_pins: Vec::new(), ..intent.clone() };
+                if let (_, _, Ok(admission)) = self.resolve_preview(namespace, &unpinned, dispatching_principal_ref, None).await {
+                    accounts = Some(self.preview_accounts(namespace, intent, &admission).await);
+                }
+            }
+            Err(_) => {}
+        }
+        let clashes = self.judge_machine_choices(namespace, intent, dispatching_principal_ref, &log).await;
         crate::preview::document(crate::preview::Resolved {
             intent,
+            project_source,
+            projects: &projects,
             log,
             notes,
             prepared: prepared.as_ref(),
@@ -735,8 +753,110 @@ impl ConvoyAdmission {
             templates: &*self.kinds.workflow_templates,
             namespace,
             open,
+            clashes,
         })
         .await
+    }
+
+    /// One preview's resolution of `intent`, its draw for a role settled on a harness when
+    /// `supposed` names one: what it kept, its notes, and the start it prepared or the refusal.
+    fn resolve_preview<'a>(
+        &'a self,
+        namespace: &'a str,
+        intent: &'a ConvoyStartIntent,
+        dispatching_principal_ref: &'a PrincipalRef,
+        supposed: Option<(&'a str, &'a str)>,
+    ) -> futures::future::BoxFuture<'a, (PreviewLog, Vec<String>, Result<PreparedConvoyAdmission, String>)> {
+        // Boxed: a preview resolves its start several times over, and each is a deep future.
+        Box::pin(async move {
+            let reads = match AdmissionReadContext::load(self, namespace, intent, None, true).await {
+                Ok(reads) => reads,
+                Err(reason) => return (PreviewLog::default(), Vec::new(), Err(reason)),
+            };
+            reads.with_preview(|log| {
+                log.stage(crate::preview::Stage::Workflow);
+                if let Some((role, harness)) = supposed {
+                    log.suppose(role, harness);
+                }
+            });
+            let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
+            let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
+            let log = reads.preview.expect("a preview's resolution keeps its log");
+            (log.into_inner().unwrap_or_else(|poisoned| poisoned.into_inner()), notes, prepared)
+        })
+    }
+
+    /// Which machines and agents do not go together, among what the request chose: each machine
+    /// the chosen agents rule out, and each harness the chosen machine rules out, told by the same
+    /// resolution made without the choice, or with the other one.
+    async fn judge_machine_choices(
+        &self,
+        namespace: &str,
+        intent: &ConvoyStartIntent,
+        dispatching_principal_ref: &PrincipalRef,
+        log: &PreviewLog,
+    ) -> MachineClashes {
+        let mut clashes = MachineClashes::default();
+        let unplaced = ConvoyStartIntent { placement_policy: None, escalation_reason: None, ..intent.clone() };
+        let machines = log.all_machines();
+        let refused: Vec<(&String, &String)> =
+            machines.iter().filter_map(|(kind, machine)| Some((kind, machine.refused.as_ref()?))).collect();
+        // The harnesses alone first: with one freed, the chosen model may still run elsewhere.
+        for freed in [["harness", ""], ["harness", "model"]] {
+            let chosen = |field: &str, choice: &AgentOverride| match field {
+                "harness" => choice.adapter.is_some(),
+                "model" => choice.model.is_some(),
+                _ => false,
+            };
+            let names: Vec<(&str, &str)> = freed
+                .iter()
+                .flat_map(|field| {
+                    intent.agent_overrides.iter().filter(|choice| chosen(field, choice)).map(|choice| (*field, &*choice.capability))
+                })
+                .collect();
+            if refused.iter().all(|(kind, _)| clashes.machines.contains_key(*kind)) || names.is_empty() {
+                continue;
+            }
+            let mut without = unplaced.clone();
+            for choice in &mut without.agent_overrides {
+                choice.adapter = None;
+                choice.shape = None;
+                if freed.contains(&"model") {
+                    choice.model = None;
+                }
+            }
+            without.agent_overrides.retain(|choice| choice.model.is_some());
+            let (freed_log, _, _) = self.resolve_preview(namespace, &without, dispatching_principal_ref, None).await;
+            let freed_machines = freed_log.all_machines();
+            for (kind, reason) in &refused {
+                if freed_machines.get(*kind).is_some_and(|machine| machine.refused.is_none()) && !clashes.machines.contains_key(*kind) {
+                    let named = names.iter().map(|(field, capability)| (field.to_string(), capability.to_string())).collect();
+                    clashes.machines.insert((*kind).clone(), (named, (*reason).clone()));
+                }
+            }
+        }
+        if let Some(pinned) = intent.placement_policy.as_deref() {
+            for (capability, harness) in log.harness_choices(intent) {
+                let mut with = unplaced.clone();
+                match with.agent_overrides.iter_mut().find(|choice| choice.capability == capability) {
+                    Some(choice) => {
+                        choice.adapter = Some(harness.clone());
+                        choice.shape = None;
+                    }
+                    None => with.agent_overrides.push(AgentOverride {
+                        capability: capability.clone(),
+                        adapter: Some(harness.clone()),
+                        model: None,
+                        shape: None,
+                    }),
+                }
+                let (with_log, _, _) = self.resolve_preview(namespace, &with, dispatching_principal_ref, None).await;
+                if let Some(reason) = with_log.all_machines().remove(pinned).and_then(|machine| machine.refused) {
+                    clashes.harnesses.insert((capability, harness), reason);
+                }
+            }
+        }
+        clashes
     }
 
     /// Each harness the preview's draw left open, judged by the same resolution settled on it: a
@@ -758,16 +878,9 @@ impl ConvoyAdmission {
         };
         let mut open = log.open_harnesses(&admission.workflow);
         for harness in &mut open {
-            harness.outcome = match AdmissionReadContext::load(self, namespace, intent, None, true).await {
-                Ok(reads) => {
-                    reads.with_preview(|log| log.suppose(&harness.role, &harness.harness));
-                    match reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await {
-                        Ok(other) => Ok(Some(placed(&other)).filter(|other| *other != placed(admission)).flatten()),
-                        Err(reason) => Err(reason),
-                    }
-                }
-                Err(reason) => Err(reason),
-            };
+            let supposed = Some((&*harness.role, &*harness.harness));
+            let (_, _, other) = self.resolve_preview(namespace, intent, dispatching_principal_ref, supposed).await;
+            harness.outcome = other.map(|other| Some(placed(&other)).filter(|other| *other != placed(admission)).flatten());
         }
         open
     }
@@ -3278,6 +3391,29 @@ impl AdmissionReadContext<'_> {
                 image_cost,
             });
         }
+        if purpose == PlacementPurpose::Admission {
+            self.with_preview(|log| {
+                let vessel = workflow.vessels.first().map_or("", |vessel| vessel.name.as_str());
+                let viable = candidates.iter().map(|candidate| {
+                    let host = hosts.iter().find(|host| host.metadata.name == candidate.host_ref);
+                    let host = host.map(|host| host.spec.display_name.clone()).filter(|name| !name.is_empty());
+                    let name = candidate.kind.metadata.name.clone();
+                    let machine = Machine::new(&name, &candidate.host_ref, host.unwrap_or_else(|| candidate.host_ref.clone()));
+                    (name, machine)
+                });
+                let refused = rejected.iter().map(|refusal| {
+                    let host = &refusal.target_host;
+                    let mut machine = Machine::new(&refusal.kind, host.reference.as_str(), host.display_name.clone());
+                    // One taken only when it is pinned can still be chosen.
+                    match refusal.reason == SSH_HOST_PIN_ONLY {
+                        true => machine.condition = Some(refusal.reason.clone()),
+                        false => machine.refused = Some(refusal.reason.clone()),
+                    }
+                    (refusal.kind.clone(), machine)
+                });
+                log.machines(vessel, viable.chain(refused).collect());
+            });
+        }
         if candidates.is_empty() {
             let role_needs = workflow
                 .vessels
@@ -3351,6 +3487,7 @@ impl AdmissionReadContext<'_> {
             && has_unreserved
             && escalation_reason.is_none_or(|reason| reason.trim().is_empty())
         {
+            self.with_preview(crate::preview::PreviewLog::escalates);
             return Err(format!(
                 "fulfilment `{}` reserves scarce platform capacity; supply --escalation-reason to pin it for work without a platform need",
                 selected.kind.metadata.name
@@ -3360,6 +3497,7 @@ impl AdmissionReadContext<'_> {
             && !minimal.contains(&selected.kind.metadata.name)
             && escalation_reason.is_none_or(|reason| reason.trim().is_empty())
         {
+            self.with_preview(crate::preview::PreviewLog::escalates);
             return Err(format!(
                 "fulfilment `{}` exceeds minimal alternatives {}; supply --escalation-reason",
                 selected.kind.metadata.name,
@@ -3447,6 +3585,7 @@ impl AdmissionReadContext<'_> {
                                 }
                             }
                         }
+                        self.with_preview(|log| log.split(&vessel.name));
                         workflow.vessels.splice(index..=index, split.clone());
                         workflow.allocation.retain(|decision| decision.vessel != vessel.name);
                         workflow.allocation.extend(split.iter().map(|part| AllocationDecision {

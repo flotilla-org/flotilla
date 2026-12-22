@@ -198,7 +198,10 @@ Semantics worth knowing:
 
 `flotilla convoy preview` takes the same flags and prints what the start would
 use, where each value comes from and what it would refuse, without starting
-anything; a draw is shown as its odds.
+anything; a draw is shown as its odds. Each value lists its options: one that
+does not go with a choice you made names it, and one no start here can use says
+why. Without `--project` it previews the fleet's designated project, which
+`convoy start` never assumes.
 
 Reach for it when coding work should run on a different harness than the
 default — most often when one subscription's weekly budget is spent and the
