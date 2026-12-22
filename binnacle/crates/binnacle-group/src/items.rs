@@ -13,7 +13,7 @@ use std::ops::Range;
 
 use binnacle_core::{AggregateValue, Condition, Key, Scalar, SortColumn, SortDirection, Value};
 
-pub use crate::engine::{Predicate, answer};
+pub use crate::engine::{Predicate, answer, membership};
 pub use crate::memory::Figure;
 pub use crate::store::{ItemStore, JOURNAL, Journal};
 
@@ -328,6 +328,17 @@ pub enum GroupBy {
         several: Several,
         missing: Missing,
     },
+    /// A categorical field with an explicit ascending key order. Listed
+    /// values precede unlisted values, which keep their ordinary key order.
+    /// The earliest listed value wins for Several::First regardless of
+    /// display direction. With none listed the source's first value wins.
+    /// Duplicate ranks use the first occurrence. Group keys stay unchanged.
+    OrderedField {
+        field: Key,
+        several: Several,
+        missing: Missing,
+        order: std::sync::Arc<[Value]>,
+    },
     /// The item the relation held in field `relation` refers it to: its
     /// parent, under a Parent relation. Each item has one, so there is no
     /// policy for several. Consecutive levels on the same relation follow
@@ -446,6 +457,32 @@ pub enum GroupKey {
     Mixed,
     /// The items with no value at an `overflow` level (N/A).
     Overflow,
+}
+
+/// One item's placements in the applied Structure, independent of paging or
+/// expansion. See [`membership`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Membership {
+    /// None if absent or sliced out. Otherwise each level lists its distinct
+    /// keys, in source order. An empty level hides the item from there down.
+    /// Keeping levels separate avoids expanding a product of copies.
+    pub levels: Option<Vec<Vec<GroupKey>>>,
+    /// The same diagnostics as a root [`answer`].
+    pub not_applied: Vec<NotApplied>,
+}
+
+impl Membership {
+    /// Whether this item belongs under a group's [`Query::within`] in the
+    /// same Structure and snapshot. An empty path tests the root.
+    pub fn contains(&self, within: &[GroupKey]) -> bool {
+        self.levels.as_ref().is_some_and(|levels| {
+            within.len() <= levels.len()
+                && within
+                    .iter()
+                    .zip(levels)
+                    .all(|(key, keys)| keys.contains(key))
+        })
+    }
 }
 
 /// How many groups or members a link asks for at first.

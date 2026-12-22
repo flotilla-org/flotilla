@@ -18,7 +18,7 @@ use binnacle_core::{AggregateValue, Condition, ConditionKind, Key, Scalar, SortD
 use binnacle_group::items::{
     Attribute, Body, Delta, Description, Figure, GroupBy, GroupKey, GroupOrder, Item, ItemField,
     ItemSource, ItemStore, Missing, OrderBy, Query, Relation, RelationField, Response, Several,
-    Structure, Version, apply,
+    Structure, Version, apply, membership,
 };
 use hegel::TestCase;
 use hegel::generators as gs;
@@ -114,7 +114,13 @@ fn single(tc: &TestCase) -> GroupBy {
         Several::First,
     ]));
     let missing = tc.draw(missing());
-    match tc.draw(gs::integers::<u8>().max_value(3)) {
+    match tc.draw(gs::integers::<u8>().max_value(4)) {
+        4 => GroupBy::OrderedField {
+            field: Key(100),
+            several,
+            missing,
+            order: [text("d"), text("b"), text("d")].into(),
+        },
         3 => GroupBy::Ancestor {
             relation: PARENT,
             depth: tc.draw(gs::integers::<usize>().max_value(3)),
@@ -287,8 +293,17 @@ impl Model<'_> {
                 field,
                 several,
                 missing,
+            }
+            | GroupBy::OrderedField {
+                field,
+                several,
+                missing,
+                ..
             } => {
-                let values = Self::values(d, *field);
+                let mut values = Self::values(d, *field);
+                if let GroupBy::OrderedField { order, .. } = level {
+                    values.sort_by_key(|v| order.iter().position(|x| x == v).unwrap_or(usize::MAX));
+                }
                 match key {
                     GroupKey::Overflow => values.is_empty() && *missing == Missing::Overflow,
                     GroupKey::Mixed => values.len() > 1 && *several == Several::Mixed,
@@ -342,6 +357,7 @@ fn hidden(level: &GroupBy) -> GroupBy {
     let mut level = level.clone();
     match &mut level {
         GroupBy::Field { missing, .. }
+        | GroupBy::OrderedField { missing, .. }
         | GroupBy::Relation { missing, .. }
         | GroupBy::Ancestor { missing, .. }
         | GroupBy::FirstOf { missing, .. } => *missing = Missing::Hide,
@@ -427,9 +443,17 @@ fn check(store: &ItemStore, model: &Model<'_>, query: &Query, page: u64) {
         )
     };
     let tail = |k: &GroupKey| matches!(k, GroupKey::Mixed | GroupKey::Overflow);
+    let position = |key: &GroupKey| match (&model.structure.levels[at], key) {
+        (GroupBy::OrderedField { order, .. }, GroupKey::Value(value)) => {
+            order.iter().position(|v| v == value).unwrap_or(usize::MAX)
+        }
+        _ => usize::MAX,
+    };
     expected.sort_by(|a, b| {
         let primary = match order.by {
-            OrderBy::Key => a.0.cmp(&b.0),
+            OrderBy::Key => position(&a.0)
+                .cmp(&position(&b.0))
+                .then_with(|| a.0.cmp(&b.0)),
             OrderBy::Count => rank(&a.1).0.cmp(&rank(&b.1).0),
             OrderBy::Value(_) => rank(&a.1).1.cmp(&rank(&b.1).1),
         };
@@ -490,6 +514,21 @@ fn the_engine_groups_as_the_naive_model_does(tc: TestCase) {
         items: &items,
         structure: &structure,
     };
+    let read: Vec<_> = items.iter().map(Drawn::item).collect();
+    let candidates = model.candidates();
+    for d in &items {
+        let found = membership(&description(), &read, &structure, Key(d.id));
+        assert!(found.not_applied.is_empty());
+        assert_eq!(found.contains(&[]), model.sliced(d));
+        if let Some(levels) = found.levels {
+            assert_eq!(levels.len(), structure.levels.len());
+            for (at, keys) in levels.iter().enumerate() {
+                for key in &candidates {
+                    assert_eq!(keys.contains(key), model.member(d, at, key));
+                }
+            }
+        }
+    }
     check(&store, &model, &Query::new(structure.clone()), page);
 }
 
@@ -689,4 +728,88 @@ fn a_grouped_table_answers_as_the_engine_does_over_its_rows(tc: TestCase) {
             queries.extend(groups.groups.into_iter().map(|g| g.members));
         }
     }
+}
+
+#[test]
+fn locate_follows_narrowed_sources_through_copies_and_hidden_children() {
+    let rows = [Item::new(Key(1), 4, 1).with_values(TAG, [text("a"), text("a"), text("b")])];
+    let structure = Structure {
+        levels: vec![
+            GroupBy::field(Key(999)),
+            GroupBy::field(Key(100)),
+            GroupBy::Field {
+                field: Key(101),
+                several: Several::Each,
+                missing: Missing::Hide,
+            },
+        ],
+        ..Structure::default()
+    };
+    let desc = description();
+    assert!(!membership(&desc, &rows, &structure, Key(2)).contains(&[]));
+    let focus = membership(&desc, &rows, &structure, Key(1));
+    let root = binnacle_group::items::answer(&desc, &rows, &Query::new(structure));
+    assert_eq!(focus.not_applied, root.not_applied);
+    assert_eq!(
+        root.not_applied,
+        [binnacle_group::items::NotApplied::Level(0)]
+    );
+    let Body::Groups(groups) = root.body else {
+        panic!("expected tag groups")
+    };
+    assert_eq!(groups.total, 2);
+    for group in groups.groups {
+        assert!(focus.contains(&group.members.within));
+        assert!(!focus.contains(&group.members.narrowed(GroupKey::Overflow).within));
+        assert_eq!(
+            groups_of(binnacle_group::items::answer(&desc, &rows, &group.members)).hidden,
+            1
+        );
+    }
+}
+
+#[test]
+fn category_order_precedes_paging_and_selects_first_in_source_independent_order() {
+    let desc = description();
+    let rows = [
+        Item::new(Key(1), 4, 1).with_values(TAG, [text("a"), text("d"), text("b")]),
+        Item::new(Key(2), 4, 1).with_values(TAG, [text("c")]),
+        Item::new(Key(3), 4, 1),
+    ];
+    let mut structure = Structure {
+        levels: vec![GroupBy::OrderedField {
+            field: Key(100),
+            several: Several::Each,
+            missing: Missing::Overflow,
+            order: [text("d"), text("b"), text("d")].into(),
+        }],
+        ..Structure::default()
+    };
+    let page = |s: &Structure, range| {
+        groups_of(binnacle_group::items::answer(
+            &desc,
+            &rows,
+            &Query::new(s.clone()).page(range),
+        ))
+    };
+    let keys = |groups: binnacle_group::items::Groups| {
+        groups.groups.into_iter().map(|g| g.key).collect::<Vec<_>>()
+    };
+    let k = |v| GroupKey::Value(text(v));
+    assert_eq!(keys(page(&structure, 1..4)), vec![k("b"), k("a"), k("c")]);
+    structure.order.direction = SortDirection::Descending;
+    assert_eq!(
+        keys(page(&structure, 0..10)),
+        vec![k("c"), k("a"), k("b"), k("d"), GroupKey::Overflow]
+    );
+    let GroupBy::OrderedField { several, .. } = &mut structure.levels[0] else {
+        unreachable!()
+    };
+    *several = Several::First;
+    let focus = membership(&desc, &rows, &structure, Key(1));
+    assert!(focus.contains(&[k("d")]));
+    assert!(!focus.contains(&[k("a")]));
+    let groups = page(&structure, 0..10);
+    assert_eq!(groups.copies, 0);
+    assert_eq!(keys(groups), vec![k("c"), k("d"), GroupKey::Overflow]);
 }
