@@ -298,12 +298,11 @@ fn received_time() -> (u64, u64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use uuid::Uuid;
+    /// Named at random, not by the clock: on Windows two calls in a row can
+    /// read the same time, and the second fails with `AlreadyExists`.
     fn directory() -> PathBuf {
-        let path = std::env::temp_dir().join(format!(
-            "wh-recorder-{}-{}",
-            std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
-        ));
+        let path = std::env::temp_dir().join(format!("wh-recorder-{}", Uuid::new_v4()));
         fs::create_dir(&path).unwrap();
         path
     }

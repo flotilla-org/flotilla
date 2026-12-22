@@ -1,5 +1,7 @@
 mod support;
-use drydock_agent::{Client, Configuration, Endpoint, ErrorKind, Exec, ExecEvent, FileOptions, InwardForward, OutwardForward, Platform};
+use drydock_agent::{
+    Agent, Client, Configuration, Endpoint, ErrorKind, Exec, ExecEvent, FileOptions, InwardForward, OutwardForward, Platform,
+};
 use std::{os::unix::fs::PermissionsExt, time::Duration};
 use support::*;
 use tokio::process::Command;
@@ -323,30 +325,32 @@ async fn upgrade_timeout_reports_the_last_hello_fingerprint() {
 }
 
 // Provider transport failures during reconnect must survive in the timeout
-// diagnostic. Only the provider connection boundary is unavailable here; the
-// real guest upgrades successfully and is independently reachable afterwards.
-#[tokio::test]
+// diagnostic. Only the provider connection boundary fails here: the agent runs
+// in process on a paused clock, so hello, the upload and the activation take
+// no time on it (its file work is spawn_blocking, which holds the clock) and
+// the deadline can pass only in the reconnect loop, however slow the machine.
+// The agent takes the build and stops to re-exec as it.
+#[tokio::test(start_paused = true)]
 async fn upgrade_timeout_reports_the_last_transport_error() {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let dir = tempfile::tempdir().unwrap();
-    let old = agent_binary();
-    let old_fingerprint = sha256(&old);
-    let executable = install(&dir.path().join("drydock-agent"), &old);
-    let socket = dir.path().join("agent.sock");
-    let mut child = start_agent(&executable, &socket);
-    drop(connect(&socket, &old_fingerprint).await);
-    let mut desired = old;
-    desired.extend_from_slice(b"transport failure test");
+    let old = b"old build";
+    let executable = install(&dir.path().join("drydock-agent"), old);
+    let (dialer, listener) = drydock_transport::memory();
+    // No nft: a child process is a wait the paused clock would skip past.
+    let agent = Agent::new(listener, sha256(old), executable).with_capture_system(dir.path().join("nft"), dir.path().join("ca"));
+    let agent = tokio::spawn(agent.run());
+    let desired = b"new build";
     let calls = AtomicUsize::new(0);
     let error = Client::connect_current(
         || async {
             if calls.fetch_add(1, Ordering::Relaxed) > 0 {
                 return Err(std::io::Error::new(std::io::ErrorKind::ConnectionRefused, "provider reconnect unavailable"));
             }
-            dial(&socket).await
+            dialer.connect().await
         },
         &Platform::current(),
-        &desired,
+        desired,
         Duration::from_secs(3),
     )
     .await
@@ -355,10 +359,8 @@ async fn upgrade_timeout_reports_the_last_transport_error() {
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(error.to_string().contains("last transport error: provider reconnect unavailable"), "{error}");
     assert!(calls.load(Ordering::Relaxed) > 1);
-    let current = connect(&socket, &sha256(&desired)).await;
-    assert!(current.is_compatible());
-    child.kill().await.unwrap();
-    child.wait().await.unwrap();
+    let candidate = agent.await.unwrap().unwrap();
+    assert_eq!(std::fs::read(candidate).unwrap(), desired);
 }
 
 // A vessel prepared for one platform whose agent reports another: fail naming

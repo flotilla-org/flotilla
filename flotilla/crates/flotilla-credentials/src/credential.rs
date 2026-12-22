@@ -3112,6 +3112,21 @@ mod tests {
 
     use super::*;
 
+    /// Writes an executable script that a test then execs, from a child process. Other tests in
+    /// this binary fork on other threads; a child forked while this process held the file open for
+    /// writing keeps that descriptor until it execs, and an exec of the script in that window fails
+    /// with ETXTBSY. The writer has exited, closing its descriptor, when this returns.
+    fn write_test_executable(path: &Path, contents: &str) {
+        let mut writer = std::process::Command::new("sh")
+            .args(["-c", "cat > \"$1\" && chmod 755 \"$1\"", "sh"])
+            .arg(path)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .expect("spawn the executable writer");
+        std::io::Write::write_all(&mut writer.stdin.take().expect("writer stdin"), contents.as_bytes()).expect("write executable");
+        assert!(writer.wait().expect("executable writer").success(), "write {}", path.display());
+    }
+
     /// The credential reads a daemon composes, over `engine`'s ports.
     fn reads(engine: &EngineReads) -> CredentialReads {
         CredentialReads {
@@ -4327,10 +4342,7 @@ mod tests {
         let base = tempfile::tempdir().expect("create delivery base");
         let bin_dir = tempfile::tempdir().expect("create command directory");
         let fake_rm = bin_dir.path().join("rm");
-        tokio::fs::write(&fake_rm, "#!/bin/sh\ncase \"$3\" in */blocked/*) exit 1;; esac\nexec /bin/rm \"$@\"\n")
-            .await
-            .expect("write failing rm command");
-        tokio::fs::set_permissions(&fake_rm, std::fs::Permissions::from_mode(0o755)).await.expect("make rm command executable");
+        write_test_executable(&fake_rm, "#!/bin/sh\ncase \"$3\" in */blocked/*) exit 1;; esac\nexec /bin/rm \"$@\"\n");
         let blocked = base.path().join("credentials/blocked").join(format!("token.tmp-{}", uuid::Uuid::new_v4()));
         let healthy = base.path().join("credentials/healthy").join(format!("token.tmp-{}", uuid::Uuid::new_v4()));
         for path in [&blocked, &healthy] {
@@ -5485,8 +5497,7 @@ interactions:
             let commands = directory.path().join("commands");
             std::fs::create_dir(&commands).unwrap();
             let link = commands.join("ln");
-            std::fs::write(&link, "#!/bin/sh\nprintf 'injected import link failure\\n' >&2\nexit 73\n").unwrap();
-            std::fs::set_permissions(&link, std::fs::Permissions::from_mode(0o755)).unwrap();
+            write_test_executable(&link, "#!/bin/sh\nprintf 'injected import link failure\\n' >&2\nexit 73\n");
             let source = paths.credential_dir("broken").join("codex");
             std::fs::create_dir_all(&source).unwrap();
             std::fs::write(source.join("session"), "recoverable state").unwrap();
@@ -6721,8 +6732,7 @@ interactions:
         let directory = tempfile::tempdir().expect("tempdir");
         let path = |name: &str| directory.path().join(name);
         // The real `gh` is a subprocess boundary: this one prints the token it was given.
-        std::fs::write(path("real-gh"), "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n").expect("write gh");
-        std::fs::set_permissions(path("real-gh"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).expect("gh mode");
+        write_test_executable(&path("real-gh"), "#!/bin/sh\nprintf '%s' \"$GH_TOKEN\"\n");
         std::fs::write(path("gh"), gh_wrapper_script(&path("real-gh").to_string_lossy())).expect("write wrapper");
         std::fs::write(path("token"), "code-token").expect("write code token");
         if trackers_present {
