@@ -11,7 +11,7 @@ use std::{
 };
 
 use flotilla_agent::{
-    account_access::{AccountProvisioners, EnvironmentKind},
+    account_access::{AccountDeclarations, AccountProvisioners, EnvironmentKind},
     adapter::{harness_binary, is_harness_binary, AgentRequirement},
 };
 use flotilla_protocol::{PlacementDecision, PlacementTargetHost};
@@ -133,10 +133,12 @@ pub async fn judge_candidates(usage: Usage<'_>, alternatives: &[RequesterAlterna
 /// records it and never computes containment over it (#3881).
 const ACCOUNT_SCOPE: &str = "account";
 
-/// What account access is resolved from: the grants, the credentials and repositories they
+/// What account access is resolved from: what the harnesses declare, the grants, the credentials and repositories they
 /// name, the placement hosts that hold credentials and the admitted workflows.
 #[derive(Clone)]
 pub struct AccountAccessReads {
+    /// The account access each registered harness declares.
+    pub declarations: AccountDeclarations,
     pub grants: Arc<dyn KindQueried<CredentialGrant>>,
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub repositories: Arc<dyn KindQueried<Repository>>,
@@ -154,9 +156,13 @@ pub fn placement_environment_kind(spec: &FulfilmentKindSpec, host: Option<&Resou
 
 /// The reason a candidate environment kind is refused: some requester's access has no plan
 /// there (#3881). The kind drops out of placement with this reason.
-pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> Result<Option<String>, String> {
+pub fn plan_refusal(
+    declarations: &AccountDeclarations,
+    workflow: &WorkflowTemplateSpec,
+    kind: EnvironmentKind,
+) -> Result<Option<String>, String> {
     let provisioners = AccountProvisioners::seeded();
-    for requester in requesters(workflow)? {
+    for requester in requesters(declarations, workflow)? {
         let provisioner = provisioners
             .for_access(&requester.access)
             .ok_or_else(|| format!("no registered implementation supplies `{}` for role `{}`", requester.access, requester.role))?;
@@ -168,19 +174,14 @@ pub fn plan_refusal(workflow: &WorkflowTemplateSpec, kind: EnvironmentKind) -> R
 }
 
 /// The requesters in a workflow whose items declare account access.
-fn requesters(workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
+fn requesters(declarations: &AccountDeclarations, workflow: &WorkflowTemplateSpec) -> Result<Vec<Requester>, String> {
     let mut requesters = Vec::new();
     for vessel in &workflow.vessels {
         for crew in &vessel.crew {
             let CrewSource::Agent { selector, .. } = &crew.source else { continue };
             let requirement = AgentRequirement::of_selector(selector)?;
-            if let Some(access) = requirement.account_access() {
-                requesters.push(Requester {
-                    vessel: vessel.name.clone(),
-                    role: crew.role.clone(),
-                    item: requirement.adapter.clone(),
-                    access: access.clone(),
-                });
+            if let Some(access) = declarations.access(&requirement.adapter).cloned() {
+                requesters.push(Requester { vessel: vessel.name.clone(), role: crew.role.clone(), item: requirement.adapter, access });
             }
         }
     }
@@ -217,7 +218,7 @@ pub async fn current_alternatives(
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(workflow)?).await
+    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(&reads.declarations, workflow)?).await
 }
 
 /// `requesters`' alternatives as the grants stand now. A requester whose vessel the workflow does
@@ -480,7 +481,7 @@ pub async fn usable_accounts(
     usage: Usage<'_>,
     now: Timestamp,
 ) -> Result<BTreeMap<String, BTreeMap<String, AccountsFor>>, String> {
-    let access_of = |harness: &str| flotilla_agent::account_access::declared_account_access(harness);
+    let access_of = |harness: &str| reads.declarations.access(harness).cloned();
     let mut roles: Vec<(String, String)> = Vec::new();
     let vessel_crew = workflow.vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |crew| (vessel.name.as_str(), crew)));
     for (vessel, crew) in workflow.roles.iter().map(|crew| ("", crew)).chain(vessel_crew) {
