@@ -74,11 +74,6 @@ impl FamilyNames {
         }
     }
 
-    /// Whether a draw can pick `name`: it is one of the names, at a weight above 0.
-    pub fn offers(&self, name: &str) -> bool {
-        self.weighted().iter().any(|(held, weight)| *held == name && *weight > 0.0)
-    }
-
     /// Whether any name can be drawn.
     pub fn runnable(&self) -> bool {
         self.weighted().iter().any(|(_, weight)| *weight > 0.0)
@@ -115,12 +110,6 @@ impl FamilyNames {
 impl From<&str> for FamilyNames {
     fn from(name: &str) -> Self {
         Self::One(name.to_owned())
-    }
-}
-
-impl PartialEq<&str> for FamilyNames {
-    fn eq(&self, other: &&str) -> bool {
-        matches!(self, Self::One(name) if name == other)
     }
 }
 

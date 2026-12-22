@@ -1524,12 +1524,7 @@ impl ConvoyAdmission {
         placements: AdmittedPlacements<'_>,
         pins: &[(String, String)],
     ) -> Result<Vec<flotilla_resources::account_access::PendingBinding>, String> {
-        let mut by_role = BTreeMap::new();
-        for (role, credential) in pins {
-            if by_role.insert(role.clone(), credential.clone()).is_some() {
-                return Err(format!("duplicate --account pin for role `{role}`"));
-            }
-        }
+        let by_role = account_pins(pins)?;
         crate::account_access::choose_bindings(
             &self.kinds.account_access(),
             &*self.accounts,
@@ -2462,11 +2457,8 @@ impl AdmissionReadContext<'_> {
         let surface = intent.surface.as_deref().map(flotilla_resources::DispatchSurface::parse).transpose()?.or(workflow.spec.surface);
         // Accounts first (#5044): what no usable account can run is dropped before the draw, and
         // the account itself is drawn once the work is placed.
-        let mut pins = BTreeMap::new();
-        for (role, credential) in &intent.account_pins {
-            if pins.insert(role.clone(), credential.clone()).is_some() {
-                return Err(format!("duplicate --account pin for role `{role}`"));
-            }
+        let pins = account_pins(&intent.account_pins)?;
+        for (role, credential) in &pins {
             cascade.set(&format!("roles.{role}.{ACCOUNT_SETTING}"), credential, override_layer);
         }
         let harnesses: Vec<&str> = weights.harnesses.keys().map(String::as_str).collect();
@@ -4841,6 +4833,17 @@ pub const SAMPLED_LAYER: &str = "sampled";
 /// The role setting recording the harness's name drawn within the model family (#5044), beside
 /// `model`, the family.
 pub const VERSION_SETTING: &str = "version";
+
+/// `convoy start --account` pins by role, refusing a role pinned twice.
+fn account_pins(pins: &[(String, String)]) -> Result<BTreeMap<String, String>, String> {
+    let mut by_role = BTreeMap::new();
+    for (role, credential) in pins {
+        if by_role.insert(role.clone(), credential.clone()).is_some() {
+            return Err(format!("duplicate --account pin for role `{role}`"));
+        }
+    }
+    Ok(by_role)
+}
 
 /// The role setting recording a `convoy start --account` pin (#5044).
 pub const ACCOUNT_SETTING: &str = "account";

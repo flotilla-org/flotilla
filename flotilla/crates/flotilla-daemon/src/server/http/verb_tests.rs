@@ -819,7 +819,7 @@ async fn the_fleet_weights_verbs_edit_the_fleets_dispatch_weights() {
     use flotilla_resources::Weight;
     assert_eq!(spec.models["code"]["claude-opus"], Weight(3.0));
     assert_eq!(spec.features["ui"].multipliers["codex-default"], Weight(0.0));
-    assert_eq!(spec.harnesses["claude-code"].models["claude-sonnet"], "sonnet");
+    assert_eq!(spec.harnesses["claude-code"].models["claude-sonnet"], flotilla_resources::FamilyNames::from("sonnet"));
     let versions = BTreeMap::from([("opus".to_owned(), Weight(1.0)), ("claude-opus-5-5".to_owned(), Weight(1.0))]);
     assert_eq!(spec.harnesses["claude-code"].models["claude-opus"], flotilla_resources::FamilyNames::Weighted(versions));
     assert_eq!(
