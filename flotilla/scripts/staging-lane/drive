@@ -65,7 +65,7 @@ The configuration (JSON):
     "publish": "~/.config/flotilla/staging-lane-publish.json",
     "state_dir": "~/.local/state/staging-lane-driver",
     "result_minutes": 45,
-    "tests": {"workflow": "buck2.yml", "job": "Test", "minutes": 300},   # the Linux tests in `repository` (these defaults)
+    "tests": {"minutes": 300},                    # how long a pass waits for the Linux tests (the default)
     "ntfy": {"url": "https://ntfy.lab.flotilla.work", "topic": "staging-lane", "token_file": "..."}   # optional
   }
 
@@ -99,6 +99,8 @@ TRAILER = "Staging-Batch: "
 GREEN = {"success", "neutral"}
 # The job whose notices say which required checks were skipped on purpose (buck2/linux_test.py).
 SELECT_JOB = "Buck2: select"
+# The workflow and job that run the full Linux tests.
+TEST_WORKFLOW, TEST_JOB = "buck2.yml", "Test"
 
 
 def log(message):
@@ -283,9 +285,6 @@ class GitHub:
                                 "--search", f'in:title "{title}"'], capture_output=True, text=True).stdout)
         return next((issue["number"] for issue in found if issue["title"] == title), None)
 
-    def issue_state(self, number):
-        return gh_json(f"repos/{self.repository}/issues/{number}")["state"]
-
     def create_issue(self, title, body):
         url = run(["gh", "issue", "create", "-R", self.repository, "--title", title, "--label", "testing", "--body-file", "-"],
                   input=body, capture_output=True, text=True).stdout.strip()
@@ -380,12 +379,6 @@ class Forgejo:
             raise RuntimeError(f"listing issues answered {status}: {found}")
         return next((issue["number"] for issue in found if issue["title"] == title), None)
 
-    def issue_state(self, number):
-        status, answer = self.request("GET", f"/issues/{number}")
-        if status != 200:
-            raise RuntimeError(f"reading issue #{number} answered {status}: {answer}")
-        return answer["state"]
-
     def create_issue(self, title, body):
         status, answer = self.request("POST", "/issues", {"title": title, "body": body})
         if status != 201:
@@ -401,14 +394,12 @@ class LinuxTests:
     def __init__(self, config):
         settings = config.get("tests", {})
         self.repository = config["repository"]
-        self.workflow = settings.get("workflow", "buck2.yml")
-        self.job = settings.get("job", "Test")
         self.minutes = settings.get("minutes", 300)
         self.poll = settings.get("poll_seconds", 60)
 
     def attempt(self, commit):
         """The newest attempt of the commit's run, or None before there is one."""
-        runs = gh_json(f"repos/{self.repository}/actions/workflows/{self.workflow}/runs?head_sha={commit}&event=push&per_page=100")["workflow_runs"]
+        runs = gh_json(f"repos/{self.repository}/actions/workflows/{TEST_WORKFLOW}/runs?head_sha={commit}&event=push&per_page=100")["workflow_runs"]
         if not runs:
             return None
         newest = max(runs, key=lambda r: r["id"])
@@ -416,7 +407,7 @@ class LinuxTests:
 
     def conclusion(self, run_id):
         jobs = gh_json(f"repos/{self.repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
-        return next((job["conclusion"] for job in jobs if job["name"] == self.job), None)
+        return next((job["conclusion"] for job in jobs if job["name"] == TEST_JOB), None)
 
     def reports(self, run_id):
         """Each attempt's report, by attempt; an attempt that left none is absent."""
@@ -460,8 +451,9 @@ class LinuxTests:
             time.sleep(self.poll)
 
 
-# A run that names no failed target (a lost runner, a timeout) is worth one more; so is each failed
-# test. The third attempt is the last whatever happened in the others.
+# A run that names no failed target (a lost runner, a timeout) is worth one more: it says nothing of
+# the batch, and a batch of one would have its pull request held until its head changes. That run is
+# not the one rerun a failed test is owed, so there can be a third attempt, which is the last.
 MAX_ATTEMPTS = 3
 
 
@@ -893,7 +885,7 @@ def unreliable_path(state):
 
 def load_unreliable(state):
     path = unreliable_path(state)
-    return json.loads(path.read_text()) if path.exists() else {"issues": {}, "noted": [], "pending": []}
+    return json.loads(path.read_text()) if path.exists() else {"noted": [], "pending": []}
 
 
 def save_unreliable(state, unreliable):
@@ -911,7 +903,7 @@ def note_unreliable(state, record):
         key = f"{entry['target']} {tests['run']} {entry['attempt']}"
         if key in unreliable["noted"]:
             continue
-        unreliable["noted"] = [*unreliable["noted"], key][-500:]
+        unreliable["noted"].append(key)
         unreliable["pending"].append({"target": entry["target"], "cases": entry.get("cases", []), "attempt": entry["attempt"],
                                       "batch": record["commit"], "pulls": [p["number"] for p in record["pulls"]],
                                       "run": tests["url"], "time": record["time"]})
@@ -930,9 +922,7 @@ def report_unreliable(state, forge):
                  f"- Run: {case['run']} (failed on attempt {case['attempt']})\n"
                  + (f"\nThe cases its output names as failed:\n{names}\n" if names else ""))
         try:
-            known = unreliable["issues"].get(target)
-            if known is None or forge.issue_state(known) != "open":
-                known = forge.open_issue(title)
+            known = forge.open_issue(title)
             if known is None:
                 known = forge.create_issue(title, "The staging lane reran this test on its own after it failed in a batch, and it passed. "
                                                   "Each time adds an entry here.\n\n" + entry)
@@ -941,7 +931,6 @@ def report_unreliable(state, forge):
         except (OSError, subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
             log(f"{target} is unreliable, and its issue could not be written; the next pass tries again: {error}")
             continue
-        unreliable["issues"][target] = known
         unreliable["pending"].remove(case)
         save_unreliable(state, unreliable)
         log(f"{target} failed and then passed on {case['batch'][:12]}: recorded on #{known}")

@@ -43,6 +43,7 @@ import affected_tests
 STAGING, MAIN = "refs/heads/staging", "refs/heads/main"
 TRAILER = "Staging-Batch: "
 CHECK = "Test"
+# A crash or a full disk can fail every case of a target; an issue's body has a size limit.
 MAX_CASES = 10
 
 
