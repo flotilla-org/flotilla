@@ -1234,8 +1234,7 @@ impl Sidebar {
     /// Edit the local sections, groups and pins as one change: one
     /// generation, whatever it renumbers or retitles.
     fn edit_locals(&mut self, edit: Edit) -> Result<Vec<HostEffect>, String> {
-        let mut next = self.locals.clone();
-        next.edit(edit, self.keeps_default_group)?;
+        let next = self.locals.edited(edit, self.keeps_default_group)?;
         self.commit_locals(next);
         Ok(vec![])
     }
@@ -1496,6 +1495,7 @@ impl Sidebar {
                 // A path from this session is no longer the recorded one.
                 self.retained_paths.remove(&id);
                 self.workspaces.insert(id, WorkspaceEntry { record, observed: BTreeSet::new(), subject_name: None });
+                self.records_changed = self.clock.tick();
                 self.maintain(true);
             }
         }

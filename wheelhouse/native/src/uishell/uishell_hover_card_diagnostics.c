@@ -173,7 +173,7 @@ uishell_hover_card_test_put_pin(Arena *arena, RD_WindowState *ws, String8 group,
   UIShell_LocalGroup *g = uishell_sidebar_local_group(cfg_node_from_id(ws->cfg_id), group);
   UIShell_LocalPin pin = {.ghost = string_from_guid(arena, make_guid()), .label = label,
     .target = uishell_sidebar_entity(uishell_sidebar_host_provider, kind, id)};
-  if(g) { uishell_sidebar_local_put_pin(ws->sidebar, &pin, group, g->pin_count); }
+  if(g) { uishell_sidebar_local_add_pin(ws->sidebar, &pin, group, g->pin_count); }
   return pin.ghost;
 }
 
@@ -2151,12 +2151,12 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
     removed->source_key = removed->source_row = str8_lit("removed-placement");
     uishell_sidebar_detached_finish(ws);
     CardCheck(!removed->open, "inline card closes when its source placement disappears");
-    // A pin is one per ghost id: set again under its id, it stays one pin.
+    // A pin is one per ghost id: added again under its id, it is refused.
     UIShell_LocalPin *unique = uishell_sidebar_card_pin(ws, original, 0);
     String8 unique_ghost = unique ? push_str8_copy(entity_arena, unique->ghost) : str8_lit("missing");
     String8 tolerance_area = unique ? push_str8_copy(entity_arena, unique->group->id) : str8_zero();
     U64 pins_before_copy = uishell_hover_card_test_pin_count(window);
-    if(unique) { UIShell_LocalPin copy = *unique; uishell_sidebar_local_put_pin(&fixture, &copy, tolerance_area, unique->group->pin_count); }
+    if(unique) { UIShell_LocalPin copy = *unique; uishell_sidebar_local_add_pin(&fixture, &copy, tolerance_area, unique->group->pin_count); }
     CardCheck(uishell_hover_card_test_pin_count(window) == pins_before_copy && uishell_sidebar_pin_by_ghost(window, unique_ghost),
               "layout copies reconcile to one card per ghost");
     // A second ghost of the same entity is deliberate and survives.

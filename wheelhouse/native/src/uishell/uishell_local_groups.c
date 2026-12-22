@@ -513,9 +513,7 @@ uishell_sidebar_local_section_menu(UIShell_SidebarState *state, CFG_Node *window
     {
       if(ui_clicked(ui_button(str8_lit("Rename…"))))
       {
-        Temp scratch = scratch_begin(0, 0);
-        uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(section), uishell_sidebar_local_title(scratch.arena, section));
-        scratch_end(scratch);
+        uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(section), section->label);
       }
       if(ui_clicked(ui_button(str8_lit("New group"))))
       {

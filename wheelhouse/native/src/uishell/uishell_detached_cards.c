@@ -211,7 +211,6 @@ uishell_sidebar_pin_target(CFG_Node *window)
   return result;
 }
 
-internal UIShell_LocalSection *uishell_sidebar_local_new_section(CFG_Node *window);
 internal UIShell_LocalGroup *uishell_sidebar_local_new_group(CFG_Node *window, String8 label);
 internal UIShell_LocalGroup *uishell_sidebar_local_add_group(CFG_Node *window, String8 section_id, String8 label);
 
@@ -242,7 +241,7 @@ uishell_sidebar_pin_migrate(CFG_Node *window)
     B32 selected = rd_view_address_match(panel->selected, saved->view);
     CFG_Node *view = cfg_node_new(rd_state->cfg, rd_view_namespace(window, RD_ViewOwnerKind_Dashboard), str8_lit("sidebar_section"));
     cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, view, str8_lit("section")), uishell_sidebar_local_key(scratch.arena, section_id));
-    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, view, str8_lit("label")), uishell_sidebar_local_title(scratch.arena, group->section));
+    cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, view, str8_lit("label")), group->section->label);
     // The area's own state: its collapsed header, which its panel takes once
     // it is placed. Its other children were its label and selection, carried
     // above; a pin's form travels with it.
@@ -269,7 +268,7 @@ uishell_sidebar_pin_migrate(CFG_Node *window)
       pin.label = cfg_node_child_from_string(c, str8_lit("label"))->first->string;
       pin.source = cfg_node_child_from_string(c, str8_lit("source"))->first->string;
       pin.compact = cfg_node_child_from_string(c, str8_lit("compact")) != &cfg_nil_node;
-      uishell_sidebar_local_put_pin(state, &pin, group_id, index++);
+      uishell_sidebar_local_add_pin(state, &pin, group_id, index++);
     }
     // The section View takes the area's place, after it in its panel.
     rd_arrangement_insert_tab(saved->arrangement, rd_view_address_from_cfg(view), panel->id, saved->view, selected);
@@ -342,7 +341,7 @@ uishell_sidebar_pin_add(RD_WindowState *ws, String8 group, U64 index, Wheelhouse
   pin.label = uishell_sidebar_card_find(state, entity, &node) != WHEELHOUSE_NONE ? uishell_sidebar_string(node.label) : fallback_label;
   pin.source = source;
   pin.compact = compact;
-  uishell_sidebar_local_put_pin(state, &pin, area->id, index);
+  uishell_sidebar_local_add_pin(state, &pin, area->id, index);
   state->pin_reveal = u64_hash_from_str8(pin.ghost);
   UIShell_LocalPin *added = uishell_sidebar_pin_by_ghost(window, pin.ghost);
   scratch_end(scratch);
@@ -442,13 +441,6 @@ uishell_sidebar_local_add_section(CFG_Node *window, String8 label)
   return section;
 }
 
-// A new, empty local section, last among the sidebar's.
-internal UIShell_LocalSection *
-uishell_sidebar_local_new_section(CFG_Node *window)
-{
-  return uishell_sidebar_local_add_section(window, str8_zero());
-}
-
 // A new local section holding one group named `label`; returns the group.
 internal UIShell_LocalGroup *
 uishell_sidebar_local_new_group(CFG_Node *window, String8 label)
@@ -466,7 +458,7 @@ uishell_sidebar_local_new_view_after(RD_PanelAddress panel, String8 section, CFG
   CFG_Node *window = rd_window_from_cfg(rd_cfg_from_panel_owner(panel.owner));
   UIShell_LocalSection *local = uishell_sidebar_local_section(window, section);
   String8 key = uishell_sidebar_local_key(scratch.arena, section);
-  String8 label = local ? uishell_sidebar_local_title(scratch.arena, local) : str8_lit("Section");
+  String8 label = local ? local->label : str8_lit("Section");
   RD_Arrangement *arrangement = rd_arrangement_from_panel_owner(scratch.arena, panel.owner);
   CFG_Node *view = &cfg_nil_node;
   if(rd_arrangement_panel_from_id(arrangement, panel.id) != &rd_nil_arrangement_panel)
@@ -538,7 +530,7 @@ uishell_sidebar_pin_area(RD_WindowState *ws, B32 new_area)
     RD_ArrangementPanel *before = rd_arrangement_panel_from_id(sidebar, state->pin_before);
     rd_arrangement_reorder(sidebar, panel, before->parent == sidebar->root ? before->prev->id : 0);
     uishell_sidebar_section_view_new(window, sidebar, panel, rd_nil_view_address, uishell_sidebar_local_key(scratch.arena, area->section->id),
-                                     uishell_sidebar_local_title(scratch.arena, area->section));
+                                     area->section->label);
     rd_arrangement_set(sidebar);
     scratch_end(scratch);
   }

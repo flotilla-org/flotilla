@@ -1392,14 +1392,6 @@ uishell_sidebar_window_locals(CFG_Node *window)
   return uishell_sidebar_locals(uishell_sidebar_window_state(window));
 }
 
-// A section's title, as the core gives it: the name you gave it, else its
-// groups' names.
-internal String8
-uishell_sidebar_local_title(Arena *arena, UIShell_LocalSection *section)
-{
-  return section->label;
-}
-
 // The local section with this id, or 0.
 internal UIShell_LocalSection *
 uishell_sidebar_local_section(CFG_Node *window, String8 id)
@@ -1523,31 +1515,19 @@ uishell_sidebar_local_intent_pin(WheelhouseLocalIntent *intent, UIShell_LocalPin
   intent->compact = pin->compact != 0;
 }
 
-// Puts the pin `pin` describes (its group is ignored) in `group`, before the
-// pin at `index` there, or last: a new pin is added, an existing one moved
-// and given these facts.
+// Adds the pin `pin` describes (its group is ignored) to `group`, before the
+// pin at `index` there, or last. A ghost already pinned is refused: moving
+// one is uishell_sidebar_pin_place's.
 internal void
-uishell_sidebar_local_put_pin(UIShell_SidebarState *state, UIShell_LocalPin *pin, String8 group, U64 index)
+uishell_sidebar_local_add_pin(UIShell_SidebarState *state, UIShell_LocalPin *pin, String8 group, U64 index)
 {
-  B32 exists = 0;
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
-  for(U64 s = 0; s < locals->section_count && !exists; s++)
-  for(U64 g = 0; g < locals->sections[s].group_count && !exists; g++)
-  for(U64 p = 0; p < locals->sections[s].groups[g].pin_count && !exists; p++)
-  { exists = str8_match(locals->sections[s].groups[g].pins[p].ghost, pin->ghost, 0); }
-  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(exists ? WHEELHOUSE_LOCAL_UPDATE_PIN : WHEELHOUSE_LOCAL_ADD_PIN);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_ADD_PIN);
   intent.ghost = uishell_sidebar_text(pin->ghost);
   intent.group = uishell_sidebar_text(group);
   intent.has_index = index != max_U64;
   intent.index = index;
   uishell_sidebar_local_intent_pin(&intent, pin);
-  B32 ok = uishell_sidebar_local_apply(state, &intent);
-  if(ok && exists)
-  {
-    WheelhouseLocalIntent move = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_MOVE_PIN);
-    move.ghost = intent.ghost; move.group = intent.group; move.has_index = intent.has_index; move.index = index;
-    uishell_sidebar_local_apply(state, &move);
-  }
+  uishell_sidebar_local_apply(state, &intent);
 }
 
 // JSON string contents: runs of plain bytes are kept as they are, with only
@@ -4542,9 +4522,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // double click's first click collapsed it, so it opens again.
         if(local_section && list_sig.double_clicked == sel)
         {
-          Temp title_scratch = scratch_begin(0, 0);
-          uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), uishell_sidebar_local_title(title_scratch.arena, local_section));
-          scratch_end(title_scratch);
+          uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), local_section->label);
           toggle = !toggle;
         }
         uishell_sidebar_header_more_ui(&tabs);
@@ -5536,7 +5514,7 @@ uishell_sidebar_new_section(UIShell_SidebarState *state, CFG_Node *window)
   RD_PanelID panel = sidebar->root->first != &rd_nil_arrangement_panel ? rd_arrangement_add(sidebar, sidebar->root->id, 0.25f) : sidebar->root->id;
   UIShell_LocalGroup *group = uishell_sidebar_local_new_group(window, str8_lit("New section"));
   if(!group) { scratch_end(scratch); return &cfg_nil_node; }
-  String8 title = uishell_sidebar_local_title(scratch.arena, group->section);
+  String8 title = group->section->label;
   String8 key = uishell_sidebar_local_key(scratch.arena, group->section->id);
   CFG_Node *view = uishell_sidebar_section_view_new(window, sidebar, panel, uishell_sidebar_last_tab(sidebar, panel), key, title);
   rd_arrangement_set(sidebar);

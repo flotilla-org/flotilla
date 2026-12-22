@@ -318,14 +318,13 @@ impl Locals {
         self.groups().any(|group| group.default)
     }
 
-    /// Apply an edit, then [`settle`](Self::settle). A refused edit
-    /// changes nothing.
-    pub fn edit(&mut self, edit: Edit, keep_default: bool) -> Result<(), String> {
+    /// These locals with an edit applied, then [`settle`](Self::settle)d;
+    /// a refused edit leaves these as they are.
+    pub fn edited(&self, edit: Edit, keep_default: bool) -> Result<Locals, String> {
         let mut next = self.clone();
         next.apply(edit)?;
         next.settle(keep_default);
-        *self = next;
-        Ok(())
+        Ok(next)
     }
 
     fn ids_in_use(&self) -> BTreeSet<&str> {

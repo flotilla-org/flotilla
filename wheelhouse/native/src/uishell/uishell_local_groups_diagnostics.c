@@ -296,7 +296,7 @@ uishell_local_groups_seed(CFG_Node *window, String8 group, String8 ghost)
   UIShell_LocalPin seed = {.ghost = ghost, .compact = 1,
     .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p"))};
   UIShell_LocalGroup *g = uishell_sidebar_local_group(window, group);
-  uishell_sidebar_local_put_pin(uishell_sidebar_window_state(window), &seed, group, g ? g->pin_count : 0);
+  uishell_sidebar_local_add_pin(uishell_sidebar_window_state(window), &seed, group, g ? g->pin_count : 0);
 }
 
 // Local group `id`'s section's id, label, and the id of the group before it
@@ -334,7 +334,7 @@ internal String8
 uishell_local_groups_title(Arena *arena, CFG_Node *window, String8 id)
 {
   UIShell_LocalSection *section = uishell_sidebar_local_section(window, id);
-  return section ? uishell_sidebar_local_title(arena, section) : str8_zero();
+  return section ? section->label : str8_zero();
 }
 
 // The section View local group `id`'s section shows in.
@@ -1149,7 +1149,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
       uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
       String8 south_id = push_str8_copy(arena, uishell_sidebar_local_key_id(cfg_node_child_from_string(views[1], str8_lit("section"))->first->string));
       UIShell_LocalSection *south_section = uishell_sidebar_local_section(window, south_id);
-      String8 south_name = south_section ? push_str8_copy(arena, uishell_sidebar_local_title(arena, south_section)) : str8_zero();
+      String8 south_name = south_section ? push_str8_copy(arena, south_section->label) : str8_zero();
       uishell_local_groups_double_click(ws, window, arena, south);
       uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
       UI_Box *entry = uishell_local_groups_box(south);

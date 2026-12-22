@@ -203,7 +203,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       String8 builds_section = push_str8_copy(scratch.arena, builds->section->id);
       UIShell_LocalPin seed = {.ghost = str8_lit("lifecycle-seed"), .compact = 1,
         .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p"))};
-      uishell_sidebar_local_put_pin(state, &seed, builds_id, 0);
+      uishell_sidebar_local_add_pin(state, &seed, builds_id, 0);
       uishell_sidebar_observe(state, &split);
       uishell_sidebar_refresh(state);
       UIShell_SidebarNode seed_node = {0}, row_node = {0};
