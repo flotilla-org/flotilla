@@ -18,11 +18,6 @@ use serde_json::{Map, Value};
 use super::invoke::{Homes, NotRun};
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
-/// How long past a wait's own deadline its home's answer may take to be due.
-const ANSWER_DUE: Duration = Duration::from_secs(2);
-/// How long a home's due answer is waited for before the home counts as not answering.
-const ANSWER_WAIT: Duration = Duration::from_secs(10);
-
 /// Convoy commands run here, where the verb route runs the verb: a command whose record is
 /// homed elsewhere is refused naming that home, not passed on. A convoy start, whose project is
 /// held everywhere, runs at the project's home, and a capabilities query at its session's home.
@@ -85,7 +80,8 @@ impl ConvoyCommands for RoutedCommands {
         })
     }
 
-    /// `convoy.wait` at the convoys' home, whose call is held open until it answers.
+    /// `convoy.wait` at the convoys' home, whose call is held open until it answers, by its
+    /// own deadline.
     async fn wait_at(
         &self,
         caller: &CommandCaller,
@@ -100,21 +96,7 @@ impl ConvoyCommands for RoutedCommands {
             params: Map::from_iter([("timeout".to_owned(), Value::String(timeout.as_secs().to_string()))]),
         };
         let homes = HomeCalls { daemon: Arc::clone(&self.daemon) };
-        let mut call = std::pin::pin!(homes.invoke(home, caller, namespace, "convoy.wait", request));
-        // The home's own deadline is set as the call reaches it, so its answer comes by `ANSWER_DUE`
-        // past this one's. From there the answer is another process's work (Tender's), which the
-        // runtime waits on as its own.
-        let answered = match tokio::time::timeout(timeout + ANSWER_DUE, &mut call).await {
-            Ok(answered) => answered,
-            Err(_) => {
-                let _busy = rigging_process::busy::busy();
-                match tokio::time::timeout(ANSWER_WAIT, call).await {
-                    Ok(answered) => answered,
-                    Err(_) => return Err(format!("{} did not answer in time", homes.name(home).await)),
-                }
-            }
-        };
-        let invoked = answered.map_err(|not_run| match not_run {
+        let invoked = homes.invoke(home, caller, namespace, "convoy.wait", request).await.map_err(|not_run| match not_run {
             NotRun::Refused(reason) | NotRun::Unreached(reason) => reason,
         })?;
         let outcome = invoked.outcomes.into_iter().next().ok_or("its home answered with no outcome")?;

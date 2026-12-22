@@ -55,8 +55,8 @@ pub trait ConvoyCommands: Send + Sync {
 
     /// What `convoy.wait` on `convoys`, homed at `home`, answers there, called through its front
     /// door for `caller` to wait at most `timeout` whole seconds: each convoy's answer, in no
-    /// order. It ends soon after `timeout` whether or not the home answers, and dropping it ends
-    /// the wait there. `Err` is why the home gave no answer.
+    /// order. The home ends the wait at `timeout`; dropping it here ends it there. `Err` is
+    /// why the home gave no answer.
     async fn wait_at(
         &self,
         caller: &CommandCaller,
