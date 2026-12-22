@@ -1755,6 +1755,7 @@ rust_test(
         "//third-party:serde",
         "//third-party:serde_json",
         "//third-party:sha2",
+        "//third-party:tar",
         "//third-party:tempfile",
         "//third-party:thiserror",
         "//third-party:tokio",
