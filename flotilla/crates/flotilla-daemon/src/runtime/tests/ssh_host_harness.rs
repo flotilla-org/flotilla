@@ -17,7 +17,7 @@ use flotilla_provider_runtime::host_environment::{HostEnvironment, HostSupply};
 #[cfg(target_os = "linux")]
 use flotilla_provider_runtime::ssh_runner::SshCommandRunner;
 
-use super::super::account_access::{recapture_accounts, reconcile_place_provisions};
+use super::super::account_access::{recapture_accounts, reconcile_changed_binding, reconcile_place_provisions};
 use super::super::purser::{self, testing::start_purser, Purser};
 use super::ssh_host_vessels::{VesselKey, VesselPaths};
 #[cfg(target_os = "linux")]
@@ -47,6 +47,8 @@ struct FakeHost {
     writes: StdMutex<Vec<PathBuf>>,
     /// Paths whose protected writes the host refuses, as a full disk would.
     refused: StdMutex<BTreeSet<PathBuf>>,
+    /// Paths whose protected writes land empty, though the host answers that they succeeded.
+    emptied: StdMutex<BTreeSet<PathBuf>>,
     /// Whether the host refuses to remove requester state.
     keeps_requester_state: std::sync::atomic::AtomicBool,
 }
@@ -146,6 +148,10 @@ impl CommandRunner for FakeHost {
             ("sh", ["-c", "command -v claude"]) => {
                 Ok(CommandOutput { stdout: "/tools/claude\n".into(), stderr: String::new(), exit_code: Some(0) })
             }
+            ("test", ["-s", path]) => {
+                let held = matches!(self.entry(path), Some(HostEntry::File(content)) if !content.is_empty());
+                Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(i32::from(!held)) })
+            }
             ("pwd", ["-P"]) => Ok(CommandOutput { stdout: format!("{}\n", cwd.display()), stderr: String::new(), exit_code: Some(0) }),
             // The checkout is a plain directory in this model, as a
             // multi-repository workspace root is.
@@ -194,6 +200,7 @@ impl CommandRunner for FakeHost {
         if self.refused.lock().expect("refused").contains(path) {
             return Err(format!("write {}: No space left on device", path.display()));
         }
+        let content = if self.emptied.lock().expect("emptied").contains(path) { "" } else { content };
         self.put(path, content);
         Ok(())
     }
@@ -1287,7 +1294,9 @@ async fn a_revoked_binding_stops_the_session_and_deletes_its_copy() {
 }
 
 // Acceptance (#3907 rebind, at the place): a binding reopened after the delivery (a rebind)
-// has its old copy deleted and its session stopped, so the requester restarts on the new copy.
+// has its old copy deleted and its session stopped, so the requester restarts on the new copy:
+// what the vessel's record says landed goes with the copy, so the relaunch delivers it again,
+// though the account and its content are the same (#5169).
 #[tokio::test(start_paused = true)]
 async fn a_rebound_requester_loses_its_old_copy_and_session() {
     let tokens = TempDir::new().expect("token dir");
@@ -1303,6 +1312,65 @@ async fn a_rebound_requester_loses_its_old_copy_and_session() {
     // binding's provision goes with its copy; a relaunch records the new binding's afresh.
     assert_eq!(provision(&runtime.daemon).await, None, "the closed binding's provision is removed");
     assert_eq!(*runtime.pool.killed.lock().await, ["terminal-demo-work-coder"], "the old session is stopped");
+
+    runtime.launch().await.expect("relaunch on the new binding");
+    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())), "the relaunch is logged in");
+}
+
+/// The crew's login file on the host.
+fn login(runtime: &SshHostRuntime, host: &FakeHost) -> Option<HostEntry> {
+    host.entry(format!("{}/.flotilla-oauth-token", bound_material(&runtime.convoy)))
+}
+
+// Behaviour (#5169): a rebind stops the crew's session though the closed binding has no recorded
+// delivery here to withdraw; and once the crew runs on the new binding, neither the old binding's
+// change nor its provision, looked at late, takes the new login or its session away.
+#[tokio::test(start_paused = true)]
+async fn a_rebind_stops_a_session_with_no_recorded_delivery_and_spares_its_successor() {
+    let tokens = TempDir::new().expect("token dir");
+    let token = tokens.path().join("box-a");
+    fs::write(&token, "box-a-token").expect("token");
+    let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
+    let old = binding(&runtime.daemon, &runtime.convoy).await;
+    let recorded = provision_record(&runtime.daemon).await.expect("provision");
+    let accounts = runtime.daemon.account_records();
+    accounts.delete_provision(NAMESPACE, &recorded.name).await.expect("no delivery is recorded");
+    rebind(&runtime.daemon, &runtime.convoy).await;
+
+    reconcile_changed_binding(&runtime.state, NAMESPACE, &old.name).await.expect("the closed binding");
+    assert_eq!(*runtime.pool.killed.lock().await, ["terminal-demo-work-coder"], "the session on the closed binding is stopped");
+
+    runtime.launch().await.expect("relaunch on the new binding");
+    runtime.pool.killed.lock().await.clear();
+    reconcile_changed_binding(&runtime.state, NAMESPACE, &old.name).await.expect("the closed binding, late");
+    accounts.record_provision(NAMESPACE, &recorded.name, &runtime.convoy, &recorded.spec, false).await.expect("its provision, late");
+    reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
+    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())), "the new login stays");
+    assert!(runtime.pool.killed.lock().await.is_empty(), "its session keeps running");
+    let current = binding(&runtime.daemon, &runtime.convoy).await;
+    assert_eq!(provision(&runtime.daemon).await.expect("one provision").binding.name, current.name, "the old provision is removed");
+}
+
+// Behaviour (#5169): a launch never starts without its login. One whose file went missing or was
+// emptied is delivered it again; one whose login still does not land is refused, saying so.
+#[tokio::test(start_paused = true)]
+async fn a_launch_whose_login_is_gone_delivers_it_again_or_is_refused() {
+    let tokens = TempDir::new().expect("token dir");
+    let token = tokens.path().join("box-a");
+    fs::write(&token, "box-a-token").expect("token");
+    let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
+    let file = PathBuf::from(format!("{}/.flotilla-oauth-token", bound_material(&runtime.convoy)));
+    host.files.lock().expect("files").remove(&file);
+    runtime.launch().await.expect("a missing login is delivered again");
+    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())));
+    host.put(&file, "");
+    runtime.launch().await.expect("an empty login is delivered again");
+    assert_eq!(login(&runtime, &host), Some(HostEntry::File("box-a-token".into())));
+
+    host.files.lock().expect("files").remove(&file);
+    host.emptied.lock().expect("emptied").insert(file);
+    let refused = runtime.launch().await.expect_err("a login that does not land");
+    assert!(refused.contains("login file of crew `coder` is missing or empty"), "{refused}");
 }
 
 // Acceptance (#3907 sticky): a harness restart re-reads the same binding and redelivers the
@@ -1431,10 +1499,9 @@ async fn a_withdrawal_waits_for_a_delivery_in_progress() {
     let token = tokens.path().join("box-a");
     fs::write(&token, "box-a-token").expect("token");
     let (runtime, host, _runtime_dir) = bound_ssh_host_crew(&token).await;
-    let bound = binding(&runtime.daemon, &runtime.convoy).await;
     rebind(&runtime.daemon, &runtime.convoy).await;
 
-    let lock = runtime.state.account_delivery_lock(&bound.name);
+    let lock = runtime.state.account_delivery_lock(ENVIRONMENT, &bound_material(&runtime.convoy));
     let delivering = lock.lock().await;
     let state = Arc::clone(&runtime.state);
     let withdrawal = tokio::spawn(async move { reconcile_place_provisions(&state, NAMESPACE).await });

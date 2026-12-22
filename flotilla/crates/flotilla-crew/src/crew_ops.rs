@@ -50,7 +50,7 @@ use crate::leaf_engine::{
     crew_role_address, supervision_message_source, turn_message_producer_key, CrewTurnAdmission, CrewTurnIntent, EscalationAdmission,
     LeafSubscriptionTable, Party, ResourceIntentPublisher, TurnDeliveryActuator,
 };
-use flotilla_resources::crew_attention;
+use flotilla_resources::{crew_attention, crew_attention_reason};
 
 use flotilla_config::ConfigStore;
 
@@ -974,13 +974,17 @@ impl CrewService {
                     .role(process.role.clone())
                     .kind(if matches!(process.source, CrewSource::Agent { .. }) { "agent" } else { "tool" }.to_string())
                     .state(state.to_string())
-                    .maybe_reason(member_loss.map(|reason| {
-                        if reason.starts_with("lost, recoverable") {
-                            reason.clone()
-                        } else {
-                            format!("lost, recoverable: {reason}")
-                        }
-                    }))
+                    .maybe_reason(
+                        member_loss
+                            .map(|reason| {
+                                if reason.starts_with("lost, recoverable") {
+                                    reason.clone()
+                                } else {
+                                    format!("lost, recoverable: {reason}")
+                                }
+                            })
+                            .or_else(|| crew_attention_reason(session.and_then(|session| session.status.as_ref()))),
+                    )
                     .maybe_attention(crew_attention(session.and_then(|session| session.status.as_ref()), agent.as_ref()))
                     .maybe_adapter(crew.map(|crew| crew.adapter.clone()))
                     .maybe_model(crew.and_then(|crew| crew.model.clone()))

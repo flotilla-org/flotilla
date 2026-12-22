@@ -995,6 +995,7 @@ impl DummyCommandRunner {
             }
             "test" => match args {
                 [flag, path] if matches!(*flag, "-e" | "-f" | "-d") && self.has_path(Path::new(path)) => succeeded(""),
+                ["-s", path] if self.files().get(Path::new(path)).is_some_and(|content| !content.is_empty()) => succeeded(""),
                 _ => failed(""),
             },
             "cat" => {

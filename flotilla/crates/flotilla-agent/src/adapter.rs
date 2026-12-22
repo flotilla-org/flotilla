@@ -1051,6 +1051,9 @@ impl AgentAdapter for CliAgentAdapter {
                 "Not logged in · Please run /login" => {
                     Some("Claude authentication refused at launch: not logged in; check the selected credential".into())
                 }
+                crate::account_access::CLAUDE_LOGIN_MISSING => {
+                    Some("Claude was not started: its login file is missing or empty; relaunching delivers it again".into())
+                }
                 "Login expired · Please run /login" => {
                     Some("Claude authentication refused at launch: login expired; check the selected credential".into())
                 }
@@ -1110,7 +1113,7 @@ impl AgentAdapter for CliAgentAdapter {
             // Other token sources would compete with the plan's own (#3882 "Unknown precedence
             // stays unknown"), so a bound launch clears the family's declared secrets.
             env.retain(|(name, _)| !CLAUDE_CODE_ACCOUNT_STATE.secrets.contains(&name.as_str()));
-            command = format!("{} {command}", crate::account_access::claude_token_prefix(&token_file));
+            command = crate::account_access::claude_with_token(&token_file, &command);
             if let (Some(resumed), false) = (&request.resume, project_named) {
                 command = format!("{}\n{command}", resumed_project_dir(&home, resumed));
             }
@@ -1713,9 +1716,10 @@ mod tests {
     #[hegel::test]
     fn launch_refusals_require_standalone_observed_diagnostics(tc: hegel::TestCase) {
         let registry = discovered_registry();
-        let adapter_index = tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(1));
+        let adapter_index = tc.draw(hegel::generators::integers::<usize>().min_value(0).max_value(2));
         let (id, diagnostic) = [
             ("claude-code", "Not logged in · Please run /login"),
+            ("claude-code", crate::account_access::CLAUDE_LOGIN_MISSING),
             ("codex", "Your access token could not be refreshed. Please log out and sign in again."),
         ][adapter_index];
         let adapter = registry.get(id).expect("adapter");
@@ -2647,7 +2651,10 @@ mod tests {
         let thread = plan.command.split("'--session-id' '").nth(1).and_then(|rest| rest.split('\'').next()).expect("a chosen session id");
         assert_eq!(
             plan.command,
-            format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '/homes/reviewer/claude/.flotilla-oauth-token')\" /tools/claude '--dangerously-skip-permissions' '--model' 'opus' '--session-id' '{thread}' '--settings' '.flotilla/claude-settings.json' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
+            crate::account_access::claude_with_token(
+                "/homes/reviewer/claude/.flotilla-oauth-token",
+                &format!("/tools/claude '--dangerously-skip-permissions' '--model' 'opus' '--session-id' '{thread}' '--settings' '.flotilla/claude-settings.json' 'protocol preamble\n\nImplement the issue.\n\nThis is also at `.flotilla/briefs/coder.md`; re-read that file after a context compaction.'")
+            )
         );
         assert!(plan.command.contains("Implement the issue"));
 
@@ -3009,7 +3016,7 @@ mod tests {
         let value = |key: &str| plan.env.iter().find(|(name, _)| name == key).map(|(_, value)| value.as_str());
         assert_eq!(value("CLAUDE_CONFIG_DIR"), Some(home));
         assert_eq!((value("CLAUDE_CODE_OAUTH_TOKEN"), value("ANTHROPIC_API_KEY")), (None, None));
-        assert!(plan.command.starts_with(&format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '{home}/.flotilla-oauth-token')\" /tools/claude ")));
+        assert!(plan.command.contains(&format!("\nCLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '{home}/.flotilla-oauth-token')\" /tools/claude ")));
         assert!(runner.calls().iter().any(|(command, args)| command == "mkdir" && args == &["-p", home]));
     }
 

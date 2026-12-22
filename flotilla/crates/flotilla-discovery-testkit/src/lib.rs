@@ -347,6 +347,11 @@ impl CommandRunner for DiscoveryMockRunner {
     }
 
     async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        // A file written through this runner is there and holds what was written.
+        if let ("test", ["-s", path]) = (cmd, args) {
+            let held = self.files.lock().expect("lock poisoned").get(Path::new(path)).is_some_and(|content| !content.is_empty());
+            return Ok(CommandOutput { stdout: String::new(), stderr: String::new(), exit_code: Some(i32::from(!held)) });
+        }
         match self.run(cmd, args, cwd, label).await {
             Ok(stdout) => Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) }),
             Err(stderr) => Ok(CommandOutput { stdout: String::new(), stderr, exit_code: Some(1) }),
