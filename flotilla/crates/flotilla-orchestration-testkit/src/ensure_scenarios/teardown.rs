@@ -3,8 +3,8 @@
 use super::*;
 use flotilla_resources::attentions::{Attention, Fact};
 
-pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let convoys = reads.listed::<ResourceConvoy>();
     let name = launch_convoy(
         &daemon,
@@ -35,8 +35,8 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment(factor
     assert_eq!(current.status.expect("status").phase, ConvoyPhase::Landed);
 }
 
-pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ensure() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let convoys = reads.listed::<ResourceConvoy>();
     let failed_ref = quartermaster(&daemon).await.convoy_ref.expect("live generation");
@@ -64,7 +64,7 @@ pub async fn reconcile_now_acknowledges_recordless_teardown_and_readmits_the_ens
     assert!(open_holds(&daemon).await.is_empty());
 }
 
-pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation(factory: &dyn EnsureScenarioController) {
+pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_generation() {
     struct PausedBacking {
         entered: tokio::sync::Notify,
         release: tokio::sync::Notify,
@@ -79,7 +79,7 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
         }
     }
 
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     fail_ensured_generation(&daemon).await;
     let backing = Arc::new(PausedBacking { entered: Default::default(), release: Default::default() });
@@ -90,7 +90,6 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
     });
     backing.entered.notified().await;
     // Rebuilding runtime around this daemon must retain the in-flight guard.
-    daemon.install_convoy_ensure_reconciler(factory.create(&daemon)).await;
 
     let mut forced = Box::pin(daemon.reconcile_convoy_ensure_now("flotilla", "quartermaster", &RecordlessBacking));
     assert!(
@@ -114,8 +113,8 @@ pub async fn reconcile_now_waits_for_periodic_backing_inspection_and_keeps_one_g
     assert_eq!(role.hold, None);
 }
 
-pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning_started(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning_started() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
     // Provisioning started: its work launched a vessel, which holds no environment yet.
@@ -141,10 +140,8 @@ pub async fn standing_backing_inspection_holds_empty_evidence_after_provisioning
     );
 }
 
-pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_restarts_after_verified_death(
-    factory: &dyn EnsureScenarioController,
-) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_restarts_after_verified_death() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoys = reads.listed::<ResourceConvoy>();
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
@@ -212,8 +209,8 @@ pub async fn standing_ensure_holds_failed_convoy_while_backing_is_live_then_rest
     assert_eq!(running.hold, None);
 }
 
-pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_teardown_removes_its_managed_children() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
     // Convoy teardown ends the convoy and its managed children: its vessel's launch is released by
@@ -262,8 +259,8 @@ pub async fn convoy_teardown_removes_its_managed_children(factory: &dyn EnsureSc
     );
 }
 
-pub async fn a_reap_ends_a_convoy_whose_checkout_is_live(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("convoy ref");
     // A checkout the convoy's launch holds on the engine, made for it and not yet removed.

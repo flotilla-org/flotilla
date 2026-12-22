@@ -22,8 +22,11 @@ use crate::convoy_admission::validate_convoy_name;
 use crate::convoy_admission::ConvoyAdmission;
 use crate::convoy_admission::ConvoyCreateAdmission;
 use crate::convoy_admission::ConvoyStartTask;
+use crate::convoy_ensure::ConvoyEnsureAdmission;
 use crate::project_ops::is_declaration_backed_project;
 use crate::project_ops::validate_project_name;
+use crate::project_ops::ProjectService;
+use crate::reconcilers::convoy_ensure::EnsureReconciler;
 use crate::support::{
     adopted_checkout_spec, parse_and_validate_workflow_template_yaml, parse_project_yaml, placement_target_host, AdoptedCheckoutRequest,
 };
@@ -50,12 +53,18 @@ impl AdmissionActions<'_> {
         }
         self.events.finish(id, identity, result);
     }
-    pub async fn execute_action_ensure_roll(&self, id: u64, command: &Command) -> Result<u64, String> {
+    pub async fn execute_action_ensure_roll(
+        &self,
+        id: u64,
+        command: &Command,
+        ensures: &EnsureReconciler,
+        ensure_admission: &dyn ConvoyEnsureAdmission,
+    ) -> Result<u64, String> {
         let CommandAction::ConvoyEnsureRoll { namespace, name } = &command.action else {
             return Err("ensure roll selected the wrong handler".into());
         };
         let identity = self.events.start(id, command.description().to_string());
-        let result = match self.port.roll_convoy_ensure(namespace, name).await {
+        let result = match ensures.roll_convoy_ensure(ensure_admission, namespace, name).await {
             Ok(message) => CommandValue::ResourceReconciled { resource_kind: "ConvoyEnsure".into(), name: name.clone(), message },
             Err(message) => CommandValue::Error { message },
         };
@@ -367,7 +376,7 @@ impl AdmissionActions<'_> {
         Err("WorkflowTemplateApply action selected the wrong handler".to_string())
     }
 
-    pub async fn execute_action_project_add(&self, id: u64, command: &Command) -> Result<u64, String> {
+    pub async fn execute_action_project_add(&self, id: u64, command: &Command, projects: &ProjectService<'_>) -> Result<u64, String> {
         if let CommandAction::ProjectAdd { target, name, display_name, remote } = &command.action {
             let empty_identity = empty_repo_identity();
             self.events.sink.emit(DaemonEvent::CommandStarted {
@@ -377,7 +386,7 @@ impl AdmissionActions<'_> {
                 repo: None,
                 description: command.description().to_string(),
             });
-            let result = match self.port.project_add(target, name.as_deref(), display_name.as_deref(), remote.as_deref()).await {
+            let result = match projects.project_add(target, name.as_deref(), display_name.as_deref(), remote.as_deref()).await {
                 Ok(name) => CommandValue::ProjectAdded { name },
                 Err(message) => CommandValue::Error { message },
             };
@@ -433,7 +442,7 @@ impl AdmissionActions<'_> {
         Err("ProjectApply action selected the wrong handler".to_string())
     }
 
-    pub async fn execute_action_project_register(&self, id: u64, command: &Command) -> Result<u64, String> {
+    pub async fn execute_action_project_register(&self, id: u64, command: &Command, projects: &ProjectService<'_>) -> Result<u64, String> {
         if let CommandAction::ProjectRegister { target } = &command.action {
             let empty_identity = empty_repo_identity();
             self.events.sink.emit(DaemonEvent::CommandStarted {
@@ -443,7 +452,7 @@ impl AdmissionActions<'_> {
                 repo: None,
                 description: command.description().to_string(),
             });
-            let result = match self.port.project_register(target).await {
+            let result = match projects.project_register(target).await {
                 Ok(registration) => CommandValue::ProjectRegistered {
                     name: registration.name,
                     members: registration.members,
@@ -457,7 +466,7 @@ impl AdmissionActions<'_> {
         Err("ProjectRegister action selected the wrong handler".to_string())
     }
 
-    pub async fn execute_action_project_refresh(&self, id: u64, command: &Command) -> Result<u64, String> {
+    pub async fn execute_action_project_refresh(&self, id: u64, command: &Command, projects: &ProjectService<'_>) -> Result<u64, String> {
         if let CommandAction::ProjectRefresh { name } = &command.action {
             let empty_identity = empty_repo_identity();
             self.events.sink.emit(DaemonEvent::CommandStarted {
@@ -467,7 +476,7 @@ impl AdmissionActions<'_> {
                 repo: None,
                 description: command.description().to_string(),
             });
-            let result = match self.port.project_refresh(name).await {
+            let result = match projects.project_refresh(name).await {
                 Ok((members, converged, changes, operational_entries)) => {
                     CommandValue::ProjectRefreshed { name: name.clone(), members, converged, changes, operational_entries }
                 }

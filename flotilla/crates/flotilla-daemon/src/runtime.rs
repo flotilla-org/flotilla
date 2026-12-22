@@ -36,7 +36,6 @@ mod vessel_requests_controller;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
-use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
@@ -87,7 +86,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_catalog, credential_reads, ensure_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -585,19 +584,6 @@ impl DaemonRuntime {
         let controller_metrics = Arc::new(flotilla_store::load_metrics::ControllerMetricsRegistry::default());
         let mut controller_state = None;
         let mut delivery_stop = None;
-        daemon
-            .install_convoy_ensure_reconciler(Arc::new(
-                EnsureReconciler::builder()
-                    .teardown(daemon.convoy_teardown())
-                    .reads(ensure_reads(&daemon.resource_reads()))
-                    .attentions(daemon.attentions())
-                    .home(daemon.node_id().clone())
-                    .clock(daemon.clock_for_scenarios())
-                    .manifest_roots(daemon.manifest_roots())
-                    .standing_roles(daemon.standing_roles())
-                    .build(),
-            ))
-            .await;
         if options.start_controllers {
             // ADR 0062: composed images are built by this host's build
             // service (the host's owned BuildKit builder) when a

@@ -2,16 +2,16 @@
 
 use super::*;
 
-pub async fn two_origins_admit_identical_placements_without_authorship_collision(factory: &dyn EnsureScenarioController) {
-    assert_independent_placement_snapshots(factory, false).await;
-    assert_independent_placement_snapshots(factory, true).await;
+pub async fn two_origins_admit_identical_placements_without_authorship_collision() {
+    assert_independent_placement_snapshots(false).await;
+    assert_independent_placement_snapshots(true).await;
 }
 
-pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_second_convoy(factory: &dyn EnsureScenarioController) {
+pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_second_convoy() {
     use flotilla_admission::reconcilers::vessel_requests::VesselRequests;
     use flotilla_resources::vessel_records::{VesselRecords, VesselStep};
 
-    let (daemon, _reads, clock, temp) = standing_ensure_fixture(factory).await;
+    let (daemon, _reads, clock, temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit standing governor");
     let convoy_name = quartermaster(&daemon).await.convoy_ref.expect("governor convoy");
@@ -38,7 +38,6 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     assert!(daemon.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here()).expect("checkouts here").is_empty());
     drop(daemon);
     let restarted = start_daemon(temp.path(), "local", clock.clone()).await;
-    restarted.install_convoy_ensure_reconciler(factory.create(&restarted)).await;
     let convoys = restarted.resource_reads().listed::<ResourceConvoy>();
 
     // #2875: the replacement waits out the backoff from the loss, rather than relaunching at
@@ -57,8 +56,8 @@ pub async fn rebooted_standing_governor_admits_one_replacement_vessel_without_a_
     assert_ne!(convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status").phase, ConvoyPhase::Failed);
 }
 
-pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_boundary(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_boundary() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     apply_resource_status_patch(
         &*reads.keyed::<Project>(),
         "flotilla",
@@ -99,8 +98,8 @@ pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_
         .any(|row| row.message.ends_with("(stale)")));
 }
 
-pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_replacing_work(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_replacing_work() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("admit initial configuration");
     let ensures = reads.listed::<ConvoyEnsure>();
     let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
@@ -134,8 +133,8 @@ pub async fn standing_ensure_records_admitted_config_and_surfaces_drift_without_
     assert!(fleet.declaration_attention.is_empty(), "{:?}", fleet.declaration_attention);
 }
 
-pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let ensures = reads.listed::<ConvoyEnsure>();
     let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
@@ -156,8 +155,8 @@ pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(
     assert_eq!(recovered.last_failure, None, "no drift: the recovered generation was admitted as declared");
 }
 
-pub async fn explicit_ensure_roll_applies_current_config_in_place(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn explicit_ensure_roll_applies_current_config_in_place() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let ensures = reads.listed::<ConvoyEnsure>();
     let old = ensures.get("flotilla", "quartermaster").await.expect("ensure");
@@ -184,8 +183,8 @@ pub async fn explicit_ensure_roll_applies_current_config_in_place(factory: &dyn 
     assert!(open_attentions(&daemon).await.is_empty(), "attention cleared");
 }
 
-pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_current_generation(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_current_generation() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
     let ensures = reads.listed::<ConvoyEnsure>();
     let first = ensures.get("flotilla", "quartermaster").await.expect("ensure");
@@ -213,8 +212,8 @@ pub async fn ensure_drift_names_config_changes_and_invalid_roll_keeps_the_curren
     assert_eq!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("generations").len(), 1);
 }
 
-pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_snapshot(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_snapshot() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(
         &daemon,
         vec![flotilla_protocol::AgentOverride {
@@ -232,8 +231,8 @@ pub async fn standing_ensure_applies_agent_overrides_to_the_admitted_workflow_sn
     assert_eq!(selector.model.as_deref(), Some("fable"));
 }
 
-pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_selector(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_selector() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
 
     let workflow = admitted_standing_workflow(&daemon).await;
@@ -242,8 +241,8 @@ pub async fn standing_ensure_without_agent_overrides_preserves_the_workflow_sele
     assert_eq!(selector.model, None);
 }
 
-pub async fn standing_readmission_writes_a_new_brief_artifact(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_readmission_writes_a_new_brief_artifact() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
@@ -264,8 +263,8 @@ pub async fn standing_readmission_writes_a_new_brief_artifact(factory: &dyn Ensu
     }
 }
 
-pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_briefs(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_briefs() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
     let agent = || {
@@ -286,11 +285,15 @@ pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_
     assert!(writer.writes.lock().await.is_empty(), "admission must not publish a partial set of briefs");
 }
 
-pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let mut ensure = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("ensure");
     ensure.spec.placement_policy = Some("remote-policy".to_string());
-    let absent = factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("absent fingerprint");
+    let absent = daemon
+        .convoy_ensures()
+        .ensure_admission_dependency_hash(admission(&daemon), "flotilla", &ensure)
+        .await
+        .expect("absent fingerprint");
     // The kind is declared at another root and arrives through its log.
     let mut spec = FulfilmentKindSpec::builder()
         .host_ref("other-host".to_string())
@@ -299,16 +302,27 @@ pub async fn ensure_dependency_fingerprint_tracks_replicated_placement_changes(f
         .build();
     other_home(&daemon, "other-root").kind("remote-policy", &spec).await;
     replicate_other_home(&daemon, "other-root");
-    let present = factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("replica fingerprint");
+    let present = daemon
+        .convoy_ensures()
+        .ensure_admission_dependency_hash(admission(&daemon), "flotilla", &ensure)
+        .await
+        .expect("replica fingerprint");
     assert_ne!(absent, present, "arrival must invalidate an admission refusal");
     spec.cost_class = flotilla_resources::FulfilmentCostClass::Metered;
     other_home(&daemon, "other-root").kind("remote-policy", &spec).await;
     replicate_other_home(&daemon, "other-root");
-    assert_ne!(present, factory.dependency_hash(&daemon, "flotilla", &ensure).await.expect("changed fingerprint"));
+    assert_ne!(
+        present,
+        daemon
+            .convoy_ensures()
+            .ensure_admission_dependency_hash(admission(&daemon), "flotilla", &ensure)
+            .await
+            .expect("changed fingerprint")
+    );
 }
 
-pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let project = reads.listed::<Project>().get("flotilla", "standing-project").await.expect("local project");
     let ensure = reads.listed::<ConvoyEnsure>().get("flotilla", "quartermaster").await.expect("local ensure");
 
@@ -327,8 +341,8 @@ pub async fn replicated_ensure_is_not_reconciled_away_from_its_project_home(fact
     assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
 }
 
-pub async fn orphaned_ensure_reports_its_absent_parent_project(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn orphaned_ensure_reports_its_absent_parent_project() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     reads.listed::<Project>().delete("flotilla", "standing-project").await.expect("remove parent project");
 
     let error = daemon.reconcile_convoy_ensures_once("flotilla").await.expect_err("orphaned ensure must remain visible");
@@ -336,8 +350,8 @@ pub async fn orphaned_ensure_reports_its_absent_parent_project(factory: &dyn Ens
     assert!(reads.listed::<ResourceConvoy>().local("flotilla").await.expect("local convoys").is_empty());
 }
 
-pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_missing(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_missing() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
 
     let convoy_ref = quartermaster(&daemon).await.convoy_ref.expect("admitted generation");
@@ -356,8 +370,8 @@ pub async fn statusless_ensured_generation_is_live_even_when_address_labels_are_
 /// A live convoy at the ensure's address, its project and role, that no ensure admitted is adopted
 /// as the role's convoy (#4958): it carries the ensure from then on, and no other is admitted
 /// beside it. An ad hoc conversation is promoted to standing so.
-pub async fn foreign_generation_at_ensure_address_is_adopted(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn foreign_generation_at_ensure_address_is_adopted() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     // A generation at the ensure's address that no ensure admitted.
     flotilla_engine_convoys_testkit::launch(
         &daemon.convoy_engine_path(),
@@ -383,8 +397,8 @@ pub async fn foreign_generation_at_ensure_address_is_adopted(factory: &dyn Ensur
     assert!(daemon.reconcile_convoy_ensures_once("flotilla").await.expect("its convoy runs").is_empty(), "the role keeps it");
 }
 
-pub async fn project_snapshot_refuses_conflicting_observed_default_branches(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn project_snapshot_refuses_conflicting_observed_default_branches() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let repository_spec = RepositorySpec::remote("https://github.com/acme/cross-root").expect("repository spec");
     let repository_key = repository_spec.key();
     reads
@@ -440,8 +454,8 @@ pub async fn project_snapshot_refuses_conflicting_observed_default_branches(fact
     assert!(error.contains("conflicting observed default branches"), "unexpected readiness error: {error}");
 }
 
-pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is_superseded(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is_superseded() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     daemon.reconcile_convoy_ensures_once("flotilla").await.expect("initial ensure");
     let first_ref = quartermaster(&daemon).await.convoy_ref.expect("first convoy ref");
     let convoys = reads.listed::<ResourceConvoy>();
@@ -488,10 +502,8 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
     assert!(generations.iter().any(|convoy| convoy.spec.generation > first.spec.generation && convoy.metadata.name != first_ref));
 }
 
-pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but_accepts_a_global_builtin(
-    factory: &dyn EnsureScenarioController,
-) {
-    let (daemon, reads, clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but_accepts_a_global_builtin() {
+    let (daemon, reads, clock, _temp) = standing_ensure_fixture().await;
     let own_name = flotilla_charter::ops_entry::materialized_workflow_name("standing-project", "quartermaster");
     let own = reads.listed::<WorkflowTemplate>().get("flotilla", &own_name).await.expect("own workflow");
     reads.listed::<WorkflowTemplate>().delete("flotilla", &own_name).await.expect("remove own workflow");
@@ -528,10 +540,10 @@ pub async fn standing_ensure_does_not_capture_another_projects_bare_workflow_but
 
 // #2719: local standing presence inherits fleet shape, freezes it for explain,
 // and delivers local charter prose and its source commit in the brief artifact.
-pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact(factory: &dyn EnsureScenarioController) {
+pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact() {
     use flotilla_resources::{FleetDesignation, FleetDesignationSpec, RoleDefinition};
 
-    let (daemon, reads, _, _temp) = standing_ensure_fixture(factory).await;
+    let (daemon, reads, _, _temp) = standing_ensure_fixture().await;
     configure_standing_ensure_agent(&daemon, Vec::new()).await;
     let projects = reads.listed::<Project>();
     let fleet = ProjectSpec::builder()
@@ -602,8 +614,8 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
 
 // Admission's artifact address is convoy/role/subject, so duplicate agent roles
 // across vessels must refuse before any write can replace another vessel's brief.
-pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact(factory: &dyn EnsureScenarioController) {
-    let (daemon, _, _, _temp) = standing_ensure_fixture(factory).await;
+pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact() {
+    let (daemon, _, _, _temp) = standing_ensure_fixture().await;
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
     let mut workflow = flotilla_resources::single_agent_workflow_spec();
@@ -622,11 +634,11 @@ pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact(fact
 /// Only the project's home reconciles its project's ensure: three hosts each hold a copy of the
 /// Project and the ensure, and `passes` visits them in any order. `refused` points the ensure at a
 /// missing workflow, so the home's attempt is refused rather than admitted.
-pub async fn ensure_has_one_acting_home(factory: &dyn EnsureScenarioController, refused: bool, passes: &[usize]) {
+pub async fn ensure_has_one_acting_home(refused: bool, passes: &[usize]) {
     type EnsureFixture = (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir);
-    let home = standing_ensure_fixture_for(factory, "kiwi", true).await;
-    let peer_a = standing_ensure_fixture_for(factory, "feta", false).await;
-    let peer_b = standing_ensure_fixture_for(factory, "udder", false).await;
+    let home = standing_ensure_fixture_for("kiwi", true).await;
+    let peer_a = standing_ensure_fixture_for("feta", false).await;
+    let peer_b = standing_ensure_fixture_for("udder", false).await;
     let hosts = [&home, &peer_a, &peer_b];
     let replicate = |from: &EnsureFixture, to: &EnsureFixture| {
         flotilla_provisioning_testkit::replicate_home(&from.0.decided_store(), from.0.node_id().as_str(), &to.0.decided_store());

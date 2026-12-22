@@ -1311,20 +1311,15 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                 Some(owed) => owed.merge(selection),
                 None => selection,
             };
-            let result =
-                run_watched_operation(overrun_after, state.daemon.reconcile_convoy_ensures(&namespace, visiting.clone(), &*state), || {
-                    runtime_health.report_convoy_ensure_timeout(overrun_after);
-                    warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
-                })
-                .await;
+            let pass = state.daemon.convoy_ensures().reconcile_convoy_ensures(&*state.daemon, &namespace, visiting.clone(), &*state);
+            let result = run_watched_operation(overrun_after, pass, || {
+                runtime_health.report_convoy_ensure_timeout(overrun_after);
+                warn!(timeout_secs = overrun_after.as_secs(), "standing convoy ensure reconciliation pass overran its budget");
+            })
+            .await;
             runtime_health.clear_convoy_ensure_timeout();
-            // The pass is judged with the time it deferred to: one that cannot be read fails it.
-            let due = state.daemon.convoy_ensure_next_due(&namespace).await;
-            let result = result.and_then(|changes| match &due {
-                Ok(_) => Ok(changes),
-                Err(error) => Err(format!("the next due ensure could not be read: {error}")),
-            });
-            let due = due.ok().flatten();
+            // The time the pass deferred an ensure to.
+            let due = state.daemon.convoy_ensures().next_due(&namespace);
             let retry = match result {
                 Ok(changes) => {
                     failures = 0;
@@ -1350,10 +1345,7 @@ pub(super) fn spawn_convoy_ensure_reconciler_task(
                     EnsureSelection::Named(BTreeSet::new())
                 }
                 _ = tokio::time::sleep(due_wait.unwrap_or_default()), if due_wait.is_some() => {
-                    match state.daemon.convoy_ensures_due_by(&namespace, clock.now()).await {
-                        Ok(due) => EnsureSelection::Named(due),
-                        Err(_) => EnsureSelection::Every,
-                    }
+                    EnsureSelection::Named(state.daemon.convoy_ensures().due_by(&namespace, clock.now()))
                 }
                 Some(wake) = dependency_events.next() => {
                     tokio::time::sleep(Duration::from_millis(200)).await;

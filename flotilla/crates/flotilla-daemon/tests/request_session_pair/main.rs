@@ -7,7 +7,6 @@ use std::{
 };
 
 use async_trait::async_trait;
-use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_config::ConfigStore;
 use flotilla_core::command_target::TargetHost;
 use flotilla_core::in_process::InProcessDaemon;
@@ -191,34 +190,6 @@ async fn daemon_named_without_engine(host_name: &str, free_space_floor_gib: Opti
     let home = tempfile::tempdir().expect("tempdir");
     let config = test_config_store_with_floor(home.path().to_path_buf(), free_space_floor_gib);
     let daemon = InProcessDaemon::new(vec![], config, fake_discovery(false), HostName::new(host_name)).await;
-    daemon
-        .install_convoy_ensure_reconciler(Arc::new(
-            EnsureReconciler::builder()
-                .teardown(daemon.convoy_teardown())
-                .reads(flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
-                    ensures: daemon.resource_reads().queried(),
-                    declared: flotilla_store::Followed::new(daemon.resource_reads().listed()),
-                    projects: daemon.resource_reads().queried(),
-                    repositories: daemon.resource_reads().keyed(),
-                    workflows: daemon.resource_reads().keyed(),
-                    fulfilment_kinds: daemon.resource_reads().keyed(),
-                    hosts: daemon.resource_reads().queried(),
-                    convoys: daemon.resource_reads().queried(),
-                    cascade: flotilla_store::CascadeSources {
-                        projects: daemon.resource_reads().keyed(),
-                        designations: daemon.resource_reads().keyed(),
-                        crew_defaults: daemon.resource_reads().queried(),
-                    },
-                    reached: daemon.resource_reads().reached(),
-                })
-                .attentions(daemon.attentions())
-                .home(daemon.node_id().clone())
-                .clock(Arc::new(flotilla_store_testkit::PausedClock::start()))
-                .manifest_roots(daemon.manifest_roots())
-                .standing_roles(daemon.standing_roles())
-                .build(),
-        ))
-        .await;
     HomedDaemon::new(daemon, home)
 }
 

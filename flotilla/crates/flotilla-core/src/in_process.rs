@@ -115,8 +115,7 @@ use crate::model::RepoModel;
 use crate::repo_state::RepoRootState;
 use crate::repo_state::RepoState;
 use crate::repository_inspection::GitRepositoryInspector;
-use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler, StandingConvoyBackingInspector};
-use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
+use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, StandingConvoyBackingInspector};
 use flotilla_admission::repository_inspection::RepositoryContinuity;
 use flotilla_admission::repository_inspection::RepositoryInspection;
 use flotilla_admission::repository_inspection::RepositoryInspector;
@@ -851,7 +850,10 @@ pub struct InProcessDaemon {
     session_starts: std::sync::Mutex<HashMap<uuid::Uuid, Vec<u64>>>,
     self_weak: Weak<InProcessDaemon>,
     admission: ConvoyAdmission,
-    convoy_ensure_reconciler: RwLock<Option<Arc<dyn ConvoyEnsureReconciler>>>,
+    /// The standing-convoy controller, composed over this daemon's ports.
+    convoy_ensures: flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler,
+    /// The crew teardown standing-convoy reaps go through.
+    convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown>,
     crew: Arc<CrewService>,
     leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics,
     /// The engine's Message path over the decided store, opened at composition.
@@ -1707,6 +1709,16 @@ impl InProcessDaemon {
             Arc::clone(&engine.service),
             Arc::clone(&clock),
         )?);
+        let convoy_teardown: Arc<dyn flotilla_admission::ports::ConvoyTeardown> = Arc::new(CrewTeardown(Arc::clone(&crew)));
+        let convoy_ensures = flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler::builder()
+            .teardown(Arc::clone(&convoy_teardown))
+            .reads(ensure_reads(&resource_reads))
+            .attentions(Arc::clone(&attentions) as Arc<dyn flotilla_resources::attentions::Attentions>)
+            .home(local_node_id.clone())
+            .clock(Arc::clone(&clock))
+            .manifest_roots(Arc::clone(&manifest_roots))
+            .standing_roles(Arc::clone(&standing_roles))
+            .build();
         let daemon = Arc::new_cyclic(|self_weak| Self {
             dispatch_board_cache,
             repos: Arc::clone(&repos),
@@ -1762,7 +1774,8 @@ impl InProcessDaemon {
                 .fulfilment_decider(Arc::new(StaticFulfilmentDecider))
                 .convoys(Arc::clone(&convoy_engine_path))
                 .build(),
-            convoy_ensure_reconciler: RwLock::new(None),
+            convoy_ensures,
+            convoy_teardown,
 
             crew: Arc::clone(&crew),
             leaf_subscription_diagnostics: projection_ports::LeafSubscriptionDiagnostics(leaf_subscriptions),
@@ -3947,65 +3960,9 @@ impl InProcessDaemon {
         self.admission.admit_convoy_start(namespace, intent, dispatching_principal_ref).await
     }
 
-    /// Teardown handle for composing the standing-convoy reconciler.
-    pub fn convoy_teardown(&self) -> Arc<dyn flotilla_admission::ports::ConvoyTeardown> {
-        Arc::new(CrewTeardown(Arc::clone(&self.crew)))
-    }
-
-    /// Install the controller before driving standing-convoy operations.
-    /// Repeated runtime construction retains the transaction guard and retries.
-    /// First install wins: subsequent reconcilers are dropped without replacing
-    /// the installed controller, including when a different instance is passed.
-    pub async fn install_convoy_ensure_reconciler(&self, reconciler: Arc<dyn ConvoyEnsureReconciler>) {
-        self.convoy_ensure_reconciler.write().await.get_or_insert(reconciler);
-    }
-    async fn convoy_ensure_reconciler(&self) -> Result<Arc<dyn ConvoyEnsureReconciler>, String> {
-        self.convoy_ensure_reconciler.read().await.clone().ok_or_else(|| "ConvoyEnsure controller is not installed".to_string())
-    }
-    pub async fn reconcile_convoy_ensures_once(&self, namespace: &str) -> Result<Vec<String>, String> {
-        self.reconcile_convoy_ensures_once_with_backing_inspector(namespace, self).await
-    }
-    pub async fn reconcile_convoy_ensures_once_with_backing_inspector(
-        &self,
-        namespace: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<Vec<String>, String> {
-        self.reconcile_convoy_ensures(namespace, EnsureSelection::Every, backing_inspector).await
-    }
-    /// One ensure pass over the ensures `selection` names.
-    pub async fn reconcile_convoy_ensures(
-        &self,
-        namespace: &str,
-        selection: EnsureSelection,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<Vec<String>, String> {
-        self.convoy_ensure_reconciler().await?.reconcile_convoy_ensures(self, namespace, selection, backing_inspector).await
-    }
-    /// The earliest time an ensure pass deferred work to; nothing else wakes the pass then.
-    pub async fn convoy_ensure_next_due(&self, namespace: &str) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-        Ok(self.convoy_ensure_reconciler().await?.next_due(namespace))
-    }
-    /// The ensures deferred to `at` or earlier.
-    pub async fn convoy_ensures_due_by(
-        &self,
-        namespace: &str,
-        at: chrono::DateTime<chrono::Utc>,
-    ) -> Result<std::collections::BTreeSet<String>, String> {
-        Ok(self.convoy_ensure_reconciler().await?.due_by(namespace, at))
-    }
-    pub async fn reconcile_convoy_ensure_now(
-        &self,
-        namespace: &str,
-        name: &str,
-        backing_inspector: &dyn StandingConvoyBackingInspector,
-    ) -> Result<String, String> {
-        self.convoy_ensure_reconciler().await?.reconcile_convoy_ensure_now(self, namespace, name, backing_inspector).await
-    }
-    pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
-        self.convoy_ensure_reconciler().await?.roll_convoy_ensure(self, namespace, name).await
-    }
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
-        self.convoy_ensure_reconciler().await?.reap_ensured_convoy(self, namespace, ensure_name, convoy_name).await
+    /// The standing-convoy controller; its passes take this daemon as their admission.
+    pub fn convoy_ensures(&self) -> &flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler {
+        &self.convoy_ensures
     }
     /// The daemon's injected wall clock. Placement judges Host heartbeat
     /// freshness against it, so the heartbeat stamps `heartbeat_at` from it too.
@@ -4197,6 +4154,7 @@ impl InProcessDaemon {
                 host: self.environment_manager.local_host_id().as_str(),
             },
             operations: self,
+            teardown: &*self.convoy_teardown,
         }
     }
 
@@ -4207,10 +4165,6 @@ impl InProcessDaemon {
         selected: Option<&[RepositoryKey]>,
     ) -> Result<Vec<ConvoyRepositorySpec>, String> {
         self.project_service().snapshot_project_repositories(namespace, project_ref, selected).await
-    }
-
-    async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
-        self.project_service().project_register(target).await
     }
 
     /// The locks this daemon's charter authors share: a manifest reconciler of this daemon takes
@@ -4258,20 +4212,6 @@ impl InProcessDaemon {
             Err(error) => warn!(%error, "charter cache retention unavailable"),
         }
         charters
-    }
-
-    async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
-        self.project_service().project_refresh(name).await
-    }
-
-    async fn project_add(
-        &self,
-        target: &str,
-        explicit_name: Option<&str>,
-        explicit_display_name: Option<&str>,
-        remote: Option<&str>,
-    ) -> Result<String, String> {
-        self.project_service().project_add(target, explicit_name, explicit_display_name, remote).await
     }
 
     async fn reconcile_tracked_repository(
@@ -5443,7 +5383,7 @@ impl InProcessDaemon {
         use flotilla_protocol::CommandAction;
 
         if let CommandAction::ConvoyEnsureRoll { namespace, name } = action {
-            let active = self.convoy_ensure_reconciler().await?.active_ensured_convoys(self, namespace, name).await?;
+            let active = self.convoy_ensures.active_ensured_convoys(self, namespace, name).await?;
             if active.len() > 1 {
                 return Err(format!("ConvoyEnsure/{name} has multiple running generations; resolve their ownership before rolling"));
             }
@@ -6107,7 +6047,9 @@ impl InProcessDaemon {
             CommandAction::ResourceManifestResolve { .. } => {
                 return boxed_action!(executor.execute_action_resource_manifest_resolve(id, &command))
             }
-            CommandAction::ConvoyEnsureRoll { .. } => return boxed_action!(admission.execute_action_ensure_roll(id, &command)),
+            CommandAction::ConvoyEnsureRoll { .. } => {
+                return boxed_action!(admission.execute_action_ensure_roll(id, &command, &self.convoy_ensures, self))
+            }
             CommandAction::ResourceReconcileNow { .. } => {
                 return boxed_action!(executor.execute_action_resource_reconcile_now(id, &command))
             }
@@ -6148,10 +6090,16 @@ impl InProcessDaemon {
             CommandAction::WorkflowTemplateApply { .. } => {
                 return boxed_action!(admission.execute_action_workflow_template_apply(id, &command))
             }
-            CommandAction::ProjectAdd { .. } => return boxed_action!(admission.execute_action_project_add(id, &command)),
+            CommandAction::ProjectAdd { .. } => {
+                return boxed_action!(admission.execute_action_project_add(id, &command, &self.project_service()))
+            }
             CommandAction::ProjectApply { .. } => return boxed_action!(admission.execute_action_project_apply(id, &command)),
-            CommandAction::ProjectRegister { .. } => return boxed_action!(admission.execute_action_project_register(id, &command)),
-            CommandAction::ProjectRefresh { .. } => return boxed_action!(admission.execute_action_project_refresh(id, &command)),
+            CommandAction::ProjectRegister { .. } => {
+                return boxed_action!(admission.execute_action_project_register(id, &command, &self.project_service()))
+            }
+            CommandAction::ProjectRefresh { .. } => {
+                return boxed_action!(admission.execute_action_project_refresh(id, &command, &self.project_service()))
+            }
             CommandAction::ImageCheck { .. } => return boxed_action!(admission.execute_action_image_check(id, &command)),
             CommandAction::ImageBuildRetry { .. } => return boxed_action!(admission.execute_action_image_build_retry(id, &command)),
             CommandAction::EnvironmentShell { .. } => return boxed_action!(self.execute_action_environment_shell(id, &command)),
@@ -6679,22 +6627,6 @@ impl ProjectOperations for InProcessDaemon {
         Ok(InProcessDaemon::plan_forge_move(self, namespace, spec).await?.0)
     }
 
-    async fn reap_ensured_convoy(&self, namespace: &str, ensure_name: &str, convoy_name: &str) -> Result<(), String> {
-        InProcessDaemon::reap_ensured_convoy(self, namespace, ensure_name, convoy_name).await
-    }
-
-    async fn project_add(
-        &self,
-        target: &str,
-        explicit_name: Option<&str>,
-        explicit_display_name: Option<&str>,
-        remote: Option<&str>,
-    ) -> Result<String, String> {
-        InProcessDaemon::project_add(self, target, explicit_name, explicit_display_name, remote).await
-    }
-    async fn project_refresh(&self, name: &str) -> Result<(usize, bool, Vec<String>, Vec<String>), String> {
-        InProcessDaemon::project_refresh(self, name).await
-    }
     async fn image_check(
         &self,
         request: &flotilla_protocol::image_check::ImageCheckRequest,
@@ -6708,12 +6640,6 @@ impl ProjectOperations for InProcessDaemon {
         tokio::task::spawn_blocking(carry(move || reads.image_builds()?.retry(&owned)))
             .await
             .map_err(|error| format!("retry {name}: {error}"))?
-    }
-    async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
-        InProcessDaemon::project_register(self, target).await
-    }
-    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
-        InProcessDaemon::roll_convoy_ensure(self, namespace, name).await
     }
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
         if let Some(daemon) = self.self_weak.upgrade() {
@@ -6869,6 +6795,22 @@ fn card_records(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::
         vessels: reads.keyed(),
         fulfilment_kinds: reads.keyed(),
         terminals: reads.keyed(),
+    }
+}
+
+/// What standing-convoy reconciliation reads, from the read surface.
+pub fn ensure_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
+    flotilla_admission::reconcilers::convoy_ensure::EnsureReads {
+        ensures: reads.queried(),
+        declared: flotilla_store::Followed::new(reads.listed()),
+        projects: reads.queried(),
+        repositories: reads.keyed(),
+        workflows: reads.keyed(),
+        fulfilment_kinds: reads.keyed(),
+        hosts: reads.queried(),
+        convoys: reads.queried(),
+        cascade: flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
+        reached: reads.reached(),
     }
 }
 
