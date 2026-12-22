@@ -81,10 +81,10 @@ use flotilla_protocol::{
     qualified_path::QualifiedPath,
     result_set::{ConvoyChangeRequest, Rows},
     CanonicalHostId, CliListKind, CliListResponse, CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext,
-    CrewListResponse, DaemonEvent, DispatchQueueResponse, EnvironmentId, FleetHealthResponse, FleetListResponse, FulfilmentListResponse,
-    HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, NodeInfo, PrincipalRef,
-    ProjectListResponse, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse, RepoSummary, ResourceRef,
-    StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
+    CrewListResponse, DaemonEvent, EnvironmentId, FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus,
+    HostProvidersResponse, HostStatusResponse, HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor,
+    RepoIdentity, RepoInfo, RepoProvidersResponse, RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration,
+    AGENT_ADAPTER_PROVIDER_CATEGORY, TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
@@ -1199,9 +1199,10 @@ impl InProcessDaemon {
         }
     }
 
-    fn projections_actions(&self) -> projections_actions::ProjectionsActions<'_> {
+    async fn projections_actions(&self) -> projections_actions::ProjectionsActions<'_> {
         projections_actions::ProjectionsActions {
-            port: self,
+            read: self.read_projections(),
+            namespace: self.provisioning_namespace().await,
             attentions: &*self.attentions,
             resource_reads: &self.resource_reads,
             manifest_roots: &*self.manifest_roots,
@@ -4688,21 +4689,6 @@ impl InProcessDaemon {
             namespace: self.provisioning_namespace().await,
         }
     }
-    pub async fn dispatch_queue_internal(&self, project_filter: Option<&str>) -> Result<DispatchQueueResponse, String> {
-        let observed_at = flotilla_resources::clock::now();
-        read_projections::ReadProjections::dispatch_queue(
-            &*self.listed::<Project>(),
-            &self.provisioning_namespace().await,
-            project_filter,
-            observed_at,
-        )
-        .await
-    }
-
-    pub async fn fulfilment_list_internal(&self) -> Result<FulfilmentListResponse, String> {
-        self.read_projections().fulfilment_list(&self.provisioning_namespace().await).await
-    }
-
     pub fn forge_budget_counter_rows(&self) -> Vec<flotilla_protocol::ForgeBudgetRow> {
         self.forge_budgets.counter_rows(self.host_name().as_str())
     }
@@ -4825,15 +4811,6 @@ impl InProcessDaemon {
         }
         let inspector = self.repository_inspector().await?;
         inspect_operational_entries(&projects, &paths, &*inspector).await
-    }
-
-    pub async fn list_projects_internal(&self) -> Result<ProjectListResponse, String> {
-        read_projections::ReadProjections::list_projects(
-            &read_projections::ProjectionReads::live(&self.resource_reads),
-            &self.provisioning_namespace().await,
-            self.clock.now(),
-        )
-        .await
     }
 
     pub async fn list_cli_items_internal(&self, kind: CliListKind) -> Result<CliListResponse, String> {
@@ -4988,18 +4965,6 @@ impl InProcessDaemon {
     pub async fn fleet_list_internal(&self) -> Result<FleetListResponse, String> {
         let namespace = self.provisioning_namespace().await;
         self.read_projections().fleet_request(&namespace, None, None, None).await
-    }
-
-    async fn scoped_fleet_list(
-        &self,
-        project: Option<&str>,
-        crew_id: Option<&str>,
-        convoy: Option<&str>,
-    ) -> Result<FleetListResponse, String> {
-        if project.is_none() && crew_id.is_none() && convoy.is_none() {
-            return self.fleet_list_internal().await;
-        }
-        self.read_projections().fleet_request(&self.provisioning_namespace().await, project, crew_id, convoy).await
     }
 
     pub async fn resolve_crew_routing_context(&self, requested: &CrewCommandContext) -> Result<CrewRoutingContext, String> {
@@ -5989,7 +5954,7 @@ impl InProcessDaemon {
             admission: &self.admission,
             events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
         };
-        let projections = self.projections_actions();
+        let projections = self.projections_actions().await;
         let executor = self.executor_actions();
         match &command.action {
             CommandAction::ResourceApply { .. } => return boxed_action!(executor.execute_action_resource_apply(id, &command)),
@@ -6073,12 +6038,76 @@ impl InProcessDaemon {
 }
 
 impl InProcessDaemon {
-    pub async fn explain_project_internal(&self, name: &str) -> Result<serde_json::Value, String> {
-        let namespace = self.provisioning_namespace().await;
-        let project = self.keyed::<Project>().get(&namespace, name).await.map_err(|error| error.to_string())?;
-        let cascade =
-            cascade_sources(&self.resource_reads).cascade(&namespace, name, &project.spec).await.map_err(|error| error.to_string())?;
-        Ok(serde_json::json!({ "namespace": namespace, "project": name, "cascade": cascade }))
+    /// The queries this host answers from its own facts, providers and crew; the read models
+    /// answer the rest. `None` when `action` is not one of them.
+    async fn host_query(&self, action: &CommandAction) -> Option<Result<CommandValue, String>> {
+        fn answer<T>(result: Result<T, String>, value: impl FnOnce(T) -> CommandValue) -> Option<Result<CommandValue, String>> {
+            Some(Ok(result.map_or_else(|message| CommandValue::Error { message }, value)))
+        }
+        match action {
+            CommandAction::QueryResolveRepository { repo } => {
+                Some(self.resolve_repository_selector(repo).await.map(|key| CommandValue::RepositoryResolved { key }))
+            }
+            CommandAction::QueryRepoProviders { repo } => {
+                answer(self.get_repo_providers_internal(repo).await, |v| CommandValue::RepoProviders(Box::new(v)))
+            }
+            CommandAction::QueryHostList {} => answer(self.list_hosts_internal().await, |v| CommandValue::HostList(Box::new(v))),
+            CommandAction::QueryCliList { kind } => {
+                answer(self.list_cli_items_internal(*kind).await, |v| CommandValue::CliList(Box::new(v)))
+            }
+            CommandAction::QueryDispatchBoard { project } => {
+                answer(self.dispatch_board_internal(project.as_deref()).await, |board| CommandValue::DispatchBoard(Box::new(board)))
+            }
+            CommandAction::QueryHostStatus { target_environment_id } => {
+                answer(self.get_host_status_internal(target_environment_id).await, |v| CommandValue::HostStatus(Box::new(v)))
+            }
+            CommandAction::QueryHostProviders { target_environment_id } => {
+                answer(self.get_host_providers_internal(target_environment_id).await, |v| CommandValue::HostProviders(Box::new(v)))
+            }
+            CommandAction::QueryFleetHealth {} => answer(self.fleet_health_internal().await, |v| CommandValue::FleetHealth(Box::new(v))),
+            CommandAction::QueryImageBuild { name } => {
+                answer(image_check::image_build_report(self.lifecycle_reads(), name).await, |report| {
+                    CommandValue::ImageBuild(Box::new(report))
+                })
+            }
+            CommandAction::QueryCrewCapabilities { context } => {
+                answer(self.crew.query_capabilities(context).await, |card| CommandValue::CrewCapabilities { card })
+            }
+            CommandAction::QueryMessageContacts { context, title } => {
+                let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title.as_deref()).await;
+                let contacts = book.and_then(|book| Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?)));
+                answer(contacts, |(text, book)| CommandValue::MessageContacts { text, book })
+            }
+            CommandAction::QueryCrewList { context } => {
+                answer(self.crew.crew_list_internal(context).await, |v| CommandValue::CrewList(Box::new(v)))
+            }
+            CommandAction::QueryExplainConvoy { namespace, name } => {
+                answer(self.explain_convoy_internal(namespace.as_deref(), name).await, |v| CommandValue::ConvoyExplanation(Box::new(v)))
+            }
+            CommandAction::QueryIssues { repo, params, page, count } => Some(
+                async {
+                    let (provider, source) = self.get_issue_provider_for_repository(repo).await?;
+                    Ok(CommandValue::IssuePage(provider.query(&source, params, *page, *count).await?))
+                }
+                .await,
+            ),
+            CommandAction::QueryIssueFetchByIds { repo, ids } => Some(
+                async {
+                    let (provider, source) = self.get_issue_provider_for_repository(repo).await?;
+                    Ok(CommandValue::IssuesByIds { items: provider.fetch_by_ids(&source, ids).await? })
+                }
+                .await,
+            ),
+            CommandAction::QueryIssueOpenInBrowser { repo, id } => Some(
+                async {
+                    let (provider, source) = self.get_issue_provider_for_repository(repo).await?;
+                    provider.open_in_browser(&flotilla_protocol::IssueRef { source, id: id.clone() }).await?;
+                    Ok(CommandValue::Ok)
+                }
+                .await,
+            ),
+            _ => None,
+        }
     }
 
     pub async fn explain_convoy_internal(&self, requested_namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String> {
@@ -6232,7 +6261,10 @@ impl DaemonHandle for InProcessDaemon {
         if let Some(answer) = self.session_log_query(&command.action).await {
             return Ok(answer);
         }
-        self.projections_actions().execute_query(command).await
+        if let Some(answer) = self.host_query(&command.action).await {
+            return answer;
+        }
+        self.projections_actions().await.execute_query(command).await
     }
 
     async fn cancel(&self, command_id: u64) -> Result<(), String> {
@@ -6334,87 +6366,6 @@ impl InProcessDaemon {
     }
 }
 mod person_inbox;
-
-#[async_trait]
-impl projections_actions::ProjectionsActionPort for InProcessDaemon {
-    async fn image_build_report(&self, name: &str) -> Result<flotilla_protocol::image_check::ImageBuildReport, String> {
-        image_check::image_build_report(self.lifecycle_reads(), name).await
-    }
-    async fn crew_capability_card(&self, context: &flotilla_protocol::CrewCommandContext) -> Result<String, String> {
-        self.crew.query_capabilities(context).await
-    }
-    async fn message_contacts_internal(
-        &self,
-        context: &flotilla_protocol::CrewCommandContext,
-        title: Option<&str>,
-    ) -> Result<(String, serde_json::Value), String> {
-        let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title).await?;
-        Ok((book.render(), serde_json::to_value(book).map_err(|error| error.to_string())?))
-    }
-    async fn crew_list_internal(
-        &self,
-        context: &flotilla_protocol::CrewCommandContext,
-    ) -> Result<flotilla_protocol::CrewListResponse, String> {
-        self.crew.crew_list_internal(context).await
-    }
-
-    async fn provisioning_namespace(&self) -> String {
-        InProcessDaemon::provisioning_namespace(self).await
-    }
-    async fn scoped_fleet_list(
-        &self,
-        project: Option<&str>,
-        crew_id: Option<&str>,
-        convoy: Option<&str>,
-    ) -> Result<FleetListResponse, String> {
-        self.scoped_fleet_list(project, crew_id, convoy).await
-    }
-    async fn resolve_repository_selector(&self, selector: &flotilla_protocol::RepoSelector) -> Result<Option<RepositoryKey>, String> {
-        self.resolve_repository_selector(selector).await
-    }
-    async fn list_projects_internal(&self) -> Result<ProjectListResponse, String> {
-        self.list_projects_internal().await
-    }
-    async fn list_hosts_internal(&self) -> Result<HostListResponse, String> {
-        self.list_hosts_internal().await
-    }
-    async fn list_cli_items_internal(&self, kind: CliListKind) -> Result<CliListResponse, String> {
-        self.list_cli_items_internal(kind).await
-    }
-    async fn get_repo_providers_internal(&self, repo: &flotilla_protocol::RepoSelector) -> Result<RepoProvidersResponse, String> {
-        self.get_repo_providers_internal(repo).await
-    }
-    async fn get_issue_provider_for_repository(
-        &self,
-        selector: &flotilla_protocol::RepoSelector,
-    ) -> Result<(Arc<dyn IssueProvider>, flotilla_protocol::IssueSource), String> {
-        self.get_issue_provider_for_repository(selector).await
-    }
-    async fn get_host_status_internal(&self, environment_id: &EnvironmentId) -> Result<HostStatusResponse, String> {
-        self.get_host_status_internal(environment_id).await
-    }
-    async fn get_host_providers_internal(&self, environment_id: &EnvironmentId) -> Result<HostProvidersResponse, String> {
-        self.get_host_providers_internal(environment_id).await
-    }
-    async fn fulfilment_list_internal(&self) -> Result<FulfilmentListResponse, String> {
-        self.fulfilment_list_internal().await
-    }
-    async fn fleet_health_internal(&self) -> Result<FleetHealthResponse, String> {
-        self.fleet_health_internal().await
-    }
-    async fn explain_project_internal(&self, name: &str) -> Result<serde_json::Value, String> {
-        self.explain_project_internal(name).await
-    }
-    async fn explain_convoy_internal(&self, requested_namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String> {
-        self.explain_convoy_internal(requested_namespace, name).await
-    }
-    async fn dispatch_queue_internal(&self, project_filter: Option<&str>) -> Result<DispatchQueueResponse, String> {
-        self.dispatch_queue_internal(project_filter).await
-    }
-    async fn dispatch_board_internal(&self, project_filter: Option<&str>) -> Result<flotilla_protocol::DispatchBoardResponse, String> {
-        self.dispatch_board_internal(project_filter).await
-    }
-}
 
 #[async_trait]
 impl executor_actions::ExecutorActionPort for InProcessDaemon {
@@ -6692,10 +6643,6 @@ fn source_ownership(
 
 fn receiver_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverReads {
     flotilla_messaging::ReceiverReads { convoys: reads.queried(), terminals: reads.queried() }
-}
-
-fn cascade_sources(reads: &flotilla_read_surface::ResourceReads) -> flotilla_store::CascadeSources {
-    flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() }
 }
 
 fn receiver_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverCatalog {

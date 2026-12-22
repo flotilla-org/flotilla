@@ -74,8 +74,8 @@ pub async fn declaration_refusal_staleness_uses_the_daemon_clock_at_the_24_hour_
     .await
     .expect("record refusal");
     let stale = || async {
-        daemon
-            .list_projects_internal()
+        let reads = flotilla_projections::read_projections::ProjectionReads::live(&daemon.resource_reads());
+        flotilla_projections::read_projections::ReadProjections::list_projects(&reads, "flotilla", daemon.clock().now())
             .await
             .expect("project list")
             .projects
@@ -587,8 +587,12 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
         .apply("flotilla", ApplyMeta::of(&InputMeta::from(&ensure.metadata)), ensure.spec.clone())
         .await
         .expect("presence only workflow");
-    let live = daemon.explain_project_internal("standing-project").await.expect("project explain");
-    assert_eq!(live["cascade"]["settings"]["roles.governor.brief_template"]["layer"], "project:fleet");
+    let surface = daemon.resource_reads();
+    let declared = surface.keyed::<Project>().get("flotilla", "standing-project").await.expect("project");
+    let sources =
+        flotilla_store::CascadeSources { projects: surface.keyed(), designations: surface.keyed(), crew_defaults: surface.queried() };
+    let live = sources.cascade("flotilla", "standing-project", &declared.spec).await.expect("project explain");
+    assert_eq!(live.settings["roles.governor.brief_template"].layer, "project:fleet");
     let writer = Arc::new(RecordingBriefArtifacts::default());
     daemon.set_brief_artifact_writer(writer.clone()).await;
     let frozen = admitted_standing_workflow(&daemon).await;

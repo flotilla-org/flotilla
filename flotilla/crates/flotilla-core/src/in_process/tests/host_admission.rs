@@ -130,7 +130,7 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
             .await
             .expect("create kind");
     }
-    let before = daemon.fulfilment_list_internal().await.expect("list before heartbeat");
+    let before = daemon.read_projections().fulfilment_list(&daemon.provisioning_namespace().await).await.expect("list before heartbeat");
     assert_eq!(before.kinds.len(), 2);
     assert!(before.kinds.iter().all(|kind| kind.harnesses.is_empty() && kind.gui_session_logged_in.is_none()));
 
@@ -173,7 +173,7 @@ async fn fulfilment_list_joins_host_facts_and_fleet_health_shows_local_kinds() {
         )
         .await
         .expect("publish facts");
-    let listed = daemon.fulfilment_list_internal().await.expect("list facts");
+    let listed = daemon.read_projections().fulfilment_list(&daemon.provisioning_namespace().await).await.expect("list facts");
     assert_eq!(listed.kinds.iter().find(|kind| kind.name == "local-kind").expect("local kind").harnesses["claude-code"].version, "2.1.282");
     assert!(listed.kinds.iter().find(|kind| kind.name == "unmatched-kind").expect("unmatched kind").harnesses.is_empty());
     let fleet = daemon.fleet_health_internal().await.expect("fleet health");
