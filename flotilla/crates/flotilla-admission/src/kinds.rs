@@ -2,7 +2,6 @@
 //! engine's records, and a request reads the same ports over its snapshot.
 use std::sync::Arc;
 
-use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
     ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge,
@@ -80,10 +79,8 @@ impl AdmissionKinds {
         ReceiverCatalog { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
     }
 
-    /// What account access is resolved from, for harnesses that declare `declarations`.
-    pub fn account_access(&self, declarations: AccountDeclarations) -> AccountAccessReads {
+    pub fn account_access(&self) -> AccountAccessReads {
         AccountAccessReads {
-            declarations,
             grants: Arc::clone(&self.credential_grants),
             credentials: Arc::clone(&self.credentials),
             repositories: Arc::clone(&self.repositories),

@@ -14,7 +14,6 @@
 //! composition roots. The build-graph
 //! gate enforces the upward-dependency prohibition.
 
-use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_agent::adapter::{built_in_harnesses, AgentAdapterFactory, AgentAdapterRegistry, Harness};
 use flotilla_discovery_api::provider_config::ProviderConfigView;
 use flotilla_discovery_api::EnvironmentAssertion;
@@ -341,12 +340,6 @@ impl HostScopedProviderCache {
 }
 
 impl DiscoveryRuntime {
-    /// The account access every harness registered here declares (#3907), fixed once the factories
-    /// are installed: admission, planning and launch all read it.
-    pub fn account_declarations(&self) -> AccountDeclarations {
-        AccountDeclarations::of(self.factories.harnesses(self.env.as_ref()))
-    }
-
     /// Probe host-scoped provider categories once per environment's facts with this
     /// runtime's factories; later calls with the same facts reuse the result.
     pub async fn discover_host_scoped(
@@ -984,7 +977,7 @@ mod harness_tests {
             None
         }
         fn harness(&self) -> Option<Harness> {
-            Some(Harness { adapter: self.0, binary: "contributed-crew", account_access: Some("contributed:account") })
+            Some(Harness { adapter: self.0, binary: "contributed-crew" })
         }
     }
 
@@ -998,9 +991,9 @@ mod harness_tests {
         assert_eq!(
             harnesses,
             [
-                Harness { adapter: "claude-code", binary: "claude", account_access: Some("claude:subscription") },
-                Harness { adapter: "codex", binary: "codex", account_access: None },
-                Harness { adapter: "contributed", binary: "contributed-crew", account_access: Some("contributed:account") },
+                Harness { adapter: "claude-code", binary: "claude" },
+                Harness { adapter: "codex", binary: "codex" },
+                Harness { adapter: "contributed", binary: "contributed-crew" },
             ]
         );
     }

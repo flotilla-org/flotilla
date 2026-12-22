@@ -67,8 +67,6 @@ impl AgentAdapter for DummyAgentAdapter {
 /// Registers the dummy adapter inside dummy environments only.
 pub struct DummyAgentAdapterFactory {
     pub(crate) long_runner_turns: u32,
-    /// The account access its crews need, if `[dummy_fleet.agent] account_access` names one.
-    pub(crate) account_access: Option<&'static str>,
 }
 
 impl AgentAdapterFactory for DummyAgentAdapterFactory {
@@ -78,7 +76,7 @@ impl AgentAdapterFactory for DummyAgentAdapterFactory {
     }
 
     fn harness(&self) -> Option<Harness> {
-        Some(Harness { adapter: DUMMY_AGENT_ADAPTER, binary: DUMMY_CREW_BINARY, account_access: self.account_access })
+        Some(Harness { adapter: DUMMY_AGENT_ADAPTER, binary: DUMMY_CREW_BINARY })
     }
 }
 
@@ -118,7 +116,7 @@ mod tests {
 
     #[test]
     fn the_factory_registers_only_inside_dummy_environments() {
-        let factory = DummyAgentAdapterFactory { long_runner_turns: 1, account_access: None };
+        let factory = DummyAgentAdapterFactory { long_runner_turns: 1 };
         let runner: Arc<dyn CommandRunner> = Arc::new(flotilla_environment::environment::dummy::DummyCommandRunner::default());
         assert!(factory.probe(&EnvironmentBag::new(), Arc::clone(&runner)).is_none());
         let dummy = EnvironmentBag::new().with(EnvironmentAssertion::env_var(DUMMY_FLEET_ENV, "1"));

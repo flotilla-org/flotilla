@@ -976,7 +976,6 @@ pub(in crate::in_process) fn discover_checkout(daemon: &InProcessDaemon, name: &
 /// The credential kinds admission reads, as `reads` serves them.
 pub(super) fn account_access(reads: &ResourceReads) -> flotilla_admission::account_access::AccountAccessReads {
     flotilla_admission::account_access::AccountAccessReads {
-        declarations: flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
         grants: reads.listed(),
         credentials: reads.listed(),
         repositories: reads.listed(),

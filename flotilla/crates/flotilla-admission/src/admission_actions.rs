@@ -261,7 +261,7 @@ impl AdmissionActions<'_> {
                 }
             };
             let credential_result = resolve_and_validate_workflow_credentials(
-                &kinds.account_access(self.admission.account_declarations()),
+                &kinds.account_access(),
                 &namespace,
                 Some(project_identity),
                 &repositories,

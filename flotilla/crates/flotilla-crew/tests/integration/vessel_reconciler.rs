@@ -249,7 +249,6 @@ fn test_vessel_reconciler(home: &EngineHome) -> TestVessels<'_> {
             planning_reads(home),
             NAMESPACE,
             Arc::clone(&home.engine.ports.accounts),
-            flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
             Arc::clone(&home.engine.ports.repositories),
         )
         .with_worktree_metadata(Arc::new(TestWorktreeMetadata(home.engine.lifecycle())))
@@ -2512,17 +2511,11 @@ async fn a_vessel_reaches_ready_from_wakes_alone(#[case] remote: bool) {
     // rechecks; its realisation seats the crews. No periodic resync within the test.
     let accounts = Arc::clone(&home.engine.ports.accounts);
     let planning = Arc::new(
-        VesselPlanning::new(
-            planning_reads(home),
-            NAMESPACE,
-            Arc::clone(&accounts),
-            flotilla_agent::account_access::AccountDeclarations::of(flotilla_agent::adapter::PROBED_HARNESSES),
-            Arc::clone(&home.engine.ports.repositories),
-        )
-        .with_worktree_metadata(Arc::new(TestWorktreeMetadata(home.engine.lifecycle())))
-        .with_lifecycle_reads(home.engine.lifecycle())
-        // A convoy homed elsewhere is read from its copy here, as the runtime's planner reads it.
-        .with_federated_dependencies(CanonicalHostId::resolved(HOST_REF)),
+        VesselPlanning::new(planning_reads(home), NAMESPACE, Arc::clone(&accounts), Arc::clone(&home.engine.ports.repositories))
+            .with_worktree_metadata(Arc::new(TestWorktreeMetadata(home.engine.lifecycle())))
+            .with_lifecycle_reads(home.engine.lifecycle())
+            // A convoy homed elsewhere is read from its copy here, as the runtime's planner reads it.
+            .with_federated_dependencies(CanonicalHostId::resolved(HOST_REF)),
     );
     let wake = flotilla_crew::reconcilers::vessel::ConvoyVesselWake::new(
         NAMESPACE,

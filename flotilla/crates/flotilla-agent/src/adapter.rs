@@ -8,7 +8,7 @@ use async_trait::async_trait;
 use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId, TUI_SHAPE};
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag};
 use flotilla_protocol::arg::shell_quote;
-use flotilla_resources::{Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
+use flotilla_resources::{account_access::AccessName, Convoy, FulfilmentGrant, ResourceObject, TerminalAttentionState, TerminalBrief};
 use serde::Serialize;
 use tokio::sync::Mutex;
 use toml_edit::{value, DocumentMut, Item, Table};
@@ -643,6 +643,9 @@ pub struct AgentLaunchPlan {
 pub struct AgentRequirement {
     pub adapter: String,
     pub model: Option<String>,
+    /// The account access the item declares in its registration (#3907),
+    /// resolved through grants into a per-requester binding.
+    account_access: Option<AccessName>,
 }
 
 const CLAUDE_CODE_ADAPTER_ID: &str = "claude-code";
@@ -696,13 +699,26 @@ pub fn required_agent_adapters<'a>(crew: impl IntoIterator<Item = &'a flotilla_r
 
 impl AgentRequirement {
     fn new(adapter: impl Into<String>, model: Option<String>) -> Self {
-        Self { adapter: adapter.into(), model }
+        let adapter = adapter.into();
+        let account_access = crate::account_access::declared_account_access(&adapter);
+        Self { adapter, model, account_access }
+    }
+
+    /// The account access this item declares. A session for it starts only
+    /// in the explicit home its binding delivers; it never falls through to
+    /// ambient or interactive login.
+    pub fn account_access(&self) -> Option<&AccessName> {
+        self.account_access.as_ref()
     }
 }
 
 /// The executable a built-in harness runs, as discovery finds it on `PATH`.
 pub fn harness_binary(adapter: &str) -> Option<&'static str> {
-    PROBED_HARNESSES.into_iter().find(|harness| harness.adapter == adapter).map(|harness| harness.binary)
+    match adapter {
+        "claude-code" => Some("claude"),
+        "codex" => Some("codex"),
+        _ => None,
+    }
 }
 
 /// Minimum CLI version required by the launch flags, available without local discovery.
@@ -1472,32 +1488,26 @@ pub trait AgentAdapterFactory: Send + Sync {
     }
 }
 
-/// A harness's registration: its adapter id, the executable it runs and what it declares.
+/// An adapter id and the executable its harness runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Harness {
     pub adapter: &'static str,
     pub binary: &'static str,
-    /// The account access its crews need, in its provider family's vocabulary (#3907), resolved
-    /// through grants into a per-requester binding; none for a harness that declares none.
-    pub account_access: Option<&'static str>,
 }
 
-/// The harnesses whose binary discovery looks for by default.
-pub const PROBED_HARNESSES: [Harness; 2] = [
-    Harness { adapter: "claude-code", binary: "claude", account_access: Some(crate::account_access::CLAUDE_SUBSCRIPTION) },
-    Harness { adapter: "codex", binary: "codex", account_access: None },
-];
+/// The adapters whose harness binary discovery looks for by default.
+const PROBED_ADAPTERS: [&str; 2] = ["claude-code", "codex"];
 
 /// Whether `binary` is a built-in harness's executable, so a probe of the harnesses looks for it.
 pub fn is_harness_binary(binary: &str) -> bool {
-    PROBED_HARNESSES.into_iter().any(|harness| harness.binary == binary)
+    PROBED_ADAPTERS.into_iter().any(|adapter| harness_binary(adapter) == Some(binary))
 }
 
 /// The built-in harnesses, each running its [`harness_binary`], and the canary's where
 /// `env` enables it, as discovery does.
 pub fn built_in_harnesses(env: &dyn flotilla_provider_runtime::EnvVars) -> impl Iterator<Item = Harness> {
     let canary = (env.get(FLEET_CANARY_ENV).as_deref() == Some("1")).then_some(fleet_canary::HARNESS);
-    PROBED_HARNESSES.into_iter().chain(canary)
+    PROBED_ADAPTERS.into_iter().filter_map(|adapter| Some(Harness { adapter, binary: harness_binary(adapter)? })).chain(canary)
 }
 
 /// Enables the credential-free canary adapter.

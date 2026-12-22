@@ -120,9 +120,6 @@ pub(crate) struct LaunchedCrew {
     /// The daemon socket its launch names.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) daemon_socket: Option<String>,
-    /// The configured account whose token its launch was started with, by name.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) account: Option<String>,
 }
 
 /// What a crew's command came to, as the crew saw it.

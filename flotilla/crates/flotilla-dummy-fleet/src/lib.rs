@@ -80,10 +80,9 @@ impl DummyFleet {
         factories.change_requests.insert(0, Box::new(forge::DummyChangeRequestFactory { fleet: Arc::clone(self) }));
         factories.vcs.insert(0, Box::new(vcs::DummyVcsFactory { fleet: Arc::clone(self) }));
         factories.terminal_pools.push(Box::new(terminal::DummyTerminalPoolFactory { fleet: Arc::clone(self) }));
-        factories.agent_adapters.push(Arc::new(adapter::DummyAgentAdapterFactory {
-            long_runner_turns: self.config.agent.long_runner_turns,
-            account_access: fleet::account_access(&self.config.agent),
-        }));
+        factories
+            .agent_adapters
+            .push(Arc::new(adapter::DummyAgentAdapterFactory { long_runner_turns: self.config.agent.long_runner_turns }));
     }
 }
 

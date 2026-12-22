@@ -1,9 +1,8 @@
 //! Account access for agent items (#3907): what an item declares it needs, and the registered
 //! implementations that supply that access to a requester.
 //!
-//! - An item declares its account requirements in its own registration ([`Harness::account_access`]),
-//!   naming the access in its provider family's vocabulary. Core never switches on item ids: it
-//!   reads what the harnesses the daemon registered declare ([`AccountDeclarations`]).
+//! - An item declares its account requirements in its own registration ([`ItemDeclaration`]),
+//!   naming the access in its provider family's vocabulary. Core never switches on item ids.
 //! - A provider family registers an [`AccountProvisioner`]: which declared credentials supply its
 //!   access, the plan (or refusal) it returns per candidate environment kind (#3881), and the
 //!   delivery that carries out the plan at a place.
@@ -11,7 +10,7 @@
 //! Selection, bindings and their records are core's; the access description, mechanism and
 //! delivery are the family's.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{path::Path, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_protocol::arg::{flatten, Arg};
@@ -21,35 +20,31 @@ use flotilla_resources::{
     CredentialConsumer, EnvironmentSpec, FulfilmentRealisation,
 };
 
-use crate::adapter::Harness;
+/// An item's registered account requirement (#3879 "Requirement, not a switch").
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ItemDeclaration {
+    /// The item id: the agent adapter that declared the requirement.
+    pub item: &'static str,
+    /// The access the requirement names, in its family's vocabulary.
+    pub account_access: &'static str,
+}
 
 /// The Claude subscription access (#3884).
 pub const CLAUDE_SUBSCRIPTION: &str = "claude:subscription";
 
-/// The account access each harness the daemon registered declares (#3879 "Requirement, not a
-/// switch"), by item id: the agent adapter that runs it. A harness absent here (Codex in this
-/// slice) declares none, and keeps the declared-credential pipeline.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct AccountDeclarations(BTreeMap<&'static str, AccessName>);
+/// The claude-code item: its harness runs on a Claude subscription.
+pub const CLAUDE_CODE_ITEM: ItemDeclaration = ItemDeclaration { item: "claude-code", account_access: CLAUDE_SUBSCRIPTION };
 
-impl AccountDeclarations {
-    /// What `harnesses` declare.
-    pub fn of(harnesses: impl IntoIterator<Item = Harness>) -> Self {
-        let declared = |harness: Harness| Some((harness.adapter, AccessName(harness.account_access?.into())));
-        Self(harnesses.into_iter().filter_map(declared).collect())
-    }
+/// Every registered item that declares account access. Items absent here (Codex in this slice)
+/// keep today's declared-credential pipeline.
+pub const REGISTERED_ITEMS: &[ItemDeclaration] = &[CLAUDE_CODE_ITEM];
 
-    /// The account access the item `item` declares, if it declares any. A session for it starts
-    /// only in the explicit home its binding delivers; it never falls through to ambient or
-    /// interactive login.
-    pub fn access(&self, item: &str) -> Option<&AccessName> {
-        self.0.get(item)
-    }
-
-    /// The items that declare account access, each with the access it declares.
-    pub fn iter(&self) -> impl Iterator<Item = (&'static str, &AccessName)> {
-        self.0.iter().map(|(item, access)| (*item, access))
-    }
+/// The account access the item `item` declares, if it declares any.
+pub fn declared_account_access(item: &str) -> Option<AccessName> {
+    REGISTERED_ITEMS
+        .iter()
+        .find(|declaration| declaration.item == item)
+        .map(|declaration| AccessName(declaration.account_access.to_string().into()))
 }
 
 /// What a declared credential supplies for a family's access: the account it belongs to, as the
@@ -257,9 +252,8 @@ mod tests {
     // requirement comes from its registration, and Codex declares none in this slice.
     #[test]
     fn the_claude_item_declares_the_subscription_that_oauth_declarations_supply() {
-        let declared = AccountDeclarations::of(crate::adapter::PROBED_HARNESSES);
-        assert_eq!(declared.access("claude-code"), Some(&AccessName(CLAUDE_SUBSCRIPTION.into())));
-        assert_eq!(declared.access("codex"), None);
+        assert_eq!(declared_account_access("claude-code"), Some(AccessName(CLAUDE_SUBSCRIPTION.into())));
+        assert_eq!(declared_account_access("codex"), None);
         let oauth = CredentialConsumer::ClaudeOauth { account_email: "box@example.com".into() };
         assert_eq!(ClaudeDirect.supplies(&oauth), Some(SuppliedAccess { account: Some("box@example.com".into()) }));
         assert_eq!(ClaudeDirect.supplies(&CredentialConsumer::Claude), None);

@@ -149,7 +149,6 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
             },
             "flotilla",
             placement_daemon.account_records(),
-            placement_daemon.discovery_runtime().account_declarations(),
             placement_daemon.repository_records(),
         )
         .with_lifecycle_reads(placement_daemon.lifecycle_reads())

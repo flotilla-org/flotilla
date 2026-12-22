@@ -166,14 +166,8 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     let _running = flotilla_orchestration_testkit::run_vessels(
         daemon.account_records(),
         NAMESPACE,
-        VesselPlanning::new(
-            planning,
-            NAMESPACE,
-            daemon.account_records(),
-            daemon.discovery_runtime().account_declarations(),
-            daemon.repository_records(),
-        )
-        .with_lifecycle_reads(daemon.lifecycle_reads()),
+        VesselPlanning::new(planning, NAMESPACE, daemon.account_records(), daemon.repository_records())
+            .with_lifecycle_reads(daemon.lifecycle_reads()),
         Arc::clone(&engine.vessels.lifecycles),
         daemon.lifecycle_reads(),
         daemon.decided_store(),

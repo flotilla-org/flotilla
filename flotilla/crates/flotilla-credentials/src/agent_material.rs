@@ -188,16 +188,6 @@ impl AgentMaterialRegistry {
         Self { homes_dir, codex_central_auth_path, adapters, skills, capture_locks: Default::default() }
     }
 
-    /// Runs the crews of `harnesses`, which declare a Claude subscription, in Claude Code's home:
-    /// the account their requester is bound to is delivered for that home (#3907). A harness this
-    /// registry already keeps the material of stays as it is.
-    pub fn with_claude_homes(mut self, harnesses: impl IntoIterator<Item = &'static str>) -> Self {
-        for harness in harnesses {
-            self.adapters.entry(harness).or_insert_with(|| Arc::new(ClaudeCodeMaterialAdapter));
-        }
-        self
-    }
-
     pub fn prepare<'a>(
         &'a self,
         environment_ref: &'a str,
