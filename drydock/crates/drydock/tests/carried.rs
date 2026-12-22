@@ -7,6 +7,9 @@
 #![cfg(target_os = "linux")]
 #[path = "../../drydock-host/tests/support/agent.rs"]
 mod agent;
+#[path = "support/tender.rs"]
+#[allow(dead_code)] // callers.rs uses the rest
+mod tender_support;
 use drydock::{
     HostConnection,
     agent::stand_in::Gateway,
@@ -16,7 +19,9 @@ use drydock::{
     daemon::{Daemon, HostOption, ProviderApi, Seams},
 };
 use drydock_protocol::{service::*, *};
+use futures::StreamExt as _;
 use std::{os::unix::fs::PermissionsExt, sync::Arc, time::Duration};
+use tender_support::Tender;
 
 const BUILD: &[u8] = b"carried test agent";
 const PARENT: &str = "vessels";
@@ -88,6 +93,10 @@ impl Drop for Harness {
 }
 impl Harness {
     async fn start() -> Self {
+        Self::published(None).await
+    }
+    /// With drydockd published by the first Tender to the second.
+    async fn published(tenders: Option<[&Tender; 2]>) -> Self {
         let dir = tempfile::tempdir_in("/tmp").unwrap();
         std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
         let vessel = dir.path().join("vessel");
@@ -121,8 +130,14 @@ impl Harness {
              settings={{agent=true, poll_interval_ms=10, reach={{kind='ssh', endpoint='gateway.test:22', user='minted', host_key='ssh-ed25519 AAAA'}}}}\n",
             "a".repeat(64)
         );
+        let mut seams = Seams { dialer: gateway.clone(), builds: Arc::new(Build), ..Seams::new(Arc::new(Digests)) };
+        let mut publication = String::new();
+        if let Some([own, caller]) = tenders {
+            seams.tender = Ok(own.paths.runtime.clone());
+            publication = format!("[publication]\naudience=['{}']\n", caller.fingerprint());
+        }
+        let text = publication + &text;
         let run = dir.path().join("run");
-        let seams = Seams { dialer: gateway.clone(), builds: Arc::new(Build), ..Seams::new(Arc::new(Digests)) };
         let option = HostOption { optional: false, name: "rust".into(), connection: HostConnection::ExternalUnix { path: reference } };
         let daemon = Daemon::start_with_seams(Config::parse(&text).unwrap(), &run, run.join("keys"), vec![option], seams).await.unwrap();
         let socket = run.join("api.sock");
@@ -214,6 +229,32 @@ async fn a_carry_onto_an_engine_already_answering_starts_no_service() {
     h.provision("inner", "inner/one").await;
 }
 
+// #4982: what is carried into an environment is its caller's, with everything
+// in it: to another caller the instance is unknown, and its name is taken.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_carried_instance_is_its_callers_alone() {
+    let (own, away) = (Tender::start().await, Tender::start().await);
+    own.trust(&away).await;
+    away.trust(&own).await;
+    let h = Harness::published(Some([&own, &away])).await;
+    let other = away.client(&own).await;
+    // Into another caller's environment nothing is carried.
+    let absent = other.put_provider("inner", &h.carry()).await.unwrap_err().error;
+    assert!(matches!(absent, Error::Protocol(ProtocolError::NotFound { .. })), "{absent:?}");
+    h.api.put_provider("inner", &h.carry()).await.unwrap();
+    let environment = h.provision("inner", "inner/one").await;
+
+    assert!(other.providers().await.unwrap().iter().all(|p| p.provider != "inner"));
+    assert!(other.list("inner").await.is_err() && other.quota("inner").await.is_err());
+    assert!(other.inspect("inner", &environment.id).await.is_err());
+    // As for any instance that is not there; it stays, as the last lines show.
+    other.remove_provider("inner").await.unwrap();
+    refused(other.put_provider("inner", &h.carry()).await.map_err(|e| e.error));
+    let snapshot = other.observe(None).await.unwrap().next().await.unwrap().unwrap();
+    assert!(!format!("{snapshot:?}").contains("inner"), "{snapshot:?}");
+    assert_eq!(h.api.inspect("inner", &environment.id).await.unwrap().id, environment.id);
+}
+
 // The carried instance's limits are the parent environment's grant as it
 // stands: a disk the grant does not state has no limit.
 #[tokio::test]
@@ -268,7 +309,6 @@ async fn a_carried_instance_holding_environments_is_not_removed() {
 // each of its environments is gone, naming the parent that went.
 #[tokio::test]
 async fn destroying_the_parent_environment_takes_the_carried_instance() {
-    use futures::StreamExt;
     let h = Harness::start().await;
     h.api.put_provider("inner", &h.carry()).await.unwrap();
     let inner = h.provision("inner", "inner/one").await;
