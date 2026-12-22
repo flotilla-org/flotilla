@@ -176,11 +176,47 @@ class StacksTest(Lane):
             for number in (two, three):
                 self.github.check(number)  # CI passes on the heads GitHub rebased
         self.assertEqual(self.batches(), [[one, two, three], [one], [two, three], [two]])
-        self.assertIn(f"only #{two}: it is the suspect", output)
+        self.assertIn(f"#{two} is the suspect", output)
         self.assertEqual(self.states(one, two, three), ["merged", "open", "open"])
         output = self.drive()
         self.assertIn(f"left out #{two} (suspected of failing", output)
         self.assertIn(f"left out #{three} (above #{two} in its stack", output)
+
+    def test_a_failing_stack_narrows_only_to_layers_that_may_land(self):
+        """#5214, points 3 and 6: a batch is never narrowed to a layer CI skipped a required check on, which
+        could not land and would be tried for ever. Layers that land only together are held as one, by
+        their top layer, and the lane goes on with the rest."""
+        self.git("checkout", "-q", "-b", "alone")
+        self.commit("alone", {"alone": "x\n"})
+        self.push("alone")
+        alone = self.github.open("alone")
+        self.github.check(alone)
+        one, two, three = self.stack({"new": "1\n"}, {"breaks": "x\n"}, {"more": "x\n"})
+        for number in (one, two):
+            self.github.check(number, test="skipped")
+        for _ in range(4):
+            self.drive()
+        self.assertEqual(self.batches(), [[alone, one, two, three], [alone], [one, two, three], []])
+        self.assertEqual(self.states(alone, one, two, three), ["merged", "open", "open", "open"])
+        self.assertEqual([c["number"] for c in self.github.state["comments"]], [three])
+
+        # With a full run on layer two, a failure of layer three narrows past layer one.
+        self.git("checkout", "-q", "layer-3")
+        self.git("rm", "-q", "breaks")
+        self.commit("mended", {"fine": "x\n"})
+        self.git("checkout", "-q", "-B", "layer-2")
+        self.commit("full", {"full": "x\n"})
+        self.git("checkout", "-q", "-B", "layer-3")
+        self.commit("breaks", {"breaks": "x\n"})
+        self.git("push", "-q", "--force", "origin", "layer-2", "layer-3")
+        self.github.pushed("layer-2")
+        self.github.pushed("layer-3")
+        self.github.check(two)
+        self.github.check(three)
+        self.drive()
+        self.drive()
+        self.assertEqual(self.batches()[-2:], [[one, two, three], [one, two]])
+        self.assertEqual(self.states(one, two, three), ["merged", "merged", "open"])
 
     def test_a_refused_stack_is_reported_with_the_fix_and_the_rest_lands(self):
         """GitHub refuses a layer that resolved a conflict with main in a merge commit, and merges

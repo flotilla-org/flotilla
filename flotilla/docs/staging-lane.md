@@ -135,7 +135,9 @@ in the place of its lowest number:
   the layers left above and bases the lowest on `main`; they enter a later batch once their
   checks pass on the new heads.
 - **A failing batch.** Layers stand bottom first in a batch, so its first half never holds
-  a layer without those below it.
+  a layer without those below it. The half moves to the nearest place where a batch can
+  stop when it would end at a layer that lands only with one above it. A failing batch
+  that is nothing but such layers and the one above them holds that top layer.
 - **A refused stack.** When GitHub refuses the merge for the branches themselves (a layer
   that must be rebased, or a conflict), the driver comments on the layer GitHub named, or on
   the top one, and holds it until its head changes. The layers below land in a later batch.
