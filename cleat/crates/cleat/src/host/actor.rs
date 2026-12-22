@@ -2610,11 +2610,14 @@ mod synchronized_output_tests {
 
     #[test]
     fn batch_split_across_reads_publishes_only_completed_frames() {
+        // Each byte the test sends advances the child: the first opens the
+        // batch, the second ends it, however the threads are scheduled.
         let (_temp, actor, wakes) = spawn(
             "sync-split",
-            r"printf 'prompt> \033[?25h'; sleep 0.3; printf '\033[?2026h\033[?25lMID'; sleep 0.8; printf '\033[?25h\033[?2026l'; sleep 10",
+            r"stty raw -echo; printf 'prompt> \033[?25h'; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?2026h\033[?25lMID'; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?25h\033[?2026l'; sleep 10",
         );
         let first = present_until(&actor, "initial prompt", |update| text(update).contains("prompt>") && update.cursor.visible);
+        actor.write_input(b"x".to_vec()).unwrap();
         wait_until("mid-batch output parsed", Duration::from_secs(10), || actor.capture_text().unwrap().contains("MID"));
         let wakes_mid_batch = wakes.load(Ordering::SeqCst);
 
@@ -2632,8 +2635,11 @@ mod synchronized_output_tests {
 
         // The batch ends: one wake, and the completed frame carries the
         // damage withheld earlier.
-        wait_until("wake at batch end", Duration::from_secs(10), || actor.observation().dirty() != DirtyState::Clean);
-        assert!(wakes.load(Ordering::SeqCst) > wakes_mid_batch);
+        actor.write_input(b"y".to_vec()).unwrap();
+        // The actor marks the frame dirty before it wakes the host, so wait
+        // for the wake itself.
+        wait_until("wake at batch end", Duration::from_secs(10), || wakes.load(Ordering::SeqCst) > wakes_mid_batch);
+        assert_ne!(actor.observation().dirty(), DirtyState::Clean);
         let completed = render(&actor);
         assert!(completed.cursor.visible);
         assert!(text(&completed).contains("MID"), "completed frame lost mid-batch damage: {:?}", text(&completed));
@@ -2654,13 +2660,18 @@ mod synchronized_output_tests {
 
     #[test]
     fn packet_render_withholds_mid_batch_and_resumes_after() {
-        let (_temp, actor, _wakes) =
-            spawn("sync-packet", r"printf 'ready'; sleep 0.3; printf '\033[?2026h\033[?25lMID'; sleep 0.8; printf '\033[?2026l'; sleep 10");
+        // As above: the test's first byte opens the batch, its second ends it.
+        let (_temp, actor, _wakes) = spawn(
+            "sync-packet",
+            r"stty raw -echo; printf 'ready'; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?2026h\033[?25lMID'; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?2026l'; sleep 10",
+        );
         wait_until("initial output", Duration::from_secs(10), || actor.capture_text().unwrap().contains("ready"));
         let initial = actor.packet_render(true).unwrap().expect("first frame is rendered");
+        actor.write_input(b"x".to_vec()).unwrap();
         wait_until("mid-batch output parsed", Duration::from_secs(10), || actor.capture_text().unwrap().contains("MID"));
         assert!(actor.packet_render(false).unwrap().is_none());
         assert!(actor.packet_render(true).unwrap().is_none(), "full render must use the host's retained frame");
+        actor.write_input(b"y".to_vec()).unwrap();
         wait_until("batch end", Duration::from_secs(10), || actor.observation().dirty() != DirtyState::Clean);
         let completed = actor.packet_render(false).unwrap().expect("completed frame is published");
         assert!(completed.packet.update.render_generation > initial.packet.update.render_generation);
@@ -2669,17 +2680,22 @@ mod synchronized_output_tests {
 
     #[test]
     fn abandoned_batch_is_published_at_the_deadline_without_further_output() {
-        let (_temp, actor, wakes) =
-            spawn("sync-abandoned", r"printf 'ready\033[?25h'; sleep 0.3; printf '\033[?2026h\033[?25lstuck'; sleep 10");
-        present_until(&actor, "initial frame", |update| text(update).contains("ready"));
-        wait_until("batch output parsed", Duration::from_secs(10), || actor.capture_text().unwrap().contains("stuck"));
-        let parsed_at = Instant::now();
+        // The child opens its batch only when the test sends a byte, so the
+        // initial frame is presented first however the threads are scheduled.
+        let (_temp, actor, wakes) = spawn(
+            "sync-abandoned",
+            r"stty raw -echo; printf 'ready'; dd bs=1 count=1 >/dev/null 2>&1; printf '\033[?2026h\033[?25lstuck'; sleep 10",
+        );
+        present_until(&actor, "initial frame", |update| text(update).contains("ready") && update.cursor.visible);
         let wakes_before = wakes.load(Ordering::SeqCst);
-        assert_eq!(actor.observation().dirty(), DirtyState::Clean);
 
+        // The batch cannot open before its trigger is written, so a wake
+        // earlier than the deadline after this instant is a premature release.
+        let triggered_at = Instant::now();
+        actor.write_input(b"x".to_vec()).unwrap();
         wait_until("deadline wake", Duration::from_secs(5), || wakes.load(Ordering::SeqCst) > wakes_before);
-        let waited = parsed_at.elapsed();
-        assert!(waited >= Duration::from_millis(900), "released before the deadline: {waited:?}");
+        let waited = triggered_at.elapsed();
+        assert!(waited >= super::super::presentation::SYNCHRONIZED_OUTPUT_DEADLINE, "released before the deadline: {waited:?}");
         assert_ne!(actor.observation().dirty(), DirtyState::Clean);
         let update = render(&actor);
         assert!(text(&update).contains("stuck"));
