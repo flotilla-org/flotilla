@@ -34,7 +34,7 @@ checks separately on Metal, including the optional display and equipment
 bindings together.
 
 ```sh
-cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib render:: -- --ignored --test-threads=1
+cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib -- render:: meter::gpu_meter --ignored --test-threads=1
 ```
 
 ## Host ownership
