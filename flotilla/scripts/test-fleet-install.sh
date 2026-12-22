@@ -1844,6 +1844,11 @@ FLEET_TEST_INSTALLER="$installer" FLEET_TEST_ROOT="$test_root" FLEET_TEST_FAKE_B
   FLEET_TEST_FIXTURE_ROOT="$fixture_root" FLEET_TEST_GENERATIONS="$generation_one $generation_two $generation_handoff_failure" \
   python3 "$repo_root/scripts/test-fleet-follow.py"
 
+# Following a flotilla.work release channel, and publishing to it, against a stand-in relay and lab.
+FLEET_TEST_INSTALLER="$installer" FLEET_TEST_ROOT="$test_root" FLEET_TEST_FAKE_BIN="$fake_bin" \
+  FLEET_TEST_FIXTURE_ROOT="$fixture_root" FLEET_TEST_GENERATIONS="$generation_one $generation_two $generation_handoff_failure" \
+  python3 "$repo_root/scripts/test-fleet-release.py"
+
 # The module unit tests cover Darwin copy policy through its public function.
 "$repo_root/scripts/test-fleet-canary.sh"
 "$repo_root/scripts/test-fleet-validation-retry.sh"

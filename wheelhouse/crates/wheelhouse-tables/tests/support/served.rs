@@ -183,6 +183,12 @@ impl Host {
     }
 
     /// Waits for the table to wake its host.
+    /// Drops the wakes already sent, so the next wait is for what comes
+    /// after: a wake can be left from an earlier change.
+    pub fn forget_wakes(&mut self) {
+        while self.woken.try_recv().is_ok() {}
+    }
+
     pub fn wait(&mut self) {
         self.woken.recv_timeout(WAIT).expect("a wake in time");
     }
