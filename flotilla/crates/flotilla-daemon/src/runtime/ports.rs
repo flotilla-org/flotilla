@@ -85,7 +85,7 @@ impl OperatorReconciler for RuntimeOperatorReconciler {
                     .map_err(|error| format!("renew clone: {error}"))??;
                 Ok(match renewal {
                     flotilla_resources::clone_records::CloneRenewal::Started(launch) => format!("Clone/{name}: launch {launch} requested"),
-                    flotilla_resources::clone_records::CloneRenewal::Live(record) if record.is_ready() => {
+                    flotilla_resources::clone_records::CloneRenewal::Live(record) if record.reading.is_ready() => {
                         format!("Clone/{name} is already ready")
                     }
                     flotilla_resources::clone_records::CloneRenewal::Live(record) => {

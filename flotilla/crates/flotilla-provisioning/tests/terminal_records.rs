@@ -59,7 +59,7 @@ async fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next
     assert!(fixture.record(&second).launch_number() > fixture.record(&first).launch_number());
     // The session's name reads its newest launch; a launch's name reads that launch.
     assert_eq!(fixture.terminals.get("terminal-v1-lead", None).expect("read").expect("held").name, second);
-    assert!(fixture.record(&first).ended());
+    assert!(fixture.record(&first).reading.ended());
 }
 
 #[tokio::test]

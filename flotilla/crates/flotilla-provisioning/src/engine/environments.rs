@@ -9,7 +9,8 @@ use std::{
 
 use flotilla_protocol::ConfiguredResourceLimits;
 use flotilla_resources::{
-    environment_records::{EnvironmentChange, EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
+    environment_records::{EnvironmentObservations, EnvironmentRecord, EnvironmentRecords, LaunchFacts},
+    lifecycle_reads::RecordChange,
     CloudSandboxEnvironmentSpec, DockerEnvironmentSpec, EnvironmentSpec, HostDirectEnvironmentSpec,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
@@ -18,6 +19,7 @@ use flotilla_state_machines::Resource;
 
 use super::{
     reads::{indexed, keyed, view, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     Lifecycles,
 };
 use crate::stored::{
@@ -254,14 +256,11 @@ pub struct EngineEnvironments {
     lifecycles: Arc<dyn Lifecycles<EnvironmentKind>>,
     reads: StoreReads,
     homes: Arc<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<EnvironmentChange>,
+    feed: RecordFeed,
     observations: EnvironmentObservations,
     /// Where this home writes its launches' power.
     power: flotilla_engine_store::plain::PlainLog,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads everything.
-const CHANGES: usize = 256;
 
 impl EngineEnvironments {
     /// The port over `store`, whose homes `homes` names.
@@ -275,7 +274,7 @@ impl EngineEnvironments {
             power: flotilla_engine_store::plain::PlainLog::new(store.clone()),
             reads: StoreReads::new(store),
             homes: Arc::new(homes),
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            feed: RecordFeed::new([<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE]),
             observations: EnvironmentObservations::default(),
         }
     }
@@ -289,16 +288,7 @@ impl EngineEnvironments {
     /// Follows the environments' records in `service`'s log, at every home, telling
     /// [`EnvironmentRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<flotilla_schema_sqlite::stream::Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = super::watch::EngineWatch::start(service, [<Resource<Environment> as Kind>::CODE, EnvironmentPower::CODE])
-            .map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(environment_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn home(&self) -> &str {
@@ -313,7 +303,7 @@ const POWER_WRITE_ATTEMPTS: usize = 3;
 
 impl EnvironmentRecords for EngineEnvironments {
     fn codes(&self) -> Vec<flotilla_schema::KindCode> {
-        vec![<Resource<Environment> as Kind>::CODE, EnvironmentLaunchFacts::CODE, EnvironmentPower::CODE]
+        self.feed.codes()
     }
 
     fn record_power(&self, name: &str, power: &flotilla_resources::VesselPower) -> Result<(), String> {
@@ -342,27 +332,16 @@ impl EnvironmentRecords for EngineEnvironments {
         Err(format!("record environment {name}'s power: lost {POWER_WRITE_ATTEMPTS} races with concurrent writers"))
     }
 
-    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<EnvironmentChange>>> {
-        let cursor = super::kind_cursor::KindCursor::start(
-            &self.reads,
-            [<Resource<Environment> as Kind>::CODE, EnvironmentPower::CODE],
-            environment_change,
-        );
-        match cursor {
-            Ok(cursor) => Some(Box::new(cursor)),
-            Err(error) => {
-                tracing::warn!(%error, "the log could not be followed from here; readers read afresh");
-                None
-            }
-        }
+    fn cursor(&self) -> Option<Box<dyn flotilla_resources::lifecycle_reads::ChangeCursor<RecordChange>>> {
+        self.feed.cursor(&self.reads)
     }
 
     fn observations(&self) -> &EnvironmentObservations {
         &self.observations
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<EnvironmentChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
     fn get(&self, name: &str, home: Option<&str>) -> Result<Option<EnvironmentRecord>, String> {
@@ -461,13 +440,5 @@ impl EnvironmentRecords for EngineEnvironments {
         let request = request_of(spec, vessel, builder_home)?;
         let at = Timestamp::from_datetime(&flotilla_resources::clock::now());
         self.lifecycles.request(name, request, at).map(|_| true).map_err(|error| format!("request environment {name}: {error}"))
-    }
-}
-
-/// What a followed write of the kinds tells readers.
-fn environment_change(followed: flotilla_engine_store::follow::Followed) -> EnvironmentChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => EnvironmentChange::Changed(identity.name),
-        flotilla_engine_store::follow::Followed::Rescan(_) => EnvironmentChange::Rescanned,
     }
 }

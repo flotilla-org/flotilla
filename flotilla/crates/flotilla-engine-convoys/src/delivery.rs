@@ -6,6 +6,7 @@
 //! after the position: [`ConvoyLog`] reads the log since it inside the edge's own transaction,
 //! and the edge does not commit if it finds any.
 
+use flotilla_resources::launch_name::LaunchName;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use flotilla_engine_store::{
@@ -119,7 +120,7 @@ fn moved(write: &mut Write<'_>, homes: &[String], evidence: &SettlementEvidence)
 
 /// Why a write of `identity` moves `evidence`, when it does.
 fn written(write: &mut Write<'_>, identity: &Identity, evidence: &SettlementEvidence) -> Result<Option<String>, StoreError> {
-    let launch_of = |name: &str| name.rsplit_once('#').map_or(name.to_owned(), |(of, _)| of.to_owned());
+    let launch_of = LaunchName::launch_of;
     Ok(match identity.kind {
         // Another launch of a held checkout is evidence too: it is held in its launch's place.
         CHECKOUT | INTEGRATION if evidence.checkouts.iter().any(|held| launch_of(held) == launch_of(&identity.name)) => {

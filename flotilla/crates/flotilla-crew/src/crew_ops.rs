@@ -1839,12 +1839,12 @@ impl CrewService {
                 let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
                 return Err(self.refuse_undeliverable(&refused, reason).await);
             }
-            let running = newest.is_some_and(|launch| !launch.has_ended());
+            let running = newest.is_some_and(|launch| !launch.reading.ended());
             let launch = if running {
                 None
             } else {
-                let terminals = self.terminals()?.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.ended());
-                let fed = feeders.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.has_ended());
+                let terminals = self.terminals()?.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.reading.ended());
+                let fed = feeders.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.reading.ended());
                 let (environment, cwd) = terminals
                     .map(|launch| (launch.environment, launch.cwd))
                     .chain(fed.map(|launch| (launch.environment, launch.cwd)))
@@ -3522,7 +3522,7 @@ mod vessel_ending_tests {
             || pending.step(&retrying.object.metadata.name, VesselStep::Failed { cause: "provider refused".into(), retryable: true });
         fail();
         assert!(vessel_ending_reason(pending.reads.as_ref(), &retrying, "legacy").expect("no ending yet").is_none());
-        let ended = || engine_vessel(pending.reads.as_ref(), &retrying.object, None).expect("read").expect("launch").ended();
+        let ended = || engine_vessel(pending.reads.as_ref(), &retrying.object, None).expect("read").expect("launch").reading.ended();
         for _ in 0..32 {
             if ended() {
                 break;

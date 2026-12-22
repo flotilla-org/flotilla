@@ -25,8 +25,9 @@ use tracing::{info_span, Instrument};
 use flotilla_protocol::{LifecycleReading, NodeId};
 use flotilla_resources::{
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, UnloggedJournal, UnloggedRead, WriteError},
-    environment_records::{EnvironmentChange, EnvironmentRecord},
+    environment_records::EnvironmentRecord,
     held_joins::{self, JoinChange, JoinChanges, JoinsReader},
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, LifecycleReads, Told},
     terminal_records::{launched, newest_launches, TerminalHolderView, TerminalRecord, TerminalRecords},
     vessel_seats::VesselSeats,
@@ -328,7 +329,7 @@ struct Cursors {
     joins_seen: u64,
     /// How far the held joins had read the log, at that sequence.
     joins_position: u64,
-    environments: Option<Box<dyn ChangeCursor<EnvironmentChange>>>,
+    environments: Option<Box<dyn ChangeCursor<RecordChange>>>,
     /// What this home observes is in memory, told as it changes.
     observed: tokio::sync::broadcast::Receiver<String>,
     /// How many observation changes have been read.
@@ -408,10 +409,10 @@ impl Cursors {
         if let Some(environments) = self.environments.as_mut() {
             match environments.pass() {
                 Ok(changes) => changes.into_iter().for_each(|change| match change {
-                    EnvironmentChange::Changed(name) => {
+                    RecordChange::Changed { name, .. } => {
                         dirt.environments.insert(name);
                     }
-                    EnvironmentChange::Rescanned => dirt.all = true,
+                    RecordChange::Rescanned => dirt.all = true,
                 }),
                 Err(_) => dirt.all = true,
             }
@@ -890,12 +891,12 @@ impl TerminalViews {
         if records.is_empty() {
             return Ok(Vec::new());
         }
-        let records = if records.iter().any(TerminalRecord::ended) {
+        let records = if records.iter().any(|record| record.reading.ended()) {
             self.blocking(move |reads| {
                 reads.joins()?.read(reads, |joins| {
                     records
                         .into_iter()
-                        .filter(|record| !record.ended() || joins.terminal(&record.name, &record.home).is_some())
+                        .filter(|record| !record.reading.ended() || joins.terminal(&record.name, &record.home).is_some())
                         .collect::<Vec<_>>()
                 })
             })

@@ -15,7 +15,7 @@ use flotilla_protocol::{
     DispatchIssueFacts, Issue, IssueRef, IssueState, NodeId,
 };
 use flotilla_resources::{
-    convoy_records::ConvoyChange, lifecycle_reads::LifecycleReads, pinned_workflow_ref, Clock, Convoy, DispatchPolicy,
+    lifecycle_reads::LifecycleReads, lifecycle_reads::RecordChange, pinned_workflow_ref, Clock, Convoy, DispatchPolicy,
     DispatchQueueAttention, DispatchQueueEntry, Project, ProjectStatusPatch, ResolvedIssueSourceBinding, ResourceError, ResourceObject,
     SystemClock,
 };
@@ -42,7 +42,7 @@ struct MissionState {
     boards: MissionBoardIndex,
     convoys: BTreeMap<String, Arc<ResourceObject<Convoy>>>,
     /// The convoys' record changes, by launch name, followed since the inventory was listed.
-    watch: Option<broadcast::Receiver<ConvoyChange>>,
+    watch: Option<broadcast::Receiver<RecordChange>>,
     occupancy: BTreeMap<String, Occupancy>,
     occupancy_rebuilds: usize,
     convoy_lists: usize,
@@ -519,9 +519,9 @@ impl DispatchReconciler {
             }
             let name = match state.watch.as_mut().expect("subscribed").try_recv() {
                 Err(TryRecvError::Empty) => return Ok(()),
-                Ok(ConvoyChange::Changed { name, .. }) => name,
+                Ok(RecordChange::Changed { name, .. }) => name,
                 // A home's records moved unseen: list them again.
-                Ok(ConvoyChange::Rescanned) => {
+                Ok(RecordChange::Rescanned) => {
                     state.watch = None;
                     continue;
                 }

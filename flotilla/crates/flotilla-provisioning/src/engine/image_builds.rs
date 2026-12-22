@@ -15,7 +15,8 @@ use flotilla_engine_store::plain::{PendingChange, PlainError, PlainLog};
 use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     clone_records::launched,
-    image_build_records::{ImageBuildChange, ImageBuildRecord, ImageBuildRecords},
+    image_build_records::{ImageBuildRecord, ImageBuildRecords},
+    lifecycle_reads::RecordChange,
     ImageBuildReservation, ImageBuildSpec, ImageDelivery,
 };
 use flotilla_schema::{reads::carry, Frozen, Kind, NewChange, Ref, Timestamp};
@@ -24,6 +25,7 @@ use flotilla_state_machines::{machines::lifecycle::LifecycleState, Resource};
 
 use super::{
     reads::{latest, ReadError, Reading, StoreReads, View},
+    record_feed::RecordFeed,
     watch::EngineWatch,
     EngineError, Lifecycles,
 };
@@ -182,11 +184,8 @@ pub struct EngineImageBuilds {
     reads: StoreReads,
     log: PlainLog,
     homes: Box<dyn Fn() -> Vec<String> + Send + Sync>,
-    changes: tokio::sync::broadcast::Sender<ImageBuildChange>,
+    feed: RecordFeed,
 }
-
-/// How many changes a slow follower may fall behind by; one that lags rereads what it holds.
-const CHANGES: usize = 256;
 
 impl EngineImageBuilds {
     /// The port over `store`, whose homes `homes` names.
@@ -200,7 +199,7 @@ impl EngineImageBuilds {
             reads: StoreReads::new(Arc::clone(&store)),
             log: PlainLog::new(store),
             homes: Box::new(homes),
-            changes: tokio::sync::broadcast::channel(CHANGES).0,
+            feed: RecordFeed::telling([<Resource<ImageBuild> as Kind>::CODE], build_change),
         }
     }
 
@@ -213,15 +212,7 @@ impl EngineImageBuilds {
     /// Follows the builds' launches in `service`'s log, at every home, telling
     /// [`ImageBuildRecords::changes`] of each. It runs at the store's commits.
     pub fn follow(&self, service: Arc<Service>) -> Result<tokio::task::JoinHandle<()>, String> {
-        let mut watch = EngineWatch::start(service, [<Resource<ImageBuild> as Kind>::CODE]).map_err(|error| error.to_string())?;
-        let changes = self.changes.clone();
-        Ok(tokio::spawn(async move {
-            loop {
-                watch.woken().await;
-                // No follower is no reason to stop: one may subscribe later.
-                watch.take().into_iter().map(image_build_change).for_each(|change| drop(changes.send(change)));
-            }
-        }))
+        self.feed.follow(service)
     }
 
     fn home(&self) -> &str {
@@ -238,16 +229,16 @@ impl EngineImageBuilds {
 }
 
 /// What a followed write of a build's launch tells readers: the build it is a launch of.
-fn image_build_change(followed: flotilla_engine_store::follow::Followed) -> ImageBuildChange {
-    match followed {
-        flotilla_engine_store::follow::Followed::Changed(identity) => ImageBuildChange::Changed(launched(&identity.name).to_owned()),
-        flotilla_engine_store::follow::Followed::Rescan(_) => ImageBuildChange::Rescanned,
+fn build_change(followed: flotilla_engine_store::follow::Followed) -> RecordChange {
+    match super::record_feed::written(followed) {
+        RecordChange::Changed { name, home } => RecordChange::Changed { name: launched(&name).to_owned(), home },
+        rescanned => rescanned,
     }
 }
 
 impl ImageBuildRecords for EngineImageBuilds {
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<ImageBuildChange> {
-        self.changes.subscribe()
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
+        self.feed.changes()
     }
 
     fn get(&self, name: &str) -> Result<Option<ImageBuildRecord>, String> {

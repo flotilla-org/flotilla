@@ -466,7 +466,7 @@ async fn read_by_open_launches(others: usize) -> (usize, u64, KeyedGets) {
 }
 
 /// Waits until no change has been sent for 300 ms.
-async fn quiet(sent: &mut tokio::sync::broadcast::Receiver<flotilla_resources::convoy_records::ConvoyChange>) {
+async fn quiet(sent: &mut tokio::sync::broadcast::Receiver<flotilla_resources::lifecycle_reads::RecordChange>) {
     use tokio::sync::broadcast::error::RecvError;
     while let Ok(received) = tokio::time::timeout(Duration::from_millis(300), sent.recv()).await {
         assert!(!matches!(received, Err(RecvError::Closed)), "the convoys' changes are followed");

@@ -146,7 +146,7 @@ pub fn crew_launches(reads: &dyn LifecycleReads, convoy: &str, home: Option<&str
 
 /// Whether a vessel launch that ended closed its crew launch: any end but Lost.
 fn closes(launch: &VesselRecord) -> bool {
-    launch.ended() && !matches!(launch.reading, LifecycleReading::Lost { .. })
+    launch.reading.ended() && !matches!(launch.reading, LifecycleReading::Lost { .. })
 }
 
 #[cfg(test)]

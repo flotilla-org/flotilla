@@ -17,14 +17,14 @@ use futures::{stream::BoxStream, StreamExt};
 
 use flotilla_protocol::{LifecycleReading, NodeId};
 use flotilla_resources::{
-    checkout_records::{latest_launches, CheckoutChange, CheckoutHolder, CheckoutLaunch, Launches},
-    convoy_records::ConvoyChange,
+    checkout_records::{latest_launches, CheckoutHolder, CheckoutLaunch, Launches},
     engine_records::{KindRecords, LogPosition, Record, Since, UnloggedJournal, WriteError},
-    environment_records::{EnvironmentChange, EnvironmentRecord},
-    feeder_records::{FeederChange, FeederRecord},
+    environment_records::EnvironmentRecord,
+    feeder_records::FeederRecord,
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, LifecycleReads},
-    terminal_records::{TerminalChange, TerminalRecord},
-    vessel_records::{VesselChange, VesselJoins, VesselRecord, VesselRecords},
+    terminal_records::TerminalRecord,
+    vessel_records::{VesselJoins, VesselRecord, VesselRecords},
     Convoy, ReadResourceObject, ResourceError, ResourceObject, ResourceProvenance, Vessel, VesselSpec, VesselStatus,
 };
 
@@ -156,15 +156,15 @@ struct Dirt {
 
 /// Cursors over the changes of the records a vessel's view is composed from.
 struct Cursors {
-    vessels: Box<dyn ChangeCursor<VesselChange>>,
-    environments: Box<dyn ChangeCursor<EnvironmentChange>>,
-    terminals: Box<dyn ChangeCursor<TerminalChange>>,
-    checkouts: Box<dyn ChangeCursor<CheckoutChange>>,
+    vessels: Box<dyn ChangeCursor<RecordChange>>,
+    environments: Box<dyn ChangeCursor<RecordChange>>,
+    terminals: Box<dyn ChangeCursor<RecordChange>>,
+    checkouts: Box<dyn ChangeCursor<RecordChange>>,
     /// The feeders, where they are served.
-    feeders: Option<Box<dyn ChangeCursor<FeederChange>>>,
+    feeders: Option<Box<dyn ChangeCursor<RecordChange>>>,
     /// The convoys' launches, where their log is held: a pass then sees a convoy written before it,
     /// which their watch tells only later. Their notes, held in memory, still come by the watch.
-    convoys: Option<Box<dyn ChangeCursor<ConvoyChange>>>,
+    convoys: Option<Box<dyn ChangeCursor<RecordChange>>>,
 }
 
 impl Cursors {
@@ -193,49 +193,49 @@ impl Cursors {
     /// everything.
     fn pass(&mut self, dirt: &mut Dirt) {
         dirt.all |= read(&mut self.vessels, |change| match change {
-            VesselChange::Changed { name, home } => {
+            RecordChange::Changed { name, home } => {
                 dirt.vessels.insert((name, home));
                 false
             }
-            VesselChange::Rescanned => true,
+            RecordChange::Rescanned => true,
         });
         dirt.all |= read(&mut self.environments, |change| match change {
-            EnvironmentChange::Changed(name) => {
+            RecordChange::Changed { name, .. } => {
                 dirt.environments.insert(name);
                 false
             }
-            EnvironmentChange::Rescanned => true,
+            RecordChange::Rescanned => true,
         });
         dirt.all |= read(&mut self.terminals, |change| match change {
-            TerminalChange::Changed { name, home } => {
+            RecordChange::Changed { name, home } => {
                 dirt.terminals.insert((name, home));
                 false
             }
-            TerminalChange::Rescanned => true,
+            RecordChange::Rescanned => true,
         });
         dirt.all |= read(&mut self.checkouts, |change| match change {
-            CheckoutChange::Changed { name, .. } => {
+            RecordChange::Changed { name, .. } => {
                 dirt.checkouts.insert(name);
                 false
             }
-            CheckoutChange::Rescanned => true,
+            RecordChange::Rescanned => true,
         });
         if let Some(feeders) = &mut self.feeders {
             dirt.all |= read(feeders, |change| match change {
-                FeederChange::Changed { name, home } => {
+                RecordChange::Changed { name, home } => {
                     dirt.feeders.insert((name, home));
                     false
                 }
-                FeederChange::Rescanned => true,
+                RecordChange::Rescanned => true,
             });
         }
         if let Some(convoys) = &mut self.convoys {
             dirt.all |= read(convoys, |change| match change {
-                ConvoyChange::Changed { name, .. } => {
+                RecordChange::Changed { name, .. } => {
                     dirt.convoys.insert(name);
                     false
                 }
-                ConvoyChange::Rescanned => true,
+                RecordChange::Rescanned => true,
             });
         }
     }
@@ -461,7 +461,7 @@ impl VesselViews {
         let convoys = self.convoys(&live).await?;
         let listed = |record: &VesselRecord| {
             record.reading != LifecycleReading::Released
-                && (!record.ended()
+                && (!record.reading.ended()
                     || convoys
                         .get(&(record.convoy.clone(), record.convoy_home.clone()))
                         .is_some_and(|convoy| convoy.status.as_ref().is_none_or(|status| !status.phase.is_terminal())))
@@ -625,7 +625,7 @@ fn work_of(record: &VesselRecord) -> Work {
 fn join(reads: &dyn LifecycleReads, record: &VesselRecord, holder: Option<&CheckoutHolder>) -> Joined {
     let environment = reads.environments().and_then(|environments| match record.environment() {
         Some(identity) => environments.get(identity, Some(&record.home)),
-        None => Ok(environments.held(&record.name)?.into_iter().find(|environment| !environment.ended())),
+        None => Ok(environments.held(&record.name)?.into_iter().find(|environment| !environment.reading.ended())),
     });
     let terminals = reads.terminals().and_then(|terminals| terminals.of_vessel(&record.name));
     let feeders = reads.feeders().and_then(|feeders| feeders.of_vessel(&record.name));

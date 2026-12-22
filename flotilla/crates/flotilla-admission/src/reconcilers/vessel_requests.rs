@@ -173,7 +173,9 @@ impl VesselRequests {
         let mut convoys: BTreeSet<ConvoyKey> = self.works.live()?.into_iter().collect();
         let vessels = self.reads.vessels()?;
         let here = vessels.home().to_owned();
-        convoys.extend(vessels.at(&here)?.into_iter().filter(|record| !record.ended()).map(|record| (record.convoy, record.convoy_home)));
+        convoys.extend(
+            vessels.at(&here)?.into_iter().filter(|record| !record.reading.ended()).map(|record| (record.convoy, record.convoy_home)),
+        );
         Ok(convoys)
     }
 
@@ -262,7 +264,7 @@ impl VesselRequests {
                 for (launch, key) in &plan.stale {
                     match vessels.step(launch, &VesselStep::Replaced) {
                         Ok(record) => {
-                            info!(vessel = %launch, convoy = %key.0, ended = record.ended(), "vessel replaced for its crew's relaunch");
+                            info!(vessel = %launch, convoy = %key.0, ended = record.reading.ended(), "vessel replaced for its crew's relaunch");
                             pass.released.push(launch.clone());
                         }
                         Err(error) => warn!(%launch, %error, "a vessel its crew's relaunch replaces could not be released"),
@@ -309,7 +311,7 @@ impl VesselRequests {
                 let (mut released, mut waiting) = (Vec::new(), BTreeSet::new());
                 for (launch, key) in release {
                     match vessels.step(&launch, &VesselStep::Released) {
-                        Ok(record) if record.ended() => {
+                        Ok(record) if record.reading.ended() => {
                             info!(vessel = %launch, convoy = %key.0, "vessel released");
                             released.push(launch)
                         }
@@ -416,7 +418,7 @@ fn plan(
     // A standing convoy's live launch here serving an earlier crew launch is released, wanted here
     // or not (its work may be placed elsewhere now).
     for (key, work) in standing {
-        let Some(newest) = work.newest.as_ref().filter(|newest| work.stale() && newest.home == here && !newest.ended()) else {
+        let Some(newest) = work.newest.as_ref().filter(|newest| work.stale() && newest.home == here && !newest.reading.ended()) else {
             continue;
         };
         plan.stale.push((newest.name.clone(), (key.0.clone(), key.1.clone())));
@@ -437,14 +439,14 @@ fn plan(
         if let Some(launches) = standing_work.filter(|launches| launches.stale()) {
             // Released where it is live (here, by the stale pass above); once ended, the work's
             // next launch serves its current crew launch.
-            if launches.newest.as_ref().is_some_and(VesselRecord::ended) {
+            if launches.newest.as_ref().is_some_and(|newest| newest.reading.ended()) {
                 plan.request.push(wanted.request.clone());
             }
             continue;
         }
         match newest {
             None => plan.request.push(wanted.request.clone()),
-            Some(newest) if !newest.ended() => {
+            Some(newest) if !newest.reading.ended() => {
                 // Shim `vessel-unstored-realisation`: a lease placed before its realisation was
                 // stored takes its work's, so its host's cap counts it. Only a launch held here is
                 // written; a standing work's current launch at another home serves it there.
@@ -479,7 +481,7 @@ fn plan(
             }
         }
     }
-    for record in launches.into_values().flatten().filter(|record| !record.ended()) {
+    for record in launches.into_values().flatten().filter(|record| !record.reading.ended()) {
         let key = (record.convoy.clone(), record.convoy_home.clone());
         plan.unwanted.push((record.name, key));
     }

@@ -471,7 +471,7 @@ fn evaluate_exit_with_disposition(
                     convoy.spec.adopted_checkout_refs.iter().find(|(_, adopted)| **adopted == name).map(|(repository, _)| repository);
                 unread(UnmetSettlementExpectation::MissingCheckout { checkout: name }, adopted)
             }
-            Some(checkout) if !checkout.is_ready() && !checkout.ended() => {
+            Some(checkout) if !checkout.reading.is_ready() && !checkout.reading.ended() => {
                 unread(UnmetSettlementExpectation::MissingCheckout { checkout: name }, Some(checkout.spec.repo_ref()))
             }
             Some(_) => {}
@@ -546,7 +546,7 @@ fn evaluate_observed_digest_anchor(
         // A checkout that has ended confirms nothing: it is no longer inspected.
         let observations = checkouts
             .values()
-            .filter(|checkout| !checkout.ended() && checkout.branch() == branch)
+            .filter(|checkout| !checkout.reading.ended() && checkout.branch() == branch)
             .filter_map(|checkout| {
                 let integration = checkout.integration.as_ref()?;
                 Some((integration.inspection.remote_digest.as_ref()?, integration))
@@ -625,7 +625,7 @@ fn ended_readers(convoy: &ResourceObject<Convoy>, vessels: &[VesselRecord], repo
     let mut ended = Vec::new();
     for work in readers {
         let launches = vessels.iter().filter(|vessel| vessel.convoy == convoy.metadata.name && vessel.work() == work).collect::<Vec<_>>();
-        if launches.is_empty() || !launches.iter().all(|launch| launch.ended()) {
+        if launches.is_empty() || !launches.iter().all(|launch| launch.reading.ended()) {
             return None;
         }
         ended.extend(launches.into_iter().map(|launch| EndedVessel {

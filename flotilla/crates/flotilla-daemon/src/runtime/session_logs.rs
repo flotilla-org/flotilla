@@ -31,8 +31,9 @@ use flotilla_environment::environment::{EntryKind, VesselAgent};
 use flotilla_protocol::table::Row;
 use flotilla_protocol::{SessionLogListing, SessionLogPage, SessionLogPart};
 use flotilla_resources::{
-    feeder_records::{FeederChange, FeederRecord},
-    terminal_records::{AgentLaunch, TerminalChange, TerminalRecord},
+    feeder_records::FeederRecord,
+    lifecycle_reads::RecordChange,
+    terminal_records::{AgentLaunch, TerminalRecord},
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
@@ -108,12 +109,12 @@ async fn ship(mut logs: Shippers) {
     loop {
         tokio::select! {
             change = feeders.recv() => match change {
-                Ok(FeederChange::Changed { .. } | FeederChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
             change = terminals.recv() => match change {
-                Ok(TerminalChange::Changed { home: at, .. }) if at != home => {}
-                Ok(TerminalChange::Changed { .. } | TerminalChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
+                Ok(RecordChange::Changed { home: at, .. }) if at != home => {}
+                Ok(RecordChange::Changed { .. } | RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => logs.follow_live().await,
                 Err(RecvError::Closed) => return,
             },
             Ok(()) = registered.changed() => logs.follow_live().await,

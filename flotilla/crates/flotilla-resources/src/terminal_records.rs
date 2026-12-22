@@ -18,6 +18,7 @@
 //! the adapter, and is never replicated ([`TerminalObservations`]). Nothing here is stored in this
 //! shape.
 
+use crate::lifecycle_reads::RecordChange;
 use std::{
     collections::{BTreeMap, HashMap},
     sync::Mutex,
@@ -127,21 +128,13 @@ impl TerminalRecord {
         let environment = environment?;
         let waiting =
             matches!(self.reading, LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. });
-        let unavailable = (self.is_running() && environment.ended()) || (waiting && !environment.is_ready());
+        let unavailable = (self.is_running() && environment.reading.ended()) || (waiting && !environment.reading.is_ready());
         unavailable
             .then(|| format!("environment {}: {}", environment.name, environment.reading.reason().unwrap_or_else(|| "unavailable".into())))
     }
 
     pub fn is_agent(&self) -> bool {
         matches!(self.source, TerminalLaunchSource::Agent { .. })
-    }
-
-    /// Whether it has ended: exited, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
     }
 
     /// When it started running: its Realise, while it runs.
@@ -151,7 +144,7 @@ impl TerminalRecord {
 
     /// When it ended, once it has.
     pub fn ended_at(&self) -> Option<DateTime<Utc>> {
-        self.ended().then_some(self.since)
+        self.reading.ended().then_some(self.since)
     }
 
     /// Whether it ended because its process exited ([`PROCESS_EXITED`]).
@@ -175,7 +168,7 @@ impl TerminalRecord {
 
     /// Its launch number, ordered within its home.
     pub fn launch_number(&self) -> u64 {
-        self.name.rsplit_once('#').and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+        crate::launch_name::LaunchName::number_of(&self.name)
     }
 }
 
@@ -350,15 +343,6 @@ pub struct TerminalLaunchRequest {
     pub source: TerminalLaunchSource,
 }
 
-/// What changed among the terminal sessions, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum TerminalChange {
-    /// The launch of this name at this home changed.
-    Changed { name: String, home: String },
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
-}
-
 /// What asking for a session's next launch did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TerminalRenewal {
@@ -410,12 +394,12 @@ pub trait TerminalRecords: Send + Sync {
     fn renew(&self, session: &str) -> Result<TerminalRenewal, String>;
     /// The sessions' changes from now on, as their records are written or replicated here. Where
     /// none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<TerminalChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the sessions' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<TerminalChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
     /// What this home observes of its own running launches, in memory.
