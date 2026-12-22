@@ -945,9 +945,7 @@ fp_system_color_emoji_fonts(void)
 ////////////////////////////////
 //~ Glyph-Id Rasterization
 
-#if FP_PNG_GLYPHS
-# include "wheelhouse.h"
-#endif
+#include "wheelhouse.h"
 
 internal FP_Handle
 fp_dwrite_open_face(IDWriteFontFile *file, U32 face_index)
@@ -1122,7 +1120,6 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
         UINT32 ppem = (UINT32)ClampBot(1, (S32)ceil_f32(params->size_px));
         if(SUCCEEDED(IDWriteFontFace4_GetGlyphImageData(face4, glyph, ppem, FP_DWRITE_GLYPH_IMAGE_FORMATS_PNG, &image, &image_context)))
         {
-#if FP_PNG_GLYPHS
           WhImage png = {0};
           if(image.pixels_per_em > 0 &&
              wh_image_decode((U8 const *)image.image_data, image.image_data_size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &png))
@@ -1136,7 +1133,6 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
             result = fp_glyph_raster_scaled(arena, strike, params->size_px/(F32)image.pixels_per_em);
             done = 1;
           }
-#endif
           IDWriteFontFace4_ReleaseGlyphImageData(face4, image_context);
         }
       }
