@@ -735,27 +735,24 @@ async fn agent_hook(
     }
 
     let Some(terminal) = event.terminal.as_ref() else { return Ok(()) };
+    // A hook names its session; what it reports is of the launch running there (#5189).
+    let now = daemon.as_ref().map(|daemon| daemon.clock().now());
+    let launch = match daemon.as_ref() {
+        Some(daemon) => crate::agent_attention::current_launch(daemon.lifecycle_reads(), &terminal.session_name).await,
+        None => Ok(None),
+    };
     // What the agent's AgentSession does not record of its progress, this daemon keeps in memory
     // for its stall check and delivery confirmation (#3108).
     // A notification that reports no change is not evidence the hooks are wired.
-    if let Some(daemon) = daemon.as_ref().filter(|_| event.event_type != AgentEventType::NoChange) {
-        let (progress, now) = (daemon.crew_progress(), daemon.clock().now());
-        // A hook names its session; what it reports is of the launch running there (#5189).
-        let launch = crate::agent_attention::current_launch(daemon.lifecycle_reads(), &terminal.session_name).await;
-        match launch.as_ref().map(|launch| launch.as_ref().and_then(|launch| launch.crew_id())) {
-            Ok(Some(crew)) => {
-                progress.hook(crew, now);
-                if event.event_type == AgentEventType::ToolActive {
-                    progress.tool(crew, now);
-                }
-                if event.hook_event.as_deref() == Some("UserPromptSubmit") {
-                    progress.prompt_submit(crew, now);
-                }
-            }
-            Ok(None) => debug!(session = %terminal.session_name, "a hook names no crew launch here; its progress is not kept"),
-            Err(error) => {
-                tracing::warn!(session = %terminal.session_name, %error, "a hook's launch could not be read; its progress is not kept")
-            }
+    let crew = launch.as_ref().ok().and_then(|launch| launch.as_ref()?.crew_id());
+    if let Some(((daemon, now), crew)) = daemon.as_ref().zip(now).zip(crew).filter(|_| event.event_type != AgentEventType::NoChange) {
+        let progress = daemon.crew_progress();
+        progress.hook(crew, now);
+        if event.event_type == AgentEventType::ToolActive {
+            progress.tool(crew, now);
+        }
+        if event.hook_event.as_deref() == Some("UserPromptSubmit") {
+            progress.prompt_submit(crew, now);
         }
     }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
@@ -764,8 +761,12 @@ async fn agent_hook(
             daemon.inspect_after_turn(&terminal.namespace, &terminal.session_name);
         }
     }
-    if let Some(primitives) = primitives {
-        if let Err(error) = record_hook_observation(daemon.as_ref().map(|daemon| daemon.lifecycle_reads()), &primitives, &event).await {
+    if let Some((daemon, primitives)) = daemon.as_ref().zip(primitives) {
+        let recorded = match launch {
+            Ok(launch) => record_hook_observation(daemon.lifecycle_reads(), &primitives, launch.as_ref(), &event).await,
+            Err(error) => Err(error),
+        };
+        if let Err(error) = recorded {
             // Activity is an additional observer. Its store/join errors must not
             // suppress the established agent registry and terminal attention path.
             tracing::warn!(session = %terminal.session_name, %error, "failed to record agent session activity");
@@ -785,12 +786,13 @@ async fn agent_hook(
     crate::agent_attention::observe_hook_attention(reads.terminals()?, &terminal.session_name, state, native_codex)
 }
 
-/// Records what a hook reports of the crew's AgentSession, change-only, keeping duplicate hooks
+/// Records what a hook reports of the AgentSession of `launch`, its session's current launch here, change-only, keeping duplicate hooks
 /// off the store and blocking pool: its activity, and the harness and thread the harness names in
 /// its session id. The machine's gate remains authoritative across races.
 pub(super) async fn record_hook_observation(
-    reads: Option<std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>>,
+    reads: std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     primitives: &flotilla_engine_messages::MessagePrimitives,
+    launch: Option<&flotilla_resources::terminal_records::TerminalRecord>,
     event: &AgentHookEvent,
 ) -> Result<(), String> {
     use flotilla_protocol::AgentEventType;
@@ -808,9 +810,10 @@ pub(super) async fn record_hook_observation(
     if activity.is_none() && identity.is_none() {
         return Ok(());
     }
-    // What this home observes of its launches is its own: a daemon with no engine has none.
-    let Some(reads) = reads else { return Ok(()) };
-    crate::agent_attention::record_agent_session(reads, primitives, &terminal.session_name, activity, observed_stop(event), identity).await
+    // A hook token can outlive its launch, so an observation never creates an orphan record for a
+    // session with no launch here.
+    let launch = launch.ok_or_else(|| format!("terminal session {} has no launch here", terminal.session_name))?;
+    crate::agent_attention::record_agent_session(reads, primitives, launch, activity, observed_stop(event), identity).await
 }
 
 /// The harness's stop notice a hook carried (#4906), with the reset time the notice states, read

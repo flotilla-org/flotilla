@@ -479,6 +479,11 @@ async fn holders_follow_changes_to_the_sessions() {
     assert!(receiver.reading.ended.is_none(), "the next launch's AgentSession is live");
 }
 
+/// Launch `launch`'s record.
+fn launch_record(daemon: &Arc<InProcessDaemon>, launch: &str) -> flotilla_resources::terminal_records::TerminalRecord {
+    daemon.lifecycle_reads().terminals().expect("terminals").get(launch, None).expect("read the launch").expect("the launch")
+}
+
 /// Whether launch `launch`'s AgentSession is Live, as the decided store holds it: None when it
 /// has no record.
 fn agent_session_live(daemon: &Arc<InProcessDaemon>, launch: &str) -> Option<bool> {
@@ -511,7 +516,7 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
     crate::agent_attention::record_agent_session(
         crew.daemon.lifecycle_reads(),
         &crew.primitives,
-        "brief-agent",
+        &launch_record(&crew.daemon, &launch),
         Some((Activity::Working, "UserPromptSubmit")),
         None,
         None,
@@ -547,7 +552,7 @@ async fn a_session_made_before_its_launch_runs_stays_live_until_the_launch_ends(
     crate::agent_attention::record_agent_session(
         crew.daemon.lifecycle_reads(),
         &crew.primitives,
-        "early-agent",
+        &launch_record(&crew.daemon, &launch),
         Some((Activity::Working, "UserPromptSubmit")),
         None,
         None,

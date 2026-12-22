@@ -3025,12 +3025,15 @@ async fn agent_activity_duplicates_skip_the_writer() {
         .hook_event("PreToolUse".to_string())
         .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "agent".into() })
         .build();
-    super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.unwrap();
+    let reads = daemon.lifecycle_reads();
+    let running = crate::agent_attention::current_launch(Arc::clone(&reads), "agent").await.expect("read the launch");
+    super::request_dispatch::record_hook_observation(Arc::clone(&reads), &primitives, running.as_ref(), &event).await.unwrap();
     assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);
     event.event_type = AgentEventType::Idle;
     event.terminal = Some(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "gone".into() });
+    let gone = crate::agent_attention::current_launch(Arc::clone(&reads), "gone").await.expect("read the launch");
     assert!(
-        super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.is_err(),
+        super::request_dispatch::record_hook_observation(reads, &primitives, gone.as_ref(), &event).await.is_err(),
         "changed activity still validates the session's launch"
     );
     assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);
