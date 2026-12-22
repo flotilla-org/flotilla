@@ -919,7 +919,8 @@ it readable only by the daemon's account. It is never staged to crews.
 paths under the home directory, and relative paths under the config directory.
 
 Each notification is titled with the conversation's title: the sender's convoy's
-title, else that convoy's name, else, for a sender in no convoy, its address. It
+title, else that convoy's name, else, for a sender in no convoy, its address. One
+the fleet sends about a convoy, as of a stall, takes that convoy's title. It
 carries the Message's first lines, and links to
 `https://flotilla.work/<message address>`. A Message pushes once: the host keeps
 the addresses it pushed under its state directory (`notify/`) while they wait,

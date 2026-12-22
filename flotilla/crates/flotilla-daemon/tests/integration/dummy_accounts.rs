@@ -366,3 +366,24 @@ async fn a_turn_held_over_a_rebind_reaches_the_next_launch_once() {
     let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("a hold");
     assert!(moved.elapsed() < hold, "nothing waited out the hold: {:?}", moved.elapsed());
 }
+
+// Behaviour: a limit a person is asked about is asked no longer once the convoy ends, however it
+// ends.
+#[tokio::test(start_paused = true)]
+async fn a_convoys_end_withdraws_what_it_asked_about_its_accounts_limit() {
+    use crate::stalls_to_people::{end, End};
+    for (name, how) in [("abandoned", End::Abandoned), ("landed", End::Landed)] {
+        let fleet = fleet(&limited("claude-a"), weights(AtLimit::Ask)).await;
+        let convoy = start(&fleet, name, Some("claude-a")).await;
+        told(&fleet, "claude-a").await;
+        end(&fleet, &convoy, how).await;
+        for _ in 0..60 {
+            if person_inbox(&fleet).await.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+        let waiting = person_inbox(&fleet).await;
+        assert!(waiting.is_empty(), "{name}: {waiting:?}");
+    }
+}

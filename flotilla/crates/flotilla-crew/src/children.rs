@@ -5,7 +5,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_resources::{
     promises::{artifact_reference_name, PromiseKind, PromiseState},
-    Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource, StallSupervisor,
+    Artifact, Convoy, ConvoyPhase, ResourceError, ResourceObject, StallCause, StallEvidenceSource, StallRung, StallSupervisor,
+    StalledCondition,
 };
 use flotilla_store::kind_ports::KindKeyed;
 use serde::Serialize;
@@ -64,13 +65,15 @@ pub struct ChildState {
     pub finished_at: Option<DateTime<Utc>>,
     /// The oldest question its crew asks, by stalling.
     pub question: Option<ChildQuestion>,
+    /// The oldest stall judged of a crew that declared none, once it waits on a person.
+    pub judged: Option<ChildQuestion>,
     /// Why its vessels cannot be placed, while they wait for capacity.
     pub refusal: Option<String>,
     /// Its kept report.
     pub report: Option<KeptReport>,
 }
 
-/// A question a started convoy's crew asks: the stall it declared.
+/// A question a started convoy's crew asks: the stall it declared, or one judged of it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ChildQuestion {
     /// The asking seat, `<vessel>/<role>`.
@@ -136,11 +139,12 @@ impl ChildState {
         let status = convoy.status.as_ref();
         let phase = status.map(|status| status.phase).unwrap_or_default();
         let finished_at = status.and_then(|status| status.finished_at);
-        let question = status.and_then(|status| {
+        let oldest = |waits: fn(&StalledCondition) -> bool| {
+            let status = status?;
             status
                 .stalls
                 .iter()
-                .filter(|stall| stall.source == StallEvidenceSource::Crew)
+                .filter(|stall| waits(stall))
                 .filter_map(|stall| {
                     let (work, role) = stall.seat()?;
                     let text = stall.report(status).map_or_else(|| stall.evidence.clone(), str::to_owned);
@@ -155,7 +159,10 @@ impl ChildState {
                     })
                 })
                 .min_by_key(|question| question.began_at)
-        });
+        };
+        let question = oldest(|stall| stall.source == StallEvidenceSource::Crew);
+        let judged =
+            oldest(|stall| stall.source != StallEvidenceSource::Crew && stall.rung == StallRung::Operator && stall.supervision_exhausted);
         let refusal = status.and_then(|status| {
             status.stalls.iter().find(|stall| stall.cause == Some(StallCause::Capacity)).map(|stall| stall.evidence.clone())
         });
@@ -174,6 +181,7 @@ impl ChildState {
             message: status.and_then(|status| status.message.clone()),
             finished_at,
             question: question.filter(|_| !phase.is_terminal()),
+            judged: judged.filter(|_| !phase.is_terminal()),
             refusal: refusal.filter(|_| !phase.is_terminal()),
             report,
         })

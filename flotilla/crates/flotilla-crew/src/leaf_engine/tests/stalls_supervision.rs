@@ -603,7 +603,7 @@ async fn unavailable_governor_tells_the_operator_once() {
         let why = if matches!(unavailable, GovernorUnavailable::DeliveryError) { "supervisor delivery failed" } else { "no live governor" };
         assert!(attention.reason.contains(why), "{unavailable:?}: {}", attention.reason);
         // Telling the same stall again stores nothing new.
-        let fact = flotilla_resources::attentions::Fact::Stalled { convoy: case.work.clone(), role: "coder".into() };
+        let fact = flotilla_resources::attentions::Fact::Stalled { convoy: case.work.clone(), role: Some("coder".into()), person: None };
         let again = flotilla_resources::attentions::Attention::new(fact, attention.reason.clone(), stall.began_at);
         case.home.attentions().raise("flotilla", &again).await.expect("raise again");
         // The generic verb lists each message as the engine stores it, its sender an address.
@@ -1619,9 +1619,9 @@ async fn engine_vessel_progress_resets_the_launch_bound() {
     );
 }
 
-// Supervision has a crew or convoy subject, and only a recipient with an inbox awaits a reply.
+// Supervision is about a crew, or its convoy for a stall about no seat.
 #[tokio::test(start_paused = true)]
-async fn supervision_records_have_a_subject_and_operator_notices_expect_nothing() {
+async fn supervision_records_are_about_a_crew_or_its_convoy() {
     let case = project_supervision_case(&[("governor", 1, ConvoyPhase::Active)]).await;
     case.judge(&case.wake, flotilla_resources::clock::now()).await;
     let source = case.convoy().await;
@@ -1631,6 +1631,4 @@ async fn supervision_records_have_a_subject_and_operator_notices_expect_nothing(
     let launch = flotilla_resources::convoy::engine::launch_address(&flotilla_address::Address::project("wheelhouse").unwrap(), &case.work)
         .expect("a launch address");
     assert_eq!(super::super::stalls::stall_subject(&source, &condition), launch.to_string());
-    assert_eq!(super::super::stalls::supervision_expectation(StallRung::Operator), flotilla_messaging::IntentExpectation::Nothing);
-    assert_eq!(super::super::stalls::supervision_expectation(StallRung::Governor), flotilla_messaging::IntentExpectation::Reply);
 }

@@ -72,7 +72,7 @@ impl Watched {
     /// coming is no change until it can be answered.
     fn shown(&self) -> Result<ChildState, String> {
         self.state.clone().map(|mut state| {
-            state.question = state.question.filter(|question| question.message.is_some());
+            state.question = state.question.or(state.judged.take()).filter(|question| question.message.is_some());
             state
         })
     }
@@ -87,7 +87,7 @@ async fn read(reads: &WaitReads, namespace: &str, address: &Address) -> Watched 
     let (record, state) = match found {
         Ok(Some(convoy)) => {
             let state = match ChildState::of(&convoy.object) {
-                Ok(mut state) => match state.question.as_mut() {
+                Ok(mut state) => match state.question.as_mut().or(state.judged.as_mut()) {
                     Some(question) => match reads.questions.address(namespace, &convoy.object, question).await {
                         Ok(message) => {
                             question.message = message.map(|message| message.to_string());
@@ -188,10 +188,12 @@ async fn answer(reads: &WaitReads, namespace: &str, watched: &Watched) -> Value 
         },
         None => Value::Null,
     };
+    let judged = state.judged.as_ref().filter(|stall| stall.message.is_some());
+    let question = state.question.as_ref().or(judged);
     let mut fields = BTreeMap::from([
         ("convoy", json!(watched.address.to_string())),
         ("phase", serde_json::to_value(state.phase).unwrap_or(Value::Null)),
-        ("question", serde_json::to_value(&state.question).unwrap_or(Value::Null)),
+        ("question", serde_json::to_value(question).unwrap_or(Value::Null)),
         ("refusal", json!(state.refusal)),
         ("report", report),
     ]);

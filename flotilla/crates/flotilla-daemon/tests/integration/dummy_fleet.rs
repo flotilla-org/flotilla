@@ -1746,14 +1746,12 @@ pub(crate) async fn stalling_convoy_in(fleet: &TestDaemon, project: &str, held: 
 
 /// The stall from convoy `name`'s coder waiting in the operator's `message inbox`, which lists only
 /// the messages still waiting, once it is there.
-async fn stall_in_person_inbox(fleet: &TestDaemon, project: &str, name: &str) -> flotilla_protocol::PersonInboxItem {
+async fn stall_in_person_inbox(fleet: &TestDaemon, name: &str) -> flotilla_protocol::PersonInboxItem {
     let inbox = CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) };
-    let prefix = format!("project:{project}/convoy:");
     let deadline = tokio::time::Instant::now() + Duration::from_secs(60);
     loop {
         let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
-        if let Some(item) = listing.items.into_iter().find(|item| item.sender.starts_with(&prefix) && item.sender.ends_with("/role:coder"))
-        {
+        if let Some(item) = listing.items.into_iter().find(|item| item.sender == "fleet:lab/role:stall-judge" && item.body.contains(name)) {
             return item;
         }
         let stall = fleet.get::<Convoy>(name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
@@ -1772,7 +1770,7 @@ async fn a_stall_ending_at_a_person_who_holds_no_project_role_reaches_their_own_
     let name = stalling_convoy_in(&fleet, "unheld", &[], "to-the-person").await;
     fleet.wait("a stall", stalled(&name)).await;
 
-    let item = stall_in_person_inbox(&fleet, "unheld", &name).await;
+    let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "fleet:lab/role:operator", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
     let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);
@@ -1796,7 +1794,7 @@ async fn a_stall_ending_at_a_person_reaches_the_role_their_charter_declares() {
     let name = stalling_convoy_in(&fleet, "held", &["owner"], "to-the-owner").await;
     fleet.wait("a stall", stalled(&name)).await;
 
-    let item = stall_in_person_inbox(&fleet, "held", &name).await;
+    let item = stall_in_person_inbox(&fleet, &name).await;
     assert_eq!(item.inbox, "project:held/role:owner", "{item:?}");
     assert!(item.body.contains("Evidence: dummy crew stalled at its configured rate"), "the stall's evidence: {item:?}");
     let stall = fleet.get::<Convoy>(&name).await.and_then(|convoy| convoy.status).and_then(|status| status.stalled);

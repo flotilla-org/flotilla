@@ -35,6 +35,11 @@ pub struct EngineMessagesHome {
     _dir: Option<tempfile::TempDir>,
 }
 
+/// One message sweep of `primitives` as of now, as the daemon's delivery pass runs it.
+pub async fn sweep(primitives: &MessagePrimitives, namespace: &str, open: &mut OpenMessages) -> Result<SweepReport, String> {
+    primitives.sweep(namespace, Timestamp::from_datetime(&flotilla_resources::clock::now()), open).await
+}
+
 impl EngineMessagesHome {
     /// Opens `home`'s Message path on the runtime's time (virtual under paused time), reading the
     /// kinds `reads` serves and serving Message through it under `namespace`.
@@ -119,7 +124,7 @@ impl EngineMessagesHome {
 
     /// One sweep of this home's open messages, now, on from what `open` followed.
     pub async fn sweep(&self, open: &mut OpenMessages) -> Result<SweepReport, String> {
-        self.primitives.sweep(&self.namespace, Timestamp::from_datetime(&flotilla_resources::clock::now()), open).await
+        sweep(&self.primitives, &self.namespace, open).await
     }
 
     /// The path as the crew's Message port.

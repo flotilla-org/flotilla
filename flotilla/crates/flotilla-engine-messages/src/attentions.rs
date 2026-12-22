@@ -24,7 +24,7 @@ use flotilla_state_machines::{
 };
 
 use super::{
-    attention::{Attention, Cause, Read},
+    attention::{convoy_of, Attention, Cause, Read},
     roles::FleetRoles,
     MessagePrimitives,
 };
@@ -83,15 +83,6 @@ fn subject_of(address: &Address, records: &BTreeMap<Address, String>) -> Option<
     }
 }
 
-/// The convoy `address` is in, or is.
-fn convoy_of(address: &Address) -> Option<Address> {
-    let mut at = address.clone();
-    while at.kind() != Kind::Convoy {
-        at = at.parent()?;
-    }
-    Some(at)
-}
-
 fn child(parent: &Address, kind: Kind, name: &str) -> Result<Address, String> {
     parent.child(kind, name).map_err(|error| format!("{parent} {kind:?} `{name}`: {error}"))
 }
@@ -113,33 +104,6 @@ impl MessagePrimitives {
         }
         self.attentions_among(namespace, &roles, messages.into_iter()).await
     }
-
-    /// The open attentions about `scope`: for a subject in a convoy, only the pending messages
-    /// in the inbox that convoy's attentions are sent to, read by that inbox's index, so a
-    /// reader such as crew list reads no message history.
-    async fn open_about(&self, namespace: &str, scope: Option<&Subject>) -> Result<Vec<Held>, String> {
-        let convoy = match scope {
-            Some(Subject::Convoy { convoy } | Subject::Vessel { convoy, .. } | Subject::ConvoyRole { convoy, .. }) => convoy,
-            _ => return self.held(namespace, None).await,
-        };
-        let Ok(roles) = self.roles_or_wait(namespace).await? else { return Ok(Vec::new()) };
-        let Some(inbox) = self.convoy_attention_inbox(namespace, convoy, &roles).await? else {
-            return self.held(namespace, None).await;
-        };
-        self.attentions_among(namespace, &roles, self.pending_in(&inbox)?.into_iter()).await
-    }
-
-    /// The person inbox a convoy's attentions are sent to, as [`Self::cause`] names it: its
-    /// dispatching principal's role in its project. None when the convoy is not held here.
-    async fn convoy_attention_inbox(&self, namespace: &str, convoy: &str, roles: &FleetRoles) -> Result<Option<Address>, String> {
-        let convoy = match self.keyed_reads().kinds().convoys.get_read(namespace, convoy).await {
-            Ok(convoy) => convoy.object,
-            Err(ResourceError::NotFound { .. }) => return Ok(None),
-            Err(error) => return Err(error.to_string()),
-        };
-        let principal = format!("principal:{}", convoy.spec.dispatching_principal_ref.name);
-        self.person_inbox(namespace, roles, &principal, Some(&convoy.spec.project_ref)).await.map(Some)
-    }
 }
 
 impl MessagePrimitives {
@@ -158,7 +122,7 @@ impl MessagePrimitives {
     ) -> Result<Option<Address>, String> {
         let Some(record) = escalation else {
             let seat = Subject::ConvoyRole { convoy: convoy.to_owned(), role: role.to_owned() };
-            let told = self.open_about(namespace, Some(&seat)).await?;
+            let told = self.held(namespace, None).await?;
             let told = told.into_iter().find(|held| held.sender == Sender::StallJudge && held.subject == seat);
             return told.map(|held| held.message.name().parse::<Address>().map_err(|error| error.to_string())).transpose();
         };
@@ -300,7 +264,10 @@ impl MessagePrimitives {
             address: super::convoy_reference_address(name, &convoy.object.spec.project_ref)?,
             revision: convoy.object.metadata.resource_version.clone(),
         };
-        let principal = format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name);
+        let principal = match fact {
+            Fact::Stalled { person: Some(person), .. } => person.clone(),
+            _ => format!("principal:{}", convoy.object.spec.dispatching_principal_ref.name),
+        };
         let inbox = self.person_inbox(namespace, roles, &principal, Some(&convoy.object.spec.project_ref)).await?;
         let cause = match fact {
             Fact::Hold { .. } => Cause::Hold { convoy: held },
@@ -333,7 +300,8 @@ impl MessagePrimitives {
                 Cause::DeliveryHeld { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
             }
             Fact::Stalled { role, .. } => {
-                Cause::Stalled { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
+                let address = role.as_ref().map_or_else(|| Ok(held.address.clone()), |role| child(&held.address, Kind::Role, role))?;
+                Cause::Stalled { subject: Read { address, revision: held.revision } }
             }
             Fact::AccountLimit { role, .. } => {
                 Cause::AccountLimit { role: Read { address: child(&held.address, Kind::Role, role)?, revision: held.revision } }
@@ -403,14 +371,9 @@ impl Attentions for MessagePrimitives {
         self.withdraw_open(self.about(namespace, sender, subject, None).await?).await
     }
 
-    async fn clear_within(&self, namespace: &str, scope: &Subject) -> Result<(), String> {
-        let within = self.held(namespace, None).await?.into_iter().filter(|held| held.subject.within(scope)).collect();
-        self.withdraw_open(within).await
-    }
-
     async fn open(&self, namespace: &str, from: Option<Sender>, scope: Option<&Subject>) -> Result<Vec<OpenAttention>, String> {
         Ok(self
-            .open_about(namespace, scope)
+            .held(namespace, None)
             .await?
             .into_iter()
             .filter(|held| {
