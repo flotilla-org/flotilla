@@ -957,9 +957,11 @@ typedef enum RD_DockPresentation
 {
   RD_DockPresentation_Tabs,
   RD_DockPresentation_SectionHeader,
+  // One View and nothing to switch to: no tab bar.
+  RD_DockPresentation_Bare,
 } RD_DockPresentation;
 
-internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count);
+internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over);
 
 typedef U32 RD_ViewTraits;
 enum
@@ -1136,11 +1138,11 @@ internal F32 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destin
 
 //~ BEGIN verbatim: shell_docking.c
 internal RD_DockPresentation
-rd_dock_presentation(RD_DockHostKind host, U64 tab_count)
+rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over)
 {
   // A sidebar section's header holds all its panel's Views (sidebar-headers.md).
   if(host == RD_DockHostKind_Sidebar) { return RD_DockPresentation_SectionHeader; }
-  return RD_DockPresentation_Tabs;
+  return tab_count >= 2 || view_dragged_over ? RD_DockPresentation_Tabs : RD_DockPresentation_Bare;
 }
 
 // One checker for drag feedback, command execution, and layout restore.

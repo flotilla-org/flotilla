@@ -2581,6 +2581,13 @@ impl ControllerState {
     /// name, by the same rules as the sidebar's (visibility, Show finished,
     /// providers). Empty for an entity not in the catalog or a kind without a
     /// strip.
+    /// Whether `subject`'s kind declares a strip, as the template its facts
+    /// pick (its kind's, before the catalog has it) says.
+    pub(crate) fn strip_declared_in(&self, evaluation: &RevisionEvaluation, subject: &EntityRef) -> bool {
+        let facts = evaluation.catalog.entity(subject).map(|entity| entity_facts(&entity.entity, &entity.facts)).unwrap_or_default();
+        self.workspace_template(&subject.kind, &facts).is_some_and(|template| !template.strip.is_empty())
+    }
+
     pub(crate) fn strip_in(&self, evaluation: &RevisionEvaluation, subject: &EntityRef) -> Vec<crate::tool_strip::StripEntry> {
         let catalog = &evaluation.catalog;
         let Some(entity) = catalog.entity(subject) else {
