@@ -53,7 +53,7 @@ class FourBatches(Rehearsed):
         ])
         self.assertIn("root//beta:check", self.comments(2)[0])
 
-    # A test that fails once is rerun alone; the batch merges, and an issue names the test, the
+    # A test that fails once is rerun alone, while the trial still runs; the batch merges, and an issue names the test, the
     # batch and the run. The next time adds to that issue instead of opening another.
     def test_a_batch_with_a_test_that_fails_once(self):
         staging_rehearsal.fails_once(self.lane)
@@ -61,6 +61,7 @@ class FourBatches(Rehearsed):
         self.assertEqual(self.ran(STAGING), [{"1": ["root//gamma:check"], "2": ["root//gamma:check"]}])
         issue = self.lane.items()[2]
         batch = self.lane.records()[0]
+        self.assertTrue(self.lane.overlapped(batch["commit"]))
         self.assertIn("root//gamma:check", issue["title"])
         for named in ("gamma::sometimes", batch["commit"], batch["tests"]["url"]):
             self.assertIn(named, issue["body"])

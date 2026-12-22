@@ -14,8 +14,8 @@ Three things are stood in for, each at the edge of the process that calls it:
 - GitHub's side of a merge: after each pass, what the forge merged is squashed onto `main`, one
   push each, as GitHub does.
 
-A trial and the Linux tests of the same commit each wait for the other to start, so a driver that
-ran one after the other is seen (`Rehearsal.overlapped`)."""
+A trial does not end before it has seen the commit's Linux tests start, nor the tests' first attempt
+before the trial has; each gives up after a while and says it saw nothing (`Rehearsal.overlapped`)."""
 import concurrent.futures
 import json
 import os
@@ -122,8 +122,13 @@ from pathlib import Path
 commit = sys.argv[sys.argv.index("--commit") + 1]
 meeting = Path(os.environ["REHEARSAL_MEETING"])
 (meeting / f"trial-{commit}").touch()
+attempt = (meeting / "trial-outlasts-attempt").read_text()
 deadline = time.monotonic() + 15
-while not (meeting / f"tests-{commit}").exists() and time.monotonic() < deadline: time.sleep(0.05)
+while time.monotonic() < deadline:
+    if (meeting / f"tests-{commit}-{attempt}").exists():
+        (meeting / f"trial-{commit}-saw-tests").touch()
+        break
+    time.sleep(0.05)
 broken = subprocess.run(["git", "-C", os.environ["REHEARSAL_ORIGIN"], "cat-file", "-e", f"{commit}:trial-breaks"], capture_output=True).returncode == 0
 print(f"generation-{'breaks' if broken else 'works'}-{commit[:12]}")
 '''
@@ -190,7 +195,8 @@ class Actions(threading.Thread):
 
     def attempt(self, run):
         self.write(run)
-        (self.rehearsal.meeting / f"tests-{run['head_sha']}").touch()
+        meeting, sha = self.rehearsal.meeting, run["head_sha"]
+        (meeting / f"tests-{sha}-{run['run_attempt']}").touch()
         name = f"{run['id']}-{run['run_attempt']}"
         with tempfile.TemporaryDirectory(dir=self.rehearsal.root) as directory:
             clone, temp = Path(directory, "clone"), Path(directory, "temp")
@@ -212,6 +218,13 @@ class Actions(threading.Thread):
             where = f"{'staging' if run['ref'] == STAGING else 'main'} {run['head_sha'][:12]}, attempt {run['run_attempt']}"
             ok, selected = perform("select", "base")
             report, tested = temp / "linux-test-report.json", ""
+            if ok and selected["test"] == "true" and run["ref"] == STAGING and run["run_attempt"] == 1 \
+                    and '"targets"' not in self.rehearsal.origin("log", "-1", "--format=%B", sha):  # main alone has no trial
+                deadline = time.monotonic() + 15
+                while not (meeting / f"trial-{sha}").exists() and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                if (meeting / f"trial-{sha}").exists():
+                    (meeting / f"tests-{sha}-saw-trial").touch()
             if ok and selected["test"] == "false":
                 run["conclusion"] = "skipped"
             elif ok and run["ref"] == STAGING and self.lose_runners:
@@ -256,6 +269,7 @@ class Rehearsal:
             directory.mkdir()
         buck2 = shutil.which("buck2") or str(TREE / ".tools" / "bin" / "buck2")
         (bin_path / "buck2").symlink_to(buck2)
+        self.trial_outlasts(1)
         for path, text in ((bin_path / "gh", GH), (bin_path / "ssh", SSH), (lane / "build-generation", BUILD_GENERATION), (lane / "publish", "")):
             path.write_text(text)
             path.chmod(0o755)
@@ -424,7 +438,12 @@ class Rehearsal:
         return json.loads((self.root / "state" / "holds.json").read_text())
 
     def overlapped(self, commit):
-        return all((self.meeting / f"{side}-{commit}").exists() for side in ("trial", "tests"))
+        """Whether the commit's trial and its tests each saw the other running."""
+        return all((self.meeting / saw).exists() for saw in (f"trial-{commit}-saw-tests", f"tests-{commit}-saw-trial"))
+
+    def trial_outlasts(self, attempt):
+        """From now on a trial ends only once this attempt of the commit's tests has started."""
+        (self.meeting / "trial-outlasts-attempt").write_text(str(attempt))
 
 
 def passes(lane):
@@ -447,7 +466,9 @@ def fails_once(lane):
     """A batch with a test that fails once: it merges, and the test's issue says so."""
     lane.open_pull("gamma two", {"gamma/value": "good two\n"})
     lane.flaky.touch()
+    lane.trial_outlasts(2)  # the rerun does not wait for the trial to end
     lane.lane()
+    lane.trial_outlasts(1)
 
 
 def main_broken(lane):
