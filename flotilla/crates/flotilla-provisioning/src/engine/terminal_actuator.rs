@@ -549,8 +549,9 @@ where
         let now = flotilla_resources::clock::now();
         match self.provider.read_screen(record, session_id).await {
             Ok(Some(reading)) => {
-                if let (Some(progress), Some(digest)) = (&self.progress, reading.output_digest.as_deref()) {
-                    progress.output(record.session_name(), digest, now);
+                let output = self.progress.as_ref().zip(record.crew_id()).zip(reading.output_digest.as_deref());
+                if let Some(((progress, crew), digest)) = output {
+                    progress.output(crew, digest, now);
                 }
                 // A screen read restates the obstruction; other evidence leaves it.
                 let obstruction = reading

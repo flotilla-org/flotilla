@@ -936,7 +936,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(10)).await;
             };
-            let hook_at = daemon.crew_progress().get(&name).hook_at;
+            let hook_at = daemon.crew_progress().get(&launch).hook_at;
             if source == flotilla_resources::TerminalAttentionSource::Hook {
                 assert!(hook_at.is_some(), "an attributed hook is seen");
                 assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");
@@ -3025,12 +3025,15 @@ async fn agent_activity_duplicates_skip_the_writer() {
         .hook_event("PreToolUse".to_string())
         .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "agent".into() })
         .build();
-    super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.unwrap();
+    let reads = daemon.lifecycle_reads();
+    let running = crate::agent_attention::current_launch(Arc::clone(&reads), "agent").await.expect("read the launch");
+    super::request_dispatch::record_hook_observation(Arc::clone(&reads), &primitives, running.as_ref(), &event).await.unwrap();
     assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);
     event.event_type = AgentEventType::Idle;
     event.terminal = Some(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: "gone".into() });
+    let gone = crate::agent_attention::current_launch(Arc::clone(&reads), "gone").await.expect("read the launch");
     assert!(
-        super::request_dispatch::record_hook_observation(Some(daemon.lifecycle_reads()), &primitives, &event).await.is_err(),
+        super::request_dispatch::record_hook_observation(reads, &primitives, gone.as_ref(), &event).await.is_err(),
         "changed activity still validates the session's launch"
     );
     assert_eq!(primitives.sessions().get(&launch).expect("the log reads").unwrap(), before);

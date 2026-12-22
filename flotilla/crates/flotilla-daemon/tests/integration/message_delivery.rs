@@ -64,7 +64,7 @@ async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
 const REFUSED_BACKOFF_CAP: Duration = Duration::from_secs(30);
 
 /// A message from the operator to `inbox`, named `name`.
-fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
+pub(crate) fn operator_message(name: &str, inbox: &str) -> serde_json::Value {
     serde_json::json!({
         "apiVersion": "flotilla.work/v1",
         "kind": "Message",
