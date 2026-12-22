@@ -94,7 +94,7 @@ async fn a_memory_file_written_in_the_first_launch_is_in_the_second() {
 }
 
 // Behaviour (#4960): a crew whose thread the store does not hold whole starts a new one, and the
-// launch says why. Here the cloud launch's part of the thread is missing: a cloud placement
+// launch logs why, naming itself and the conversation. Here the cloud launch's part of the thread is missing: a cloud placement
 // observes no harness version, so its log is not shipped.
 #[tokio::test(start_paused = true)]
 async fn a_crew_whose_threads_stream_is_not_whole_starts_a_new_thread_and_says_why() {
@@ -104,5 +104,9 @@ async fn a_crew_whose_threads_stream_is_not_whole_starts_a_new_thread_and_says_w
     let second = role.moved_to(DUMMY_CLOUD_FULFILMENT_KIND, &[&first]).await;
     let third = role.moved_to(DUMMY_FEEDER_FULFILMENT_KIND, &[&first, &second]).await;
     assert_ne!(third.thread, second.thread, "{} starts a thread of its own", third.name);
-    logged(&logs, &["the launch starts a new thread", &third.name, &second.thread, "its last launch's log was not shipped"]).await;
+    let convoy = role.0.active_convoy().await;
+    let launch = format!("launch={} ", third.name);
+    let conversation = format!("conversation={convoy}@{}/", role.0.fleet.home());
+    let reason = format!("reason=dummy:{} could not be restored: its last launch's log was not shipped", second.thread);
+    logged(&logs, &["the launch starts a new thread", &launch, &conversation, &reason]).await;
 }

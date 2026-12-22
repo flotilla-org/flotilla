@@ -355,14 +355,7 @@ impl Crew {
             .expect("freeze"),
         };
         let launch = self.processes.request(&format!("feeder-work-{role}"), request, now).expect("request").name().to_owned();
-        let agent = AgentLaunch {
-            adapter: "claude-code".into(),
-            model: None,
-            stance: "trusted".into(),
-            home: None,
-            version: None,
-            fresh_thread_reason: None,
-        };
+        let agent = AgentLaunch { adapter: "claude-code".into(), model: None, stance: "trusted".into(), home: None, version: None };
         self.process_facts.stage(&launch, ProcessLaunchFacts { agent });
         self.processes.step(&launch, &Step::Realised { identity: format!("feeder-{role}") }, now).expect("realised");
         if end {

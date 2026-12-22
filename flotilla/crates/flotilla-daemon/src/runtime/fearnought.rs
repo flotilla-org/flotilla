@@ -51,7 +51,7 @@ use super::{
     account_access::AccountLaunch,
     credentials::RuntimeSessionCapabilities,
     primitives::Channel,
-    restore::{rebuild_home, Launching, Rebuilt},
+    restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     state::ControllerRuntimeState,
     terminal::placed_harness_version,
 };
@@ -396,8 +396,7 @@ impl FearnoughtServers {
         let Some(home) = &mut rebuilt else { return Err(error) };
         let Some(resumed) = home.resume.take() else { return Err(error) };
         let reason = format!("{}:{} could not be resumed: {error}", record.harness, resumed.thread);
-        warn!(feeder = %record.name, %reason, "the feeder starts a new thread, not its crew's earlier one");
-        home.fresh_thread_reason = Some(reason);
+        log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
         self.start_feeder(record, &mut rebuilt).await
     }
 

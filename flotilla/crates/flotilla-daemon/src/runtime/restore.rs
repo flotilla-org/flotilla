@@ -57,8 +57,8 @@ pub(super) struct Rebuilt {
     pub thread_project: Option<String>,
     /// The project directory the newest of the memory files is in.
     pub memory_project: Option<String>,
-    /// Why the launch starts a new thread although its crew left one.
-    pub fresh_thread_reason: Option<String>,
+    /// The conversation the launch carries on; none for a crew whose vessel is not held here.
+    pub conversation: Option<MemoryKey>,
 }
 
 impl Rebuilt {
@@ -67,6 +67,12 @@ impl Rebuilt {
     pub fn project(&self) -> Option<String> {
         if self.resume.is_some() { &self.thread_project } else { &self.memory_project }.clone()
     }
+}
+
+/// Logs why `launch` starts a new thread although its crew left one: the only record of it.
+pub(super) fn log_fresh_thread(launch: &str, harness: &str, conversation: Option<&MemoryKey>, reason: &str) {
+    let conversation = conversation.map(|key| tracing::field::display(key.conversation()));
+    warn!(%launch, conversation, %harness, %reason, "the launch starts a new thread, not its crew's earlier one");
 }
 
 /// The crew's earlier launches of one harness, as this one finds them.
@@ -93,9 +99,10 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
     let resumes = agent_choice::launcher(harness).is_some_and(|launcher| launcher.resumes(&ShapeId::new(launching.shape)));
     let mut rebuilt = Rebuilt::default();
     let (conversation, earlier) = match find_earlier(state, launching).await {
-        Ok((conversation, earlier)) => (conversation, Ok(earlier)),
+        Ok(found) => found,
         Err(error) => (None, Err(error)),
     };
+    let new_thread = |reason: String| log_fresh_thread(launch, harness, conversation.as_ref(), &reason);
     let none = Stores::new();
     let last_ran_in = earlier.as_ref().ok().and_then(|earlier| earlier.as_ref()?.last.as_ref()?.environment.as_deref());
     let mut home = Home {
@@ -113,24 +120,26 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
         Ok(Some(earlier)) => match home.resumable(state, earlier, resumes).await {
             Ok(Some((resumed, project))) => (rebuilt.resume, rebuilt.thread_project) = (Some(resumed), project),
             Ok(None) => {}
-            Err(reason) => rebuilt.fresh_thread_reason = Some(reason),
+            Err(reason) => new_thread(reason),
         },
         Ok(None) => {}
-        Err(error) => rebuilt.fresh_thread_reason = resumes.then(|| format!("the crew's earlier thread could not be read: {error}")),
+        Err(error) if resumes => new_thread(format!("the crew's earlier thread could not be read: {error}")),
+        Err(_) => {}
     }
-    if let Some(reason) = &rebuilt.fresh_thread_reason {
-        warn!(%launch, %harness, %reason, "the launch starts a new thread, not its crew's earlier one");
+    if let Some(conversation) = &conversation {
+        rebuilt.memory_project = home.restore_memory(conversation).await;
     }
-    if let Some(conversation) = conversation {
-        rebuilt.memory_project = home.restore_memory(&conversation).await;
-    }
+    rebuilt.conversation = conversation;
     rebuilt
 }
 
+/// What [`find_earlier`] finds.
+type Found = (Option<MemoryKey>, Result<Option<Earlier>, String>);
+
 /// The key of the memory of the conversation `launching` carries on, and the crew's newest
-/// earlier launch of its harness, at this home or another. The key is absent for a crew whose
-/// vessel is not held here.
-async fn find_earlier(state: &ControllerRuntimeState, launching: &Launching<'_>) -> Result<(Option<MemoryKey>, Option<Earlier>), String> {
+/// earlier launch of its harness, at this home or another, or why that cannot be read. The key is
+/// absent for a crew whose vessel is not held here.
+async fn find_earlier(state: &ControllerRuntimeState, launching: &Launching<'_>) -> Result<Found, String> {
     let messages = state.daemon.message_primitives();
     let reads = state.daemon.lifecycle_reads();
     let owned = |text: &str| text.to_owned();
@@ -141,14 +150,14 @@ async fn find_earlier(state: &ControllerRuntimeState, launching: &Launching<'_>)
         let lineage = session_lineage(&*reads, &launch, &vessel);
         let Some(vessel) = reads.vessels()?.get(&vessel, None)? else {
             let thread = messages.sessions().earlier_thread_in(&lineage, &launch, &harness)?;
-            return Ok((None, thread.map(|thread| Earlier { thread, last: None })));
+            return Ok((None, Ok(thread.map(|thread| Earlier { thread, last: None }))));
         };
         let convoy = ConvoyId::new(vessel.convoy.as_str(), vessel.convoy_home.as_str());
         let seat = CrewSeat { convoy: &convoy, role: &role, vessels: &vessel.launch_of };
-        let earlier = match messages.earlier_thread(seat, &lineage, &launch, &harness)? {
-            Some(thread) => Some(Earlier { last: last_launch(&*reads, messages.home(), &thread)?, thread }),
-            None => None,
-        };
+        let earlier = messages.earlier_thread(seat, &lineage, &launch, &harness).and_then(|thread| {
+            let Some(thread) = thread else { return Ok(None) };
+            Ok(Some(Earlier { last: last_launch(&*reads, messages.home(), &thread)?, thread }))
+        });
         Ok((Some(memory_key(&harness, &convoy.name, &convoy.home, &role)?), earlier))
     }));
     found.await.map_err(|error| error.to_string())?

@@ -70,6 +70,11 @@ impl MemoryKey {
         Ok(Self { harness: harness.to_owned(), convoy: convoy.to_owned(), role: role.to_owned() })
     }
 
+    /// The conversation's name for a person to read, the same whatever its harness.
+    pub fn conversation(&self) -> String {
+        format!("{}/{}", self.convoy, self.role)
+    }
+
     /// Every key of this conversation's memory starts with this.
     pub fn prefix(&self) -> String {
         format!("memory/{}/{}/{}/", self.harness, escape(&self.convoy), escape(&self.role))
