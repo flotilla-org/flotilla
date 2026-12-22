@@ -59,6 +59,7 @@ impl ConvoyCommands for RoutedCommands {
             convoys: reads.queried(),
             artifacts: reads.queried(),
             bodies: self.daemon.artifact_bodies().await,
+            questions: self.daemon.question_messages(),
         })
     }
 

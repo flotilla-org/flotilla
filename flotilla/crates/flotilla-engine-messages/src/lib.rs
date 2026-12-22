@@ -1437,6 +1437,32 @@ impl MessagePrimitives {
             .ok_or_else(|| format!("message `{record}` is in no person role's inbox in this home's replica"))
     }
 
+    /// Where an answer to message `message` goes, read before anyone takes it (#5060): see
+    /// [`attention::answer_receiver`]. A message that cannot be answered is refused here, so it is
+    /// not taken and stays waiting.
+    pub async fn answer_receiver(&self, namespace: &str, message: &Address) -> Result<Address, String> {
+        let inbox =
+            message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
+        let located = self.locate_in(&inbox, message.name())?;
+        self.answer_receiver_at(namespace, message.as_str(), located).await
+    }
+
+    /// [`Self::answer_receiver`] of the message a person names by its old record name.
+    pub async fn person_answer_receiver(&self, namespace: &str, record: &str) -> Result<Address, String> {
+        let located = self.locate_for_person(namespace, record).await?;
+        self.answer_receiver_at(namespace, record, located).await
+    }
+
+    async fn answer_receiver_at(&self, namespace: &str, named: &str, located: Option<(String, String)>) -> Result<Address, String> {
+        let (id, home) = located.ok_or_else(|| format!("message `{named}` is not in this home's replica"))?;
+        let (_, _, original) = self
+            .load_at(id, home)
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| format!("message `{named}` is not in this home's replica"))?;
+        let roles = self.roles(namespace).await?;
+        attention::answer_receiver(&roles, original.spec()).map_err(|why| format!("message `{named}` cannot be answered: {why}"))
+    }
+
     /// The person acknowledges a message waiting in one of their role inboxes
     /// homed here (#3938): their receipt, then the message's deliver, which
     /// settles one expecting nothing and leaves one expecting a reply awaiting

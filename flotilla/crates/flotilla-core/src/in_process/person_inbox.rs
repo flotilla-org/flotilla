@@ -7,14 +7,14 @@
 //! own session, from its own seat or the inbox the message was addressed to.
 
 use flotilla_address::Address;
+use flotilla_crew::children::{ChildQuestion, QuestionMessages};
 use flotilla_crew::{crew_ops::MessageAttribution, verbs::MessageSend};
 use flotilla_daemon_api::action_events::ActionEvents;
 use flotilla_engine_messages::Taker;
 use flotilla_messaging::{Intent, IntentReference};
 use flotilla_protocol::CommandCaller;
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
-use flotilla_resources::Convoy;
-use flotilla_resources::MessageRelation;
+use flotilla_resources::{attentions::Attentions, Convoy, MessageRelation, ResourceObject};
 use flotilla_state_machines::machines::message::{Expectation, MessageBody};
 use flotilla_state_machines::{machines::message::Message, Resource};
 
@@ -73,10 +73,12 @@ impl InProcessDaemon {
                 Ok(CommandValue::Ok)
             }
             CommandAction::PersonAnswer { message, body, .. } => {
+                // Where the answer goes is settled before the receipt: one no one hears stays waiting.
+                let receiver = primitives.person_answer_receiver(&namespace, message).await?;
                 let original = primitives.acknowledge(&namespace, message).await?;
-                // The person answers as the role the message was addressed to, back to its sender.
+                // The person answers as the role the message was addressed to.
                 let principal = primitives.person_holding(&namespace, &original.spec().inbox).await?;
-                self.reply(&namespace, &original, message, body, principal).await.map(|_| CommandValue::Ok)
+                self.reply(&namespace, &original, message, receiver, body, principal).await.map(|_| CommandValue::Ok)
             }
             _ => Err("a person action selected the wrong handler".into()),
         }
@@ -130,7 +132,8 @@ impl InProcessDaemon {
     }
 
     /// `message.answer` (#5002): `caller`'s receipt of `message`, then `text` as its reply, sent
-    /// from the inbox it was addressed to back to its sender. One answer per message: repeating it
+    /// from the inbox it was addressed to back to its sender, or to the stalled seat for a stall the
+    /// stall-judge told of (#5060). A message from any other fleet role is refused untaken. One answer per message: repeating it
     /// is a no-op, and a different one is refused. The reply's address.
     pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
         if text.trim().is_empty() {
@@ -138,22 +141,25 @@ impl InProcessDaemon {
         }
         let namespace = self.message_namespace(caller).await;
         let primitives = self.message_primitives();
+        // Where the answer goes is settled before the receipt: one no one hears stays waiting.
+        let receiver = primitives.answer_receiver(&namespace, message).await?;
         let original = primitives.acknowledge_as(&namespace, message, &Self::taker(caller)).await?;
         let principal = match &caller.crew {
             Some(_) => None,
             None => primitives.person_holding(&namespace, &original.spec().inbox).await?,
         };
-        self.reply(&namespace, &original, message.name(), text, principal).await
+        self.reply(&namespace, &original, message.name(), receiver, text, principal).await
     }
 
     /// Sends `body` as the one answer to `original`, whose record name is `message`: from the
-    /// inbox it was addressed to, back to its sender, with its references, and as `principal`
-    /// when a person answers. The reply's address.
+    /// inbox it was addressed to, to `receiver` (its sender, or the seat a stall is about), with its
+    /// references, and as `principal` when a person answers. The reply's address.
     async fn reply(
         &self,
         namespace: &str,
         original: &Resource<Message>,
         message: &str,
+        receiver: Address,
         body: &str,
         principal: Option<String>,
     ) -> Result<Address, String> {
@@ -169,7 +175,7 @@ impl InProcessDaemon {
                 Ok(answered)
             })
             .collect::<Result<Vec<_>, String>>()?;
-        let mut reply = Intent::new(original.inbox.clone(), original.sender.clone(), MessageRelation::Supervisor, body.to_owned());
+        let mut reply = Intent::new(original.inbox.clone(), receiver, MessageRelation::Supervisor, body.to_owned());
         reply.references = references;
         reply.in_reply_to = Some(message.to_owned());
         reply.principal = principal;
@@ -185,5 +191,28 @@ impl InProcessDaemon {
         }
         self.publish_message(namespace, &name, &reply).await?;
         Ok(address)
+    }
+}
+
+/// The messages started convoys' questions wait in, read from this home's message path (#5060).
+struct QuestionsOnTheEngine(std::sync::Arc<flotilla_engine_messages::MessagePrimitives>);
+
+#[async_trait::async_trait]
+impl QuestionMessages for QuestionsOnTheEngine {
+    async fn address(&self, namespace: &str, convoy: &ResourceObject<Convoy>, question: &ChildQuestion) -> Result<Option<Address>, String> {
+        let supervisor = question.supervisor.as_ref().map(|supervisor| (supervisor.convoy.as_str(), supervisor.role.as_str()));
+        self.0.question_message(namespace, &convoy.metadata.name, &question.role, question.message.as_deref(), supervisor).await
+    }
+
+    /// The stall-judge's messages come and go without their convoy changing.
+    fn changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
+        Attentions::changes(&*self.0)
+    }
+}
+
+impl InProcessDaemon {
+    /// Where `convoy.wait` reads the messages started convoys' questions wait in.
+    pub fn question_messages(&self) -> std::sync::Arc<dyn QuestionMessages> {
+        std::sync::Arc::new(QuestionsOnTheEngine(self.message_primitives()))
     }
 }
