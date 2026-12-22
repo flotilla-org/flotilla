@@ -12,7 +12,7 @@ use binnacle_group::items::{
 
 use super::logical::{OverviewEntry, LOCAL_SECTION_KIND};
 use crate::presentation::{Presented, UNPLACED_WORKSPACES_SECTION};
-use crate::subject_source::subject_id;
+use crate::subject_source::{subject_id, subject_kind};
 use crate::{EntityRef, PlacementKey, WorkspaceId};
 
 /// The item's own id, as text: a level on it puts each item in a group of
@@ -30,13 +30,31 @@ pub const ITEM_OPEN: Key = Key(4);
 /// `attention` when its live workspace wants it.
 pub const ITEM_ATTENTION: Key = Key(5);
 
-const FIELDS: [(&str, Attribute); 6] = [
+pub(super) const KIND: Key = Key(6);
+pub(super) const STATUS: Key = Key(7);
+pub(super) const PROJECT: Key = Key(8);
+pub(super) const CONVOY: Key = Key(9);
+pub(super) const HOST: Key = Key(10);
+pub(super) const SPEND: Key = Key(11);
+pub(super) const COST: Key = Key(12);
+pub(super) const REVENUE: Key = Key(13);
+pub(super) const PRS: Key = Key(14);
+const FIELDS: [(&str, Attribute); 15] = [
     ("id", Attribute::Categorical),
     ("local group", Attribute::Categorical),
     ("parent", Attribute::Categorical),
     ("order", Attribute::Continuous),
     ("open", Attribute::Categorical),
     ("attention", Attribute::Categorical),
+    ("kind", Attribute::Categorical),
+    ("status", Attribute::Categorical),
+    ("project", Attribute::Categorical),
+    ("convoy", Attribute::Categorical),
+    ("host", Attribute::Categorical),
+    ("spend", Attribute::Categorical),
+    ("daily spend", Attribute::Continuous),
+    ("revenue", Attribute::Continuous),
+    ("prs", Attribute::Continuous),
 ];
 
 /// [`ITEM_LOCAL_GROUP`]'s value for the workspaces nothing places.
@@ -192,6 +210,24 @@ impl OverviewItems {
             });
         }
         out.read = out.items.iter().map(|item| item.read(FIELDS.len())).collect();
+        // Use the actual sidebar route. The same entity may be placed under several projects.
+        for &index in chosen {
+            let entry = &entries[index];
+            let id = out.by_workspace[&entry.workspace_id];
+            let row = &mut out.read[out.by_id[&id]];
+            for step in entry.path.iter().rev() {
+                let key = match subject_kind(&step.entity) {
+                    "project" => PROJECT,
+                    "convoy" => CONVOY,
+                    "host" => HOST,
+                    _ => continue,
+                };
+                let values = &mut row.values[key.0 as usize];
+                if values.is_empty() {
+                    values.push(Value::Text(step.entity.id.clone()));
+                }
+            }
+        }
         out
     }
 
@@ -217,6 +253,11 @@ impl OverviewItem {
             .with_scalar(ITEM_ORDER.0 as usize, order.map(Scalar::Number))
             .with_values(ITEM_OPEN.0 as usize, self.open.as_ref().map(|_| text(OPEN)))
             .with_values(ITEM_ATTENTION.0 as usize, self.open.as_ref().filter(|open| open.presented.attention).map(|_| text(ATTENTION)))
+            .with_values(KIND.0 as usize, Some(subject_kind(&self.entity)).filter(|s| !s.is_empty()).map(text))
+            .with_values(
+                STATUS.0 as usize,
+                self.open.as_ref().and_then(|o| o.presented.status.as_deref()).filter(|s| !s.is_empty()).map(text),
+            )
             .with_related(0, self.parent)
     }
 }
@@ -237,5 +278,43 @@ pub fn default_structure() -> Structure {
         values: vec![AggregateValue::new(Some(ITEM_ORDER), "minimum"), AggregateValue::new(Some(ITEM_ATTENTION), "count")],
         order: GroupOrder { by: OrderBy::Value(0), direction: SortDirection::Ascending },
         sort: vec![SortColumn { key: ITEM_ORDER, direction: SortDirection::Ascending }],
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Deserialize)]
+pub struct Facts {
+    pub id: String,
+    pub kind: String,
+    pub status: String,
+    pub project: Option<String>,
+    pub convoy: Option<String>,
+    pub hosts: Vec<String>,
+    pub spend: u32,
+    pub prs: u32,
+    pub revenue: Option<u32>,
+}
+impl OverviewItems {
+    pub(super) fn enrich(&mut self, facts: &BTreeMap<String, Facts>) {
+        for (item, row) in self.items.iter().zip(&mut self.read) {
+            if let Some(f) = facts.get(&item.entity.id) {
+                row.scalars[COST.0 as usize] = Some(Scalar::Number(f.spend as f64));
+                row.scalars[REVENUE.0 as usize] = f.revenue.map(|v| Scalar::Number(v as f64));
+                row.scalars[PRS.0 as usize] = Some(Scalar::Number(f.prs as f64));
+                row.values[KIND.0 as usize] = vec![Value::Text(f.kind.clone())];
+                row.values[PROJECT.0 as usize] = f.project.iter().cloned().map(Value::Text).collect();
+                row.values[CONVOY.0 as usize] = f.convoy.iter().cloned().map(Value::Text).collect();
+                row.values[HOST.0 as usize] = f.hosts.iter().cloned().map(Value::Text).collect();
+                if f.spend > 0 {
+                    row.values[SPEND.0 as usize] = vec![Value::Text(
+                        match f.spend {
+                            1..=9 => "<$10",
+                            10..=40 => "$10–40",
+                            _ => ">$40",
+                        }
+                        .into(),
+                    )];
+                }
+            }
+        }
     }
 }
