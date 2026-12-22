@@ -261,12 +261,22 @@ async fn a_crew_sees_the_convoys_other_vessels_crew() {
     assert_eq!(members, [("governor", None), ("aide", Some(aide.as_str()))]);
 }
 
+// An environment its provider cannot make fails its convoy, whose explanation gives the
+// provider's own reason.
 #[tokio::test(start_paused = true)]
 async fn an_environment_that_fails_to_realise_fails_its_convoy() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
+    fleet
+        .wait("Failed, with its reason", |found: &ResourceObject<Convoy>| {
+            in_phase(&name, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.message.is_some())
+        })
+        .await;
     assert_eq!(fleet.counts().sessions_launched, 0);
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name };
+    let CommandValue::ConvoyExplanation(explanation) = fleet.execute(explain).await else { panic!("an explanation") };
+    let message = explanation.message.expect("why it failed");
+    assert!(message.contains("failed to realise (configured failure rate)"), "{message}");
 }
 
 fn supervise(convoy: &str, operation: CrewSupervisionAction) -> CommandAction {

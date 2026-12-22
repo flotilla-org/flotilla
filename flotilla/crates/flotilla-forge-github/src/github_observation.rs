@@ -50,6 +50,7 @@ pub enum QueryShape {
     HistoryReviews,
     HistoryThreads,
     HistoryThreadComments,
+    HistoryChecks,
 }
 impl QueryShape {
     fn as_str(self) -> &'static str {
@@ -60,6 +61,7 @@ impl QueryShape {
             Self::HistoryReviews => "history-reviews",
             Self::HistoryThreads => "history-threads",
             Self::HistoryThreadComments => "history-thread-comments",
+            Self::HistoryChecks => "history-checks",
         }
     }
     fn is_history(self) -> bool {

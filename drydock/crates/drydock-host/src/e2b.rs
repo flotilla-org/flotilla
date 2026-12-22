@@ -492,6 +492,7 @@ impl E2b {
             timestamp: None,
             vendor: v.state.map(|state| VendorState { state: state.into(), reason, tags: v.metadata }),
             mounts: None,
+            image_user: None,
         })
     }
     /// What a listed paused row's pause kept: held from an earlier detail

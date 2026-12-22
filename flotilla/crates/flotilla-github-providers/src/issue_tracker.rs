@@ -143,22 +143,8 @@ impl GitHubIssueProvider {
             let issue_count = pending.issues.len().min(BOARD_BATCH_SIZE);
             let pull_count = pending.pulls.len().min(BOARD_BATCH_SIZE - issue_count);
             let query = board_query(&source.scope, &pending.issues[..issue_count], &pending.pulls[..pull_count])?;
-            let argument = format!("query={query}");
-            let call = telemetry.call(QueryShape::BoardBatch, issue_count + pull_count);
-            let output = run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], &self.host_root);
-            let parsed = output.map(ParsedObservationResponse::from_output);
-            call.finish(parsed.as_ref().ok());
-            let parsed = parsed?;
-            if let Some(limit) = &parsed.limit {
-                return Err(limit.observation_error("GraphQL".into()).to_string());
-            }
-            if !parsed.success || parsed.response.status != 200 {
-                return Err(format!("GitHub board GraphQL HTTP {}: {}", parsed.response.status, parsed.stderr));
-            }
-            let document = parsed.into_document().map_err(|error| error.to_string())?;
-            if document["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
-                return Err(format!("GitHub board GraphQL errors: {}", document["errors"]));
-            }
+            let mut document = self.board_graphql(&query, QueryShape::BoardBatch, issue_count + pull_count, &mut telemetry).await?;
+            self.complete_checks(&source.scope, &mut document["data"]["repository"], &mut telemetry).await?;
             let mut next = existing.clone();
             let pending = next.pending.as_mut().expect("durable inventory");
             for (kind, items, collection) in
@@ -201,6 +187,76 @@ impl GitHubIssueProvider {
         self.poll.save(&source.scope, &next)?;
         *existing = next;
         Ok(board)
+    }
+
+    async fn board_graphql(
+        &self,
+        query: &str,
+        shape: QueryShape,
+        subjects: usize,
+        telemetry: &mut ObservationTelemetry<'_>,
+    ) -> Result<serde_json::Value, String> {
+        let argument = format!("query={query}");
+        let call = telemetry.call(shape, subjects);
+        let output = run_output!(self.runner, "gh", &["api", "graphql", "--include", "-f", &argument], &self.host_root);
+        let parsed = output.map(ParsedObservationResponse::from_output);
+        call.finish(parsed.as_ref().ok());
+        let parsed = parsed?;
+        if let Some(limit) = &parsed.limit {
+            return Err(limit.observation_error("GraphQL".into()).to_string());
+        }
+        if !parsed.success || parsed.response.status != 200 {
+            return Err(format!("GitHub board GraphQL HTTP {}: {}", parsed.response.status, parsed.stderr));
+        }
+        let document = parsed.into_document().map_err(|error| error.to_string())?;
+        if document["errors"].as_array().is_some_and(|errors| !errors.is_empty()) {
+            return Err(format!("GitHub board GraphQL errors: {}", document["errors"]));
+        }
+        Ok(document)
+    }
+
+    /// Reads the check pages after the first of every pull request in a batch's `repository`, into
+    /// its first page. Each query reads the next page of all of them, so a batch costs as many
+    /// queries as its longest list has further pages. Pages are read from the commit the first page
+    /// named, so a push between two pages cannot mix two commits' checks.
+    async fn complete_checks(
+        &self,
+        scope: &str,
+        repository: &mut serde_json::Value,
+        telemetry: &mut ObservationTelemetry<'_>,
+    ) -> Result<(), String> {
+        let mut unfinished = Vec::new();
+        for (name, detail) in repository.as_object_mut().into_iter().flatten().filter(|(name, _)| name.starts_with("pr")) {
+            // The paging position is not part of the detail the poll cache stores.
+            let commit = detail.pointer_mut("/commits/nodes/0/commit").and_then(serde_json::Value::as_object_mut);
+            let Some(commit) = commit else { continue };
+            let oid = commit.remove("oid");
+            let page = commit.get_mut("statusCheckRollup").and_then(|rollup| rollup.pointer_mut("/contexts/pageInfo"));
+            let Some(page) = page.and_then(serde_json::Value::as_object_mut) else { continue };
+            let cursor = page.remove("endCursor");
+            if page.get("hasNextPage") == Some(&serde_json::Value::Bool(true)) {
+                let oid = oid.as_ref().and_then(serde_json::Value::as_str).ok_or("board check page names no commit")?.to_owned();
+                unfinished.push((name.clone(), oid, check_cursor(cursor.as_ref())?));
+            }
+        }
+        while !unfinished.is_empty() {
+            let query = check_pages_query(scope, &unfinished)?;
+            let mut document = self.board_graphql(&query, QueryShape::HistoryChecks, unfinished.len(), telemetry).await?;
+            let mut next = Vec::new();
+            for (name, oid, _) in unfinished {
+                let page = document["data"]["repository"][&name]["statusCheckRollup"]["contexts"].take();
+                let nodes = page["nodes"].as_array().ok_or("board check page is missing its checks")?;
+                let contexts = &mut repository[&name]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
+                contexts["nodes"].as_array_mut().ok_or("board check page is missing its checks")?.extend(nodes.iter().cloned());
+                match page["pageInfo"]["hasNextPage"].as_bool() {
+                    Some(true) => next.push((name, oid, check_cursor(page["pageInfo"].get("endCursor"))?)),
+                    Some(false) => contexts["pageInfo"]["hasNextPage"] = false.into(),
+                    None => return Err("board check page does not say whether more follow".into()),
+                }
+            }
+            unfinished = next;
+        }
+        Ok(())
     }
 
     async fn resolve_board_relations(&self, board: &mut flotilla_protocol::DispatchBoardRepository) -> Result<(), String> {
@@ -284,8 +340,8 @@ fn board_relation(value: &str, kind: &str) -> Result<(String, String), String> {
     Ok((format!("{owner}/{repo}"), id.to_string()))
 }
 
-// At most 20 subjects and 100 entries per native connection keep the query
-// bounded. Only open subjects receive detail; linked closed PRs use REST state.
+// At most 20 subjects and 100 entries per native connection keep each query
+// bounded; further checks are read a page at a time. Only open subjects receive detail; linked closed PRs use REST state.
 const BOARD_BATCH_SIZE: usize = 20;
 
 fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::Value]) -> Result<String, String> {
@@ -299,9 +355,34 @@ fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::V
             if kind == "issue" {
                 query.push_str(&format!(" issue{number}: issue(number:{number}) {{ number title state url updatedAt closedAt labels(first:100) {{ nodes {{ name }} pageInfo {{ hasNextPage }} }} blockedBy(first:100) {{ totalCount nodes {{ url state }} }} closedByPullRequestsReferences(first:100,includeClosedPrs:true) {{ nodes {{ url }} pageInfo {{ hasNextPage }} }} parent {{ url }} issueType {{ name }} }}"));
             } else {
-                query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ number state url mergedAt mergeStateStatus commits(last:1) {{ nodes {{ commit {{ statusCheckRollup {{ contexts(first:100) {{ nodes {{ ... on CheckRun {{ status conclusion }} ... on StatusContext {{ state }} }} pageInfo {{ hasNextPage }} }} }} }} }} }} }}"));
+                query.push_str(&format!(" pr{number}: pullRequest(number:{number}) {{ number state url mergedAt mergeStateStatus commits(last:1) {{ nodes {{ commit {{ oid statusCheckRollup {{ contexts(first:100) {{ {CHECK_PAGE} }} }} }} }} }} }}"));
             }
         }
+    }
+    query.push_str(" } }");
+    Ok(query)
+}
+
+/// What the board reads of one page of a commit's checks.
+const CHECK_PAGE: &str =
+    "nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } pageInfo { hasNextPage endCursor }";
+
+fn check_cursor(cursor: Option<&serde_json::Value>) -> Result<String, String> {
+    cursor.and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("board check page has no cursor to the next".into())
+}
+
+/// The next check page of each `(alias, commit, cursor)`.
+fn check_pages_query(scope: &str, pages: &[(String, String, String)]) -> Result<String, String> {
+    let quoted = |value: &str| serde_json::to_string(value).map_err(|error| error.to_string());
+    let (owner, name) = scope.split_once('/').ok_or("GitHub repository must have owner/name scope")?;
+    let mut query =
+        format!("query {{ rateLimit {{ cost remaining resetAt }} repository(owner:{},name:{}) {{", quoted(owner)?, quoted(name)?);
+    for (alias, oid, cursor) in pages {
+        query.push_str(&format!(
+            " {alias}: object(oid:{}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first:100,after:{}) {{ {CHECK_PAGE} }} }} }} }}",
+            quoted(oid)?,
+            quoted(cursor)?
+        ));
     }
     query.push_str(" } }");
     Ok(query)

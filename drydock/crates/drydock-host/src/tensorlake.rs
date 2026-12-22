@@ -327,6 +327,7 @@ impl Tensorlake {
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: reason(v.outcome, v.termination_reason), tags }),
             mounts: None,
+            image_user: None,
         })
     }
     // The SDK reads a 400 from the name lookup as "not registered", as it does a 404.
@@ -721,6 +722,7 @@ impl Provider for Tensorlake {
             timestamp: None,
             vendor: Some(VendorState { state: v.status.into(), reason: None, tags: self.tags(Some(&name)) }),
             mounts: None,
+            image_user: None,
         }))
     }
     /// Every sandbox Tensorlake lists, in whatever state it reports.

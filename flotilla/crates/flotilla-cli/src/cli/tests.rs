@@ -724,9 +724,19 @@ fn blob_sync_diagnostics_render_in_host_list_and_status() {
             .observation_agreement(flotilla_protocol::FleetObservationAgreement::Agree)
             .blob_sync(sync.clone())
             .build()],
+        dispatch_queue: flotilla_protocol::DispatchQueueResponse {
+            unavailable: vec![flotilla_protocol::DispatchReadinessGap {
+                project: Some("widgets".into()),
+                reason: "tracker unreachable".into(),
+            }],
+            ..Default::default()
+        },
         ..Default::default()
     };
     let list = super::format_fleet_health_human(&fleet);
+    // Unread readiness is stated with its reason, never as an empty queue.
+    assert!(list.contains("widgets") && list.contains("tracker unreachable"));
+    assert!(!list.contains("No dispatchable issues"));
     assert!(list.contains("Blob Sync"));
     assert!(list.contains("2 pending; endpoint unavailable"));
 

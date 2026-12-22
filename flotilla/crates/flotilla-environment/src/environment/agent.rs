@@ -145,7 +145,7 @@ pub struct AgentRunner {
     layer: Mutex<Option<PublishedLayer>>,
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
-    user: Option<flotilla_resources::EnvironmentUser>,
+    user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
 }
 struct PublishedLayer {
     sources: String,
@@ -250,27 +250,33 @@ impl AgentRunner {
             layer: Mutex::new(None),
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
-            user: None,
+            user: Default::default(),
         }
     }
 
     /// Whom the vessel's processes run as, where the vessel names one.
     pub fn user(&self) -> Option<flotilla_resources::EnvironmentUser> {
-        self.user
+        self.user.get().copied()
     }
 
-    /// Run every process as `user`, and give it what this runner creates.
-    pub fn with_user(mut self, user: Option<flotilla_resources::EnvironmentUser>) -> Self {
-        self.user = user;
-        self
+    /// From here on, run every process as `user`, and give it what this runner creates. A
+    /// vessel's user is set once: a second call changes nothing.
+    pub fn run_as(&self, user: flotilla_resources::EnvironmentUser) {
+        let _ = self.user.set(user);
     }
 
     fn exec(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<Exec, String> {
-        Ok(Exec { cwd: Some(absolute_cwd(cwd)?), user: self.user, ..Exec::new(cmd, args.iter().copied()) })
+        Ok(Exec { cwd: Some(absolute_cwd(cwd)?), user: self.user(), ..Exec::new(cmd, args.iter().copied()) })
     }
 
     fn options(&self, options: FileOptions) -> FileOptions {
-        FileOptions { owner: self.user, ..options }
+        FileOptions { owner: self.user(), ..options }
+    }
+
+    /// Gives the vessel's user the directory `path`, which keeps its mode and contents.
+    pub async fn own_directory(&self, path: &Path) -> Result<(), String> {
+        let options = self.options(FileOptions::default());
+        self.client().await?.create_dir(path, &options).await.map_err(|error| format!("own {}: {error}", path.display()))
     }
 
     /// A runner whose vessel's sockets are carried by something else, as a
@@ -673,7 +679,7 @@ impl VesselAgent for Arc<AgentRunner> {
     }
     async fn forward_controller_socket(&self, guest: &Path, tcp: Option<SocketAddr>, controller: &Path) -> Result<(), String> {
         let id = format!("socket-{}", &format!("{:x}", Sha256::digest(guest.as_os_str().as_encoded_bytes()))[..16]);
-        let forward = OutwardForward { id, unix: guest.into(), tcp, user: self.user };
+        let forward = OutwardForward { id, unix: guest.into(), tcp, user: self.user() };
         self.put_outward_forward(forward, Endpoint::Unix(controller.into())).await.map_err(|failure| failure.to_string())
     }
     async fn extend_environment(&self, environment: BTreeMap<String, String>) -> Result<(), String> {

@@ -132,6 +132,14 @@ struct State {
 #[serde(rename_all = "PascalCase")]
 struct Config {
     labels: Option<BTreeMap<String, String>>,
+    /// The image's, which the container was created without naming another.
+    user: Option<String>,
+}
+impl Config {
+    /// The user the image declares, empty when it declares none.
+    fn image_user(&self) -> String {
+        self.user.clone().unwrap_or_default()
+    }
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -413,6 +421,7 @@ impl DockerEngine {
             timestamp: None,
             vendor: Some(VendorState { state, reason: None, tags: labels }),
             mounts: None,
+            image_user: None,
         }
     }
     /// Inspect's row: the list row's words, with the exit code, the memory
@@ -432,7 +441,10 @@ impl DockerEngine {
             _ => None,
         };
         let (network, asked) = v.host_config.map_or((None, None), |h| (h.network_mode, h.mounts));
-        let mut environment = self.environment(v.id.into(), s.status.into(), v.config.and_then(|c| c.labels), network, platform);
+        let image_user = v.config.as_ref().map(Config::image_user);
+        let labels = v.config.and_then(|c| c.labels);
+        let mut environment = self.environment(v.id.into(), s.status.into(), labels, network, platform);
+        environment.image_user = image_user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
         if let Some(vendor) = &mut environment.vendor {
@@ -858,6 +870,18 @@ mod tests {
     }
 
     // The progress stream's error entry is the pull's failure, whatever the status.
+    // An image that declares no user is told apart from one whose configuration the engine leaves out.
+    #[test]
+    fn the_images_user_is_the_containers() {
+        let declared = |config: serde_json::Value| {
+            let v: Container = serde_json::from_value(json!({"Id": "c", "State": {"Status": "running"}, "Config": config})).unwrap();
+            v.config.as_ref().map(Config::image_user)
+        };
+        assert_eq!(declared(json!({"User": "crew:staff"})).as_deref(), Some("crew:staff"));
+        assert_eq!(declared(json!({"User": ""})).as_deref(), Some(""));
+        assert_eq!(declared(json!({})).as_deref(), Some(""));
+        assert_eq!(declared(json!(null)), None);
+    }
     #[test]
     fn a_pull_fails_by_its_error_entry() {
         let failed = b"{\"status\":\"Pulling from library/ubuntu\"}\n{\"errorDetail\":{\"message\":\"manifest unknown\"},\"error\":\"manifest unknown\"}\n";

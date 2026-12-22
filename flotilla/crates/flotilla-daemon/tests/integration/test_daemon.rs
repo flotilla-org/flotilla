@@ -759,6 +759,37 @@ async fn fleet_health_counts_a_capped_hosts_free_slots_from_its_engine_vessels()
     assert_eq!((kind.max_vessels, kind.free_vessel_slots), (Some(4), Some(3)), "{kind:?}");
 }
 
+// #5137: a Project whose board cannot be read leaves the host list whole. The list says whose
+// dispatch readiness is missing and why; the readiness query itself still refuses.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_board_leaves_the_host_list_whole_with_the_reason() {
+    use flotilla_resources::{DispatchPolicy, Project, ProjectSpec};
+    let daemon = TestDaemon::builder().start().await;
+    let source = flotilla_protocol::IssueSource { service: "https://tracker.example".into(), scope: "team/repo".into() };
+    let spec = ProjectSpec::builder()
+        .display_name("Unreadable".into())
+        .issue_source_bindings(vec![flotilla_resources::IssueSourceBindingSpec::builder().source(source).build()])
+        .dispatch_policy(DispatchPolicy::builder().enabled(true).build())
+        .build();
+    daemon.apply::<Project>("unreadable", spec).await;
+    let project = daemon
+        .wait("the board's error", |project: &ResourceObject<Project>| {
+            project.status.as_ref().is_some_and(|status| status.dispatch_queue_error.is_some())
+        })
+        .await;
+    let reason = project.status.and_then(|status| status.dispatch_queue_error).expect("the board's error");
+
+    let health = match daemon.execute(CommandAction::QueryFleetHealth {}).await {
+        CommandValue::FleetHealth(health) => health,
+        other => panic!("fleet health: {other:?}"),
+    };
+    assert!(health.hosts.iter().any(|row| row.is_local), "{health:?}");
+    let gaps = &health.dispatch_queue.unavailable;
+    assert!(gaps.iter().any(|gap| gap.project.as_deref() == Some("unreadable") && gap.reason == reason), "{gaps:?}");
+    let queue = daemon.execute(CommandAction::QueryDispatchQueue { project: None }).await;
+    assert!(matches!(&queue, CommandValue::Error { message } if message.contains(&reason)), "{queue:?}");
+}
+
 // A host's status states the version ranges its daemon speaks, as `--version` prints them, and
 // fleet health carries them for `fleet spread` to group hosts by.
 #[tokio::test(start_paused = true)]
@@ -796,6 +827,50 @@ async fn a_landed_convoy_whose_crew_session_was_lost_retires_with_the_lost_launc
     assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
     daemon.wait_logged("convoy", &convoy, "Retired").await;
     daemon.wait_gone::<TerminalSession>(&lost).await;
+}
+
+// A crew whose harness exits at every launch, before it does anything, is launched three times and
+// no more: its convoy fails, and its explanation shows what the harness wrote last, with the token
+// in it masked.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_harness_exits_at_every_launch_stops_and_explains_with_its_last_output() {
+    let agent = "exits_at_launch = 'cannot be used with root privileges (token fake0secret1fake2secret3)'";
+    let daemon = TestDaemon::builder().agent(agent).start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    daemon
+        .wait("Failed, with its reason", |found: &ResourceObject<Convoy>| {
+            in_phase(&convoy, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.message.is_some())
+        })
+        .await;
+    let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(explain).await else { panic!("an explanation") };
+    let message = explanation.message.expect("why it failed");
+    assert!(message.contains("exited with code 1 at launch") && message.contains("cannot be used with root privileges"), "{message}");
+    assert!(!message.contains("fake0secret1fake2secret3"), "{message}");
+    tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+    assert_eq!(daemon.counts().sessions_launched, 3, "{:?}", daemon.counts());
+}
+
+// A crew whose harness got to work before it exited is relaunched each time, however often.
+#[tokio::test(start_paused = true)]
+async fn a_crew_that_worked_before_each_exit_is_always_relaunched() {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 60000").start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let mut ended = Vec::new();
+    for _ in 1..=5 {
+        let text = |row: &flotilla_protocol::table::Row, field: &str| {
+            row.get(field).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+        };
+        let working = daemon
+            .wait_row("the coder at work", "agent_session", "", |row| {
+                text(row, "convoy") == convoy && text(row, "activity") == "Working" && !ended.contains(&text(row, "resource.name"))
+            })
+            .await;
+        ended.push(text(&working, "resource.name"));
+        assert!(daemon.end_crew(&convoy, "coder"), "the coder runs");
+    }
+    daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
+    assert_eq!(daemon.counts().sessions_launched, 6, "{:?}", daemon.counts());
 }
 
 // #4421: a stalled crew whose session its pool loses is not relaunched, so its lost launch stays

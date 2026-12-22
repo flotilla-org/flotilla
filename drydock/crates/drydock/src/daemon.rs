@@ -1389,6 +1389,7 @@ mod tests {
             timestamp: None,
             vendor: None,
             mounts: None,
+            image_user: None,
         };
         assert_eq!(vessel_platform(None, &environment, std::slice::from_ref(&amd)), Some(amd.clone()));
         assert_eq!(vessel_platform(None, &environment, &[amd.clone(), arm.clone()]), None);
