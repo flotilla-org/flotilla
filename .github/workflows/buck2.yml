@@ -148,7 +148,7 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/check_windows_graph.py
       - name: Test the timing report's reading of Buck's logs
-        run: python3 -m unittest discover -s buck2 -p test_timing.py
+        run: python3 -m unittest discover -s buck2 -p 'test_*.py'
       # The tree's dependency rules, over Cargo's resolution (which Cargo
       # still makes): production graphs free of testkits, the C-free bases
       # (flotilla/ci/build-graph), and rigging free of other projects' crates.
