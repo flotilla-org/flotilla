@@ -1,69 +1,21 @@
 //! The crew kinds' stored shape (#3629 Track B layer 5): Vessel, declared by the engine,
-//! TerminalSession and Process. Deterministic DDL and a readable view, checked in for the owner's
-//! schema look-over, the plans of their statements, and a session through the schema codec.
+//! TerminalSession and Process, through the schema codec. Their DDL, view and statement plans are
+//! `stored_schemas`'.
 
 use std::collections::BTreeMap;
 
-mod schema_support;
-
 use flotilla_provisioning::stored::{
-    self,
     environment::Environment,
     process::{Process, ProcessKindTag, ProcessRequest},
     terminal_session::{Launch, TerminalSessionKind, TerminalSessionRequest},
     Holder,
 };
 use flotilla_resources::TerminalBrief;
-use flotilla_schema::{render_view, Decoder, Encoder, Frozen, Kind, Ref, State, Text, Timestamp};
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
+use flotilla_schema::{Decoder, Encoder, Frozen, Kind, Ref, State, Text, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Ending, Lifecycle, LifecycleState},
     Resource, Version,
 };
-use schema_support::{check, plan};
-
-// Behaviour (CLAUDE.md schema review): the crew kinds render deterministic DDL, checked in so the
-// owner's look-over and every later change show as a diff.
-#[test]
-fn crew_store_ddl_matches_the_snapshot() {
-    check("crew.sql", &schema_ddl(&stored::crew_registry().expect("registry"), DdlMode::Create));
-}
-
-// Behaviour (CLAUDE.md schema review): the readable view of the crew kind tables.
-#[test]
-fn crew_store_schema_view_matches_the_snapshot() {
-    let view = format!(
-        "# Crew store schema view\n\nKind tables only; the shared tables are in `crew.sql`.\n\n{}",
-        render_view(stored::crew_registry().expect("registry").iter())
-    );
-    check("crew_schema_view.md", &view);
-}
-
-// Behaviour (#3392 A1, #3320 production shape): every statement for the crew kinds searches a key
-// or a declared index, and removing an identity checks each root reference through its index (a
-// vessel's convoy, a session's environment; a session's holder is no reference). Only plans are
-// read.
-#[test]
-fn crew_statements_and_identity_removal_search_by_key() {
-    let store = Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", stored::crew_registry().expect("registry"))
-        .expect("open");
-    let statements = store.statements();
-    let conn = store.into_connection();
-    let mut failures = Vec::new();
-    for (label, sql) in &statements {
-        let rows = plan(&conn, sql);
-        if schema_support::unkeyed(label, &rows) {
-            failures.push(format!("{label}: {rows:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{failures:#?}");
-    let sql = &statements.iter().find(|(label, _)| label == "identity_delete").expect("shared statement").1;
-    let rows = plan(&conn, sql);
-    // A vessel's convoy leads its `by_launch` index.
-    for index in ["vessel_by_launch", "terminal_session_by_environment"] {
-        assert!(rows.iter().any(|row| row.contains(index)), "{index}: {rows:?}");
-    }
-}
 
 // Behaviour (ADR 0064 D5): a session survives the schema codec in every lifecycle label, as a tool
 // and as an agent with a frozen brief and launch values.

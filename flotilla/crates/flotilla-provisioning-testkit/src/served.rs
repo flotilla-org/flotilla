@@ -1,7 +1,7 @@
 //! A value whose kinds are read through an engine's read surface, held with that engine: the
 //! surface's ports are late handles, which serve only while the engine lives.
 
-use flotilla_provisioning_testkit::EngineReads;
+use crate::EngineReads;
 
 pub struct Served<T> {
     value: T,

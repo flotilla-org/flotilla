@@ -1,10 +1,8 @@
-//! The provisioning lifecycle kinds' stored shape (#3629 Track A layer 1): deterministic DDL and a
-//! readable view, checked in for the owner's schema look-over, the codes they hold for good, the
-//! plans of their statements, and each resource through the schema codec.
+//! The provisioning lifecycle kinds' stored shape (#3629 Track A layer 1): the codes every
+//! production kind holds for good, and each resource through the schema codec. Their DDL, view and
+//! statement plans are `stored_schemas`'.
 
 use std::collections::{BTreeMap, BTreeSet};
-
-mod schema_support;
 
 use flotilla_provisioning::stored::{
     self,
@@ -15,31 +13,11 @@ use flotilla_provisioning::stored::{
     Holder,
 };
 use flotilla_resources::{ImageLayerSource, ImageLayerSpec, ImageLayerTier};
-use flotilla_schema::{render_view, Address, Decoder, Encoder, Frozen, Kind, KindCode, Ref, State, Timestamp};
-use flotilla_schema_sqlite::{schema_ddl, DdlMode, Store};
+use flotilla_schema::{Address, Decoder, Encoder, Frozen, Kind, KindCode, Ref, State, Timestamp};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState},
     Cause, CauseCategory, Failure, Machine, Resource, Version,
 };
-use schema_support::{check, plan};
-
-// Behaviour (CLAUDE.md schema review): the provisioning kinds render deterministic DDL, checked in
-// so the owner's look-over and every later change show as a diff.
-#[test]
-fn provisioning_store_ddl_matches_the_snapshot() {
-    check("provisioning.sql", &schema_ddl(&stored::registry().expect("registry"), DdlMode::Create));
-}
-
-// Behaviour (CLAUDE.md schema review): the readable view of each kind table (widths, enum
-// expansion, child tables, indexes) is checked in beside the DDL.
-#[test]
-fn provisioning_store_schema_view_matches_the_snapshot() {
-    let view = format!(
-        "# Provisioning store schema view\n\nKind tables only; the shared tables are in `provisioning.sql`.\n\n{}",
-        render_view(stored::registry().expect("registry").iter())
-    );
-    check("provisioning_schema_view.md", &view);
-}
 
 // Behaviour (#3373 ruling 6): the kinds declared here register beside the engine's production kinds under
 // codes no engine kind holds, and those codes are pinned: they are stored with every identity.
@@ -91,42 +69,6 @@ fn provisioning_kind_codes_are_pinned() {
     ] {
         assert_eq!(held(kind), Some(KindCode::new(code)), "{kind}");
     }
-}
-
-// Behaviour (#3392 A1, lane 3 ruling 1): removing an identity checks every reference to it by a
-// search, never a scan. Each root reference column of these kinds (an Environment's ImageBuild, a
-// Clone's or Checkout's Environment, a Checkout's Clone and owner) leads a declared index. Only
-// the plan is read: no row of these tables is written or queried.
-#[test]
-fn identity_removal_searches_every_reference() {
-    let store =
-        Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", stored::registry().expect("registry")).expect("open");
-    let statements = store.statements();
-    let conn = store.into_connection();
-    let sql = &statements.iter().find(|(label, _)| label == "identity_delete").expect("shared statement").1;
-    let rows = plan(&conn, sql);
-    assert!(!rows.iter().any(|row| row.contains("SCAN")), "{rows:?}");
-    for index in ["environment_by_image_build", "clone_by_environment", "checkout_by_environment", "checkout_by_clone"] {
-        assert!(rows.iter().any(|row| row.contains(index)), "{index}: {rows:?}");
-    }
-}
-
-// Behaviour (#3320 production shape): every statement the store prepares for these kinds searches
-// a key or a declared index; none scans or sorts through a temporary b-tree.
-#[test]
-fn every_statement_searches_by_key() {
-    let store =
-        Store::open(rusqlite::Connection::open_in_memory().expect("memory"), "home", stored::registry().expect("registry")).expect("open");
-    let statements = store.statements();
-    let conn = store.into_connection();
-    let mut failures = Vec::new();
-    for (label, sql) in &statements {
-        let rows = plan(&conn, sql);
-        if schema_support::unkeyed(label, &rows) {
-            failures.push(format!("{label}: {rows:?}"));
-        }
-    }
-    assert!(failures.is_empty(), "{failures:#?}");
 }
 
 /// A resource of `spec` and `state`, through the schema codec as a store gives it back: the name and
@@ -315,7 +257,7 @@ fn a_recipe_hashes_stably_and_reads_its_previous_shape() {
     assert_eq!(frozen.hash(), again.hash());
     assert_eq!(
         format!("{:?}", frozen.hash()),
-        include_str!("snapshots/docker_recipe_hash.txt").trim(),
+        include_str!("../snapshots/docker_recipe_hash.txt").trim(),
         "the canonical encoding of a fixed recipe; a change here re-hashes every stored recipe"
     );
     let read = Frozen::<Recipe>::from_stored(frozen.hash(), frozen.bytes()).expect("stored").value().read::<DockerRecipe>().expect("read");

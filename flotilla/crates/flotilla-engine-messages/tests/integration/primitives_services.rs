@@ -24,10 +24,7 @@ use flotilla_state_machines::{
     Transport,
 };
 
-#[path = "common/served.rs"]
-mod served;
-
-use served::Served;
+use flotilla_provisioning_testkit::Served;
 
 const NAMESPACE: &str = "flotilla";
 const HOME: &str = "home-a";
