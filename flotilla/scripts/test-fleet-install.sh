@@ -957,6 +957,18 @@ last_roll() { tail -n 1 "$roll_log"; }
 roll_field() { last_roll | cut -f"$1"; }
 test "$(roll_field 2)" = "$generation_one" || fail 'rollback command was not recorded'
 test "$(roll_field 3)" = "$generation_two" || fail 'rollback record omitted the replaced generation'
+grep -Fq "generation $generation_one confirmed healthy" "$test_root/rollback.out" || fail 'rollback did not confirm the daemon healthy'
+# A rollback onto a daemon that fails the install's health check exits non-zero, naming it (#5116).
+if FLEET_HEALTH_FAIL_FOR="$generation_two" FLEET_INSTALL_CONFIRM_TIMEOUT_SECONDS=0 \
+  run_installer rollback >"$test_root/unhealthy-rollback.out" 2>&1; then
+  fail 'rollback reported success over an unhealthy daemon'
+fi
+grep -Fq 'fixture readiness failure' "$test_root/unhealthy-rollback.out" || fail 'unhealthy rollback did not keep the health refusal'
+grep -Fq "UNHEALTHY: rolled back to generation $generation_two, but its flotillad failed health confirmation" \
+  "$test_root/unhealthy-rollback.out" || fail 'unhealthy rollback did not name what failed'
+test "$(link_generation "$current_link")" = "$generation_two" || fail 'unhealthy rollback did not leave its target current'
+run_installer rollback >/dev/null || fail 'healthy rollback after an unhealthy one failed'
+test "$(link_generation "$current_link")" = "$generation_one" || fail 'healthy rollback did not restore generation one'
 
 printf '%s\n%s\n' "$commit_one" "$commit_two" >"$test_root/order-forward"
 FAKE_GIT_ORDER="$test_root/order-forward" run_installer "$generation_two" >"$test_root/roll-forward.out" 2>&1 \
