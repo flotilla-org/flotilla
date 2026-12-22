@@ -15,5 +15,5 @@ jobs:
     with:
       guidance: "the repository's CLAUDE.md and CODING_STANDARDS.md"
       skip_label: in-vessel-review
-      model: claude-opus-5-5
+      model: opus
     secrets: inherit

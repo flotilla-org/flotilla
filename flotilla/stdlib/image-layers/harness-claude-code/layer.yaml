@@ -2,29 +2,29 @@
 # Node. The URL is the distribution used by the official installer
 # (https://claude.ai/install.sh, DOWNLOAD_BASE_URL); sha256 values are the
 # `checksum` entries of that release's manifest.json, confirmed by
-# downloading the amd64 binary. The artifacts are the glibc builds (linux-x64
+# downloading both binaries. The artifacts are the glibc builds (linux-x64
 # and linux-arm64), since the base is Ubuntu.
 name: harness-claude-code
-version: 2.1.337
+version: 2.1.354
 tier: agent_runtime
-provides: [harness:claude-code, harness:claude-code@2.1.337]
+provides: [harness:claude-code, harness:claude-code@2.1.354]
 requires: []
 pins:
   claude-code:
-    version: 2.1.337
+    version: 2.1.354
     artifacts:
       amd64:
-        url: https://downloads.claude.ai/claude-code-releases/2.1.337/linux-x64/claude
-        sha256: e102f5752019657477a0f39f9c8eed2bab7bf99e6adbbe4be10f939a8990e282
+        url: https://downloads.claude.ai/claude-code-releases/2.1.354/linux-x64/claude
+        sha256: 90de4f327e39b750d9592f5c5254b398f43b5dbc6faa91dc688b7006966ed7e5
         unpack: file
       arm64:
-        url: https://downloads.claude.ai/claude-code-releases/2.1.337/linux-arm64/claude
-        sha256: 1159d8c5981163c3c988f8f543f0314ae2decee19d9c97926bad203ce93fb5ca
+        url: https://downloads.claude.ai/claude-code-releases/2.1.354/linux-arm64/claude
+        sha256: 55193c39ec51dd1c4629b69717761f1ce4ff2fa1f119f8d9d99e5a23c27546ef
         unpack: file
 probe: |
   set -eu
   claude --version | grep -E '(^|[^0-9])2\.1\.337([^0-9.]|$)'
-  test "$(command -v claude)" = /opt/flotilla/harnesses/claude-code/2.1.337/bin/claude
+  test "$(command -v claude)" = /opt/flotilla/harnesses/claude-code/2.1.354/bin/claude
   test "$DISABLE_AUTOUPDATER" = 1
 context_files: []
 build_secrets: []

@@ -89,6 +89,8 @@ impl SessionLogs for ClaudeCode {
 
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
+            "2.1.354" => Some(&Transcripts),
+            // Shim `claude-2-1-337-session-log`: retires when no host runs a 2.1.337 image.
             "2.1.337" => Some(&Transcripts),
             // Shim `claude-2-1-287-session-log`: retires when no host runs a 2.1.287 image.
             "2.1.287" => Some(&Transcripts),
@@ -101,8 +103,9 @@ impl SessionLogs for ClaudeCode {
     }
 }
 
-/// Claude Code 2.1.337, recorded in `tests/fixtures/claude-code-2.1.337.json`, and 2.1.287 before
-/// it, recorded in `tests/fixtures/claude-code-2.1.287.json`, which wrote the same layout. A thread is a
+/// Claude Code 2.1.354, recorded in `tests/fixtures/claude-code-2.1.354.json`, and 2.1.337 and 2.1.287
+/// before it, recorded in `tests/fixtures/claude-code-2.1.337.json` and
+/// `tests/fixtures/claude-code-2.1.287.json`, which wrote the same layout. A thread is a
 /// session, its transcript under the project directory named from the session's working
 /// directory, which a long path shortens with a digest, so the directory is matched, not derived.
 /// A resume finds the transcript by session id alone. A sub-agent's `.meta.json` beside its
