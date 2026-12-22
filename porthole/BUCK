@@ -3,7 +3,7 @@ load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "increme
 load(":targets.bzl", "targets")
 
 export_file(
-    name = "jackstay-bridge-manifest",
+    name = "jackstay-bridge.Cargo.toml",
     src = "crates/jackstay-bridge/Cargo.toml",
     mode = "reference",
 )
@@ -19,7 +19,7 @@ rust_binary(
         "default",
     ],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -95,7 +95,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "jackstay_bridge",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -144,7 +144,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "jackstay_bridge",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -202,7 +202,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "jackstay-bridge",
         "CARGO_CRATE_NAME": "jackstay_bridge",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -254,7 +254,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_BIN_NAME": "jackstay-bridge",
         "CARGO_CRATE_NAME": "jackstay_bridge",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -313,7 +313,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_jackstay-bridge": "$(location :jackstay-bridge-bin-jackstay-bridge)",
         "CARGO_CRATE_NAME": "input_client",
-        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-bridge.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Cross-host Jackstay bridge: an egress half that encodes a local publication and an ingress half that republishes it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -362,7 +362,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-manifest",
+    name = "porthole.Cargo.toml",
     src = "crates/porthole/Cargo.toml",
     mode = "reference",
 )
@@ -375,7 +375,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -445,7 +445,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -505,7 +505,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -574,7 +574,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "porthole",
         "CARGO_CRATE_NAME": "porthole",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -637,7 +637,7 @@ rust_test(
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_BIN_NAME": "porthole",
         "CARGO_CRATE_NAME": "porthole",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -707,7 +707,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_CRATE_NAME": "agents_cli",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -778,7 +778,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_CRATE_NAME": "capture_session_cli",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -849,7 +849,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_CRATE_NAME": "record_cli",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -920,7 +920,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_porthole": "$(location :porthole-bin-porthole)",
         "CARGO_CRATE_NAME": "status_cli",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -991,7 +991,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-adapter-kwin-manifest",
+    name = "porthole-adapter-kwin.Cargo.toml",
     src = "crates/porthole-adapter-kwin/Cargo.toml",
     mode = "reference",
 )
@@ -1005,7 +1005,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_kwin",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-kwin-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-kwin.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1054,7 +1054,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_kwin",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-kwin-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-kwin.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1110,7 +1110,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-adapter-macos-manifest",
+    name = "porthole-adapter-macos.Cargo.toml",
     src = "crates/porthole-adapter-macos/Cargo.toml",
     mode = "reference",
 )
@@ -1123,7 +1123,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1197,7 +1197,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_macos",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1259,7 +1259,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_macos",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1327,7 +1327,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "attach_integration",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1397,7 +1397,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "input_integration",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1467,7 +1467,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "launch_capture",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1537,7 +1537,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_capture_smoke",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1607,7 +1607,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "slice_c_integration",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-macos.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1678,7 +1678,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-adapter-windows-manifest",
+    name = "porthole-adapter-windows.Cargo.toml",
     src = "crates/porthole-adapter-windows/Cargo.toml",
     mode = "reference",
 )
@@ -1692,7 +1692,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_windows",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1741,7 +1741,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_adapter_windows",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1796,7 +1796,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "capture_fixture",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1846,7 +1846,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "desktop_fixture",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-adapter-windows.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1897,7 +1897,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-core-manifest",
+    name = "porthole-core.Cargo.toml",
     src = "crates/porthole-core/Cargo.toml",
     mode = "reference",
 )
@@ -1911,7 +1911,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_core",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1957,7 +1957,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_core",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2010,7 +2010,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-protocol-manifest",
+    name = "porthole-protocol.Cargo.toml",
     src = "crates/porthole-protocol/Cargo.toml",
     mode = "reference",
 )
@@ -2024,7 +2024,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2066,7 +2066,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2115,7 +2115,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "porthole-transport-manifest",
+    name = "porthole-transport.Cargo.toml",
     src = "crates/porthole-transport/Cargo.toml",
     mode = "reference",
 )
@@ -2129,7 +2129,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_transport",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2174,7 +2174,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "porthole_transport",
-        "CARGO_MANIFEST_DIR": "$(location :porthole-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :porthole-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2226,7 +2226,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "portholed-manifest",
+    name = "portholed.Cargo.toml",
     src = "crates/portholed/Cargo.toml",
     mode = "reference",
 )
@@ -2240,7 +2240,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "portholed",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2315,7 +2315,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "portholed",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2402,7 +2402,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "portholed",
         "CARGO_CRATE_NAME": "portholed",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2480,7 +2480,7 @@ rust_test(
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_BIN_NAME": "portholed",
         "CARGO_CRATE_NAME": "portholed",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2568,7 +2568,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "cli_info",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2657,7 +2657,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "cpu_viewer_e2e",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2746,7 +2746,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "input_executor_live",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2835,7 +2835,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "self_find_e2e",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2924,7 +2924,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "slice_a_e2e",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3013,7 +3013,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "slice_b_e2e",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3102,7 +3102,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "slice_c_e2e",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3191,7 +3191,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "approval_inbox",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3271,7 +3271,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "windows_capture_server",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3351,7 +3351,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "windows_foreground_server",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3431,7 +3431,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_portholed": "$(location :portholed-bin-portholed)",
         "CARGO_CRATE_NAME": "windows_native_capture_consumer",
-        "CARGO_MANIFEST_DIR": "$(location :portholed-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :portholed.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3511,7 +3511,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "xtask-manifest",
+    name = "xtask.Cargo.toml",
     src = "crates/xtask/Cargo.toml",
     mode = "reference",
 )
@@ -3525,7 +3525,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "xtask",
-        "CARGO_MANIFEST_DIR": "$(location :xtask-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :xtask.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3566,7 +3566,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "xtask",
-        "CARGO_MANIFEST_DIR": "$(location :xtask-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :xtask.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3618,7 +3618,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "xtask",
         "CARGO_CRATE_NAME": "xtask",
-        "CARGO_MANIFEST_DIR": "$(location :xtask-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :xtask.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3662,7 +3662,7 @@ rust_test(
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_BIN_NAME": "xtask",
         "CARGO_CRATE_NAME": "xtask",
-        "CARGO_MANIFEST_DIR": "$(location :xtask-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :xtask.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3715,7 +3715,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_xtask": "$(location :xtask-bin-xtask)",
         "CARGO_CRATE_NAME": "macos_bundle",
-        "CARGO_MANIFEST_DIR": "$(location :xtask-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :xtask.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",

@@ -9,7 +9,7 @@ clippy_configuration(
 )
 
 export_file(
-    name = "flotilla-cbor-manifest",
+    name = "flotilla-cbor.Cargo.toml",
     src = "crates/flotilla-cbor/Cargo.toml",
     mode = "reference",
 )
@@ -23,7 +23,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cbor",
-        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The stack CBOR profile of ADR 0063: deterministic writers, safe readers, limits and framing",
         "CARGO_PKG_HOMEPAGE": "",
@@ -63,7 +63,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_cbor",
-        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The stack CBOR profile of ADR 0063: deterministic writers, safe readers, limits and framing",
         "CARGO_PKG_HOMEPAGE": "",
@@ -111,7 +111,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cbor_corpus",
-        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cbor.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The stack CBOR profile of ADR 0063: deterministic writers, safe readers, limits and framing",
         "CARGO_PKG_HOMEPAGE": "",
@@ -162,7 +162,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "purser-manifest",
+    name = "purser.Cargo.toml",
     src = "crates/purser/Cargo.toml",
     mode = "reference",
 )
@@ -176,7 +176,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "purser",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -240,7 +240,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "purser",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -313,7 +313,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "purser",
         "CARGO_CRATE_NAME": "purser",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -380,7 +380,7 @@ rust_test(
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_BIN_NAME": "purser",
         "CARGO_CRATE_NAME": "purser",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -454,7 +454,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "control",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -529,7 +529,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "inject",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -604,7 +604,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "lifecycle",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -679,7 +679,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "logs",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -754,7 +754,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "route",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -829,7 +829,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_purser": "$(location :purser-bin-purser)",
         "CARGO_CRATE_NAME": "stream",
-        "CARGO_MANIFEST_DIR": "$(location :purser-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -904,7 +904,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "purser-types-manifest",
+    name = "purser-types.Cargo.toml",
     src = "crates/purser-types/Cargo.toml",
     mode = "reference",
 )
@@ -918,7 +918,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "purser_types",
-        "CARGO_MANIFEST_DIR": "$(location :purser-types-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser-types.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -961,7 +961,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "purser_types",
-        "CARGO_MANIFEST_DIR": "$(location :purser-types-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :purser-types.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1011,7 +1011,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-condition-manifest",
+    name = "rigging-condition.Cargo.toml",
     src = "crates/rigging-condition/Cargo.toml",
     mode = "reference",
 )
@@ -1025,7 +1025,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_condition",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-condition-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-condition.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "One condition language for flotilla and binnacle: a strict subset of CEL with a checker, a three-valued evaluator and SQLite translation",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1064,7 +1064,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_condition",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-condition-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-condition.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "One condition language for flotilla and binnacle: a strict subset of CEL with a checker, a three-valued evaluator and SQLite translation",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1114,7 +1114,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "conformance",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-condition-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-condition.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "One condition language for flotilla and binnacle: a strict subset of CEL with a checker, a three-valued evaluator and SQLite translation",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1166,7 +1166,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cel_spec_slice",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-condition-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-condition.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "One condition language for flotilla and binnacle: a strict subset of CEL with a checker, a three-valued evaluator and SQLite translation",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1212,7 +1212,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-http-client-manifest",
+    name = "rigging-http-client.Cargo.toml",
     src = "crates/rigging-http-client/Cargo.toml",
     mode = "reference",
 )
@@ -1229,7 +1229,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_client",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1276,7 +1276,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_client",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1330,7 +1330,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "invocation_macros",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1386,7 +1386,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "local_streaming",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1442,7 +1442,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "restricted_policy",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1496,7 +1496,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-http-serve-manifest",
+    name = "rigging-http-serve.Cargo.toml",
     src = "crates/rigging-http-serve/Cargo.toml",
     mode = "reference",
 )
@@ -1510,7 +1510,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_serve",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1562,7 +1562,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_serve",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1615,7 +1615,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "listeners",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1670,7 +1670,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "pipes",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1725,7 +1725,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "policies",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1781,7 +1781,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-http-wire-manifest",
+    name = "rigging-http-wire.Cargo.toml",
     src = "crates/rigging-http-wire/Cargo.toml",
     mode = "reference",
 )
@@ -1795,7 +1795,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_wire",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "HTTP wire rules: Accept negotiation, JSON and CBOR bodies, body limits, as axum extractors",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1836,7 +1836,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_wire",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "HTTP wire rules: Accept negotiation, JSON and CBOR bodies, body limits, as axum extractors",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1887,7 +1887,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wire",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-wire.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "HTTP wire rules: Accept negotiation, JSON and CBOR bodies, body limits, as axum extractors",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1941,7 +1941,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-paths-manifest",
+    name = "rigging-paths.Cargo.toml",
     src = "crates/rigging-paths/Cargo.toml",
     mode = "reference",
 )
@@ -1955,7 +1955,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_paths",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-paths-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-paths.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1999,7 +1999,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_paths",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-paths-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-paths.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2051,7 +2051,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-process-manifest",
+    name = "rigging-process.Cargo.toml",
     src = "crates/rigging-process/Cargo.toml",
     mode = "reference",
 )
@@ -2065,7 +2065,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_process",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-process-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-process.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2117,7 +2117,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_process",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-process-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-process.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2178,7 +2178,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-relay-protocol-manifest",
+    name = "rigging-relay-protocol.Cargo.toml",
     src = "crates/rigging-relay-protocol/Cargo.toml",
     mode = "reference",
 )
@@ -2192,7 +2192,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_relay_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-relay-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-relay-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wire types of the webhook relay: stream frames, the consumer ack, admin bodies, source configuration and GitHub App installation tokens",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2231,7 +2231,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_relay_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-relay-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-relay-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wire types of the webhook relay: stream frames, the consumer ack, admin bodies, source configuration and GitHub App installation tokens",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2277,7 +2277,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-replay-testkit-manifest",
+    name = "rigging-replay-testkit.Cargo.toml",
     src = "crates/rigging-replay-testkit/Cargo.toml",
     mode = "reference",
 )
@@ -2291,7 +2291,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_replay_testkit",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-replay-testkit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-replay-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2342,7 +2342,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_replay_testkit",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-replay-testkit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-replay-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2410,7 +2410,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-ssh-manifest",
+    name = "rigging-ssh.Cargo.toml",
     src = "crates/rigging-ssh/Cargo.toml",
     mode = "reference",
 )
@@ -2424,7 +2424,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_ssh",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2471,7 +2471,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_ssh",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2525,7 +2525,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-ssh.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2582,7 +2582,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-stream-manifest",
+    name = "rigging-stream.Cargo.toml",
     src = "crates/rigging-stream/Cargo.toml",
     mode = "reference",
 )
@@ -2596,7 +2596,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_stream",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-stream-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-stream.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2641,7 +2641,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_stream",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-stream-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-stream.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2693,7 +2693,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "local",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-stream-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-stream.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2748,7 +2748,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-tls-manifest",
+    name = "rigging-tls.Cargo.toml",
     src = "crates/rigging-tls/Cargo.toml",
     mode = "reference",
 )
@@ -2764,7 +2764,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_tls",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-tls-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-tls.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2805,7 +2805,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "rigging_tls",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-tls-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-tls.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2852,7 +2852,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "rigging-verbs-manifest",
+    name = "rigging-verbs.Cargo.toml",
     src = "crates/rigging-verbs/Cargo.toml",
     mode = "reference",
 )
@@ -2866,7 +2866,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_verbs",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2907,7 +2907,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_verbs",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2954,7 +2954,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "applicability",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3003,7 +3003,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "catalogue",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3052,7 +3052,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "confirm",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3101,7 +3101,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wire",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-verbs.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The shared client model of flotilla's verbs: wire types, the catalogue from the verbs tables, `when` applicability and confirm text",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3151,7 +3151,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "tender-manifest",
+    name = "tender.Cargo.toml",
     src = "crates/tender/Cargo.toml",
     mode = "reference",
 )
@@ -3165,7 +3165,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3233,7 +3233,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3312,7 +3312,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "tender",
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3383,7 +3383,7 @@ rust_test(
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_BIN_NAME": "tender",
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3463,7 +3463,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "bindings",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3544,7 +3544,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "callers",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3625,7 +3625,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "contracts",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3706,7 +3706,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "daemon",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3787,7 +3787,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "events",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3868,7 +3868,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "link_contracts",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3949,7 +3949,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "relay_contracts",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4030,7 +4030,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "runtime_contracts",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4111,7 +4111,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender-bin-tender)",
         "CARGO_CRATE_NAME": "ssh_adapter",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4192,7 +4192,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "tender-types-manifest",
+    name = "tender-types.Cargo.toml",
     src = "crates/tender-types/Cargo.toml",
     mode = "reference",
 )
@@ -4206,7 +4206,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender_types",
-        "CARGO_MANIFEST_DIR": "$(location :tender-types-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender-types.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4255,7 +4255,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender_types",
-        "CARGO_MANIFEST_DIR": "$(location :tender-types-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender-types.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4321,7 +4321,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rigging_http_client",
-        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4366,7 +4366,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4440,7 +4440,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "tender",
         "CARGO_CRATE_NAME": "tender",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4515,7 +4515,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_tender": "$(location :tender--ssh-cleat-proof-bin-tender)",
         "CARGO_CRATE_NAME": "ssh_cleat",
-        "CARGO_MANIFEST_DIR": "$(location :tender-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :tender.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",

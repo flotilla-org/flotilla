@@ -3,7 +3,7 @@ load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "increme
 load(":targets.bzl", "targets")
 
 export_file(
-    name = "drydock-manifest",
+    name = "drydock.Cargo.toml",
     src = "crates/drydock/Cargo.toml",
     mode = "reference",
 )
@@ -16,7 +16,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -82,7 +82,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -161,7 +161,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -268,7 +268,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock",
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -351,7 +351,7 @@ rust_test(
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_BIN_NAME": "drydock",
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -459,7 +459,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydockd",
         "CARGO_CRATE_NAME": "drydockd",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -542,7 +542,7 @@ rust_test(
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_BIN_NAME": "drydockd",
         "CARGO_CRATE_NAME": "drydockd",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -651,7 +651,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "carried",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -761,7 +761,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -871,7 +871,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "configuration",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -981,7 +981,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "e2b_events",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1091,7 +1091,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "egress",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1201,7 +1201,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "events",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1311,7 +1311,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "exposures",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1531,7 +1531,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "local",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1641,7 +1641,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "parents",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1751,7 +1751,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "runtime",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1861,7 +1861,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "service",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1971,7 +1971,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "ssh_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2081,7 +2081,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "staging",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2191,7 +2191,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "storage",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2301,7 +2301,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "tensorlake_events",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2411,7 +2411,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock-bin-drydockd)",
         "CARGO_CRATE_NAME": "typescript",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2520,7 +2520,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-agent-manifest",
+    name = "drydock-agent.Cargo.toml",
     src = "crates/drydock-agent/Cargo.toml",
     mode = "reference",
 )
@@ -2534,7 +2534,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_agent",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2612,7 +2612,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_agent",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2700,7 +2700,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock-agent",
         "CARGO_CRATE_NAME": "drydock_agent",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2781,7 +2781,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_BIN_NAME": "drydock-agent",
         "CARGO_CRATE_NAME": "drydock_agent",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2870,7 +2870,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "activity",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2960,7 +2960,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "artifacts",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3050,7 +3050,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "bridge",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3140,7 +3140,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3230,7 +3230,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "destinations",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3320,7 +3320,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "files",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3410,7 +3410,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "follow",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3500,7 +3500,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "frozen",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3590,7 +3590,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "large_fetch",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3680,7 +3680,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "large_files",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3770,7 +3770,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "processes",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3860,7 +3860,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "services",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3950,7 +3950,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "ssh_gateway",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4040,7 +4040,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "supervision",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4130,7 +4130,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "tcp",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4220,7 +4220,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "upgrade",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4310,7 +4310,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "link_throughput",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4391,7 +4391,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "tools_probe",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4472,7 +4472,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_drydock-agent": "$(location :drydock-agent-bin-drydock-agent)",
         "CARGO_CRATE_NAME": "tunnel_check",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-agent-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-agent.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4553,7 +4553,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-client-manifest",
+    name = "drydock-client.Cargo.toml",
     src = "crates/drydock-client/Cargo.toml",
     mode = "reference",
 )
@@ -4567,7 +4567,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_client",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4624,7 +4624,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_client",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4695,7 +4695,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "generate-openapi",
         "CARGO_CRATE_NAME": "generate_openapi",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4755,7 +4755,7 @@ rust_test(
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_BIN_NAME": "generate-openapi",
         "CARGO_CRATE_NAME": "generate_openapi",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4827,7 +4827,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_CRATE_NAME": "openapi",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4900,7 +4900,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_generate-openapi": "$(location :drydock-client-bin-generate-openapi)",
         "CARGO_CRATE_NAME": "validation",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-client-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4973,7 +4973,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-host-manifest",
+    name = "drydock-host.Cargo.toml",
     src = "crates/drydock-host/Cargo.toml",
     mode = "reference",
 )
@@ -4987,7 +4987,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5072,7 +5072,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5182,7 +5182,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock-host",
         "CARGO_CRATE_NAME": "drydock_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5270,7 +5270,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_BIN_NAME": "drydock-host",
         "CARGO_CRATE_NAME": "drydock_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5381,7 +5381,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "client",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5493,7 +5493,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "conformance",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5605,7 +5605,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5717,7 +5717,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "local",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5829,7 +5829,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "ssh_host",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5941,7 +5941,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_drydock-host": "$(location :drydock-host-bin-drydock-host)",
         "CARGO_CRATE_NAME": "transport",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-host-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-host.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6053,7 +6053,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-init-manifest",
+    name = "drydock-init.Cargo.toml",
     src = "crates/drydock-init/Cargo.toml",
     mode = "reference",
 )
@@ -6067,7 +6067,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_init",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6111,7 +6111,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_init",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6168,7 +6168,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock-builder",
         "CARGO_CRATE_NAME": "drydock_builder",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6217,7 +6217,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
         "CARGO_BIN_NAME": "drydock-builder",
         "CARGO_CRATE_NAME": "drydock_builder",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6275,7 +6275,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock-init",
         "CARGO_CRATE_NAME": "drydock_init",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6324,7 +6324,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock-init": "$(location :drydock-init-bin-drydock-init)",
         "CARGO_BIN_NAME": "drydock-init",
         "CARGO_CRATE_NAME": "drydock_init",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-init-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-init.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "PID 1 of a drydock Firecracker guest, and the kernel command line that configures it",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6382,7 +6382,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-oci-manifest",
+    name = "drydock-oci.Cargo.toml",
     src = "crates/drydock-oci/Cargo.toml",
     mode = "reference",
 )
@@ -6396,7 +6396,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_oci",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-oci-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-oci.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6440,7 +6440,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_oci",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-oci-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-oci.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6495,7 +6495,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-protocol-manifest",
+    name = "drydock-protocol.Cargo.toml",
     src = "crates/drydock-protocol/Cargo.toml",
     mode = "reference",
 )
@@ -6509,7 +6509,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6551,7 +6551,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_protocol",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6602,7 +6602,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6655,7 +6655,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wire",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-protocol.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6709,7 +6709,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-provider-manifest",
+    name = "drydock-provider.Cargo.toml",
     src = "crates/drydock-provider/Cargo.toml",
     mode = "reference",
 )
@@ -6723,7 +6723,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_provider",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-provider-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-provider.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6772,7 +6772,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock_provider",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-provider-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-provider.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6830,7 +6830,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "drydock-transport-manifest",
+    name = "drydock-transport.Cargo.toml",
     src = "crates/drydock-transport/Cargo.toml",
     mode = "reference",
 )
@@ -6846,7 +6846,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "drydock_transport",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6905,7 +6905,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "drydock_transport",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6973,7 +6973,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "contract",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7043,7 +7043,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "upgrade",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7113,7 +7113,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "websocket",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-transport-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock-transport.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7189,7 +7189,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7256,7 +7256,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7336,7 +7336,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydock",
         "CARGO_CRATE_NAME": "drydock",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7417,7 +7417,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "drydockd",
         "CARGO_CRATE_NAME": "drydockd",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -7499,7 +7499,7 @@ rust_test(
         "CARGO_BIN_EXE_drydock": "$(location :drydock--tools-image-fixture-bin-drydock)",
         "CARGO_BIN_EXE_drydockd": "$(location :drydock--tools-image-fixture-bin-drydockd)",
         "CARGO_CRATE_NAME": "cli",
-        "CARGO_MANIFEST_DIR": "$(location :drydock-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :drydock.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",

@@ -3,7 +3,7 @@ load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "increme
 load(":targets.bzl", "targets")
 
 export_file(
-    name = "wheelhouse-accesskit-manifest",
+    name = "wheelhouse-accesskit.Cargo.toml",
     src = "crates/wheelhouse-accesskit/Cargo.toml",
     mode = "reference",
 )
@@ -17,7 +17,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_accesskit",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-accesskit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-accesskit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wheelhouse's AccessKit shim: the Placement Tree's records as each window's accessibility tree, and its actions queued for the UI thread (include/accesskit.h).",
         "CARGO_PKG_HOMEPAGE": "",
@@ -64,7 +64,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_accesskit",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-accesskit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-accesskit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wheelhouse's AccessKit shim: the Placement Tree's records as each window's accessibility tree, and its actions queued for the UI thread (include/accesskit.h).",
         "CARGO_PKG_HOMEPAGE": "",
@@ -121,7 +121,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-arrangement-oracle-manifest",
+    name = "wheelhouse-arrangement-oracle.Cargo.toml",
     src = "crates/wheelhouse-arrangement-oracle/Cargo.toml",
     mode = "reference",
 )
@@ -134,7 +134,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -203,7 +203,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_arrangement_oracle",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -242,7 +242,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_arrangement_oracle",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -289,7 +289,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "docking",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -338,7 +338,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "edits",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-arrangement-oracle.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: the native shell's C arrangement and docking rules, to prove the core's equal (#516)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -388,7 +388,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-core-manifest",
+    name = "wheelhouse-core.Cargo.toml",
     src = "crates/wheelhouse-core/Cargo.toml",
     mode = "reference",
 )
@@ -402,7 +402,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_core",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -445,7 +445,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_core",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -498,7 +498,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "wheelhouse-replay",
         "CARGO_CRATE_NAME": "wheelhouse_replay",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -544,7 +544,7 @@ rust_test(
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_BIN_NAME": "wheelhouse-replay",
         "CARGO_CRATE_NAME": "wheelhouse_replay",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -598,7 +598,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -653,7 +653,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "item_actions",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -708,7 +708,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "layouts",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -763,7 +763,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "memory",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -818,7 +818,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "overlay",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -873,7 +873,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "providers",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -928,7 +928,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "records",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -983,7 +983,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "replay",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1038,7 +1038,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "sidebar",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1093,7 +1093,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "sidebar_arrangement",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1148,7 +1148,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "sidebar_roles",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1203,7 +1203,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "sidebar_rules",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1258,7 +1258,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "slots",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1313,7 +1313,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "subject_source",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1368,7 +1368,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "subject_workspace",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1423,7 +1423,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "subjects",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1478,7 +1478,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "suggested_layout",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1533,7 +1533,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "tool_strip",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1588,7 +1588,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "workspace_ids",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1643,7 +1643,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "workspace_names",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1698,7 +1698,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "overview_structure",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1745,7 +1745,7 @@ rust_binary(
     env = {
         "CARGO_BIN_EXE_wheelhouse-replay": "$(location :wheelhouse-core-bin-wheelhouse-replay)",
         "CARGO_CRATE_NAME": "snapshot_bench",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-core.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1792,7 +1792,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-ffi-manifest",
+    name = "wheelhouse-ffi.Cargo.toml",
     src = "crates/wheelhouse-ffi/Cargo.toml",
     mode = "reference",
 )
@@ -1809,7 +1809,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_ffi",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1859,7 +1859,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_ffi",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1919,7 +1919,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "agent_publication",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1981,7 +1981,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "level_menu_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2043,7 +2043,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "locals_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2105,7 +2105,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "overview_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2167,7 +2167,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "picker_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2229,7 +2229,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "rich_text_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2291,7 +2291,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "rich_text_place",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2353,7 +2353,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "table_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2415,7 +2415,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "typed_detail",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2477,7 +2477,7 @@ rust_binary(
     ],
     env = {
         "CARGO_CRATE_NAME": "snapshot_profile",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2532,7 +2532,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "text",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ffi.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2591,7 +2591,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-git-watcher-manifest",
+    name = "wheelhouse-git-watcher.Cargo.toml",
     src = "crates/wheelhouse-git-watcher/Cargo.toml",
     mode = "reference",
 )
@@ -2605,7 +2605,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_git_watcher",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2641,7 +2641,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_git_watcher",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2687,7 +2687,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "wheelhouse-git-watcher",
         "CARGO_CRATE_NAME": "wheelhouse_git_watcher",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2726,7 +2726,7 @@ rust_test(
         "CARGO_BIN_EXE_wheelhouse-git-watcher": "$(location :wheelhouse-git-watcher-bin-wheelhouse-git-watcher)",
         "CARGO_BIN_NAME": "wheelhouse-git-watcher",
         "CARGO_CRATE_NAME": "wheelhouse_git_watcher",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-git-watcher.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2773,7 +2773,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-glyph-cache-manifest",
+    name = "wheelhouse-glyph-cache.Cargo.toml",
     src = "crates/wheelhouse-glyph-cache/Cargo.toml",
     mode = "reference",
 )
@@ -2786,7 +2786,7 @@ rust_binary(
     edition = "2021",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2855,7 +2855,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_glyph_cache",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2892,7 +2892,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_glyph_cache",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2937,7 +2937,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "axes",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2984,7 +2984,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cache",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3031,7 +3031,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "cbdt",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3078,7 +3078,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sfnt",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-glyph-cache.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Test-only: native's C glyph cache and atlases (#560), driven by Hegel",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3126,7 +3126,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-html-manifest",
+    name = "wheelhouse-html.Cargo.toml",
     src = "crates/wheelhouse-html/Cargo.toml",
     mode = "reference",
 )
@@ -3140,7 +3140,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_html",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3177,7 +3177,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_html",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3223,7 +3223,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "wheelhouse-html",
         "CARGO_CRATE_NAME": "wheelhouse_html",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3263,7 +3263,7 @@ rust_test(
         "CARGO_BIN_EXE_wheelhouse-html": "$(location :wheelhouse-html-bin-wheelhouse-html)",
         "CARGO_BIN_NAME": "wheelhouse-html",
         "CARGO_CRATE_NAME": "wheelhouse_html",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3310,7 +3310,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_wheelhouse-html": "$(location :wheelhouse-html-bin-wheelhouse-html)",
         "CARGO_CRATE_NAME": "frontends",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-html.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3358,7 +3358,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-ingress-manifest",
+    name = "wheelhouse-ingress.Cargo.toml",
     src = "crates/wheelhouse-ingress/Cargo.toml",
     mode = "reference",
 )
@@ -3372,7 +3372,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_ingress",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ingress-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ingress.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wheelhouse's HTTP ingress: queues producer payloads for the native UI thread through a C boundary (include/ingress.h).",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3429,7 +3429,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_ingress",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ingress-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-ingress.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Wheelhouse's HTTP ingress: queues producer payloads for the native UI thread through a C boundary (include/ingress.h).",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3494,7 +3494,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-rich-text-manifest",
+    name = "wheelhouse-rich-text.Cargo.toml",
     src = "crates/wheelhouse-rich-text/Cargo.toml",
     mode = "reference",
 )
@@ -3508,7 +3508,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_rich_text",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-rich-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-rich-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3550,7 +3550,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_rich_text",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-rich-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-rich-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3602,7 +3602,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-stream-manifest",
+    name = "wheelhouse-stream.Cargo.toml",
     src = "crates/wheelhouse-stream/Cargo.toml",
     mode = "reference",
 )
@@ -3616,7 +3616,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_stream",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-stream-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-stream.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3652,7 +3652,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_stream",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-stream-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-stream.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3696,7 +3696,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-surface-manifest",
+    name = "wheelhouse-surface.Cargo.toml",
     src = "crates/wheelhouse-surface/Cargo.toml",
     mode = "reference",
 )
@@ -3710,7 +3710,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_surface",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-surface-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-surface.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A2UI v1.0 surfaces: the subset of the basic catalog Wheelhouse draws (wheelhouse#695)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3747,7 +3747,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_surface",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-surface-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-surface.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "A2UI v1.0 surfaces: the subset of the basic catalog Wheelhouse draws (wheelhouse#695)",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3792,7 +3792,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-tables-manifest",
+    name = "wheelhouse-tables.Cargo.toml",
     src = "crates/wheelhouse-tables/Cargo.toml",
     mode = "reference",
 )
@@ -3806,7 +3806,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_tables",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3855,7 +3855,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_tables",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3912,7 +3912,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "action_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3971,7 +3971,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "actions",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4030,7 +4030,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "binding",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4089,7 +4089,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "copy",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4148,7 +4148,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "described",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4207,7 +4207,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "dismiss",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4266,7 +4266,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "filter",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4325,7 +4325,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "find",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4384,7 +4384,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "fixture",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4443,7 +4443,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "item_actions",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4502,7 +4502,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "items",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4561,7 +4561,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "menu",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4620,7 +4620,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "opens",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4679,7 +4679,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "picker",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4738,7 +4738,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "picker_allocations",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4797,7 +4797,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "subjects",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4856,7 +4856,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tables",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tables.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4916,7 +4916,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-terminal-manifest",
+    name = "wheelhouse-terminal.Cargo.toml",
     src = "crates/wheelhouse-terminal/Cargo.toml",
     mode = "reference",
 )
@@ -4930,7 +4930,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_terminal",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-terminal-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-terminal.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4968,7 +4968,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_terminal",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-terminal-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-terminal.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5015,7 +5015,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-testkit-manifest",
+    name = "wheelhouse-testkit.Cargo.toml",
     src = "crates/wheelhouse-testkit/Cargo.toml",
     mode = "reference",
 )
@@ -5029,7 +5029,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_testkit",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-testkit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5068,7 +5068,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_testkit",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-testkit-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5114,7 +5114,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-text-manifest",
+    name = "wheelhouse-text.Cargo.toml",
     src = "crates/wheelhouse-text/Cargo.toml",
     mode = "reference",
 )
@@ -5131,7 +5131,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_text",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5172,7 +5172,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_text",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5231,7 +5231,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "inputs",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5292,7 +5292,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "parity",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5353,7 +5353,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "properties",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5414,7 +5414,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "snapshots",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5475,7 +5475,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "layout",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-text.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Native paragraph layout over parley and fontique",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5533,7 +5533,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-tui-manifest",
+    name = "wheelhouse-tui.Cargo.toml",
     src = "crates/wheelhouse-tui/Cargo.toml",
     mode = "reference",
 )
@@ -5548,7 +5548,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "wheelhouse-tui",
         "CARGO_CRATE_NAME": "wheelhouse_tui",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tui-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tui.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5589,7 +5589,7 @@ rust_test(
         "CARGO_BIN_EXE_wheelhouse-tui": "$(location :wheelhouse-tui-bin-wheelhouse-tui)",
         "CARGO_BIN_NAME": "wheelhouse-tui",
         "CARGO_CRATE_NAME": "wheelhouse_tui",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tui-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-tui.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5636,7 +5636,7 @@ rustfmt_check(
 )
 
 export_file(
-    name = "wheelhouse-wasm-manifest",
+    name = "wheelhouse-wasm.Cargo.toml",
     src = "crates/wheelhouse-wasm/Cargo.toml",
     mode = "reference",
 )
@@ -5650,7 +5650,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_wasm",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-wasm-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-wasm.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The sidebar core for the browser: the change stream and intents as JS objects, with generated TypeScript types",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5690,7 +5690,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wheelhouse_wasm",
-        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-wasm-manifest)/..",
+        "CARGO_MANIFEST_DIR": "$(location :wheelhouse-wasm.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "The sidebar core for the browser: the change stream and intents as JS objects, with generated TypeScript types",
         "CARGO_PKG_HOMEPAGE": "",

@@ -371,7 +371,7 @@ keeps a `//...` build's cache to about CACHE_GIB.
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's
-directory in the checkout (`$(location :<crate>-manifest)/..`, the generated `export_file` of
+directory in the checkout (`$(location :<crate>.Cargo.toml)/..`, the generated `export_file` of
 its `Cargo.toml`), not the prelude's default, the crate's source links in buck-out: only running
 a compile makes those, so a test, or a testkit, taken from the cache found no fixtures there
 (#5069).

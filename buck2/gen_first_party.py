@@ -658,7 +658,7 @@ for pid, variant in jobs:
     # env!("CARGO_MANIFEST_DIR") (its own, or a testkit's) would fail (#5069).
     # The Cargo.toml's path is a source path; `/..` is its directory.
     env = {
-        "CARGO_MANIFEST_DIR": f"$(location :{pkg}-manifest)/..",
+        "CARGO_MANIFEST_DIR": f"$(location :{pkg}.Cargo.toml)/..",
         "CARGO_PKG_NAME": pkg,
         "CARGO_PKG_VERSION": p["version"],
         "CARGO_PKG_AUTHORS": ":".join(p.get("authors") or []),
@@ -677,7 +677,7 @@ for pid, variant in jobs:
     rules = out[proj]
     if not variant:
         rules.append(f"""export_file(
-    name = {q(pkg + '-manifest')},
+    name = {q(pkg + '.Cargo.toml')},
     src = {q(os.path.normpath(os.path.join(cdir, 'Cargo.toml')))},
     mode = "reference",
 )
