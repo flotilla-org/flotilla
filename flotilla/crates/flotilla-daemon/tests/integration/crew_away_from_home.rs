@@ -20,7 +20,9 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandAction, CommandValue,
 };
-use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource};
+use flotilla_resources::{
+    Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource,
+};
 use serde_json::{json, Value};
 
 /// The kind `here` declares for its own host, through which `there` places vessels on `here`.
@@ -155,6 +157,19 @@ fn convoy_address(record: &str) -> String {
     flotilla_address::Address::root(flotilla_address::Kind::Convoy, record).expect("a convoy address").to_string()
 }
 
+fn crew_launched(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+    move |convoy| {
+        convoy.metadata.name == name
+            && convoy.status.as_ref().is_some_and(|status| {
+                status
+                    .crew_work
+                    .values()
+                    .flat_map(|crew| crew.values())
+                    .any(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Stalled))
+            })
+    }
+}
+
 fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
     move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
 }
@@ -183,8 +198,9 @@ async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told
 #[tokio::test(start_paused = true)]
 async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more() {
     let away = away().await;
-    // A worker that asks a question no one answers keeps its seat while the test acts as it.
-    let own = away.start("own", "reporter ask=Hold-on?").await;
+    // A worker that runs until its convoy is stopped keeps its seat while the test acts as it: a
+    // reporter takes any turn, such as a nudge, as its answer and lands, its vessel with it.
+    let own = away.start("own", "supervisor").await;
     let other = away.start("other", "reporter ask=Hold-on?").await;
     let crew = away.crew(&own, "worker").await;
     let fleet = format!("project:{}", catalog::FLEET_PROJECT);
@@ -194,10 +210,13 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
     // Admitted at the project's home, the child is held here once the start answers (#5113).
     let waited = crew.done("convoy.wait", &child, json!({ "timeout": "1" })).await;
     assert!(waited["convoys"][0]["error"].is_null(), "{waited}");
+    // A message goes to the child's crew, so it is sent once that crew has launched; whether the
+    // crew may send it was answered above, however far the launch had got.
+    let record = away.record("child").await;
+    away.there.wait("the child's crew launched", crew_launched(&record)).await;
     crew.done("message.send", &child, json!({ "text": "Look under src/." })).await;
     crew.done("convoy.resume", &child, json!({ "prompt": "It is in src/lib.rs." })).await;
     crew.done("convoy.abandon", &child, json!({ "reason": "done with it" })).await;
-    let record = away.record("child").await;
     away.there.wait("the child abandoned at its home", in_phase(&record, ConvoyPhase::Abandoned)).await;
 
     // What its child starts it reaches too: the walk up the starters reads the child's copy here.
