@@ -4,16 +4,17 @@
 use std::sync::Arc;
 
 use flotilla_schema::{
-    engine::{Batch, Durable, DurableOptions, EngineState, Entry, EntryLog, Started},
+    engine::{Batch, Durable, DurableError, DurableOptions, EngineState, Entry, EntryLog, Started},
     KindRegistry, Timestamp,
 };
 use flotilla_schema_sqlite::{MemoryState, SqliteLog};
+use flotilla_state_machines::machines::message::{MessageBody, MessageSpec};
 use hegel::{generators as gs, TestCase};
 
 use crate::{
     engine_log::{batches, TempLog},
     engine_state::{apply_all, backends, changes_of, entries_of, held, sqlite_state, written, HeldKind},
-    fixtures::{message, origin, registry, store, LOCAL},
+    fixtures::{message, origin, registry, store, Message, Resource, LOCAL},
 };
 
 pub(crate) type Engine = Durable<Arc<SqliteLog>, Box<dyn EngineState>>;
@@ -192,4 +193,66 @@ fn documents_named_by_the_state_or_a_snapshot_are_kept() {
     assert_eq!(engine.collect_documents().expect("collect"), 0, "the state and its snapshot still name them");
     let named: Vec<_> = entries.iter().flat_map(|entry| entry.documents().map(|(hash, _)| *hash)).collect();
     assert_eq!(log.documents(&named).expect("documents").len(), named.iter().collect::<std::collections::BTreeSet<_>>().len());
+}
+
+// Behaviour: once an archived record's entries are removed, its expunge among them, a snapshot
+// taken before the expunge is not started from: with the newer snapshot usable the start uses it,
+// and with the newer one damaged the start is refused, naming the floor, rather than bringing the
+// record back. The older snapshot then keeps none of the record's documents.
+#[test]
+fn a_snapshot_older_than_removed_entries_is_not_started_from() {
+    let mut source = store();
+    let mut write = source.write().expect("write");
+    // Bodies of their own, so no document of m1's is also m2's.
+    let body = |text: &str| MessageSpec { body: MessageBody::text(text).expect("a small body"), ..message::sample_spec() };
+    let m1 = write.insert("m1", &message::sample().with_spec(body("the first")), &origin()).expect("insert");
+    write.commit().expect("commit");
+    let mut write = source.write().expect("write");
+    write.insert("m2", &message::sample().with_spec(body("the second")), &origin()).expect("insert");
+    write.commit().expect("commit");
+    let before = entries_of(&mut source, LOCAL);
+    let mut write = source.write().expect("write");
+    write.delete::<Resource<Message>>(m1, &origin()).expect("delete");
+    write.commit().expect("commit");
+    let mut write = source.write().expect("write");
+    write.expunge::<Resource<Message>>(m1.id, &origin()).expect("expunge");
+    write.commit().expect("commit");
+    let entries = entries_of(&mut source, LOCAL);
+    let (expected, _) = full_replay(&entries);
+
+    let temp = TempLog::new();
+    let log = Arc::new(temp.open());
+    let (engine, _) = open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX);
+    engine.commit(Batch { log: LOCAL.into(), expected: 1, term: 1, entries: before.clone() }).expect("commit");
+    let older = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
+    let next = before.len() as u64 + 1;
+    engine.commit(Batch { log: LOCAL.into(), expected: next, term: 1, entries: entries[before.len()..].to_vec() }).expect("commit");
+    let newer = engine.snapshot(LOCAL).expect("snapshot").expect("taken").position;
+    assert!(log.remove_record(LOCAL, "ms", "m1").expect("remove") > 0);
+    let m1_documents: Vec<_> = before
+        .iter()
+        .filter(|entry| entry.record().is_some_and(|(_, name)| name == "m1"))
+        .flat_map(|entry| entry.documents().map(|(hash, _)| *hash))
+        .collect();
+    assert!(!m1_documents.is_empty());
+    assert!(engine.collect_documents().expect("collect") > 0, "the older snapshot keeps none of m1's documents");
+    assert!(log.documents(&m1_documents).expect("documents").is_empty());
+    drop(engine);
+
+    let (engine, started) = open(Arc::clone(&log), Box::new(MemoryState::new(&registry())), u64::MAX);
+    assert_eq!(started[0].snapshot, Some(newer), "{started:?}");
+    assert_eq!(held(&mut *engine.into_state(), LOCAL), expected);
+
+    temp.raw().execute("DELETE FROM snapshot_part WHERE position = ?1 AND part = 0", [newer as i64]).expect("damage the newer");
+    let options = DurableOptions { snapshot_every: u64::MAX, ..DurableOptions::default() };
+    let scratch: Box<dyn Fn() -> Box<dyn EngineState> + Send + Sync> = Box::new(|| Box::new(MemoryState::new(&registry())));
+    let refused = Durable::open(
+        Arc::clone(&log),
+        Box::new(MemoryState::new(&registry())) as Box<dyn EngineState>,
+        options,
+        scratch,
+        Box::new(|| Timestamp(42)),
+    );
+    let Err(DurableError::Start { reason, .. }) = refused else { panic!("a start below the floor is refused") };
+    assert!(reason.contains("floor") && reason.contains(&format!("the snapshot at {older} was refused")), "{reason}");
 }

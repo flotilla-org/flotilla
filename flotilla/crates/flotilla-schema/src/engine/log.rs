@@ -4,7 +4,6 @@ use std::{
     collections::BTreeMap,
     fmt,
     sync::{Arc, Weak},
-    time::Duration,
 };
 
 use crate::{
@@ -306,10 +305,6 @@ pub trait EntryLog: Send + Sync {
     /// Every log's facts, by name.
     fn logs(&self) -> Result<Vec<LogInfo>, LogError>;
 
-    /// Blocks until `log`'s next position is past `next` or `timeout` passes; returns its next
-    /// position then.
-    fn wait(&self, log: &str, next: u64, timeout: Duration) -> Result<u64, LogError>;
-
     /// Tells `listener` of each log's next position after every commit that moves it, until the
     /// listener is dropped.
     fn listen(&self, listener: Weak<AppendListener>);
@@ -332,9 +327,6 @@ pub trait EntryLog: Send + Sync {
 
     /// Removes an archived record's entries; returns how many.
     fn remove_record(&self, log: &str, kind: &str, name: &str) -> Result<usize, LogError>;
-
-    /// Raises `log`'s floor to `floor`: positions below it get a full copy.
-    fn raise_floor(&self, log: &str, floor: u64) -> Result<(), LogError>;
 
     /// Records when `log`'s host was last heard.
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError>;
@@ -369,9 +361,6 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     fn logs(&self) -> Result<Vec<LogInfo>, LogError> {
         (**self).logs()
     }
-    fn wait(&self, log: &str, next: u64, timeout: Duration) -> Result<u64, LogError> {
-        (**self).wait(log, next, timeout)
-    }
     fn listen(&self, listener: Weak<AppendListener>) {
         (**self).listen(listener)
     }
@@ -392,9 +381,6 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     }
     fn remove_record(&self, log: &str, kind: &str, name: &str) -> Result<usize, LogError> {
         (**self).remove_record(log, kind, name)
-    }
-    fn raise_floor(&self, log: &str, floor: u64) -> Result<(), LogError> {
-        (**self).raise_floor(log, floor)
     }
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError> {
         (**self).hear(log, at)

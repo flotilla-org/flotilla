@@ -49,8 +49,6 @@ pub struct Started {
     /// Newer snapshots that could not be used, and why: each is reported, and the next older one
     /// used.
     pub refused: Vec<(u64, String)>,
-    /// Entries applied after the snapshot.
-    pub replayed: u64,
 }
 
 /// What a [`Durable`] could not do.
@@ -272,7 +270,8 @@ impl<L: EntryLog, S: EngineState> Durable<L, S> {
         let mut named: BTreeSet<Hash> = BTreeSet::new();
         for info in self.log.logs()? {
             named.extend(self.inner().state.documents(&info.name)?);
-            for snapshot in self.log.snapshots(&info.name)? {
+            // A snapshot below the floor is never started from (see `start`): it keeps nothing.
+            for snapshot in self.log.snapshots(&info.name)?.into_iter().filter(|snapshot| snapshot.position + 1 >= info.floor) {
                 let Ok(saved) = self.log.load_snapshot(&info.name, snapshot.position) else { continue };
                 let mut scratch = (self.scratch)();
                 if scratch.restore(&info.name, snapshot.position, &saved.parts, &self.log).is_ok() {
@@ -298,8 +297,15 @@ fn start<L: EntryLog, S: EngineState>(
     page: PageLimit,
     changes: &mut BTreeMap<u64, ChangeHeader>,
 ) -> Result<(Started, u64), DurableError> {
-    let mut started = Started { log: name.to_owned(), snapshot: None, refused: Vec::new(), replayed: 0 };
+    let mut started = Started { log: name.to_owned(), snapshot: None, refused: Vec::new() };
+    // Entries below the floor may have gone (an archived record's, its expunge among them): a
+    // snapshot older than that, with the entries after it, would bring such a record back.
+    let floor = log.info(name)?.map_or(0, |info| info.floor);
     for info in log.snapshots(name)? {
+        if info.position + 1 < floor {
+            started.refused.push((info.position, format!("it is older than the log's floor at {floor}: entries after it are gone")));
+            continue;
+        }
         let restored = log
             .load_snapshot(name, info.position)
             .map_err(|error| error.to_string())
@@ -313,6 +319,13 @@ fn start<L: EntryLog, S: EngineState>(
         }
     }
     let mut from = state.position(name)? + 1;
+    if from < floor {
+        let mut reason = format!("no usable snapshot reaches the log's floor at {floor}, and entries below it are gone");
+        for (position, refused) in &started.refused {
+            reason.push_str(&format!("; the snapshot at {position} was refused: {refused}"));
+        }
+        return Err(DurableError::Start { log: name.to_owned(), reason });
+    }
     let mut bytes = 0;
     loop {
         let read = log.read(name, from, page)?;
@@ -342,7 +355,6 @@ fn start<L: EntryLog, S: EngineState>(
                 DurableError::Start { log: name.to_owned(), reason }
             })?;
             bytes += encoded_len(&entry);
-            started.replayed += 1;
         }
         if read.end || read.entries.is_empty() {
             break;

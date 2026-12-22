@@ -81,11 +81,6 @@ impl SqliteState {
         Ok(SqliteState { store, codec })
     }
 
-    /// The store underneath, for SQL reads of the kind tables.
-    pub fn store(&mut self) -> &mut Store {
-        &mut self.store
-    }
-
     fn held(read: &mut Read<'_>, kind: KindCode, id: crate::ResourceId, extras: &Extras) -> Result<Option<Held>, StoreError> {
         let Some(snapshot) = read.load_snapshot(id)? else { return Ok(None) };
         let created = read.created(id)?;

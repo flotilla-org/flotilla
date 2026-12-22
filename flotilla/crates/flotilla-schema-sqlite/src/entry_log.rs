@@ -18,10 +18,9 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicU64, Ordering},
-        mpsc, Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak,
+        mpsc, Arc, Mutex, MutexGuard, PoisonError, Weak,
     },
     thread::JoinHandle,
-    time::{Duration, Instant},
 };
 
 use flotilla_schema::{
@@ -92,35 +91,6 @@ CREATE TABLE snapshot_part (
 /// The pragmas every connection to the file runs: the journal and foreign keys are per file and
 /// per connection, and every commit is flushed before it returns.
 const CONNECTION_PRAGMAS: &str = "PRAGMA journal_mode = WAL;\nPRAGMA synchronous = FULL;\nPRAGMA foreign_keys = ON;";
-
-/// Every statement the log runs, so the query-plan tests can check each searches by key.
-pub const ENGINE_LOG_STATEMENTS: &[(&str, &str)] = &[
-    ("log_insert", LOG_INSERT),
-    ("log_all", LOG_ALL),
-    ("log_floor", LOG_FLOOR),
-    ("log_hear", LOG_HEAR),
-    ("entry_insert", ENTRY_INSERT),
-    ("entry_page", ENTRY_PAGE),
-    ("entry_at", ENTRY_AT),
-    ("entry_history", ENTRY_HISTORY),
-    ("entry_about", ENTRY_ABOUT),
-    ("entry_record_positions", ENTRY_RECORD_POSITIONS),
-    ("entry_record_delete", ENTRY_RECORD_DELETE),
-    ("entry_last", ENTRY_LAST),
-    ("document_insert", DOCUMENT_INSERT),
-    ("document_get", DOCUMENT_GET),
-    ("document_unlinked", DOCUMENT_UNLINKED),
-    ("document_delete", DOCUMENT_DELETE),
-    ("entry_document_insert", ENTRY_DOCUMENT_INSERT),
-    ("entry_document_page", ENTRY_DOCUMENT_PAGE),
-    ("snapshot_insert", SNAPSHOT_INSERT),
-    ("snapshot_list", SNAPSHOT_LIST),
-    ("snapshot_get", SNAPSHOT_GET),
-    ("snapshot_last", SNAPSHOT_LAST),
-    ("snapshot_delete", SNAPSHOT_DELETE),
-    ("snapshot_part_insert", SNAPSHOT_PART_INSERT),
-    ("snapshot_part_list", SNAPSHOT_PART_LIST),
-];
 
 const LOG_INSERT: &str = "INSERT INTO log (name) VALUES (?1) RETURNING id";
 const LOG_ALL: &str = "SELECT id, name, floor, heard_at FROM log ORDER BY name";
@@ -208,7 +178,6 @@ struct Meta {
 #[derive(Default)]
 struct Shared {
     metas: Mutex<BTreeMap<String, Meta>>,
-    moved: Condvar,
     listeners: Mutex<Vec<Weak<AppendListener>>>,
     /// Held while the writer may not start its next commit: see [`SqliteLog::hold_writes`].
     hold: Mutex<()>,
@@ -229,14 +198,12 @@ enum Job {
     Snapshot { log: String, position: u64, saved_at: Timestamp, parts: Vec<SnapshotPart>, reply: Reply<SnapshotInfo> },
     Retain { log: String, keep: usize, reply: Reply<()> },
     RemoveRecord { log: String, kind: String, name: String, reply: Reply<usize> },
-    RaiseFloor { log: String, floor: u64, reply: Reply<()> },
     Hear { log: String, at: Timestamp, reply: Reply<()> },
     Collect { hashes: Vec<Hash>, reply: Reply<usize> },
 }
 
 /// The engine's log over one `engine.sqlite`.
 pub struct SqliteLog {
-    path: PathBuf,
     shared: Arc<Shared>,
     jobs: Mutex<Option<mpsc::Sender<Job>>>,
     writer: Mutex<Option<JoinHandle<()>>>,
@@ -306,7 +273,6 @@ impl SqliteLog {
         let handle =
             std::thread::Builder::new().name("engine-log-writer".into()).spawn(move || writer.run(receiver)).map_err(LogError::storage)?;
         Ok(SqliteLog {
-            path: path.to_owned(),
             shared,
             jobs: Mutex::new(Some(sender)),
             writer: Mutex::new(Some(handle)),
@@ -314,10 +280,6 @@ impl SqliteLog {
             stats,
             checkpoints,
         })
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.path
     }
 
     pub fn stats(&self) -> Arc<LogStats> {
@@ -551,25 +513,6 @@ impl EntryLog for SqliteLog {
             .collect())
     }
 
-    fn wait(&self, log: &str, next: u64, timeout: Duration) -> Result<u64, LogError> {
-        let deadline = Instant::now() + timeout;
-        let mut metas = self.shared.metas();
-        loop {
-            let now = metas.get(log).map_or(1, |meta| meta.next);
-            if now > next {
-                return Ok(now);
-            }
-            if self.jobs.lock().unwrap_or_else(PoisonError::into_inner).is_none() {
-                return Err(LogError::Closed);
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(now);
-            }
-            metas = self.shared.moved.wait_timeout(metas, left).unwrap_or_else(PoisonError::into_inner).0;
-        }
-    }
-
     fn listen(&self, listener: Weak<AppendListener>) {
         self.shared.listeners.lock().unwrap_or_else(PoisonError::into_inner).push(listener);
     }
@@ -654,11 +597,6 @@ impl EntryLog for SqliteLog {
         self.send(|reply| Job::RemoveRecord { log, kind, name, reply })
     }
 
-    fn raise_floor(&self, log: &str, floor: u64) -> Result<(), LogError> {
-        let log = log.to_owned();
-        self.send(|reply| Job::RaiseFloor { log, floor, reply })
-    }
-
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError> {
         let log = log.to_owned();
         self.send(|reply| Job::Hear { log, at, reply })
@@ -680,7 +618,6 @@ impl EntryLog for SqliteLog {
     fn close(&self) -> Result<(), LogError> {
         let sender = self.jobs.lock().unwrap_or_else(PoisonError::into_inner).take();
         drop(sender);
-        self.shared.moved.notify_all();
         let handle = self.writer.lock().unwrap_or_else(PoisonError::into_inner).take();
         if let Some(handle) = handle {
             handle.join().map_err(|_| LogError::Storage("the engine log's writer panicked".into()))?;
@@ -794,7 +731,6 @@ impl Writer {
                     *shared = metas;
                     moved
                 };
-                self.shared.moved.notify_all();
                 for answer in answers {
                     answer.send(None);
                 }
@@ -848,7 +784,6 @@ impl Writer {
             }
             Job::Retain { log, keep, reply } => Answer::Unit(reply, done(self.retain(metas, &log, keep))),
             Job::RemoveRecord { log, kind, name, reply } => Answer::Count(reply, done(self.remove_record(metas, &log, &kind, &name))),
-            Job::RaiseFloor { log, floor, reply } => Answer::Unit(reply, done(self.raise_floor(metas, &log, floor))),
             Job::Hear { log, at, reply } => Answer::Unit(reply, done(self.hear(metas, &log, at))),
             Job::Collect { hashes, reply } => Answer::Count(reply, done(self.collect(&hashes))),
         }
@@ -958,15 +893,6 @@ impl Writer {
         Ok(removed)
     }
 
-    fn raise_floor(&mut self, metas: &mut BTreeMap<String, Meta>, log: &str, floor: u64) -> Done<()> {
-        let mut meta = self.ensure_log(metas, log)?;
-        self.conn.prepare_cached(LOG_FLOOR)?.execute(params![meta.id, to_i64(floor)?])?;
-        meta.floor = meta.floor.max(floor);
-        meta.next = meta.next.max(floor);
-        metas.insert(log.to_owned(), meta);
-        Ok(())
-    }
-
     fn collect(&mut self, hashes: &[Hash]) -> Done<usize> {
         let mut removed = 0;
         for hash in hashes {
@@ -983,7 +909,7 @@ fn answer_of(job: Job, error: Result<(), LogError>) -> Answer {
     match job {
         Job::Append { reply, .. } => Answer::U64(reply, Err(error)),
         Job::Snapshot { reply, .. } => Answer::Info(reply, Err(error)),
-        Job::Retain { reply, .. } | Job::RaiseFloor { reply, .. } | Job::Hear { reply, .. } => Answer::Unit(reply, Err(again())),
+        Job::Retain { reply, .. } | Job::Hear { reply, .. } => Answer::Unit(reply, Err(again())),
         Job::RemoveRecord { reply, .. } | Job::Collect { reply, .. } => Answer::Count(reply, Err(again())),
     }
 }
