@@ -236,6 +236,14 @@ impl DaemonRuntime {
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
         daemon.require_lifecycle_reads_installed()?;
+        // The account draw reads this host's own crews' usage, and with `[admission]
+        // usage_query_url` every host's from the metrics server (#5046).
+        let usage = crate::account_usage::FleetUsage::new(
+            daemon.account_usage(),
+            daemon_config.admission.usage_query_url.as_deref(),
+            Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
+        )?;
+        daemon.admission().set_usage_readings(Arc::new(usage));
         let manifests = daemon_config.manifests;
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;

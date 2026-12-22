@@ -62,6 +62,14 @@ pub struct AccountsFor {
     /// Why the harness has no usable account beyond the credentials: no grant authorizes any, or
     /// the role's account pin is not one it can use.
     pub refusal: Option<String>,
+    /// Each credential's pace and the readings it was judged from, their age and source (#5046);
+    /// a credential with no reading is on pace and absent here.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub paces: BTreeMap<String, crate::account_pace::AccountPace>,
+    /// Why readings beyond this host's own could not be read, when they could not: the draw went
+    /// ahead as if those accounts had no reading.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub readings_unavailable: Option<String>,
 }
 
 impl AccountsFor {
@@ -139,7 +147,7 @@ fn shapes_on(shapes: &[String], surface: DispatchSurface) -> Option<Vec<String>>
 
 /// Draws one index of `weights` with probability proportional to its weight. `weights` sum to
 /// more than zero.
-fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
+pub(crate) fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
     const RESOLUTION: u32 = 1 << 24;
     let total: f64 = weights.iter().sum();
     let target = f64::from(random.below(RESOLUTION)) / f64::from(RESOLUTION) * total;

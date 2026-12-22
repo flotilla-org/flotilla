@@ -1,4 +1,6 @@
-//! What this daemon's crews last reported of their accounts' usage windows (#5045).
+//! What this daemon's crews last reported of their accounts' usage windows (#5045), and the port
+//! a draw reads readings through (#5046): this host's own, and with a configured metrics query,
+//! what every host published.
 //!
 //! Readings are telemetry: held in memory, published on `/metrics`, neither stored nor
 //! replicated, and lost on restart. They arrive only when a running session reports them.
@@ -9,6 +11,7 @@ use std::{collections::BTreeMap, sync::Mutex};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::UsageWindowReport;
+use serde::Serialize;
 
 /// One window of one account, as one source names it. The account is named by its managed
 /// credential, never by a credential value or an email.
@@ -61,6 +64,88 @@ impl AccountUsage {
     pub fn readings(&self) -> Vec<(UsageKey, UsageReading)> {
         let readings = self.readings.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         readings.iter().map(|(key, reading)| (key.clone(), reading.clone())).collect()
+    }
+}
+
+/// One window of one account's usage, as a draw reads it (#5046): this host's reading, or one a
+/// metrics query returned, with the host that received it.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct WindowReading {
+    pub credential: String,
+    /// The host that received it, as the metrics name it; none for this host's own.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<String>,
+    pub source: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
+    pub window: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub window_minutes: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+    pub used_percent: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resets_at: Option<DateTime<Utc>>,
+    pub observed_at: DateTime<Utc>,
+}
+
+/// What a draw could read of its candidates' usage (#5046).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Readings {
+    pub windows: Vec<WindowReading>,
+    /// The usage limits hosts published, by credential, each as the time it resets: another
+    /// host's crew reported it, so this host skips the account too.
+    pub limits: BTreeMap<String, DateTime<Utc>>,
+    /// Why readings beyond this host's own could not be read; the draw goes ahead on what it has.
+    pub unavailable: Option<String>,
+}
+
+/// Reads the usage of the accounts a draw considers, all candidates at once (#5046).
+#[async_trait::async_trait]
+pub trait UsageReadings: Send + Sync {
+    /// The readings of `credentials`. Never fails: what cannot be read is said in `unavailable`.
+    async fn readings(&self, credentials: &[String]) -> Readings;
+}
+
+/// No readings: every account is on pace.
+pub struct NoReadings;
+
+#[async_trait::async_trait]
+impl UsageReadings for NoReadings {
+    async fn readings(&self, _credentials: &[String]) -> Readings {
+        Readings::default()
+    }
+}
+
+impl AccountUsage {
+    /// This host's readings of `credentials`, as a draw reads them.
+    pub fn window_readings(&self, credentials: &[String]) -> Vec<WindowReading> {
+        self.readings()
+            .into_iter()
+            .filter(|(key, _)| credentials.contains(&key.credential))
+            .filter_map(|(key, reading)| {
+                Some(WindowReading {
+                    credential: key.credential,
+                    host: None,
+                    source: key.source,
+                    limit: key.limit,
+                    window: key.window,
+                    window_minutes: key.window_minutes,
+                    model: key.model,
+                    used_percent: reading.used_percent.as_f64()?,
+                    resets_at: reading.resets_at.and_then(|at| DateTime::from_timestamp(at, 0)),
+                    observed_at: reading.observed_at,
+                })
+            })
+            .collect()
+    }
+}
+
+/// This host's own readings alone: the draw's readings when no metrics query is configured.
+#[async_trait::async_trait]
+impl UsageReadings for AccountUsage {
+    async fn readings(&self, credentials: &[String]) -> Readings {
+        Readings { windows: self.window_readings(credentials), ..Readings::default() }
     }
 }
 

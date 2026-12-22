@@ -30,8 +30,28 @@ pub(super) async fn handle(State(RouterState(state)): State<RouterState>) -> Res
     // Serve only Prometheus 0.0.4 text, without OpenMetrics negotiation. Recheck
     // histogram-family and separate _max gauge names before changing formats.
     let local = daemon.local_host_reading().await;
-    let text = render(metrics, daemon, &local);
+    let limits = account_limits(daemon).await;
+    let text = render(metrics, daemon, &local, &limits);
     ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")], text).into_response()
+}
+
+/// The usage limits the account records hold that have not reset (#5046), by credential, as the
+/// Unix second each resets: published so another host's draw skips the account through the
+/// metrics alone. A read that fails publishes none, and says so in the log.
+async fn account_limits(daemon: &flotilla_core::in_process::InProcessDaemon) -> Vec<(String, i64)> {
+    let namespace = daemon.provisioning_namespace().await;
+    let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
+    match daemon.account_records().credential_limits(&namespace).await {
+        Ok(limits) => limits
+            .into_iter()
+            .filter(|(_, limit)| limit.resets_at > now)
+            .filter_map(|(credential, limit)| Some((credential.0.to_string(), limit.resets_at.to_datetime()?.timestamp())))
+            .collect(),
+        Err(error) => {
+            tracing::warn!(%error, "the account limits could not be read for /metrics");
+            Vec::new()
+        }
+    }
 }
 
 fn escaped(value: &str) -> String {
@@ -79,6 +99,9 @@ impl Exposition {
             }
             "flotilla_account_usage_resets_at_seconds" => "When an account's usage window resets, in Unix seconds, as its harness last reported it.",
             "flotilla_account_usage_observed_at_seconds" => "When this daemon received an account's usage window reading, in Unix seconds.",
+            "flotilla_account_limit_resets_at_seconds" => {
+                "When an account at a usage limit its harness reported resets, in Unix seconds; the account is named by its credential."
+            }
             _ => "Daemon load instrumentation; counters are cumulative and peaks are high-water marks since startup.",
         };
         self.families.entry(self.current.clone()).or_insert_with(|| format!("# HELP {name} {help}\n# TYPE {name} {kind}\n"));
@@ -120,7 +143,12 @@ impl Exposition {
         }
     }
 }
-fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDaemon, local: &LocalHostReading) -> String {
+fn render(
+    metrics: &LoadMetrics,
+    daemon: &flotilla_core::in_process::InProcessDaemon,
+    local: &LocalHostReading,
+    limits: &[(String, i64)],
+) -> String {
     let mut out = Exposition { current: String::new(), host: escaped(daemon.host_name().as_str()), families: Default::default() };
     // This host's live figures: the stored Host carries only what remote readers decide on.
     if let Some(bytes) = local.disk_free_bytes {
@@ -156,6 +184,10 @@ fn render(metrics: &LoadMetrics, daemon: &flotilla_core::in_process::InProcessDa
             out.number("flotilla_account_usage_resets_at_seconds", "gauge", &labels, resets_at);
         }
         out.number("flotilla_account_usage_observed_at_seconds", "gauge", &labels, reading.observed_at.timestamp());
+    }
+    // Each account at a usage limit that has not reset (#5046), beside its readings.
+    for (credential, resets_at) in limits {
+        out.number("flotilla_account_limit_resets_at_seconds", "gauge", &format!(",credential=\"{}\"", escaped(credential)), resets_at);
     }
     // The decided store's waits and executions are its lock's holds.
     let decided = daemon.decided_store_metrics().snapshot();
@@ -684,6 +716,22 @@ mod tests {
             }
         }
 
+        // A usage limit the binding records (#5046) is published beside the readings, so another
+        // host skips the account through the metrics alone.
+        let bound = daemon
+            .account_records()
+            .requester_binding(NAMESPACE, "bound", "coder", &AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into()))
+            .await
+            .unwrap()
+            .unwrap();
+        let resets_at = Timestamp::from_datetime(&(flotilla_resources::clock::now() + chrono::Duration::hours(3)));
+        let limit = flotilla_resources::account_access::UsageLimitEntry {
+            notice: "You've hit your weekly limit".into(),
+            resets_at,
+            observed_at: Timestamp::from_datetime(&flotilla_resources::clock::now()),
+        };
+        assert!(daemon.account_records().observe_limit(NAMESPACE, &bound, limit).await.unwrap());
+
         let logins = Arc::new(super::super::LoginStore::new(daemon.clock_for_scenarios()));
         let router = HttpRouter::for_daemon(daemon.clone(), logins, Default::default())
             .with_load_metrics(Arc::new(LoadMetrics::default()), true)
@@ -692,6 +740,12 @@ mod tests {
         let bytes = to_bytes(response.into_body(), 8_000_000).await.unwrap();
         let text = std::str::from_utf8(&bytes).unwrap();
         prometheus_parse::Scrape::parse(text.lines().map(|line| Ok(line.to_owned()))).unwrap();
+        let limits = text.lines().filter(|line| line.starts_with("flotilla_account_limit_")).collect::<Vec<_>>();
+        let resets = resets_at.to_datetime().unwrap().timestamp();
+        assert_eq!(
+            limits,
+            [format!("flotilla_account_limit_resets_at_seconds{{host=\"local\",credential=\"claude-work-oauth\"}} {resets}")]
+        );
         let usage = text.lines().filter(|line| line.starts_with("flotilla_account_usage_")).collect::<Vec<_>>();
         let labels = "host=\"local\",credential=\"claude-work-oauth\",source=\"claude-code-status-line\",window=\"seven_day\"";
         let [observed, resets, used] = usage.as_slice() else { panic!("one window's three samples: {usage:#?}") };

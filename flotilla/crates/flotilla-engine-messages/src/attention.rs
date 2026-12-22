@@ -35,6 +35,8 @@ pub enum Cause {
     DeliveryHeld { role: Read },
     /// A convoy role's stall reached the operator with no person named to supervise it.
     Stalled { role: Read },
+    /// A convoy role's account reached its usage limit and the crew waits for a person (#5046).
+    AccountLimit { role: Read },
 }
 
 impl Cause {
@@ -43,7 +45,7 @@ impl Cause {
         match self {
             Cause::Hold { .. } | Cause::Drift { .. } | Cause::Refused { .. } => STANDING,
             Cause::ReclaimRefused { .. } => TEARDOWN,
-            Cause::CredentialRefresh { .. } => CAPABILITIES,
+            Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
             Cause::DeliveryHeld { .. } => TURN_RULES,
             Cause::Stalled { .. } => STALL_JUDGE,
         }
@@ -55,7 +57,7 @@ impl Cause {
             Cause::ReclaimRefused { subject } => subject,
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
             Cause::CredentialRefresh { vessel } => vessel,
-            Cause::DeliveryHeld { role } | Cause::Stalled { role } => role,
+            Cause::DeliveryHeld { role } | Cause::Stalled { role } | Cause::AccountLimit { role } => role,
         }
     }
 
