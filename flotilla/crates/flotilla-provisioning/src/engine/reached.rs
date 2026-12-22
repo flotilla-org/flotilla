@@ -12,4 +12,8 @@ impl Reached for ViewsReached {
     async fn at_least(&self, tokens: &Tokens) {
         self.0.at_least(tokens).await
     }
+
+    fn holds(&self, home: &str) -> bool {
+        self.0.partition(home).is_some()
+    }
 }

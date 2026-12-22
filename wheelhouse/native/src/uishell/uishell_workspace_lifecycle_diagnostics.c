@@ -8,6 +8,22 @@
 
 #define LifecycleCheck(cond, msg) do { if(!(cond)) { ok = 0; fprintf(stderr, "FAIL workspace lifecycle: %s\n", msg); } } while(0)
 
+// A default group stored as is, first in `section` (a fixture's own data,
+// not an edit).
+internal void
+uishell_workspace_lifecycle_put_default(UIShell_SidebarState *state, String8 id, String8 label, String8 section)
+{
+  WheelhouseLocalFact facts[4] = {0};
+  facts[0].key = uishell_sidebar_text(str8_lit("display.label")); facts[0].kind = WHEELHOUSE_FACT_TEXT; facts[0].text = uishell_sidebar_text(label);
+  facts[1].key = uishell_sidebar_text(str8_lit(".position")); facts[1].kind = WHEELHOUSE_FACT_TEXT; facts[1].text = uishell_sidebar_text(str8_lit("0"));
+  facts[2].key = uishell_sidebar_text(str8_lit(".section")); facts[2].kind = WHEELHOUSE_FACT_ENTITY;
+  facts[2].entity = uishell_sidebar_entity(uishell_sidebar_local_provider, str8_lit(".section"), section);
+  facts[3].key = uishell_sidebar_text(str8_lit(".default")); facts[3].kind = WHEELHOUSE_FACT_BOOL; facts[3].integer = 1;
+  char *error = 0;
+  uishell_sidebar_result(state, wheelhouse_local_set(state->core, uishell_sidebar_text(str8_lit(".group")), uishell_sidebar_text(id), facts, ArrayCount(facts), &error), error);
+  state->locals_sent = 1;
+}
+
 internal B32
 uishell_workspace_lifecycle_find(UIShell_SidebarState *state, String8 entity_id, CFG_ID workspace_id, UIShell_SidebarNode *out)
 {
@@ -187,7 +203,7 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       String8 builds_section = push_str8_copy(scratch.arena, builds->section->id);
       UIShell_LocalPin seed = {.ghost = str8_lit("lifecycle-seed"), .compact = 1,
         .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("project"), str8_lit("project:p"))};
-      uishell_sidebar_local_put_pin(state, &seed, builds_id, 0);
+      uishell_sidebar_local_add_pin(state, &seed, builds_id, 0);
       uishell_sidebar_observe(state, &split);
       uishell_sidebar_refresh(state);
       UIShell_SidebarNode seed_node = {0}, row_node = {0};
@@ -701,13 +717,13 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
   {
     split = uishell_root_controlled_split_from_window(scratch.arena, window);
     CFG_Node *workspace = split.inventory.first->mount.owner_cfg;
-    // The default group, as "home".
+    // The default group, as "home": stored as is, marked default before
+    // the old one goes, so the core never makes one of its own meanwhile.
     UIShell_LocalGroup *home = uishell_sidebar_local_group(window, uishell_sidebar_default_local_id);
     String8 home_section = home ? push_str8_copy(scratch.arena, home->section->id) : str8_zero();
     String8 home_label = home ? push_str8_copy(scratch.arena, home->label) : str8_zero();
-    U64 home_position = home ? home->position : 0;
-    uishell_sidebar_local_remove(state, str8_lit(".group"), uishell_sidebar_default_local_id);
-    uishell_sidebar_local_put_group(state, str8_lit("home"), home_label, home_position, home_section, 1);
+    uishell_workspace_lifecycle_put_default(state, str8_lit("home"), home_label, home_section);
+    wheelhouse_local_remove(state->core, uishell_sidebar_text(str8_lit(".group")), uishell_sidebar_text(uishell_sidebar_default_local_id), 0);
     LifecycleCheck(uishell_workspace_set_home(window, workspace, 1, str8_lit("gone"), str8_zero()), "home a workspace in a group that doesn't exist");
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);
@@ -718,8 +734,8 @@ uishell_workspace_lifecycle_diagnostics(CFG_Node *window)
       str8_match(uishell_sidebar_string(parent.entity.id), str8_lit("home"), 0) &&
       str8_find_needle(uishell_sidebar_string(row.key), 0, str8_lit(".unplaced"), 0) == uishell_sidebar_string(row.key).size;
     LifecycleCheck(placed, "a workspace whose group is gone lives in the default group, whatever its id");
-    uishell_sidebar_local_remove(state, str8_lit(".group"), str8_lit("home"));
-    uishell_sidebar_local_put_group(state, uishell_sidebar_default_local_id, home_label, home_position, home_section, 1);
+    uishell_workspace_lifecycle_put_default(state, uishell_sidebar_default_local_id, home_label, home_section);
+    wheelhouse_local_remove(state->core, uishell_sidebar_text(str8_lit(".group")), uishell_sidebar_text(str8_lit("home")), 0);
     uishell_workspace_set_home(window, workspace, 1, uishell_sidebar_default_local_id, str8_zero());
     uishell_sidebar_observe(state, &split);
     uishell_sidebar_refresh(state);

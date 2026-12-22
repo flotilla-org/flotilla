@@ -3620,7 +3620,16 @@ impl InProcessDaemon {
             Some(caller) if caller.host.is_some() => {
                 intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
             }
-            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => self.starter(&crew.crew_id).await,
+            Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => {
+                let starter = self.starter(&crew.crew_id).await;
+                if starter.is_none() {
+                    // A starter is fixed at admission (#5113): a crew whose session names no
+                    // harness thread yet (its first hook is not recorded here) starts a convoy no
+                    // seat started, which it then reaches only as its project's crew.
+                    warn!(crew = %crew.crew_id, "the starting crew's session names no thread here yet; the convoy records no starter");
+                }
+                starter
+            }
             _ => None,
         };
         command
@@ -6211,7 +6220,9 @@ impl ProjectOperations for InProcessDaemon {
     }
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
         if let Some(daemon) = self.self_weak.upgrade() {
-            tokio::spawn(flotilla_schema::reads::attributed(flotilla_schema::reads::caller("convoy start"), async move {
+            // Its admission's commits count for what the command that spawned it collects: a
+            // call's answer names them (#5113).
+            tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
                 daemon.supervise_convoy_start(task).await;
             }));
             true

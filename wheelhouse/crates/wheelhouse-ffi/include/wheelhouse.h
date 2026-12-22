@@ -525,6 +525,29 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_HOME_PROJECT 2
 
+// A local edit's kind; WheelhouseLocalIntent says which fields each reads.
+#define WHEELHOUSE_LOCAL_ADD_SECTION 0
+
+#define WHEELHOUSE_LOCAL_RENAME_SECTION 1
+
+#define WHEELHOUSE_LOCAL_DELETE_SECTION 2
+
+#define WHEELHOUSE_LOCAL_ADD_GROUP 3
+
+#define WHEELHOUSE_LOCAL_RENAME_GROUP 4
+
+#define WHEELHOUSE_LOCAL_DELETE_GROUP 5
+
+#define WHEELHOUSE_LOCAL_MOVE_GROUPS 6
+
+#define WHEELHOUSE_LOCAL_ADD_PIN 7
+
+#define WHEELHOUSE_LOCAL_MOVE_PIN 8
+
+#define WHEELHOUSE_LOCAL_REMOVE_PIN 9
+
+#define WHEELHOUSE_LOCAL_UPDATE_PIN 10
+
 // The overview's mode: the current workspace is open.
 #define WHEELHOUSE_OVERVIEW_WORKSPACE 0
 
@@ -2003,6 +2026,74 @@ typedef struct {
   uint32_t home_kind;
   WheelhouseText home;
 } WheelhouseWorkspaceLife;
+
+// A pin (a `.ref`, a ghost), known by its ghost id. `target` is empty when
+// it names none; a pin whose target is gone shows by its `label`.
+typedef struct {
+  WheelhouseText ghost;
+  WheelhouseEntity target;
+  WheelhouseText label;
+  WheelhouseText source;
+  uint32_t compact;
+} WheelhouseLocalPin;
+
+typedef struct {
+  WheelhouseText id;
+  WheelhouseText label;
+  // The default group: workspaces with no other home live in it, and it
+  // can't be deleted.
+  uint32_t is_default;
+  const WheelhouseLocalPin *pins;
+  size_t pin_count;
+} WheelhouseLocalGroup;
+
+typedef struct {
+  WheelhouseText id;
+  // Its title: a name of its own (`named`), else its groups' names.
+  WheelhouseText label;
+  uint32_t named;
+  const WheelhouseLocalGroup *groups;
+  size_t group_count;
+} WheelhouseLocalSection;
+
+// The local sections in order, each with its groups in order, each with
+// its pins in order.
+typedef struct {
+  // Changes whenever any of it does.
+  uint64_t generation;
+  const WheelhouseLocalSection *sections;
+  size_t section_count;
+} WheelhouseLocals;
+
+// An edit of the local sections, groups and pins (WHEELHOUSE_LOCAL_*). The
+// host makes new IDs. Each kind reads some fields:
+// ADD_SECTION `section`, and `group` and `label` for a group in it (empty
+// `group`: none); RENAME_SECTION `section` and `label` (empty: its groups'
+// names); DELETE_SECTION `section`; ADD_GROUP `section`, `group`, `label`;
+// RENAME_GROUP `group`, `label`; DELETE_GROUP `group`; MOVE_GROUPS the
+// `groups` array, and `section` with `after` (empty: before its first
+// group), or with `new_section` a new section of that ID at the end;
+// ADD_PIN `group`, `index` when `has_index` (else last), `ghost` and the
+// pin's facts (`target`, empty for none; `pin_label`, `source`,
+// `compact`); MOVE_PIN `ghost`, `group`, `index` when `has_index`;
+// REMOVE_PIN `ghost`; UPDATE_PIN `ghost` and the pin's facts.
+typedef struct {
+  uint32_t kind;
+  WheelhouseText section;
+  WheelhouseText group;
+  WheelhouseText label;
+  WheelhouseText after;
+  uint32_t new_section;
+  const WheelhouseText *groups;
+  size_t group_count;
+  WheelhouseText ghost;
+  uint32_t has_index;
+  size_t index;
+  WheelhouseEntity target;
+  WheelhouseText pin_label;
+  WheelhouseText source;
+  uint32_t compact;
+} WheelhouseLocalIntent;
 
 // A rectangle of the scene.
 typedef struct {
@@ -3562,6 +3653,11 @@ void wheelhouse_composer_popup_free(WheelhouseComposerPopup *popup);
 // workspace (<id> a hyphenated UUID).
 uint32_t wheelhouse_record_names(WheelhouseCore *h, WheelhouseBytes *out, char **error_out);
 
+// Changes whenever wheelhouse_record_names' list does (a workspace
+// registered or forgotten): read the names again only then. Allocates
+// nothing. 0 on error.
+uint64_t wheelhouse_record_names_generation(WheelhouseCore *h, char **error_out);
+
 // A record's generation, nonzero: it changes whenever the record does and
 // is never reused. 0 with an error for an unknown record. Store a record
 // when its generation differs from the one last stored.
@@ -3864,6 +3960,24 @@ uint32_t wheelhouse_workspace_seed_life(WheelhouseCore *h,
                                         WheelhouseText group,
                                         WheelhouseText project,
                                         char **error_out);
+
+// The local sections, groups and pins, borrowed from the core until the
+// next call that changes it: read it once a frame, and copy what is kept
+// longer. Allocates nothing while they haven't changed. NULL on error.
+const WheelhouseLocals *wheelhouse_locals_get(WheelhouseCore *h, char **error_out);
+
+// Keep a default group: whenever none is the default (on a fresh core,
+// after restoring records, after an edit), the core makes the default
+// section and group, "workspaces", named Workspaces.
+uint32_t wheelhouse_set_keeps_default_group(WheelhouseCore *h, uint32_t keep, char **error_out);
+
+// Apply a local edit as one intent: WHEELHOUSE_INTENT_ACCEPTED, _REFUSED
+// (the reason in `error_out`; nothing changed) or _INVALID. The core
+// renumbers, retitles and keeps the default group in the same change.
+uint32_t wheelhouse_apply_local_intent(WheelhouseCore *h,
+                                       const WheelhouseLocalIntent *intent,
+                                       uint64_t *request_out,
+                                       char **error_out);
 
 // Each frame, before reading it: the window's current workspace (zeroes for
 // none), its workspace region's width over height, the time, and whether

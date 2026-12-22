@@ -17,6 +17,7 @@ use flotilla_protocol::{
     result_set::{front_door_home, FLEET_HEADER},
     versions::{Interface, HEADER},
 };
+use flotilla_schema::Token;
 use http_body_util::BodyExt;
 use rigging_http_wire::{Encoding, Items};
 use tender_types::{api::BindingEntry, BindingState, UnavailableReason};
@@ -126,7 +127,10 @@ async fn run(door: &Path, call: &CommandCall, fleet: Option<&str>, progress: &mu
         loop {
             match items.take::<CallEvent>() {
                 Ok(None) => break,
-                Ok(Some(CallEvent::Finished { result })) => return Ok(Called::Answered(Box::new(result))),
+                Ok(Some(CallEvent::Finished { result, written })) => {
+                    let written = written.into_iter().map(|(home, position)| Token::new(home, position)).collect();
+                    return Ok(Called::Answered(Box::new(result), written));
+                }
                 Ok(Some(event)) => progress(event),
                 Err(error) => return Ok(Called::Lost(format!("its front door's call is unreadable: {error}"))),
             }
