@@ -12388,7 +12388,7 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
     }
     if(!has_ground && has_background) { ground = uishell_look_ground_from_background(background, text); }
     String8 names[] = {str8_lit("ground"), str8_lit("menu_bar"), str8_lit("background")};
-    for(U64 i = 0; i < 2 && (has_ground || has_background); i += 1)
+    for(U64 i = has_ground; i < 2 && (has_ground || has_background); i += 1)
     {
       ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
       node->pattern.tags.count = 2 + i;

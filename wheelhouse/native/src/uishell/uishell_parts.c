@@ -82,11 +82,9 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.radius_card = floor_f32(l.px*0.9f);
   l.radius_pill = 1e6f;
   l.radius_panel = floor_f32(l.px*Clamp(0.f, rd_setting_f32_from_name(str8_lit("panel_corner_radius")), 2.f)*Clamp(0.f, rd_setting_f32_from_name(str8_lit("rounded_corner_amount")), 1.f));
-  l.panel_gap = 2.f*rd_panel_inset_px(size);
-  l.row_pad = uishell_look_row_pad(size);
   l.section_pad = uishell_look_section_pad(size);
   l.control_h = floor_f32(l.px*1.6f);
-  l.row_h = floor_f32(l.px*1.45f) + l.row_pad;
+  l.row_h = floor_f32(l.px*1.45f) + uishell_look_row_pad(size);
   l.background = ui_color_from_name(str8_lit("background"));
   l.on_ground = rd_panels_on_ground();
   l.ground = l.on_ground ? uishell_look_theme_color(str8_lit("ground"), str8_lit("background")) : l.background;

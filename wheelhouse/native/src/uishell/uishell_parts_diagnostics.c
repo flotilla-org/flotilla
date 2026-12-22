@@ -285,7 +285,7 @@ uishell_look_diagnostics(RD_WindowState *ws)
     UIShell_Look look = {0};
     UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12) { look = uishell_look(); }
     UIShell_LookDiagPanel a = uishell_look_diag_panel(scratch, ws, owner, left, content), b = uishell_look_diag_panel(scratch, ws, owner, right, content);
-    PartsCheck(look.panel_gap > 0 && b.rect.x0 - a.rect.x1 == look.panel_gap, "Cards: panels stand the look's gap apart");
+    PartsCheck(rd_panel_inset_px(12) > 0 && b.rect.x0 - a.rect.x1 == 2*rd_panel_inset_px(12), "Cards: panels stand the look's gap apart");
     PartsCheck(length_3f32(sub_3f32(a.corner.xyz, look.ground.xyz)) < 0.02f && uishell_parts_diag_same_color(a.middle, content),
                "Cards: the ground shows through a panel's corner, over its content");
 

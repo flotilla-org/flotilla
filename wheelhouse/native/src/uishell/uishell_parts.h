@@ -21,12 +21,9 @@ struct UIShell_Look
   F32 radius_card;
   // Past half a box's height: a pill.
   F32 radius_pill;
-  // A panel beside others: its corners, and the space between two.
+  // The corners of a panel beside others.
   F32 radius_panel;
-  F32 panel_gap;
-  // What the window's look adds to a row's height, and around a page and a
-  // group of rows.
-  F32 row_pad;
+  // What the window's look adds around a page and a group of rows.
   F32 section_pad;
   F32 control_h;
   F32 row_h;

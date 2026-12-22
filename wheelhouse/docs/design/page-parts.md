@@ -27,12 +27,12 @@ the parts grow with the font.
 |---|---|
 | `line` | A line of text in a text box |
 | `space_xs` … `space_l` | Gaps: a menu's inset, a card's padding, between parts, a page's margin |
-| `row_pad`, `section_pad` | What the window's look adds to a row, and round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
+| `section_pad` | What the window's look adds round a page or a group; 0 in Classic. Terminals, tables and code don't use them |
 | `radius_small` | A row or a quiet button |
 | `radius_card` | Cards, tiles, menus and a prompt's bubble |
-| `radius_panel`, `panel_gap` | A panel's corners, and the gap between panels |
+| `radius_panel` | A panel's corners |
 | `radius_pill` | Buttons and chips: past half a box's height it draws a pill |
-| `control_h`, `row_h` | A button or chip; a menu row |
+| `control_h`, `row_h` | A button or chip; a menu row, with what the look adds to a row |
 | `on_ground`, `ground` | Whether panels sit on a ground, and its colour: the theme's `ground background`, or one made from its `background` |
 | `surface`, `surface_faint` | A card, and a fainter one (a prompt not yet sent) |
 | `raised`, `raised_rule` | A menu and its edge, above the page and a card: on a ground in a dark theme, a step from the page toward the text; otherwise the theme's selected-tab fill, lifted past a card's in a dark theme |
