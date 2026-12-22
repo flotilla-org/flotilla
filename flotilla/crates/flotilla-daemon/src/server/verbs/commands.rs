@@ -51,6 +51,17 @@ impl ConvoyCommands for RoutedCommands {
         }
     }
 
+    /// The convoys and artifacts this host reads, its own and those replicated here, with the
+    /// bodies its blob tiers hold.
+    async fn wait_reads(&self) -> Result<flotilla_crew::verbs::WaitReads, String> {
+        let reads = self.daemon.resource_reads();
+        Ok(flotilla_crew::verbs::WaitReads {
+            convoys: reads.queried(),
+            artifacts: reads.queried(),
+            bodies: self.daemon.artifact_bodies().await,
+        })
+    }
+
     /// A message verb, run here as the caller (#5002).
     async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<serde_json::Value, String> {
         match call {

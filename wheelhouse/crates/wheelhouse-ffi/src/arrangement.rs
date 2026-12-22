@@ -114,6 +114,11 @@ pub const WHEELHOUSE_EDIT_RESIZE: u32 = 13;
 pub const WHEELHOUSE_EDIT_EQUALIZE: u32 = 14;
 /// Every tab of `tab` becomes `to`.
 pub const WHEELHOUSE_EDIT_READDRESS: u32 = 15;
+/// Closes `tab`: removed, its successor selected when it was (the rule
+/// close-tab follows).
+pub const WHEELHOUSE_EDIT_CLOSE_TAB: u32 = 16;
+/// As WHEELHOUSE_EDIT_CLOSE_TAB, keeping its View.
+pub const WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW: u32 = 17;
 
 /// One edit: `kind` and the fields it reads.
 #[repr(C)]
@@ -265,6 +270,15 @@ impl EditDoc {
     }
 }
 
+/// Going round a panel's tabs: RIGHT forwards, LEFT backwards.
+fn forward(raw: u32) -> Result<bool, String> {
+    match raw {
+        WHEELHOUSE_DIR_RIGHT => Ok(true),
+        WHEELHOUSE_DIR_LEFT => Ok(false),
+        other => Err(format!("a tab goes right or left, not {other}")),
+    }
+}
+
 pub(crate) fn dir(raw: u32) -> Result<Option<Dir>, String> {
     Ok(match raw {
         WHEELHOUSE_DIR_LEFT => Some(Dir::Left),
@@ -310,6 +324,8 @@ pub(crate) fn read_edit(e: &WheelhouseEdit) -> Result<Edit<WheelhouseTab>, Strin
         WHEELHOUSE_EDIT_RESIZE => Edit::Resize { panel: panel(e.panel), delta: e.delta, floor: e.floor },
         WHEELHOUSE_EDIT_EQUALIZE => Edit::Equalize { panel: panel(e.panel) },
         WHEELHOUSE_EDIT_READDRESS => Edit::Readdress { from: need_tab()?, to: e.to },
+        WHEELHOUSE_EDIT_CLOSE_TAB => Edit::CloseTab { tab: need_tab()?, keep_view: false },
+        WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW => Edit::CloseTab { tab: need_tab()?, keep_view: true },
         other => return Err(format!("unknown edit {other}")),
     })
 }
@@ -444,6 +460,15 @@ pub const WHEELHOUSE_INTENT_REORDER_PANEL: u32 = 6;
 pub const WHEELHOUSE_INTENT_RESIZE_PANEL: u32 = 7;
 /// A boundary double-click: the boundary after `panel` evens.
 pub const WHEELHOUSE_INTENT_EQUALIZE_PANEL: u32 = 8;
+/// Selects the tab next to `panel`'s Selected View, going round it towards
+/// `dir`: WHEELHOUSE_DIR_RIGHT the next, WHEELHOUSE_DIR_LEFT the previous.
+pub const WHEELHOUSE_INTENT_CYCLE_TAB: u32 = 9;
+/// Moves `tab` one place among its panel's shown tabs towards `dir` (RIGHT
+/// or LEFT), wrapping round, selected there.
+pub const WHEELHOUSE_INTENT_SHIFT_TAB: u32 = 10;
+/// The nearest split above `panel` whose children sit side by side moves
+/// its first child after its last.
+pub const WHEELHOUSE_INTENT_ROTATE_COLUMNS: u32 = 11;
 
 /// A Workspace's arrangement.
 pub const WHEELHOUSE_OWNER_WORKSPACE: u32 = 0;
@@ -498,6 +523,9 @@ pub(crate) fn read_intent(i: &WheelhouseArrangementIntent) -> Result<Intent<Whee
         WHEELHOUSE_INTENT_REORDER_PANEL => Intent::ReorderPanel { owner, panel: p, after: option_panel(i.after_panel) },
         WHEELHOUSE_INTENT_RESIZE_PANEL => Intent::ResizePanel { owner, panel: p, delta: i.delta, floor: i.floor },
         WHEELHOUSE_INTENT_EQUALIZE_PANEL => Intent::EqualizePanel { owner, panel: p },
+        WHEELHOUSE_INTENT_CYCLE_TAB => Intent::CycleTab { owner, panel: p, forward: forward(i.dir)? },
+        WHEELHOUSE_INTENT_SHIFT_TAB => Intent::ShiftTab { owner, tab: need_tab()?, forward: forward(i.dir)? },
+        WHEELHOUSE_INTENT_ROTATE_COLUMNS => Intent::RotateColumns { owner, panel: p },
         other => return Err(format!("unknown intent {other}")),
     })
 }
@@ -547,6 +575,9 @@ pub extern "C" fn wheelhouse_arrangement_intent_name(kind: u32) -> Text {
         WHEELHOUSE_INTENT_REORDER_PANEL => Some(Intent::ReorderPanel { owner, panel: p, after: None }),
         WHEELHOUSE_INTENT_RESIZE_PANEL => Some(Intent::ResizePanel { owner, panel: p, delta: 0.0, floor: 0.0 }),
         WHEELHOUSE_INTENT_EQUALIZE_PANEL => Some(Intent::EqualizePanel { owner, panel: p }),
+        WHEELHOUSE_INTENT_CYCLE_TAB => Some(Intent::CycleTab { owner, panel: p, forward: true }),
+        WHEELHOUSE_INTENT_SHIFT_TAB => Some(Intent::ShiftTab { owner, tab, forward: true }),
+        WHEELHOUSE_INTENT_ROTATE_COLUMNS => Some(Intent::RotateColumns { owner, panel: p }),
         _ => None,
     };
     Text::borrowed(intent.map_or("", |i| i.name()))

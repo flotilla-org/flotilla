@@ -109,8 +109,7 @@ uishell_sidebar_local_homed_count(CFG_Node *window, UIShell_LocalSection *sectio
   return count;
 }
 
-// Closes every View showing local section `id`, selecting a neighbour where
-// one was selected, as close_tab does.
+// Closes every View showing local section `id`, as close_tab does.
 internal void
 uishell_sidebar_local_close_views(CFG_Node *window, String8 id)
 {
@@ -121,13 +120,7 @@ uishell_sidebar_local_close_views(CFG_Node *window, String8 id)
   {
     if(!str8_match(v->node->string, str8_lit("sidebar_section"), 0) ||
        !str8_match(uishell_sidebar_section_key(v->node), key, 0)) { continue; }
-    RD_ArrangementPanel *panel = rd_arrangement_panel_from_id(v->arrangement, v->panel);
-    RD_ArrangementTab *tab = rd_arrangement_tab_from_view(panel, v->view);
-    RD_ArrangementTab *neighbour = tab == 0 ? 0 : tab->next ? tab->next : tab->prev;
-    RD_ViewAddress next = neighbour ? neighbour->view : rd_nil_view_address;
-    B32 selected = tab != 0 && rd_view_address_match(panel->selected, tab->view);
     uishell_sidebar_docks_remove(&docks, v);
-    if(selected && neighbour) { rd_arrangement_select(v->arrangement, panel->id, next); }
   }
   uishell_sidebar_docks_set(&docks);
   scratch_end(scratch);

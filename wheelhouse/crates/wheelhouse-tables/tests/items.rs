@@ -45,11 +45,14 @@ fn the_subjects_table_follows_the_subjects() {
     let (mut table, mut grid) = Table::from_items(sidebar.subjects().description(), METRICS);
     assert!(table.sync_items(&mut grid, &sidebar.subjects()));
     assert!(labels(&mut table, &mut grid).contains("Alpha"));
+    let at = table.revision();
     assert!(!table.sync_items(&mut grid, &sidebar.subjects()), "nothing changed");
+    assert_eq!(table.revision(), at, "nothing to read again");
 
     label(&mut sidebar, "project:p/convoy:b", Some("Beta"));
     label(&mut sidebar, "project:p/convoy:a", Some("Apex"));
     assert!(table.sync_items(&mut grid, &sidebar.subjects()));
+    assert!(table.revision() > at, "a cell's text changed");
     let shown = labels(&mut table, &mut grid);
     assert!(shown.contains("Apex") && shown.contains("Beta") && !shown.contains("Alpha"), "{shown:?}");
 

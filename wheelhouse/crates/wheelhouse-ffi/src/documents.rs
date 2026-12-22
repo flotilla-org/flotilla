@@ -101,6 +101,9 @@ pub const WHEELHOUSE_NOTE_DUPLICATE: u32 = 5;
 /// A workspace slot the Workspace Layout doesn't show, in slot order. It
 /// still resolves; a commit that gives it a tab places it.
 pub const WHEELHOUSE_NOTE_UNPLACED: u32 = 6;
+/// A section the core placed while a commit over stale was stale, which the
+/// commit, not having it, closed: the host restores it.
+pub const WHEELHOUSE_NOTE_CLOSED_WHILE_STALE: u32 = 7;
 
 #[repr(C)]
 pub struct WheelhouseNote {
@@ -435,6 +438,26 @@ pub unsafe extern "C" fn wheelhouse_arrangement_commit(
     .unwrap_or(ptr::null_mut())
 }
 
+/// As wheelhouse_arrangement_commit, but a stale commit is made once more at
+/// the generation that made it stale, keeping the core's change and the
+/// host's: the result is COMMITTED, or NULL with an error.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_arrangement_commit_over_stale(
+    h: *mut WheelhouseCore,
+    workspace: WorkspaceIdView,
+    doc: *const WheelhouseArrangementDoc,
+    expected_generation: u64,
+    error_out: *mut *mut c_char,
+) -> *mut WheelhouseWorkspaceArrangement {
+    run(h, error_out, |h| {
+        let doc = read_workspace_doc(doc.as_ref().ok_or("null document")?)?;
+        let workspace = workspace.into();
+        let status = status(h.sidebar.set_arrangement_over_stale(workspace, doc, expected_generation))?;
+        Ok(workspace_c(h.sidebar.arrangement(workspace)?, status))
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
 /// Keep the user's arrangement over the provider's change.
 pub const WHEELHOUSE_ARRANGEMENT_KEEP: u32 = 0;
 /// Follow the provider's arrangement, or the Workspace Layout's template,
@@ -548,7 +571,7 @@ pub unsafe extern "C" fn wheelhouse_layout_choose(
     .is_some() as u32
 }
 
-fn sidebar_c(view: SidebarView, report: &Report, status: u32) -> *mut WheelhouseSidebarArrangement {
+fn sidebar_c(view: SidebarView, report: &Report, status: u32, closed_while_stale: BTreeSet<String>) -> *mut WheelhouseSidebarArrangement {
     let dock = Panels::of(&view.doc.dock.root);
     let report = report.clone();
     let notes = notes([
@@ -557,6 +580,7 @@ fn sidebar_c(view: SidebarView, report: &Report, status: u32) -> *mut Wheelhouse
         (WHEELHOUSE_NOTE_PLACED, view.placed.iter().collect()),
         (WHEELHOUSE_NOTE_RESTORED, report.restored.iter().collect()),
         (WHEELHOUSE_NOTE_DUPLICATE, report.duplicates.iter().collect()),
+        (WHEELHOUSE_NOTE_CLOSED_WHILE_STALE, closed_while_stale.iter().collect()),
     ]);
     let value = WheelhouseSidebarArrangement {
         status,
@@ -566,15 +590,15 @@ fn sidebar_c(view: SidebarView, report: &Report, status: u32) -> *mut Wheelhouse
         notes: notes.as_ptr(),
         note_count: notes.len(),
     };
-    give(value, (view, report, dock, notes))
+    give(value, (view, report, dock, closed_while_stale, notes))
 }
-type SidebarKeep = (SidebarView, Report, Panels, Vec<WheelhouseNote>);
+type SidebarKeep = (SidebarView, Report, Panels, BTreeSet<String>, Vec<WheelhouseNote>);
 
 /// The sidebar arrangement after a compare-and-set.
 fn sidebar_after(h: &WheelhouseCore, result: Result<Report, CommitError>) -> Result<*mut WheelhouseSidebarArrangement, String> {
     let status = status(result)?;
     let (view, report) = h.sidebar.sidebar_arrangement();
-    Ok(sidebar_c(view, report, status))
+    Ok(sidebar_c(view, report, status, BTreeSet::new()))
 }
 
 /// The sidebar arrangement. Free it with wheelhouse_sidebar_arrangement_free.
@@ -590,7 +614,7 @@ pub unsafe extern "C" fn wheelhouse_sidebar_arrangement_get(
 ) -> *mut WheelhouseSidebarArrangement {
     run(h, error_out, |h| {
         let (view, report) = h.sidebar.sidebar_arrangement();
-        Ok(sidebar_c(view, report, WHEELHOUSE_COMMITTED))
+        Ok(sidebar_c(view, report, WHEELHOUSE_COMMITTED, BTreeSet::new()))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -612,6 +636,29 @@ pub unsafe extern "C" fn wheelhouse_sidebar_arrangement_commit(
         let doc = SidebarDoc { dock: ArrangementDoc { root: one_root(read_doc(&doc.dock)?)?, docks: Vec::new() } };
         let result = h.sidebar.set_sidebar_arrangement(doc, expected_generation);
         sidebar_after(h, result)
+    })
+    .unwrap_or(ptr::null_mut())
+}
+
+/// As wheelhouse_sidebar_arrangement_commit, but a stale commit is made once
+/// more at the generation that made it stale, noting what that closed
+/// (WHEELHOUSE_NOTE_CLOSED_WHILE_STALE).
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_sidebar_arrangement_commit_over_stale(
+    h: *mut WheelhouseCore,
+    doc: *const WheelhouseSidebarDoc,
+    expected_generation: u64,
+    error_out: *mut *mut c_char,
+) -> *mut WheelhouseSidebarArrangement {
+    run(h, error_out, |h| {
+        let doc = doc.as_ref().ok_or("null document")?;
+        let doc = SidebarDoc { dock: ArrangementDoc { root: one_root(read_doc(&doc.dock)?)?, docks: Vec::new() } };
+        let (status, placed) = match h.sidebar.set_sidebar_arrangement_over_stale(doc, expected_generation) {
+            Ok((_, placed)) => (WHEELHOUSE_COMMITTED, placed),
+            Err(error) => (status::<()>(Err(error))?, Default::default()),
+        };
+        let (view, report) = h.sidebar.sidebar_arrangement();
+        Ok(sidebar_c(view, report, status, placed))
     })
     .unwrap_or(ptr::null_mut())
 }
@@ -787,6 +834,16 @@ mod tests {
             // A stale commit returns the current document.
             let stale = wheelhouse_arrangement_commit(h, ws, &doc(&panels), 0, ptr::null_mut());
             assert_eq!(((*stale).status, (*stale).generation), (WHEELHOUSE_STALE, c.generation));
+            // Committed over stale, it is made again at the current generation.
+            let swapped = [text("u:2"), text("u:1"), text("u:3")];
+            let edited = [panel(NONE, "root", &[], NONE), panel(0, "1", &[], NONE), panel(1, "2", &swapped, 0)];
+            let again = wheelhouse_arrangement_commit_over_stale(h, ws, &doc(&edited), 0, ptr::null_mut());
+            assert_eq!((*again).status, WHEELHOUSE_COMMITTED);
+            assert!((*again).generation > c.generation);
+            assert_eq!(shape((*again).doc), ["root(-1):<-1>", "1(0):<-1>", "2(1):u:2,u:1,u:3<0>"]);
+            let current = (*again).generation;
+            let once = wheelhouse_arrangement_commit_over_stale(h, ws, &doc(&edited), current, ptr::null_mut());
+            assert_eq!(((*once).status, (*once).generation), (WHEELHOUSE_COMMITTED, current));
             // Malformed documents are invalid, with a reason.
             let two_roots = [panel(NONE, "a", &tabs, 0), panel(NONE, "b", &tabs[..1], 0)];
             let later_parent = [panel(1, "a", &tabs, 0), panel(NONE, "b", &[], NONE)];

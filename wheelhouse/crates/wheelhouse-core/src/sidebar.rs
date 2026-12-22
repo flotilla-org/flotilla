@@ -33,7 +33,7 @@ use crate::{
     },
     target_resolution::{PortableResolution, SavedResolution},
     template_config::{parse_template_config_kdl, TemplateConfigCatalog},
-    versioned::{Clock, CommitError, Versioned},
+    versioned::{commit_over_stale, Clock, CommitError, Versioned},
     workspace::{Subject, WorkspaceRecord},
     workspace_layout::{LayoutPlan, Planner},
     DisplayVariableValue, EntityRef, MaterializeLatentRequest, MetadataPatch, MetadataTarget, MetadataValue, MetadataValueUpdate, NodeKey,
@@ -1802,6 +1802,18 @@ impl Sidebar {
         self.with_workspace(workspace, |record, clock, _, planner| record.commit_arrangement(clock, doc, expected, planner))
     }
 
+    /// [`Sidebar::set_arrangement`], made once more at the generation that
+    /// made it stale, keeping the core's change and the host's.
+    pub fn set_arrangement_over_stale(
+        &mut self,
+        workspace: WorkspaceId,
+        doc: ArrangementDoc,
+        expected: u64,
+    ) -> Result<ArrangementCommit, CommitError> {
+        let commit = |sidebar: &mut Self, expected| sidebar.set_arrangement(workspace, doc.clone(), expected);
+        commit_over_stale(self, expected, commit, |_| {})
+    }
+
     /// Settle a provider change to an arrangement the user owns: keep the
     /// user's, or follow the provider's again (which also drops soft
     /// overrides). Returns the generation after the call.
@@ -1927,6 +1939,23 @@ impl Sidebar {
     /// invalid commit changes nothing; neither invalidates the snapshot.
     pub fn set_sidebar_arrangement(&mut self, doc: SidebarDoc, expected: u64) -> Result<Report, CommitError> {
         self.edit_sidebar_arrangement(expected, |stored, declared| stored.commit(declared, doc))
+    }
+
+    /// [`Sidebar::set_sidebar_arrangement`], made once more at the generation
+    /// that made it stale. Also returns the sections the core had placed by
+    /// then (flotilla-org/wheelhouse#372) that `doc`, not having them,
+    /// closed: the host restores what it didn't mean to close.
+    pub fn set_sidebar_arrangement_over_stale(
+        &mut self,
+        doc: SidebarDoc,
+        expected: u64,
+    ) -> Result<(Report, BTreeSet<String>), CommitError> {
+        let mut placed = BTreeSet::new();
+        let tabs: BTreeSet<String> = doc.tabs().into_iter().map(str::to_owned).collect();
+        let commit = |sidebar: &mut Self, expected| sidebar.set_sidebar_arrangement(doc.clone(), expected);
+        let report = commit_over_stale(self, expected, commit, |sidebar| placed = sidebar.sidebar_arrangement().0.placed)?;
+        placed.retain(|key| !tabs.contains(key));
+        Ok((report, placed))
     }
 
     /// Reopen a closed section by its hints, with an equal share of its host.

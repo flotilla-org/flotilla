@@ -203,6 +203,18 @@ pub enum ArtifactBody {
     File(PathBuf),
 }
 
+/// Artifact bodies read through this host's blob tiers, by digest (#4969).
+pub struct BlobArtifactBodies {
+    pub blobs: Arc<dyn BlobStore>,
+}
+
+#[async_trait::async_trait]
+impl flotilla_crew::children::ArtifactBodies for BlobArtifactBodies {
+    async fn bytes(&self, digest: &str) -> Result<Option<Vec<u8>>, String> {
+        self.blobs.get(&BlobDigest::parse(digest)?).await
+    }
+}
+
 /// The daemon owns both the envelope write and every blob-store operation.
 pub struct ArtifactService<'a> {
     pub artifacts: &'a dyn KindListed<Artifact>,

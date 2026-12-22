@@ -234,6 +234,14 @@ struct LeafSubscriptionTableInner {
     issues: IssueRefresher,
     reconciler_tx: broadcast::Sender<String>,
     turn_delivery: Mutex<Arc<dyn TurnDeliveryActuator>>,
+    /// Where a started convoy's report body is read, for the turn its starter is told (#4969).
+    artifact_bodies: Mutex<Arc<dyn crate::children::ArtifactBodies>>,
+    /// The turns started convoys' starters were told, so a convoy judged again is not told again.
+    children_told: std::sync::Mutex<HashSet<children::Told>>,
+    /// Ended launches that retired before a pass told their starters, read by name with how they
+    /// ended, by namespace and name: each pass tells them, as it does the convoys it holds, and
+    /// leaves out each once told (#4969).
+    retired_children: std::sync::Mutex<HashMap<(String, String), flotilla_resources::ResourceObject<flotilla_resources::Convoy>>>,
     /// Which vessels may be suspended while their crews wait.
     vessel_suspension: Mutex<Arc<dyn crate::ports::VesselSuspension>>,
     /// Each vessel's last activity sample read, by vessel launch.
@@ -354,6 +362,9 @@ impl LeafSubscriptionTable {
                 issues,
                 reconciler_tx,
                 turn_delivery: Mutex::new(Arc::new(UnavailableTurnDeliveryActuator)),
+                artifact_bodies: Mutex::new(Arc::new(crate::children::NoArtifactBodies)),
+                children_told: Default::default(),
+                retired_children: Default::default(),
                 vessel_suspension: Mutex::new(Arc::new(crate::ports::NoSuspension)),
                 activity_samples: Default::default(),
                 episode_limit,
@@ -382,6 +393,15 @@ impl LeafSubscriptionTable {
 
     pub async fn set_turn_delivery_actuator(&self, actuator: Arc<dyn TurnDeliveryActuator>) {
         *self.inner.turn_delivery.lock().await = actuator;
+    }
+
+    /// Where started convoys' report bodies are read, for the turns their starters are told.
+    pub async fn set_artifact_bodies(&self, bodies: Arc<dyn crate::children::ArtifactBodies>) {
+        *self.inner.artifact_bodies.lock().await = bodies;
+    }
+
+    pub async fn artifact_bodies(&self) -> Arc<dyn crate::children::ArtifactBodies> {
+        self.inner.artifact_bodies.lock().await.clone()
     }
 
     pub async fn set_vessel_suspension(&self, suspension: Arc<dyn crate::ports::VesselSuspension>) {
@@ -466,6 +486,7 @@ impl LeafSubscriptionTable {
     }
 }
 
+mod children;
 mod routing;
 mod schedule;
 mod sources;

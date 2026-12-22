@@ -2074,13 +2074,7 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
       CFG_Node *older = rd_cfg_from_view(previous);
       if(older != &cfg_nil_node && older != view)
       {
-        RD_ArrangementPanel *older_panel = rd_arrangement_panel_from_view(a, previous);
-        if(rd_view_address_match(older_panel->selected, previous))
-        {
-          RD_ArrangementTab *t = rd_arrangement_tab_from_view(older_panel, previous);
-          rd_arrangement_select(a, older_panel->id, t->prev ? t->prev->view : t->next ? t->next->view : rd_nil_view_address);
-        }
-        rd_arrangement_detach_tab(a, previous);
+        rd_arrangement_close_tab(a, previous, 1, rd_tab_is_shown);
         rd_view_states_release_view(previous);
         rd_view_presentation_release(previous);
         cfg_node_release(rd_state->cfg, older);
@@ -2362,8 +2356,7 @@ uishell_store_release_previous(CFG_Node *view)
     {
       next = t->next;
       if(!str8_match(uishell_store_previous_of(rd_cfg_from_view(t->view)), key, 0)) { continue; }
-      if(rd_view_address_match(p->selected, t->view)) { rd_arrangement_select(a, p->id, t->prev ? t->prev->view : next ? next->view : rd_nil_view_address); }
-      rd_arrangement_remove_tab(a, t->view);
+      rd_arrangement_close_tab(a, t->view, 0, rd_tab_is_shown);
     }
   }
   rd_arrangement_set(a);
@@ -2808,17 +2801,8 @@ uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8 key)
     U64 expected = marked && entry->generation ? entry->generation : stored->generation;
     WheelhouseArrangementDoc commit = uishell_store_doc_out(&doc);
     char *error = 0;
-    WheelhouseWorkspaceArrangement *after = 0;
-    // Stale, as in uishell_store_sync_owner: committing at the new
-    // generation reconciles the core's change again, keeping both.
-    for(U32 attempt = 0; attempt < 2; attempt++)
-    {
-      wheelhouse_arrangement_free(after);
-      after = UIShell_StoreCall(state, wheelhouse_arrangement_commit(state->core, workspace, &commit, expected, &error));
-      state->store_commits += 1;
-      if(!after || after->status != WHEELHOUSE_STALE) { break; }
-      expected = after->generation;
-    }
+    WheelhouseWorkspaceArrangement *after = UIShell_StoreCall(state, wheelhouse_arrangement_commit_over_stale(state->core, workspace, &commit, expected, &error));
+    state->store_commits += 1;
     if(after && after->status == WHEELHOUSE_COMMITTED)
     {
       entry->generation = after->generation;
@@ -3499,16 +3483,10 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   WheelhouseArrangementDoc out = uishell_store_doc_out(&doc);
   WheelhouseWorkspaceArrangement *after = 0;
   char *error = 0;
-  for(U32 attempt = 0; ok && attempt < 2; attempt++)
+  if(ok)
   {
-    error = 0;
-    wheelhouse_arrangement_free(after);
-    after = UIShell_StoreCall(state, wheelhouse_arrangement_commit(state->core, workspace, &out, expected, &error));
+    after = UIShell_StoreCall(state, wheelhouse_arrangement_commit_over_stale(state->core, workspace, &out, expected, &error));
     state->store_commits += 1;
-    if(!after || after->status != WHEELHOUSE_STALE) { break; }
-    // Stale: the core reconciled a provider's change since. Committing at
-    // the new generation reconciles it again, keeping both.
-    expected = after->generation;
   }
   B32 committed = ok && after && after->status == WHEELHOUSE_COMMITTED;
   if(ok && !committed)
