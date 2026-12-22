@@ -525,6 +525,18 @@ async fn a_merge_names_its_head_and_a_driver_comments() {
     assert_eq!(comment.body["user"]["login"], "rehearsal");
     assert_eq!(harness.api_get(&format!("/pulls/{number}")).await.body["comments"], 1);
 
+    // The driver opens an unreliable test's issue as the token's owner; one with no title is refused.
+    let opened =
+        harness.api_send(Method::POST, "/issues", json!({"title": "Unreliable test: root//a:b", "body": "failed, then passed"})).await;
+    assert_eq!((opened.status, opened.body["user"]["login"].as_str()), (StatusCode::CREATED, Some("rehearsal")), "{}", opened.body);
+    let read = harness.api_get(&format!("/issues/{}", opened.body["number"])).await;
+    assert_eq!(
+        (read.body["title"].as_str(), read.body["body"].as_str()),
+        (Some("Unreliable test: root//a:b"), Some("failed, then passed"))
+    );
+    let untitled = harness.api_send(Method::POST, "/issues", json!({"title": " "})).await;
+    assert_eq!(untitled.status, StatusCode::UNPROCESSABLE_ENTITY);
+
     let merged = harness.api_send(Method::POST, &format!("/pulls/{number}/merge"), json!({"Do": "squash", "head_commit_id": later})).await;
     assert_eq!(merged.status, StatusCode::OK, "{}", merged.body);
     let read = harness.api_get(&format!("/pulls/{number}")).await;

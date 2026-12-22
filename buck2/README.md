@@ -239,7 +239,7 @@ throwaway crates of their own, offline, as other tests run `git` or `python3`.
 [remote-steps.md](remote-steps.md) says, for every test target, whether it could run as a
 remote execution step, and what each one that cannot needs.
 
-Which tests run on a pull request:
+Which tests a change can affect (what a staging batch, or a pull request labelled `ci:full`, runs):
 
 ```sh
 buck2/affected_tests.py "$(git merge-base origin/main HEAD)" HEAD
@@ -296,6 +296,9 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   `lint.py graph` (in the generated files job) fails when one does. A library is linted twice,
   alone and with its unit tests: only the first reports code that nothing but a test uses
   (`dead_code`, unused imports) and code under `cfg(not(test))`.
+- **Linux tests**: `linux_test.py` decides whether the Test job runs (once per staging batch;
+  `flotilla/docs/staging-lane.md`, "The Linux tests"), against what, and reports which targets
+  failed and which of the batch's pull requests can affect them.
 - **Doctests**: a library with doctests (a code block in its sources) has `doctests = True`;
   `buck2 test` of the library runs them, and `affected_tests.py` selects it.
 - **Feature variants**: a crate built with other features than the tree's resolution is a

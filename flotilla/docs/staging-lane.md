@@ -12,7 +12,7 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | --- | --- | --- |
 | `build-generation` | the build host | builds a Linux candidate from one commit with that commit's `build-candidate.sh`, builds its `dummy-fleet-catalog`, and stages the generation |
 | `stage-generation` | (called by `build-generation`) | writes the generation's `generation.json` with `lab-fleet-promote`'s own manifest builder, without Forgejo |
-| `drive` | the build host, on a timer (`setup-driver`) | batches the green pull requests into `staging`, then builds, publishes and tests it, and records the batch's pass or fail |
+| `drive` | the build host, on a timer (`setup-driver`) | batches the green pull requests into `staging`, then builds, publishes and tries it on the lane hosts while GitHub runs its Linux tests, and records the batch's pass or fail |
 | `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
 | `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
@@ -92,7 +92,8 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
 2. otherwise makes a batch: `main`, with every open, non-draft pull request against
    it (and the ready layers of each stack, [below](#stacks)) whose head's required checks (those `main`'s rulesets require: Format, Clippy
    and Test; every check run if none are required) are complete and green, merged
-   in pull request order. A pull request that conflicts with the batch so far is
+   in pull request order. Test counts when it passed or was
+   [skipped on purpose](#the-linux-tests). A pull request that conflicts with the batch so far is
    left out and named. When the batch's tree differs from `staging`'s, the driver
    pushes a merge commit to `staging` whose first parent is the old `staging` and
    whose second is the batch, with the batch's tree. `staging` only moves forward,
@@ -100,15 +101,18 @@ build host (feta) runs a pass ten minutes after the last one ends. A pass:
    and a pull request that closed or changed drops out of the next batch without a
    reset. The commit's message names each pull request in it and each left out, and
    carries a `Staging-Batch:` trailer with the base and the pull requests' heads;
-3. builds the commit's generation (`build-generation`), publishes it (`publish`)
-   and waits for each lane host's scenario result for that generation. A host whose
-   follower refuses the install ends the wait early; a missing result after 45
-   minutes is a failure.
+3. runs two things side by side. The **trial** builds the commit's generation
+   (`build-generation`), publishes it (`publish`) and waits for each lane host's
+   scenario result for that generation. A host whose follower refuses the install
+   ends the wait early; a missing result after 45 minutes is a failure. The
+   [**Linux tests**](#the-linux-tests) run on GitHub for the same commit. The batch
+   passes only if both do.
 
 Each tested commit adds a line to `~/.local/state/staging-lane-driver/batches.jsonl`
 on the build host: the commit, the pull requests in it and those left out, the
-generation, the channel mode (`local` or `forgejo`), each host's result and the
-times. With an `ntfy` section in the driver's configuration the pass or fail is
+generation, the channel mode (`local` or `forgejo`), each host's result, the Linux
+tests' result (`tests`: the run, its attempts, what failed and what was unreliable)
+and the times. With an `ntfy` section in the driver's configuration the pass or fail is
 also posted to that topic (`staging-lane`, with the `staging-lane` user's token,
 which writes that topic only). The driver never moves any channel but `staging`.
 
@@ -152,16 +156,71 @@ nor does a stack based on a branch other than `main`; each pass logs them.
 GitHub refuses the ordinary merge of any pull request in a stack, including the last one
 left. To merge by hand, use `gh stack merge`.
 
+### The Linux tests
+
+The full Linux tests, buck2.yml's `Test` job, run once per batch:
+
+| Where | `Test` |
+| --- | --- |
+| a pull request | skipped, unless it is labelled `ci:full` (read when the run starts: after labelling, push again or re-run all jobs). Its other jobs run as before, and its crew runs the tests of the packages it changed |
+| a push to `staging` | builds every target and tests what the batch changes. It compares with the `main` commit in the batch's own `Staging-Batch:` trailer, not with the previous push, which may be a batch that failed. No other job runs there |
+| a push to `main` | skipped when the tree is identical to a batch whose `Test` passed; otherwise runs, against the previous commit |
+
+`buck2/linux_test.py` makes these decisions in the workflow's select job, and runs
+`Test` whenever it cannot answer. GitHub counts a skipped job as a passing required
+check, so `Test` stays in `main`'s ruleset. GitHub also skips a job when one it needs
+failed, with the same `skipped` conclusion, so a skip on purpose leaves a notice titled
+"Test skipped on purpose" on the select job's check run. The driver takes a skipped
+`Test` as green only with that notice; a `Test` that has no check run yet has not
+started.
+
+GitHub squashes a batch's pull requests onto `main` one push at a time, and only the
+last push has the batch's tree. The pushes before it have trees nobody tested, so they
+run `Test`. A batch of one runs it nowhere but on `staging`.
+
+The driver merges, so merge nothing by hand past it: a hand merge gives `main` a tree
+no batch has, which then runs the tests and makes the batch in flight miss.
+
+**When tests fail**, the job's report (the artifact `linux-test-report-<attempt>`) names
+each failed target, the cases its output names, and the batch's pull requests that can
+affect it (Buck's `rdeps` over what each one changed). Then:
+
+1. The driver reruns the job once, which tests only what failed, on the same commit.
+2. Tests that pass on the rerun do not stop the batch. Each is recorded on an open
+   issue titled `Unreliable test: <target>`, opened if there is none, with the batch and
+   the run. One that cannot be written now is written by a later pass
+   (`unreliable.json`).
+3. Tests that fail again hold the pull requests that can affect them. If it is one, that
+   one is the suspect, and the next batch is the rest. If it is several, the next batch
+   narrows to the first half of them, with those that cannot be to blame.
+4. If none can, the next pass tests `main` alone, on only those targets (a commit on
+   `staging` whose trailer lists them as `targets`; it is not tried on the hosts). If
+   `main` fails too, no pull request is held; the decision and the `ntfy` post say what
+   `main` fails, and the same batch is not tried again until it or `main` changes. If
+   `main` passes, the batch is split.
+
+A pull request can be able to affect a test that `main` fails anyway. So once no other
+pull request is waiting, the driver also tests a suspect's targets on `main` alone, and
+lets the suspect go if they fail there.
+
+A target that failed to build is treated the same way, except that its rerun is of the
+whole job, since no test ran. A run that ends without naming a target (a lost runner, a
+timeout) is rerun once; the second time, the failure is the whole batch's. If the tests
+have not finished after `tests.minutes` (300), the commit stays untested and the next
+pass waits for the same run, without repeating a finished trial (`trial.json`).
+
 ### Promotion
 
-With `"promote": true` a batch that passed on every lane host promotes itself: each
+With `"promote": true` a batch that passed its trial and its tests promotes itself: each
 of its pull requests is squash-merged into `main`, in batch order, naming the head
 the batch tested (`gh pr merge --squash --match-head-commit`), so the forge refuses a
 head that moved as well. A pull request is skipped, with a comment saying why, if it
 is no longer open, is a draft, has a new head, or its checks are no longer green;
 the rest still merge.
 
-A failing batch merges nothing, and its pull requests are held:
+A failing batch merges nothing. Failed tests hold the pull requests that can affect
+them, [as above](#the-linux-tests). A failed trial names nobody, so it holds all the
+batch's pull requests:
 
 - with more than one, the next batch is narrowed to the first half of them; if
   that passes it promotes, and the rest come back in the batch after; if it fails,
@@ -179,6 +238,34 @@ pull requests, whose heads are commits of the GitHub repository, while the batch
 are pushed to a branch of their own. That branch starts at `staging`'s tip, so each
 host's installer finds the rehearsal's commits descend from the one it runs; one
 started at `main` is refused as a rollback.
+
+### Rehearsing the driver
+
+`scripts/tests/staging_rehearsal.py` runs the driver in a scratch directory, with a real
+`flotilla-fake-forge` and a real Buck over a small repository. It runs buck2.yml's own
+select, build and test steps in place of GitHub Actions, and stand-ins for the lane
+hosts. It shows what the lane does for a batch that passes, one with a real failure, one
+with a test that fails once, and one on a broken `main`:
+
+```sh
+cargo build -p flotilla-fake-forge --locked && ../buck2/fetch-tools.sh
+FAKE_FORGE="$PWD/../target/debug/flotilla-fake-forge" python3 -m scripts.tests.staging_rehearsal
+buck2 test //flotilla:staging-lane-rehearsal     # the same, asserted, with the driver's other cases
+```
+
+### Changing the driver and the workflow together
+
+The driver runs from its installed copy, not from `main`. An installed driver from
+before #5207 takes any skipped `Test` as green and does not wait for the tests on
+`staging`; a newer one waits for a run that a workflow from before #5207 never starts.
+So stop the lane across the change:
+
+```sh
+systemctl --user disable --now staging-lane-driver.timer
+systemctl --user is-active staging-lane-driver.service          # wait for "inactive": a pass still running can merge
+# merge the pull request (or its revert), then from a checkout of the new main:
+scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json
+```
 
 The driver runs on the build host rather than on a lab runner because that host
 already has what each step needs: the build toolchain and a warm target directory,

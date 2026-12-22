@@ -1,0 +1,246 @@
+#!/usr/bin/env python3
+"""The staging lane's driver and the Linux Test job it waits for (#5207), rehearsed together
+(staging_rehearsal.py), and the driver's two judgements that a rehearsal cannot reach whole."""
+import importlib.machinery
+import importlib.util
+from pathlib import Path
+import random
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from scripts.tests import staging_rehearsal
+from scripts.tests.staging_rehearsal import MAIN, STAGING, Rehearsal
+
+loader = importlib.machinery.SourceFileLoader("staging_drive", str(Path(__file__).resolve().parents[1] / "staging-lane" / "drive"))
+spec = importlib.util.spec_from_loader(loader.name, loader)
+drive = importlib.util.module_from_spec(spec)
+loader.exec_module(drive)
+
+
+class Rehearsed(unittest.TestCase):
+    def setUp(self):
+        self.lane = Rehearsal()
+        self.addCleanup(self.lane.__exit__)
+
+    def pull(self, project, value="good two\n", number=None):
+        return self.lane.open_pull(f"{project} {value.strip()}", {f"{project}/value": value}, number)
+
+    def ran(self, ref):
+        return [run.get("tested", {}) for run in self.lane.actions.all_runs(ref)]
+
+    def comments(self, number):
+        return [comment["body"] for comment in self.lane.items()[number]["comments"]]
+
+
+class FourBatches(Rehearsed):
+    # A batch that passes merges whole. Its trial and its Linux tests run at the same time. On main,
+    # the merge whose tree is the batch's starts no Test; the one before it, whose tree differs, does.
+    def test_a_batch_that_passes(self):
+        staging_rehearsal.passes(self.lane)
+        self.assertEqual(self.lane.merged, {1, 2})
+        self.assertTrue(self.lane.overlapped(self.lane.records()[0]["commit"]))
+        self.assertEqual([run["conclusion"] for run in self.lane.actions.all_runs(MAIN)], ["success", "skipped"])
+
+    # A real failure fails twice, holds the one pull request that can cause it, and the rest merge in
+    # the next batch, whose Test still covers what the failed batch carried.
+    def test_a_batch_with_a_real_failure(self):
+        staging_rehearsal.real_failure(self.lane)
+        self.assertEqual(self.lane.merged, {1, 3})
+        self.assertEqual(self.ran(STAGING), [
+            {"1": ["root//alpha:check", "root//beta:check", "root//gamma:check"], "2": ["root//beta:check"]},
+            {"1": ["root//alpha:check", "root//gamma:check"]},
+        ])
+        self.assertIn("root//beta:check", self.comments(2)[0])
+
+    # A test that fails once is rerun alone; the batch merges, and an issue names the test, the
+    # batch and the run. The next time adds to that issue instead of opening another.
+    def test_a_batch_with_a_test_that_fails_once(self):
+        staging_rehearsal.fails_once(self.lane)
+        self.assertEqual(self.lane.merged, {1})
+        self.assertEqual(self.ran(STAGING), [{"1": ["root//gamma:check"], "2": ["root//gamma:check"]}])
+        issue = self.lane.items()[2]
+        batch = self.lane.records()[0]
+        self.assertIn("root//gamma:check", issue["title"])
+        for named in ("gamma::sometimes", batch["commit"], batch["tests"]["url"]):
+            self.assertIn(named, issue["body"])
+
+        self.lane.flaky.touch()
+        self.pull("gamma", "good three\n")
+        again = self.lane.lane()
+        self.assertEqual(len(self.comments(2)), 1)
+        self.assertIn(again["commit"], self.comments(2)[0])
+
+    # A failure nothing in the batch can affect is asked of main alone. Main fails too: nobody is
+    # held, the same batch is not tried again, and the pull request that mends main gets through.
+    def test_a_batch_on_a_broken_main(self):
+        staging_rehearsal.main_broken(self.lane)
+        self.assertEqual(self.lane.merged, {1, 2})
+        self.assertEqual([(r["kind"], [p["number"] for p in r["pulls"]], r["passed"]) for r in self.lane.records() if r["kind"] == "batch"],
+                         [("batch", [1], False), ("batch", [], False), ("batch", [1, 2], True)])
+        self.assertEqual([r["held"] for r in self.lane.records() if r["kind"] == "hold"], [[], []])
+        self.assertEqual(self.comments(1), [])
+
+
+class HoldingAndResuming(Rehearsed):
+    # Several pull requests that can affect a failure are split; those that cannot stay in the next batch.
+    def test_several_to_blame_are_split(self):
+        self.lane.open_pull("alpha words", {"alpha/value": "good\nmore\n"})
+        self.lane.open_pull("alpha check breaks", {"alpha/check.sh": "exit 1\n"})
+        self.pull("beta")
+        self.lane.lane()
+        self.assertEqual(self.lane.holds()["narrow"]["pulls"], [1, 3])
+        self.lane.lane()
+        self.assertEqual(self.lane.merged, {1, 3})
+        self.lane.lane()
+        self.assertEqual(set(self.lane.holds()["suspects"]), {"2"})
+
+    # A pull request held for a test that main fails as well is let go, once nothing else is waiting.
+    def test_a_suspect_is_let_go_when_main_fails_too(self):
+        self.lane.push_main("alpha's check breaks", {"alpha/check.sh": "echo broken; exit 1\n"})
+        self.pull("alpha")
+        self.lane.lane()
+        self.assertEqual(set(self.lane.holds()["suspects"]), {"1"})
+        self.lane.lane()
+        self.assertEqual(self.lane.holds()["suspects"], {})
+        # Its batch now fails for main alone: it is not held again, nor tried forever.
+        self.lane.lane()
+        self.assertEqual(self.lane.holds()["suspects"], {})
+        self.assertIsNone(self.lane.lane())
+
+    # One that main passes stays held, main is asked only once, and a new head comes back in.
+    def test_a_suspect_main_clears_stays_held_until_its_head_changes(self):
+        self.pull("alpha", "bad\n")
+        self.lane.lane()
+        self.assertTrue(self.lane.lane()["passed"])
+        self.assertIsNone(self.lane.lane())
+        self.assertEqual(set(self.lane.holds()["suspects"]), {"1"})
+        self.pull("alpha", "good again\n", number=1)
+        self.lane.lane()
+        self.assertEqual(self.lane.merged, {1})
+
+    # A trial names no pull request, so its failure splits the batch as before, though its tests pass.
+    def test_a_failed_trial_merges_nothing(self):
+        self.pull("alpha")
+        self.lane.open_pull("breaks the trial", {"trial-breaks": "\n"})
+        batch = self.lane.lane()
+        self.assertEqual((batch["tests"]["state"], self.lane.merged, self.lane.holds()["narrow"]["pulls"]), ("passed", set(), [1]))
+
+    # A runner that is lost says nothing about a test: the whole job runs once more. No test is
+    # called unreliable for it. Lost twice, the failure is the batch's.
+    def test_a_lost_runner_is_worth_one_more_run(self):
+        self.pull("alpha")
+        self.lane.actions.lose_runners = 1
+        batch = self.lane.lane()
+        self.assertEqual((batch["passed"], batch["tests"]["attempts"], batch["tests"]["unreliable"]), (True, 2, []))
+        self.pull("beta")
+        self.lane.actions.lose_runners = 2
+        self.assertFalse(self.lane.lane()["passed"])
+        self.assertEqual(set(self.lane.holds()["suspects"]), {"2"})
+
+    # Tests that outlast a pass leave the commit untested and nobody held; the next pass waits on
+    # without repeating the trial, and the batch merges.
+    def test_tests_that_outlast_a_pass_are_picked_up_by_the_next(self):
+        self.pull("alpha")
+        whole, self.lane.config["tests"] = self.lane.config["tests"], {"minutes": 0, "poll_seconds": 0.1}
+        self.assertTrue(self.lane.lane()["infrastructure"])
+        self.assertEqual((self.lane.merged, len(self.lane.records())), (set(), 1))
+        (self.lane.root / "lane" / "build-generation").write_text("#!/bin/sh\nexit 1\n")  # a second trial would fail
+        self.lane.config["tests"] = whole
+        self.lane.lane()
+        self.assertEqual(self.lane.merged, {1})
+
+    # An issue that cannot be written is not forgotten: a later pass writes it, once.
+    def test_an_unreliable_test_is_recorded_later_if_the_forge_refuses(self):
+        self.pull("gamma")
+        self.lane.flaky.touch()
+        create = "def create_issue(self, title, body):\n"
+        script = self.lane.root / "lane" / "drive"
+        whole = script.read_text()
+        script.write_text(whole.replace(create, create + '        raise RuntimeError("refused")\n'))
+        self.lane.lane()
+        self.assertEqual(set(self.lane.items()), {1})
+        script.write_text(whole)
+        self.lane.lane()
+        self.lane.lane()
+        self.assertEqual((set(self.lane.items()), self.comments(2)), ({1, 2}, []))
+
+
+class MainAsked(unittest.TestCase):
+    # A failure Buck puts down to nobody, which main alone does not share, is the batch's after all:
+    # it is split. One main shares holds nobody, and its batch is known not to be worth trying again.
+    def test_a_failure_nobody_can_affect_is_the_batchs_unless_main_shares_it(self):
+        for fails in (False, True):
+            holds = {"ask_base": {"batch": "b" * 40, "tree": "its-tree", "targets": ["root//gamma:check"],
+                                  "pulls": [{"number": 7, "head": "h7"}, {"number": 8, "head": "h8"}]}}
+            failed = [{"target": "root//gamma:check"}] if fails else []
+            record = {"commit": "c" * 40, "base": "m" * 40, "passed": not fails, "targets": ["root//gamma:check"], "pulls": [],
+                      "tests": {"state": "failed" if fails else "passed", "failed": failed, "url": "the run"}}
+            with self.subTest(fails=fails), tempfile.TemporaryDirectory() as state:
+                drive.answer_base({"base": "main"}, Path(state), None, record, holds)
+                self.assertNotIn("ask_base", holds)
+                self.assertEqual(holds.get("narrow", {}).get("pulls"), None if fails else [7])
+                self.assertEqual(holds.get("base_fails", {}).get("trees"), ["its-tree"] if fails else None)
+
+
+class Judged(unittest.TestCase):
+    # Over any history of a commit's attempts: judging ends within three; a target that fails every
+    # time never passes, and is named; one that fails and later passes is always reported; a pass
+    # leaves nothing failing. The generator draws, per attempt, a lost runner, a build that fails
+    # (before any test runs), or tests, over targets that fail always, once or never.
+    def test_every_history_ends_and_hides_nothing(self):
+        draw = random.Random(5207)
+        for _ in range(3000):
+            always = set(draw.sample("abcd", draw.randint(0, 2)))
+            once = {t: draw.randint(1, 3) for t in "abcd" if t not in always and draw.random() < 0.4}
+            reports, scope, seen = {}, None, []
+            for attempt in range(1, 10):
+                failing = {t for t in "abcd" if t in always or once.get(t) == attempt}
+                kind = draw.choices(["lost", "build", "tests"], [1, 1, 4])[0]
+                named = set()
+                if kind != "lost":
+                    named = failing if scope is None or kind == "build" else failing & scope
+                    reports[attempt] = {"attempt": attempt, "stage": kind if named else "tests", "passed": not named,
+                                        "failed": [{"target": t} for t in sorted(named)]}
+                seen.append(named)
+                verdict = drive.judge(attempt, "success" if kind != "lost" and not named else "failure", reports)
+                if verdict["state"] != "rerun":
+                    break
+                scope = named if named and kind == "tests" else scope
+            self.assertLessEqual(attempt, 3)
+            failed = {entry["target"] for entry in verdict["failed"]}
+            unreliable = {entry["target"] for entry in verdict["unreliable"]}
+            if verdict["state"] == "passed":
+                self.assertEqual((failed, unreliable), (set(), set().union(*seen)))
+            elif named:
+                self.assertTrue(failed and failed <= named)
+            self.assertFalse(failed & unreliable)
+
+
+class Green(unittest.TestCase):
+    # A required check counts when it passed, or was skipped with the select job of its own run
+    # saying so. Skipped because that job failed, or with no such word, is not the same thing.
+    def test_only_a_check_skipped_on_purpose_counts_as_green(self):
+        notice = [{"title": "Test skipped on purpose"}]
+        cases = {
+            "passed": ("success", "success", [], True),
+            "skipped on purpose": ("skipped", "success", notice, True),
+            "skipped with no word": ("skipped", "success", [], False),
+            "skipped by a failed select job": ("skipped", "failure", notice, False),
+            "failed": ("failure", "success", [], False),
+            "not started": (None, "success", notice, False),
+        }
+        for name, (test, select, notices, expected) in cases.items():
+            runs = [{"id": 1, "name": "Buck2: select", "status": "completed", "conclusion": select, "check_suite": {"id": 9}},
+                    # Another workflow run's select job says nothing about this one's Test.
+                    {"id": 7, "name": "Buck2: select", "status": "completed", "conclusion": "success", "check_suite": {"id": 8}}]
+            if test:
+                runs.append({"id": 2, "name": "Test", "status": "completed", "conclusion": test, "check_suite": {"id": 9}})
+            answers = {"repos/r/commits/sha/check-runs?per_page=100": runs, "repos/r/check-runs/1/annotations?per_page=100": notices,
+                       "repos/r/check-runs/7/annotations?per_page=100": notice}
+            with self.subTest(name), patch.object(drive, "gh_json", answers.__getitem__):
+                self.assertEqual(drive.green("r", "sha", ["Test"])[0], expected)
+
+
+if __name__ == "__main__":
+    unittest.main()

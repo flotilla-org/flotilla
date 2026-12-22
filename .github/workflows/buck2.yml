@@ -7,10 +7,12 @@ name: 'Buck2'
 on:
   pull_request:
     branches: [main]
-  # A semantic conflict between two pull requests, each green alone, shows at
-  # the merge (#4892).
+  # The full Linux tests run once per staging batch (#5207): on `staging`, where
+  # the staging lane pushes each batch, and not again on main when main gets the
+  # tree a batch passed with. buck2/linux_test.py decides. The other jobs run on
+  # pull requests and on main, and not on `staging`.
   push:
-    branches: [main]
+    branches: [main, staging]
   workflow_dispatch:
 
 permissions:
@@ -33,11 +35,13 @@ jobs:
       contents: read
       pull-requests: read  # the ci:macos and ci:full labels, read live
       actions: read  # the test times earlier runs recorded
+      checks: read  # whether a staging batch's Test passed
     outputs:
       prism: ${{ steps.gate.outputs.selected == 'true' && steps.gate.outputs.macos == 'true' }}
       windows: ${{ steps.buck.outputs.windows }}
       macos: ${{ steps.buck.outputs.macos }}
       base: ${{ steps.base.outputs.base }}
+      test: ${{ steps.base.outputs.test }}
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
       shards: ${{ steps.shards.outputs.shards }}
@@ -45,15 +49,33 @@ jobs:
       - uses: actions/checkout@v4
         with:
           # The merge base with main, or the commit a push follows, selects
-          # what the Rust jobs check.
+          # what the Rust jobs check; the staging batches are read from their
+          # branch.
           fetch-depth: 0
+      # The commit a change is measured from (a pull request's merge base with
+      # main, the main commit a staging batch names, a push's predecessor), and
+      # whether the Linux tests run. A pull request leaves them to its batch
+      # unless labelled ci:full; main skips them when its tree is a batch's that
+      # passed. Skipping leaves a notice titled "Test skipped on purpose" on
+      # this job, which the staging lane looks for: a job skipped because this
+      # one failed has the same conclusion.
+      - id: base
+        env:
+          EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          PR: ${{ github.event.pull_request.number }}
+          BASE_REF: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+        run: python3 buck2/linux_test.py gate
       - id: gate
+        if: github.ref != 'refs/heads/staging'
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh wheelhouse
       - id: buck
+        if: github.ref != 'refs/heads/staging'
         env:
           EVENT: ${{ github.event_name }}
           SELECTED: ${{ steps.gate.outputs.selected }}
@@ -82,27 +104,17 @@ jobs:
           if [ "$native_macos" = true ]; then macos=true; fi
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
-      # The commit a change is measured from: a pull request's merge base
-      # with main, a push's predecessor.
-      - id: base
-        env:
-          EVENT: ${{ github.event_name }}
-          BASE_REF: ${{ github.base_ref }}
-        run: |
-          if [ "$EVENT" = pull_request ]; then
-            base=$(git merge-base "origin/$BASE_REF" HEAD)
-          else
-            base=$(git rev-parse HEAD^)
-          fi
-          echo "base=$base" | tee -a "$GITHUB_OUTPUT"
       - name: Install the pinned Rust toolchain
+        if: github.ref != 'refs/heads/staging'
         run: rustc --version
       - run: buck2/fetch-tools.sh
+        if: github.ref != 'refs/heads/staging'
       # Whether the Rust jobs on macOS and Windows have anything to check
       # (buck2/platform_tests.py), configured for that OS from here. On a pull
       # request macOS also needs the ci:macos or ci:full label, or a change
       # that names macOS, as the projects' macOS jobs did.
       - id: platforms
+        if: github.ref != 'refs/heads/staging'
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
@@ -173,6 +185,7 @@ jobs:
 
   fresh:
     name: 'Buck2: generated files'
+    if: github.ref != 'refs/heads/staging'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -220,6 +233,7 @@ jobs:
 
   fmt:
     name: Format
+    if: github.ref != 'refs/heads/staging'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -246,6 +260,7 @@ jobs:
   clippy:
     name: Clippy
     needs: select
+    if: github.ref != 'refs/heads/staging'
     runs-on: ubuntu-latest
     permissions:
       contents: read

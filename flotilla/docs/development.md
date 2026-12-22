@@ -15,11 +15,24 @@ A library with doctests runs them as part of `buck2 test` of the library. Cargo
 works too (`cargo test -p <package> --locked`), but can resolve features
 differently from Buck's build, so a local Cargo pass is not a CI guarantee.
 
-On a pull request, CI tests the targets that depend on a changed file (Buck's
+CI runs the full Linux tests (`buck2.yml`'s `Test` job) once per staging batch, not
+on each pull request. A pull request runs Format, Clippy, the generated-files check
+and the macOS and Windows jobs. The [staging lane](staging-lane.md#the-linux-tests)
+merges green pull requests into a batch, tests the batch, and merges them if it passes.
+So before you push, run the tests of the packages you changed, and say in the pull
+request what you ran. A test that fails in a batch holds the pull request that can
+affect it, and a comment on it names the test.
+
+To run `Test` on the pull request itself, add the `ci:full` label, then push again or
+re-run all jobs: the label starts no run. `main` runs `Test` only for a tree that no
+passing batch had.
+
+`Test` covers the targets that depend on a changed file (Buck's
 `rdeps` over the file's owners). A change to Buck's configuration, `.cargo/`,
 the toolchains, `buck2/` or `third-party/` selects every target; a changed
-`<project>/BUCK` selects every target above that project. Pushes to main test
-against the previous commit.
+`<project>/BUCK` selects every target above that project. A batch is
+compared with the main commit it was made from, and a push to main with the previous
+commit.
 
 `ci/affected/selection.py` still decides which projects' own workflows run
 (`select-project.sh`), and coverage reads flotilla's packages from it.
@@ -326,7 +339,7 @@ GitHub Actions keeps target caches because compiled dependencies are expensive a
 
 ## CI for stacked pull requests
 
-In a GitHub PR stack, Format, Clippy, Test and the platform jobs (`buck2.yml`) run on every layer. CI's `Stack scope` job (`ci.yml`) limits the cleat launch environment contracts to two layers:
+In a GitHub PR stack, Format, Clippy and the platform jobs (`buck2.yml`) run on every layer; `Test` is left to the staging lane, as for any pull request. CI's `Stack scope` job (`ci.yml`) limits the cleat launch environment contracts to two layers:
 - the lowest unmerged layer, which merges next;
 - the top layer, which carries the whole changeset.
 

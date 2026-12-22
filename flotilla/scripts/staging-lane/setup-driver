@@ -58,8 +58,9 @@ Description=staging lane driver: batch green pull requests into staging, build, 
 Type=oneshot
 ExecStart=$share/flotilla/scripts/staging-lane/drive --config $config
 Environment=PATH=$HOME/.cargo/bin:$HOME/.local/bin:/usr/local/bin:/usr/bin:/bin
-# A pass builds a generation and waits for the lane's scenario.
-TimeoutStartSec=4h
+# A pass builds a generation and waits for the lane's scenario and the commit's Linux tests, up to
+# 300 minutes for those (the configuration's tests.minutes).
+TimeoutStartSec=8h
 Nice=5
 UNIT
 cat >"$units/staging-lane-driver.timer" <<UNIT

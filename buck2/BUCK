@@ -14,6 +14,12 @@ export_file(
     visibility = ["PUBLIC"],
 )
 
+# The Linux Test job's decisions and report, and the selection under them, which the staging lane's
+# rehearsal runs (//flotilla:staging-lane-rehearsal).
+export_file(name = "affected_tests.py", visibility = ["PUBLIC"])
+
+export_file(name = "linux_test.py", visibility = ["PUBLIC"])
+
 # Runs a part of a Rust test binary's tests (sharded_rust_test in defs.bzl).
 export_file(
     name = "rust_shard.py",

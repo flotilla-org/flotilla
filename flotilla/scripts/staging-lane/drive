@@ -13,23 +13,33 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
    so each lane host's installer finds the new commit descends from the one it runs (S15), and a
    pull request that closed or changed leaves the next batch without a reset. Then test it.
    A stack (`gh stack`) enters a batch from the bottom up, as far as its layers are ready.
-3. Testing a commit builds its generation (`build-generation`), publishes it (`publish`, with the
-   lane's publish configuration), and waits for every lane host's scenario result for that
-   generation. A missing result by the deadline is a failure.
+3. Testing a commit runs two things side by side: the trial, which builds its generation
+   (`build-generation`), publishes it (`publish`, with the lane's publish configuration) and waits
+   for every lane host's scenario result for that generation; and the full Linux tests, which
+   GitHub's Test job starts for the push to `staging` (buck2.yml, buck2/linux_test.py). A batch
+   passes only if both do. A test that failed is rerun once, alone, on the same commit; one that then
+   passes does not stop the batch, and is written on its own issue as unreliable. A missing scenario
+   result by the deadline is a failure; tests not finished by theirs leave the commit untested, and
+   the next pass waits on, without repeating a finished trial.
 
-4. With `"promote": true`, a batch that passed on every lane host promotes itself: each of its pull
-   requests, in batch order, is squash-merged into the base through the forge, naming the head the
-   batch tested, so a head that moved since is refused by the forge as well as by the driver. One
-   that is no longer open, is a draft, has a different head or whose checks are not green is
-   skipped, with a comment on it saying why; the rest still merge. The layers of a stack merge in
-   one operation, one commit each, all or none.
-5. A batch that failed merges nothing. Its pull requests are held: with more than one, the next
-   batch narrows to the first half of them (bisecting, so the half that passes promotes and the
-   other half is batched again); a failing batch of one names that pull request as the suspect,
-   which says so in a comment and is left out until its head changes. A failing batch of none
-   means the base itself fails, which names no pull request. A stack's layers stand together in the
-   batch, bottom first, so half a stack is always its lower layers. A half never ends at a layer that
-   lands only with one above it; layers that land only together are held by their top one.
+4. With `"promote": true`, a batch that passed promotes itself: each of its pull requests, in batch
+   order, is squash-merged into the base through the forge, naming the head the batch tested, so a
+   head that moved since is refused by the forge as well as by the driver. One that is no longer
+   open, is a draft, has a different head or whose checks are not green is skipped, with a comment
+   on it saying why; the rest still merge. The layers of a stack merge in one operation, one commit
+   each, all or none.
+5. A batch that failed merges nothing. Tests that failed twice name the pull requests that can affect
+   them (Buck's `rdeps`, asked by the job). One: it is the suspect, which a comment on it says, and
+   it is left out until its head changes; the next batch is the rest. Several: the next batch keeps
+   the first half of them, with those that cannot be to blame. None: the next pass tests the base
+   alone, on those targets; if they fail there too, no pull request is held, and the same batch is
+   not tried again until it or the base changes. A failed trial names nobody, so all the batch's pull
+   requests are split the same way (bisecting, so the half that passes promotes and the other half is
+   batched again), down to a suspect. A suspect that tests named is checked against the base alone
+   once nothing else is waiting, and let go if they fail there too. A stack's layers stand together
+   in the batch, bottom first, so the first half of those to blame never lacks a layer below one it
+   holds. A half never ends at a layer that lands only with one above it; layers that land only
+   together are held by their top one.
 
 Each tested commit appends one JSON line to `<state_dir>/batches.jsonl`: the commit, the base, the
 pull requests in it and those left out (with why), the generation, the channel mode, each host's
@@ -55,6 +65,7 @@ The configuration (JSON):
     "publish": "~/.config/flotilla/staging-lane-publish.json",
     "state_dir": "~/.local/state/staging-lane-driver",
     "result_minutes": 45,
+    "tests": {"workflow": "buck2.yml", "job": "Test", "minutes": 300},   # the Linux tests in `repository` (these defaults)
     "ntfy": {"url": "https://ntfy.lab.flotilla.work", "topic": "staging-lane", "token_file": "..."}   # optional
   }
 
@@ -66,6 +77,7 @@ GitHub repository, reached on the host that holds its token, which never leaves 
 """
 
 import argparse
+import concurrent.futures
 import datetime
 import fcntl
 import json
@@ -74,7 +86,9 @@ import re
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -82,7 +96,9 @@ HERE = Path(__file__).resolve().parent
 # A batch commit carries its contents in this trailer, so a later pass (and the report) can name
 # the pull requests a tested commit holds.
 TRAILER = "Staging-Batch: "
-GREEN = {"success", "skipped", "neutral"}
+GREEN = {"success", "neutral"}
+# The job whose notices say which required checks were skipped on purpose (buck2/linux_test.py).
+SELECT_JOB = "Buck2: select"
 
 
 def log(message):
@@ -130,6 +146,20 @@ def newest_runs(runs):
     return {r["name"]: r for r in sorted(runs, key=lambda r: r["id"])}
 
 
+def skipped_on_purpose(repository, runs, check):
+    """Whether a required check that was skipped was meant to be: the select job of the same workflow
+    run succeeded and left the notice saying so. A job is skipped too when one it needs failed, and
+    GitHub reports both the same way."""
+    selects = [r for r in runs if r["name"] == SELECT_JOB and r["check_suite"]["id"] == check["check_suite"]["id"]]
+    if not selects:
+        return False
+    select = max(selects, key=lambda r: r["id"])
+    if select["conclusion"] != "success":
+        return False
+    notices = gh_json(f"repos/{repository}/check-runs/{select['id']}/annotations?per_page=100")
+    return any(notice.get("title") == f"{check['name']} skipped on purpose" for notice in notices)
+
+
 def green(repository, sha, required=()):
     """Whether a commit's checks are green: the checks the base branch's rules require, or with
     none required, every check run."""
@@ -138,18 +168,31 @@ def green(repository, sha, required=()):
     except (subprocess.CalledProcessError, ValueError, KeyError) as error:
         # An answer that could not be read is never green, whatever it would have said.
         return False, f"check runs could not be read ({type(error).__name__})"
+    # With no required check, one that was skipped had nothing to say.
+    accepted = GREEN | {"skipped"}
     if required:
         newest = newest_runs(runs)
         missing = [name for name in required if name not in newest]
         if missing:
             return False, f"required checks not started: {', '.join(missing[:3])}"
-        runs = [newest[name] for name in required]
+        every, runs = runs, [newest[name] for name in required]
+        accepted = GREEN
+        for check in [r for r in runs if r["conclusion"] == "skipped"]:
+            try:
+                meant = skipped_on_purpose(repository, every, check)
+            except (subprocess.CalledProcessError, ValueError, KeyError) as error:
+                return False, f"why {check['name']} was skipped could not be read ({type(error).__name__})"
+            if not meant:
+                return False, f"{check['name']} was skipped, but not on purpose: it never ran"
+            runs.remove(check)
+        if not runs:
+            return True, ""
     if not runs:
         return False, "no check runs"
     pending = [r["name"] for r in runs if r["status"] != "completed"]
     if pending:
         return False, f"checks running: {', '.join(sorted(set(pending))[:3])}"
-    red = [r["name"] for r in runs if r["conclusion"] not in GREEN]
+    red = [r["name"] for r in runs if r["conclusion"] not in accepted]
     if red:
         return False, f"checks not green: {', '.join(sorted(set(red))[:3])}"
     return True, ""
@@ -234,6 +277,20 @@ class GitHub:
         run(["gh", "pr", "comment", str(number), "-R", self.repository, "--body-file", "-"],
             input=body, capture_output=True, text=True)
 
+    def open_issue(self, title):
+        """The open issue with exactly this title, or None."""
+        found = json.loads(run(["gh", "issue", "list", "-R", self.repository, "--state", "open", "--limit", "100", "--json", "number,title",
+                                "--search", f'in:title "{title}"'], capture_output=True, text=True).stdout)
+        return next((issue["number"] for issue in found if issue["title"] == title), None)
+
+    def issue_state(self, number):
+        return gh_json(f"repos/{self.repository}/issues/{number}")["state"]
+
+    def create_issue(self, title, body):
+        url = run(["gh", "issue", "create", "-R", self.repository, "--title", title, "--label", "testing", "--body-file", "-"],
+                  input=body, capture_output=True, text=True).stdout.strip()
+        return int(url.rsplit("/", 1)[1])
+
 
 # Runs where the Forgejo token is: one API request. The token goes to curl through its config on
 # stdin, never on a command line.
@@ -314,7 +371,131 @@ class Forgejo:
     def comment(self, number, body):
         status, answer = self.request("POST", f"/issues/{number}/comments", {"body": body})
         if status != 201:
-            log(f"commenting on #{number} answered {status}: {answer}")
+            raise RuntimeError(f"commenting on #{number} answered {status}: {answer}")
+
+    def open_issue(self, title):
+        query = urllib.parse.urlencode({"state": "open", "type": "issues", "sort": "recentupdate", "limit": 50, "page": 1, "q": title})
+        status, found = self.request("GET", f"/issues?{query}")
+        if status != 200:
+            raise RuntimeError(f"listing issues answered {status}: {found}")
+        return next((issue["number"] for issue in found if issue["title"] == title), None)
+
+    def issue_state(self, number):
+        status, answer = self.request("GET", f"/issues/{number}")
+        if status != 200:
+            raise RuntimeError(f"reading issue #{number} answered {status}: {answer}")
+        return answer["state"]
+
+    def create_issue(self, title, body):
+        status, answer = self.request("POST", "/issues", {"title": title, "body": body})
+        if status != 201:
+            raise RuntimeError(f"creating an issue answered {status}: {answer}")
+        return answer["number"]
+
+
+class LinuxTests:
+    """The full Linux tests of a `staging` commit: the Test job of the workflow run GitHub started for
+    its push, read and rerun through gh's login. Each attempt leaves a report of what failed
+    (`linux-test-report-<attempt>`, written by buck2/linux_test.py)."""
+
+    def __init__(self, config):
+        settings = config.get("tests", {})
+        self.repository = config["repository"]
+        self.workflow = settings.get("workflow", "buck2.yml")
+        self.job = settings.get("job", "Test")
+        self.minutes = settings.get("minutes", 300)
+        self.poll = settings.get("poll_seconds", 60)
+
+    def attempt(self, commit):
+        """The newest attempt of the commit's run, or None before there is one."""
+        runs = gh_json(f"repos/{self.repository}/actions/workflows/{self.workflow}/runs?head_sha={commit}&event=push&per_page=100")["workflow_runs"]
+        if not runs:
+            return None
+        newest = max(runs, key=lambda r: r["id"])
+        return {"run": newest["id"], "url": newest["html_url"], "attempt": newest["run_attempt"], "done": newest["status"] == "completed"}
+
+    def conclusion(self, run_id):
+        jobs = gh_json(f"repos/{self.repository}/actions/runs/{run_id}/jobs?filter=latest&per_page=100")["jobs"]
+        return next((job["conclusion"] for job in jobs if job["name"] == self.job), None)
+
+    def reports(self, run_id):
+        """Each attempt's report, by attempt; an attempt that left none is absent."""
+        found = {}
+        artifacts = gh_json(f"repos/{self.repository}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
+        for name in sorted({a["name"] for a in artifacts if a["name"].startswith("linux-test-report-")}):
+            with tempfile.TemporaryDirectory() as directory:
+                run(["gh", "run", "download", str(run_id), "-R", self.repository, "-n", name, "-D", directory], capture_output=True, text=True)
+                for path in Path(directory).rglob("*.json"):
+                    report = json.loads(path.read_text())
+                    found[report["attempt"]] = report
+        return found
+
+    def rerun(self, run_id):
+        run(["gh", "api", "-X", "POST", f"repos/{self.repository}/actions/runs/{run_id}/rerun-failed-jobs"], capture_output=True, text=True)
+
+    def outcome(self, commit):
+        """Waits for the commit's tests, rerunning what failed as `judge` says, up to the deadline.
+        All it knows is read from GitHub, so a later pass picks up where this one stopped."""
+        started = time.monotonic()
+        asked, last = None, "no run of the workflow has started for it"
+        while True:
+            try:
+                now = self.attempt(commit)
+                if now and now["done"] and (now["run"], now["attempt"]) != asked:
+                    verdict = judge(now["attempt"], self.conclusion(now["run"]), self.reports(now["run"]))
+                    if verdict["state"] != "rerun":
+                        return {**verdict, "run": now["run"], "url": now["url"], "attempts": now["attempt"],
+                                "seconds": round(time.monotonic() - started)}
+                    log(f"{commit[:12]}: attempt {now['attempt']} of its Linux tests failed ({verdict['reason']}); rerunning: {now['url']}")
+                    self.rerun(now["run"])
+                    asked = (now["run"], now["attempt"])
+                    last = "the rerun has not started"
+                elif now and not now["done"]:
+                    last = f"attempt {now['attempt']} is still running: {now['url']}"
+            except (subprocess.CalledProcessError, ValueError, KeyError, OSError) as error:
+                last = f"GitHub could not be read or asked ({type(error).__name__}: {(getattr(error, 'stderr', None) or str(error)).strip()[-200:]})"
+                log(f"{commit[:12]}: its Linux tests: {last}")
+            if time.monotonic() - started >= self.minutes * 60:
+                return {"state": "unfinished", "reason": f"the Linux tests did not finish in {self.minutes} minutes: {last}"}
+            time.sleep(self.poll)
+
+
+# A run that names no failed target (a lost runner, a timeout) is worth one more; so is each failed
+# test. The third attempt is the last whatever happened in the others.
+MAX_ATTEMPTS = 3
+
+
+def judge(attempt, conclusion, reports):
+    """What a finished attempt of the tests means, from every attempt's report. A target counts as
+    failing once it has failed twice; one that failed and later passed is unreliable. Returns the
+    state (passed, failed or rerun), the failing targets' report entries, and the unreliable ones."""
+    failed = {n: {entry["target"]: entry for entry in report["failed"]} for n, report in reports.items() if n <= attempt}
+    if conclusion == "success":
+        failed[attempt] = {}
+    latest = failed.get(attempt, {})
+    # Attempts whose tests ran to the end, so a target they do not name passed.
+    ran = {n for n, report in reports.items() if report["stage"] == "tests" and (report["passed"] or report["failed"])}
+    if conclusion == "success":
+        ran.add(attempt)
+    unreliable = {}
+    for n in sorted(failed):
+        for target, entry in failed[n].items():
+            if any(later > n and target not in failed[later] for later in ran if later in failed):
+                unreliable[target] = {**entry, "attempt": n}
+    result = {"failed": [], "unreliable": [unreliable[target] for target in sorted(unreliable)]}
+    if conclusion == "success":
+        return {**result, "state": "passed"}
+    if latest:
+        twice = [target for target in latest if any(target in failed[n] for n in failed if n < attempt)]
+        if twice or attempt >= MAX_ATTEMPTS:
+            named = sorted(twice or latest)
+            return {**result, "state": "failed", "failed": [latest[target] for target in named],
+                    "reason": f"Linux tests failed: {', '.join(named[:5])}" + (f" and {len(named) - 5} more" if len(named) > 5 else "")}
+        return {**result, "state": "rerun", "reason": ", ".join(sorted(latest)[:5])}
+    unnamed = sum(1 for n in range(1, attempt + 1) if not failed.get(n))
+    if unnamed >= 2 or attempt >= MAX_ATTEMPTS:
+        return {**result, "state": "failed", "reason": f"the Linux tests ended ({conclusion}) without naming a failed target, {unnamed} times"}
+    return {**result, "state": "rerun", "reason": f"it ended ({conclusion}) without naming a failed target"}
 
 
 def forge_for(config):
@@ -328,8 +509,12 @@ def holds_path(state):
 
 def load_holds(state):
     """What earlier failures hold back: `narrow`, the only pull requests the next batch may take
-    while a failure is bisected, and `suspects`, pull requests a failing batch of one named, each
-    with the head it failed at, or stack layers GitHub refused to merge (with `refused`, why)."""
+    while a failure is bisected; `suspects`, pull requests a failing batch named, each with the head
+    it failed at and the test targets it failed, if tests named it; `ask_base`, a failure no pull
+    request of its batch can affect, whose targets the next pass tests on the base alone; and
+    `base_fails`, the targets known to fail on the base at a commit, with the trees of the batches
+    that failed for nothing else. A suspect with `refused` is a stack layer GitHub refused to merge,
+    and why."""
     path = holds_path(state)
     return json.loads(path.read_text()) if path.exists() else {"suspects": {}}
 
@@ -496,17 +681,25 @@ def make_batch(checkout, config, forge, holds):
     return git(checkout, "rev-parse", "HEAD").stdout.strip(), included, left_out
 
 
-def push_batch(checkout, config, batch, included, left_out, dry_run):
-    """Pushes the batch to `staging` as a forward merge; returns the new tip, or None if unchanged."""
+def tree_of(checkout, commit):
+    return git(checkout, "rev-parse", f"{commit}^{{tree}}").stdout.strip()
+
+
+def push_batch(checkout, config, batch, included, left_out, dry_run, targets=()):
+    """Pushes the batch to `staging` as a forward merge; returns the new tip, or None if unchanged.
+    With `targets` the batch is the base alone, pushed even if unchanged, to test only those."""
     branch, base = config["branch"], config["base"]
     staging = git(checkout, "rev-parse", f"origin/{branch}").stdout.strip()
-    if git(checkout, "rev-parse", f"{staging}^{{tree}}").stdout == git(checkout, "rev-parse", f"{batch}^{{tree}}").stdout:
+    if not targets and tree_of(checkout, staging) == tree_of(checkout, batch):
         return None
     main = git(checkout, "rev-parse", f"origin/{base}").stdout.strip()
     lines = [f"staging batch: {base} {main[:12]} + {len(included)} pull request{'s' if len(included) != 1 else ''}", ""]
     lines += [f"Merged: #{p['number']} ({p['head'][:12]}) {p['title']}" for p in included]
     lines += [f"Left out: #{p['number']} ({p['head'][:12]}): {p['reason']}" for p in left_out]
     contents = {"base": main, "pulls": [{k: v for k, v in p.items() if k != "title"} for p in included]}
+    if targets:
+        lines.append(f"Testing on {base} alone: {', '.join(targets)}")
+        contents["targets"] = list(targets)
     lines += ["", TRAILER + json.dumps(contents, separators=(",", ":"))]
     environment = {"GIT_AUTHOR_NAME": "staging lane", "GIT_AUTHOR_EMAIL": "staging-lane@lab.flotilla.work",
                    "GIT_COMMITTER_NAME": "staging lane", "GIT_COMMITTER_EMAIL": "staging-lane@lab.flotilla.work"}
@@ -591,7 +784,7 @@ def notify(config, record):
     pulls = ", ".join(f"#{p['number']}" for p in record.get("pulls", [])) or "no pull requests"
     title = f"staging {'passed' if record['passed'] else 'FAILED'}: {record['commit'][:12]} ({pulls})"
     hosts = "; ".join(f"{host} {'pass' if r['passed'] else 'fail'}" for host, r in record.get("hosts", {}).items())
-    body = f"{record.get('generation') or record.get('reason')}\n{hosts}".strip()
+    body = "\n".join(filter(None, [record.get("generation"), record.get("reason"), hosts]))
     request = urllib.request.Request(f"{ntfy['url'].rstrip('/')}/{ntfy['topic']}", data=body.encode(), method="POST",
                                      headers={"Authorization": f"Bearer {token}", "Title": title,
                                               "Tags": "white_check_mark" if record["passed"] else "x"})
@@ -601,13 +794,60 @@ def notify(config, record):
         log(f"ntfy post failed: {error}")
 
 
-def test_commit(checkout, config, state, commit):
-    """Builds, publishes and tests one `staging` commit; records and returns the outcome."""
+BUILD_ATTEMPTS = 2
+
+
+def trial(config, state, commit, hosts):
+    """Builds and publishes one `staging` commit and waits for each host's scenario result. Returns
+    the record's fields for it."""
+    record = {}
+    started = time.monotonic()
+    generation, build_log = build(config, commit, state)
+    record["build_seconds"] = round(time.monotonic() - started)
+    if not generation:
+        # A build fails for its source or for the build host (a fetch during an outage); it holds
+        # pull requests only once a second pass fails too. A compile error fails again quickly.
+        return {**record, "passed": False, "infrastructure": True, "attempts_allowed": BUILD_ATTEMPTS,
+                "reason": f"build failed, see {build_log}"}
+    record["generation"] = generation
+    started = time.monotonic()
+    published_at = int(time.time())
+    published, publish_log = publish(config, generation, state)
+    record["publish_seconds"] = round(time.monotonic() - started)
+    if not published:
+        # The lane's own plumbing failed, which says nothing about the batch's pull requests.
+        return {**record, "passed": False, "infrastructure": True, "reason": f"publish failed, see {publish_log}"}
+    started = time.monotonic()
+    record["hosts"] = await_results(hosts, generation, int(config.get("result_minutes", 45)) * 60, published_at)
+    record["wait_seconds"] = round(time.monotonic() - started)
+    record["passed"] = all(result["passed"] for result in record["hosts"].values())
+    return record
+
+
+def finished_trial(config, state, commit, hosts):
+    """The commit's trial, kept once it is over so that a pass that only waits for the tests does not
+    repeat it."""
+    path = state / "trial.json"
+    if path.exists():
+        kept = json.loads(path.read_text())
+        if kept["commit"] == commit:
+            log(f"{commit[:12]}: its trial already {'passed' if kept['trial']['passed'] else 'failed'}")
+            return kept["trial"]
+    result = trial(config, state, commit, hosts)
+    if not result.get("infrastructure"):
+        path.with_suffix(".new").write_text(json.dumps({"commit": commit, "trial": result}) + "\n")
+        path.with_suffix(".new").replace(path)
+    return result
+
+
+def test_commit(checkout, config, state, forge, commit):
+    """Runs one `staging` commit's trial on the hosts and its Linux tests side by side; records and
+    returns the outcome."""
     message = git(checkout, "log", "-1", "--format=%B", commit).stdout
     contents = batch_trailer(message)
     publish_config = json.loads(Path(config["publish"]).expanduser().read_text())
     record = {
-        "time": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "time": now_text(),
         "commit": commit,
         "kind": "batch" if contents else "push",
         "base": contents["base"] if contents else None,
@@ -615,6 +855,7 @@ def test_commit(checkout, config, state, commit):
         "left_out": [],
         "channel": publish_config["channel"].get("mode", "forgejo"),
     }
+    targets = (contents or {}).get("targets")
     if contents:
         titles = {}
         for line in message.splitlines():
@@ -623,32 +864,87 @@ def test_commit(checkout, config, state, commit):
                 titles[(matched[1], int(matched[2]))] = matched[4]
         record["pulls"] = [{**p, "title": titles.get(("Merged", p["number"]), "")} for p in contents["pulls"]]
         record["left_out"] = [{"number": number, "reason": reason} for (kind, number), reason in titles.items() if kind == "Left out"]
-    started = time.monotonic()
-    generation, build_log = build(config, commit, state)
-    record["build_seconds"] = round(time.monotonic() - started)
-    if not generation:
-        # A build fails for its source or for the build host (a fetch during an outage); it holds
-        # pull requests only once a second pass fails too. A compile error fails again quickly.
-        record.update(passed=False, infrastructure=True, attempts_allowed=BUILD_ATTEMPTS,
-                      reason=f"build failed, see {build_log}")
-        return finish(config, state, record)
-    record["generation"] = generation
-    started = time.monotonic()
-    published_at = int(time.time())
-    published, publish_log = publish(config, generation, state)
-    record["publish_seconds"] = round(time.monotonic() - started)
-    if not published:
-        # The lane's own plumbing failed, which says nothing about the batch's pull requests.
-        record.update(passed=False, infrastructure=True, reason=f"publish failed, see {publish_log}")
-        return finish(config, state, record)
-    started = time.monotonic()
-    record["hosts"] = await_results(publish_config["hosts"], generation, int(config.get("result_minutes", 45)) * 60, published_at)
-    record["wait_seconds"] = round(time.monotonic() - started)
-    record["passed"] = all(result["passed"] for result in record["hosts"].values())
+    if targets:
+        record["targets"] = targets
+    with concurrent.futures.ThreadPoolExecutor() as side_by_side:
+        # The base alone, asked about some targets, has nothing to try on the hosts; a batch of no
+        # pull request is the base's own tree, which its Test job skips.
+        trying = None if targets else side_by_side.submit(finished_trial, config, state, commit, publish_config["hosts"])
+        testing = side_by_side.submit(LinuxTests(config).outcome, commit) if not contents or record["pulls"] or targets else None
+        record.update(trying.result() if trying else {"passed": True})
+        tests = testing.result() if testing else None
+    if tests:
+        record["tests"] = tests
+        note_unreliable(state, record)
+        report_unreliable(state, forge)
+        if tests["state"] == "failed":
+            # Failed tests are the batch's answer whatever became of its trial.
+            record["trial_failed"] = not record["passed"] and not record.pop("infrastructure", False)
+            record.pop("attempts_allowed", None)
+            record.update(passed=False, reason="; ".join(filter(None, [tests["reason"] + f" ({tests['url']})", record.get("reason")])))
+        elif tests["state"] == "unfinished" and (record["passed"] or record.get("infrastructure")):
+            record.update(passed=False, infrastructure=True, reason="; ".join(filter(None, [tests["reason"], record.get("reason")])))
     return finish(config, state, record)
 
 
-BUILD_ATTEMPTS = 2
+def unreliable_path(state):
+    return state / "unreliable.json"
+
+
+def load_unreliable(state):
+    path = unreliable_path(state)
+    return json.loads(path.read_text()) if path.exists() else {"issues": {}, "noted": [], "pending": []}
+
+
+def save_unreliable(state, unreliable):
+    path = unreliable_path(state)
+    path.with_suffix(".new").write_text(json.dumps(unreliable, indent=2, sort_keys=True) + "\n")
+    path.with_suffix(".new").replace(path)
+
+
+def note_unreliable(state, record):
+    """Writes down each test that failed and then passed on this commit, once, before anything is
+    done with its pass: an issue that cannot be written now is written by a later pass."""
+    unreliable = load_unreliable(state)
+    tests = record["tests"]
+    for entry in tests.get("unreliable", []):
+        key = f"{entry['target']} {tests['run']} {entry['attempt']}"
+        if key in unreliable["noted"]:
+            continue
+        unreliable["noted"] = [*unreliable["noted"], key][-500:]
+        unreliable["pending"].append({"target": entry["target"], "cases": entry.get("cases", []), "attempt": entry["attempt"],
+                                      "batch": record["commit"], "pulls": [p["number"] for p in record["pulls"]],
+                                      "run": tests["url"], "time": record["time"]})
+    save_unreliable(state, unreliable)
+
+
+def report_unreliable(state, forge):
+    """Adds each noted case to its test's issue, opening one if none is open."""
+    unreliable = load_unreliable(state)
+    for case in list(unreliable["pending"]):
+        target = case["target"]
+        title = f"Unreliable test: {target}"
+        names = "".join(f"\n- `{name}`" for name in case["cases"])
+        entry = (f"`{target}` failed and then passed on the same commit, at {case['time']}.\n\n"
+                 f"- Batch: {case['batch']} ({', '.join('#%d' % n for n in case['pulls']) or 'no pull requests'})\n"
+                 f"- Run: {case['run']} (failed on attempt {case['attempt']})\n"
+                 + (f"\nThe cases its output names as failed:\n{names}\n" if names else ""))
+        try:
+            known = unreliable["issues"].get(target)
+            if known is None or forge.issue_state(known) != "open":
+                known = forge.open_issue(title)
+            if known is None:
+                known = forge.create_issue(title, "The staging lane reran this test on its own after it failed in a batch, and it passed. "
+                                                  "Each time adds an entry here.\n\n" + entry)
+            else:
+                forge.comment(known, entry)
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError, RuntimeError) as error:
+            log(f"{target} is unreliable, and its issue could not be written; the next pass tries again: {error}")
+            continue
+        unreliable["issues"][target] = known
+        unreliable["pending"].remove(case)
+        save_unreliable(state, unreliable)
+        log(f"{target} failed and then passed on {case['batch'][:12]}: recorded on #{known}")
 
 
 def finish(config, state, record):
@@ -820,42 +1116,131 @@ def promote(config, state, forge, record, holds):
     return entry
 
 
-def hold(config, state, forge, record, holds):
-    """A failed batch merges nothing; it narrows the next batch, or names its one pull request."""
-    commit, pulls = record["commit"], record["pulls"]
-    numbers = [p["number"] for p in pulls]
-    # Where a smaller batch may stop: not at a layer that lands only with one above it.
-    stops = [count for count, pull in enumerate(pulls[:-1], 1) if not pull.get("needs_above")]
+def numbered(numbers):
+    return ", ".join(f"#{n}" for n in numbers) or "none"
+
+
+def blame(record, holds):
+    """Who a failed batch's failure can be put down to: (the pull requests, the failed targets that
+    say so, whether the base is known to fail all of what failed). With no targets the failure names
+    nobody, and every pull request of the batch is in question."""
+    numbers = [p["number"] for p in record["pulls"]]
+    failed = record.get("tests", {}).get("failed", [])
+    known = holds.get("base_fails", {})
+    known = set(known["targets"]) if known.get("commit") == record["base"] else set()
+    new = [entry for entry in failed if entry["target"] not in known]
+    if new:
+        # A report that could not say which pull requests affect a target blames them all.
+        blamed = {n for entry in new for n in entry.get("pulls", numbers)}
+        return [n for n in numbers if n in blamed], sorted(entry["target"] for entry in new), False
+    if failed and not record.get("trial_failed"):
+        return [], sorted(entry["target"] for entry in failed), True
+    return numbers, [], False
+
+
+def hold(config, state, forge, record, holds, tree):
+    """A failed batch merges nothing: it names the one pull request to blame, narrows the next batch
+    to half of several, or, with none, has the base alone tested."""
+    commit, base = record["commit"], config["base"]
+    heads = {p["number"]: p["head"] for p in record["pulls"]}
+    numbers = list(heads)
     entry = {"kind": "hold", "time": now_text(), "commit": commit, "held": numbers,
              "reason": record.get("reason") or {h: r for h, r in record.get("hosts", {}).items() if not r["passed"]}}
-    if not pulls:
+    line = f"staging batch {commit[:12]} "
+    if not numbers:
         holds.pop("narrow", None)
         entry["suspect"] = None
-        line = f"staging batch {commit[:12]} ({config['base']} alone) failed: nothing to blame on a pull request; merged nothing"
-    elif not stops:
-        # One pull request, or layers that land only together: a mended layer moves the top one's head.
-        suspect = pulls[-1]
-        only = f"#{suspect['number']}" + (f" and the layers below it ({', '.join('#%d' % n for n in numbers[:-1])})" if len(pulls) > 1 else "")
-        holds.pop("narrow", None)
-        holds.setdefault("suspects", {})[str(suspect["number"])] = {"head": suspect["head"], "batch": commit}
-        entry["suspect"] = suspect["number"]
-        comment(forge, suspect["number"], f"Staging batch {commit} held only {only} (at {suspect['head']}) on "
-                                         f"{config['base']} and failed, so the staging lane holds #{suspect['number']} out of its batches "
-                                         f"until its head changes. Nothing was merged.")
-        line = f"staging batch {commit[:12]} failed with only {only}: #{suspect['number']} is the suspect, held until its head changes; merged nothing"
+        line += f"({base} alone) failed: nothing to blame on a pull request; merged nothing"
     else:
-        # Layers stand bottom first, so a stop never takes one without those below it.
-        half = numbers[: max((s for s in stops if s <= len(numbers) // 2), default=min(stops))]
-        holds["narrow"] = {"batch": commit, "pulls": half}
-        entry["next"] = half
-        line = (f"staging batch {commit[:12]} failed holding {', '.join('#%d' % n for n in numbers)}: merged nothing; "
-                f"the next batch narrows to {', '.join('#%d' % n for n in half)}")
+        blamed, targets, base_fails = blame(record, holds)
+        why = f" on {', '.join(targets)}" if targets else ""
+        if targets:
+            entry["targets"] = targets
+        if base_fails:
+            holds.pop("narrow", None)
+            holds["base_fails"]["trees"] = [*holds["base_fails"].get("trees", []), tree]
+            entry["held"] = []
+            line += f"({numbered(numbers)}) failed only what {base} itself fails{why}: held no pull request; merged nothing"
+        elif not blamed:
+            holds.pop("narrow", None)
+            entry["held"] = []
+            holds["ask_base"] = {"batch": commit, "tree": tree, "pulls": [{"number": n, "head": heads[n]} for n in numbers], "targets": targets}
+            line += f"({numbered(numbers)}) failed{why}, which none of them can affect: merged nothing; testing {base} alone next"
+        else:
+            line += put_on(config, forge, record, holds, entry, blamed, targets, why)
     save_holds(state, holds)
     record_decision(config, state, entry, line)
     return entry
 
 
-def conclude(config, state, forge, record):
+def put_on(config, forge, record, holds, entry, blamed, targets, why):
+    """Holds the one pull request a failure can be put down to, or splits several. Returns what it
+    did, for the decision's line."""
+    commit, base = record["commit"], config["base"]
+    heads = {p["number"]: p["head"] for p in record["pulls"]}
+    others = [n for n in heads if n not in blamed]
+    entry["held"] = blamed
+    if len(blamed) == 1:
+        suspect = blamed[0]
+        holds.pop("narrow", None)
+        holds.setdefault("suspects", {})[str(suspect)] = {"head": heads[suspect], "batch": commit, **({"targets": targets} if targets else {})}
+        entry["suspect"] = suspect
+        if targets:
+            said = (f"Staging batch {commit} failed{why} twice, and of its pull requests only this one (at {heads[suspect]}) can affect "
+                    f"{'that target' if len(targets) == 1 else 'those targets'}: {record['tests']['url']}")
+        else:
+            said = f"Staging batch {commit} held only this pull request (at {heads[suspect]}) on {base} and failed: {record.get('reason') or 'its trial on the lane hosts'}"
+        comment(forge, suspect, f"{said}\n\nThe staging lane holds it out of its batches until its head changes. Nothing was merged.")
+        return (f"failed{why}: #{suspect} is the suspect, held until its head changes; merged nothing"
+                + (f"; the next batch keeps {numbered(others)}" if others else ""))
+    half = blamed[: len(blamed) // 2]
+    holds["narrow"] = {"batch": commit, "pulls": sorted(half + others)}
+    entry["next"] = holds["narrow"]["pulls"]
+    return (f"failed{why}, which {numbered(blamed)} can affect" if targets else f"failed{why} holding {numbered(blamed)}") \
+        + f": merged nothing; the next batch narrows to {numbered(entry['next'])}"
+
+
+def answer_base(config, state, forge, record, holds):
+    """The base alone was tested on some targets. Those that fail there are nobody's in the batch:
+    the pull requests held for nothing else are let go. If none is shown to, a batch that failed them
+    is split like any other, and a suspect stays one."""
+    commit, base = record["commit"], config["base"]
+    asked, tests = holds.pop("ask_base", None), record["tests"]
+    failing = sorted(entry["target"] for entry in tests.get("failed", []))
+    entry = {"kind": "hold", "time": now_text(), "commit": commit, "held": [], "base": record["base"], "targets": record["targets"], "base_fails": failing}
+    line = f"{base} alone ({record['base'][:12]}, staging batch {commit[:12]}) "
+    if failing:
+        known = holds.get("base_fails", {})
+        same = known.get("commit") == record["base"]
+        targets = sorted({*failing, *(known["targets"] if same else [])})
+        trees = list(known.get("trees", [])) if same else []
+        if asked and set(asked["targets"]) <= set(targets):
+            trees.append(asked["tree"])
+        holds["base_fails"] = {"commit": record["base"], "targets": targets, "trees": trees}
+        freed = [n for n, suspect in holds.get("suspects", {}).items() if suspect.get("targets") and set(suspect["targets"]) <= set(targets)]
+        for number in freed:
+            del holds["suspects"][number]
+            comment(forge, int(number), f"{base} itself fails {', '.join(failing)} (at {record['base']}: {tests['url']}), so the staging lane "
+                                        "no longer holds this pull request for it.")
+        line += (f"fails {', '.join(failing)} too: held no pull request"
+                 + (f", let go {numbered(sorted(map(int, freed)))}" if freed else "") + f"; {base} needs a fix ({tests['url']})")
+    else:
+        answer = f"passes {', '.join(record['targets'])}" if record["passed"] else f"gave no answer ({record['reason']})"
+        line += answer
+        if asked:
+            # Nothing Buck knows of links them, but the batch failed twice, and the base is not shown to.
+            why = f" on {', '.join(asked['targets'])}"
+            batch = {**record, "commit": asked["batch"], "pulls": asked["pulls"], "reason": f"it failed{why} twice, and {base} alone {answer}"}
+            line += f"; staging batch {asked['batch'][:12]} " + put_on(config, forge, batch, holds, entry, [p["number"] for p in asked["pulls"]], [], why)
+    for suspect in holds.get("suspects", {}).values():
+        if set(suspect.get("targets", [])) <= set(record["targets"]):
+            suspect["base_asked"] = record["base"]
+    save_holds(state, holds)
+    record_decision(config, state, entry, line)
+    return entry
+
+
+def conclude(checkout, config, state, forge, record):
     """What a tested batch does next: a pass promotes it (if enabled) and ends any narrowing; a
     failure holds its pull requests. A commit the lane failed to publish is neither."""
     if record["kind"] != "batch":
@@ -865,13 +1250,27 @@ def conclude(config, state, forge, record):
         log(f"{record['commit'][:12]} was not tested{attempt}: holding and merging nothing; the next pass tries it again")
         return
     holds = load_holds(state)
-    if record["passed"]:
+    if record.get("targets"):
+        answer_base(config, state, forge, record, holds)
+    elif record["passed"]:
         if holds.pop("narrow", None) is not None:
             save_holds(state, holds)
         if config.get("promote") and record["pulls"]:
             promote(config, state, forge, record, holds)
     else:
-        hold(config, state, forge, record, holds)
+        hold(config, state, forge, record, holds, tree_of(checkout, record["commit"]))
+
+
+def base_question(config, main, holds, included):
+    """The targets to test on the base alone now, or []: those of a failure no pull request of its
+    batch can affect, or, with nothing else waiting, those a suspect is held for."""
+    if holds.get("ask_base"):
+        return holds["ask_base"]["targets"]
+    if included:
+        return []
+    known = holds.get("base_fails", {})
+    known = set(known["targets"]) if known.get("commit") == main else set()
+    return sorted({t for suspect in holds.get("suspects", {}).values() if not suspect.get("base_asked") for t in suspect.get("targets", [])} - known)
 
 
 def main():
@@ -892,23 +1291,38 @@ def main():
     checkout = prepare_checkout(state, config["repository"], config["base"], config["branch"])
     tested = (state / "tested").read_text().strip() if (state / "tested").exists() else ""
     staging = git(checkout, "rev-parse", f"origin/{config['branch']}").stdout.strip()
+    if not args.dry_run:
+        report_unreliable(state, forge)  # what an earlier pass could not write
     if staging != tested:
         log(f"{config['branch']} is at {staging[:12]}, untested")
         if not args.dry_run:
-            conclude(config, state, forge, test_commit(checkout, config, state, staging))
+            conclude(checkout, config, state, forge, test_commit(checkout, config, state, forge, staging))
         return
     holds = load_holds(state)
     batch, included, left_out = make_batch(checkout, config, forge, holds)
     if not args.dry_run:
         save_holds(state, holds)  # a suspect whose head changed is released
-    log(f"batch: {config['base']} + {', '.join('#%d' % p['number'] for p in included) or 'no pull requests'}"
-        + "".join(f"; left out #{p['number']} ({p['reason']})" for p in left_out))
-    tip = push_batch(checkout, config, batch, included, left_out, args.dry_run)
+    main_commit = git(checkout, "rev-parse", f"origin/{config['base']}").stdout.strip()
+    targets = base_question(config, main_commit, holds, included)
+    if targets:
+        batch, included, left_out = main_commit, [], []
+        log(f"batch: {config['base']} alone, to test {', '.join(targets)}")
+    else:
+        log(f"batch: {config['base']} + {', '.join('#%d' % p['number'] for p in included) or 'no pull requests'}"
+            + "".join(f"; left out #{p['number']} ({p['reason']})" for p in left_out))
+        known = holds.get("base_fails", {})
+        if known.get("commit") == main_commit and tree_of(checkout, batch) in known.get("trees", []):
+            log(f"nothing new: this batch failed what {config['base']} itself fails ({', '.join(known['targets'])})")
+            return
+    tip = push_batch(checkout, config, batch, included, left_out, args.dry_run, targets)
+    if tip is None and not included and not args.dry_run:
+        holds.pop("narrow", None)  # none of its pull requests is left to test
+        save_holds(state, holds)
     if tip is None:
         if not args.dry_run:
             log(f"nothing new: {config['branch']} {staging[:12]} holds the current batch")
         return
-    conclude(config, state, forge, test_commit(checkout, config, state, tip))
+    conclude(checkout, config, state, forge, test_commit(checkout, config, state, forge, tip))
 
 
 if __name__ == "__main__":

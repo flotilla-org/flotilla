@@ -1,0 +1,90 @@
+"""buck2/linux_test.py's decisions and its reading of Buck's output (#5207). The staging lane's
+rehearsal (flotilla/scripts/tests/staging_rehearsal.py) runs the rest against a real Buck.
+
+    python3 -m unittest discover -s buck2 -p test_linux_test.py
+"""
+import json
+import subprocess
+import unittest
+from unittest.mock import patch
+
+import linux_test
+
+
+class Decide(unittest.TestCase):
+    def decide(self, event, ref, git=None, gh=None, contents=None):
+        def answer_gh(*_args):
+            if gh is None:
+                raise subprocess.CalledProcessError(1, "gh")
+            return gh
+        with patch.object(linux_test, "git", lambda *args: (git or {}).get(args[0], "commit")), \
+                patch.object(linux_test, "gh", answer_gh), patch.object(linux_test, "trailer", lambda _commit: contents), \
+                patch.object(linux_test.subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0)):
+            return linux_test.decide(event, ref, "o/r", "5")
+
+    # A pull request leaves the tests to its batch, unless it asks for them or its labels cannot be read.
+    def test_a_pull_request_runs_them_only_when_labelled(self):
+        for labels, runs in (("", False), ("ci:macos\nui\n", False), ("ui\nci:full\n", True), (None, True)):
+            with self.subTest(labels=labels):
+                self.assertEqual(self.decide("pull_request", "refs/pull/5/merge", gh=labels)[1] is None, runs)
+
+    # A batch is compared with the main commit it names. One of no pull request has nothing to
+    # test, unless it names targets to ask main about.
+    def test_a_batch_is_measured_from_the_main_it_names(self):
+        pull = {"number": 1, "head": "h"}
+        for contents, runs in (({"base": "main-then", "pulls": [pull]}, True), ({"base": "main-then", "pulls": []}, False),
+                               ({"base": "main-then", "pulls": [], "targets": ["root//a:b"]}, True)):
+            with self.subTest(contents=contents):
+                base, skipped = self.decide("push", linux_test.STAGING, contents=contents)
+                self.assertEqual((base, skipped is None), ("main-then", runs))
+
+    # Main skips them only for the tree of a batch whose newest Test passed, never for main tested
+    # alone (some targets or none), and runs them when it cannot tell.
+    def test_main_skips_only_a_tree_that_passed(self):
+        batch = {"base": "b", "pulls": [{"number": 1, "head": "h"}]}
+        def runs(*conclusions):
+            return json.dumps({"check_runs": [{"id": n, "name": "Test", "conclusion": c} for n, c in enumerate(conclusions)]})
+        same, other = {"rev-parse": "tree", "log": "staged tree"}, {"rev-parse": "tree", "log": "staged another"}
+        for name, git, gh, contents, skips in (
+            ("passed", same, runs("success"), batch, True),
+            ("passed on its rerun", same, runs("failure", "success"), batch, True),
+            ("failed", same, runs("failure"), batch, False),
+            ("no Test", same, runs(), batch, False),
+            ("unreadable", same, None, batch, False),
+            ("another tree", other, runs("success"), batch, False),
+            ("main alone", same, runs("success"), {**batch, "pulls": []}, False),
+            ("main asked", same, runs("success"), {**batch, "targets": ["root//a:b"]}, False),
+            ("pushed by hand", same, runs("success"), None, False),
+        ):
+            with self.subTest(name):
+                self.assertEqual(self.decide("push", linux_test.MAIN, git, gh, contents)[1] is not None, skips)
+
+
+class ReadsBuck(unittest.TestCase):
+    # What Buck2 2026-12-01 printed for these results in a CI console: a target that failed, timed
+    # out or could not start is named, with the cases its output says failed; one that passed is not.
+    def test_failed_targets_and_their_cases(self):
+        reading = linux_test.Reading()
+        for line in """
+[2026-12-22T21:06:07.796+00:00] ✗ Fail: root//a:bad (0.0s)
+[2026-12-22T21:06:07.796+00:00] ---- STDOUT ----
+[2026-12-22T21:06:07.796+00:00] test foo::bar ... FAILED
+[2026-12-22T21:06:07.796+00:00] test foo::ok ... ok
+[2026-12-22T21:06:07.796+00:00] ✗ Fail: root//a:python (0.0s)
+[2026-12-22T21:06:07.796+00:00] FAIL: test_it (tests.Case.test_it)
+[2026-12-22T21:06:07.796+00:00] ✓ Pass: root//a:ok (0.0s)
+[2026-12-22T21:06:09.796+00:00] ✉ Timeout: root//a:slow (2.0s)
+Tests finished: Pass 1. Fail 1. Timeout 1. Fatal 0. Skip 0. Omit 0. Infra Failure 0. Build failure 0
+1 TESTS FAILED
+  ✗ root//a:bad (root//platforms:host#31c1e7d6c79464e4)
+  ✗ root//a:listed (root//platforms:host#31c1e7d6c79464e4)
+1 TESTS TIMED OUT
+  ⏱ root//a:slow (root//platforms:host#31c1e7d6c79464e4)
+""".splitlines():
+            reading.line(line)
+        self.assertEqual(reading.failed, {"root//a:bad", "root//a:python", "root//a:slow", "root//a:listed"})
+        self.assertEqual(reading.cases, {"root//a:bad": ["foo::bar"], "root//a:python": ["test_it (tests.Case.test_it)"]})
+
+
+if __name__ == "__main__":
+    unittest.main()
