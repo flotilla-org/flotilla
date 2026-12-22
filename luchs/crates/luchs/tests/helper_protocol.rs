@@ -283,16 +283,30 @@ fn helper_exit_disconnects_pending_acks_as_uncertain() {
 }
 
 #[test]
-fn terminating_a_helper_that_exited_by_itself_keeps_its_exit_status() {
-    // A draw sent just after the helper crashed fails on the closed socket,
-    // and dropping its reservation terminates the helper (#5097).
-    let mut helper = python("sys.exit(23)\n");
+fn terminating_a_helper_that_closed_its_stream_keeps_its_exit_status() {
+    // A draw sent just after the helper crashed fails on the closed stream,
+    // and dropping its reservation terminates the helper (#5097). A crashing
+    // interpreter closes its socket before it exits: this helper stays alive,
+    // stream closed, until terminate is already waiting on it.
+    let dir = tempfile::tempdir().unwrap();
+    let release = dir.path().join("release");
+    let mut helper = Helper::spawn(
+        common::python(
+            "wire.close(); transport.close()\n\
+         while not os.path.exists(os.environ['RELEASE']): time.sleep(0.01)\n\
+         sys.exit(23)\n",
+        )
+        .env("RELEASE", &release),
+    )
+    .unwrap();
     assert!(matches!(
         helper.receive_event(TIMEOUT),
         Ok(HelperEvent::Closed)
     ));
-    assert!(helper.finish().unwrap_err().to_string().contains("23"));
-    helper.command_sender().terminate();
+    let sender = helper.command_sender();
+    let terminating = std::thread::spawn(move || sender.terminate());
+    std::fs::write(&release, b"").unwrap();
+    terminating.join().unwrap();
     assert!(matches!(
         helper.receive_event(TIMEOUT),
         Ok(HelperEvent::Closed)
