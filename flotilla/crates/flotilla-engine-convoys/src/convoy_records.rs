@@ -24,9 +24,10 @@ use flotilla_resources::{
         engine::{seat_address, CrewRelaunch, RelaunchCause as OldCause},
     },
     convoy_records::{
-        several_projects, ConvoyChange, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds,
-        SeatRecord, UnreadableLaunch,
+        several_projects, ConvoyEnd, ConvoyListing, ConvoyMemory, ConvoyRecord, ConvoyRecords, Ending, LaunchHolds, SeatRecord,
+        UnreadableLaunch,
     },
+    lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince},
     promises::SubmissionVerdict,
     relaunches::launch_name,
@@ -59,7 +60,7 @@ pub struct EngineConvoyRecords {
     memory: Arc<ConvoyMemory>,
     /// Every home's open AwaitingReply records, which say which seats are stalled.
     stalls: Arc<OpenAwaiting>,
-    changes: tokio::sync::broadcast::Sender<ConvoyChange>,
+    changes: tokio::sync::broadcast::Sender<RecordChange>,
     /// Whether the views held an open launch without a stored role when first asked: one admitted
     /// before the role was stored. Part of shim `convoy-unstored-role`.
     unstored_roles: Arc<std::sync::OnceLock<bool>>,
@@ -326,11 +327,11 @@ impl ConvoyRecords for EngineConvoyRecords {
         Ok(failed)
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<ConvoyChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.changes.subscribe()
     }
 
-    fn cursor(&self) -> Option<Box<dyn ChangeCursor<ConvoyChange>>> {
+    fn cursor(&self) -> Option<Box<dyn ChangeCursor<RecordChange>>> {
         match ViewCursor::start(self.views.clone(), followed_kinds()) {
             Ok(followed) => Some(Box::new(ConvoyCursor { followed })),
             Err(error) => {
@@ -351,8 +352,8 @@ struct ConvoyCursor {
     followed: ViewCursor,
 }
 
-impl ChangeCursor<ConvoyChange> for ConvoyCursor {
-    fn pass(&mut self) -> Result<Vec<ConvoyChange>, String> {
+impl ChangeCursor<RecordChange> for ConvoyCursor {
+    fn pass(&mut self) -> Result<Vec<RecordChange>, String> {
         let (read, followed) = self.followed.pass().map_err(|error| format!("engine convoys' changes: {error}"))?;
         Ok(changes_of(&read, followed))
     }
@@ -380,8 +381,8 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
         let written = changes_of(&read, since.changed.into_iter().map(Followed::Changed).collect())
             .into_iter()
             .filter_map(|change| match change {
-                ConvoyChange::Changed { name, home } => Some((name, home)),
-                ConvoyChange::Rescanned => None,
+                RecordChange::Changed { name, home } => Some((name, home)),
+                RecordChange::Rescanned => None,
             })
             .collect();
         Ok(CursorSince::Changed { written, through: since.through })
@@ -390,21 +391,21 @@ impl ChangeCursor<ConvoyChange> for ConvoyCursor {
 
 /// The launches what one pass followed changed: a stall record names the seat it is about, under
 /// its launch, as `read` holds it.
-fn changes_of(read: &ViewRead, followed: Vec<Followed>) -> Vec<ConvoyChange> {
+fn changes_of(read: &ViewRead, followed: Vec<Followed>) -> Vec<RecordChange> {
     let convoy = <Resource<Convoy> as Kind>::CODE;
     let mut out = Vec::new();
     for followed in followed {
         match followed {
             Followed::Changed(identity) if identity.kind == convoy => {
-                out.push(ConvoyChange::Changed { name: identity.name, home: identity.home })
+                out.push(RecordChange::Changed { name: identity.name, home: identity.home })
             }
             Followed::Changed(identity) => {
                 let Some(stall) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
                 if let Some(launch) = stall_launch(stall.spec()) {
-                    out.push(ConvoyChange::Changed { name: launch.to_owned(), home: identity.home });
+                    out.push(RecordChange::Changed { name: launch.to_owned(), home: identity.home });
                 }
             }
-            Followed::Rescan(_) => out.push(ConvoyChange::Rescanned),
+            Followed::Rescan(_) => out.push(RecordChange::Rescanned),
         }
     }
     out

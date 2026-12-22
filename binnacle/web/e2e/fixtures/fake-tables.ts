@@ -21,6 +21,8 @@ const CREWS = "../crates/binnacle-described/tests/fixtures/crews.ndjson";
 export const test = base.extend<{ fake: Fake }, { fakeBinary: string }>({
   fakeBinary: [
     async ({}, use) => {
+      // Buck passes the binary it built (binnacle/web.bzl).
+      if (process.env.BINNACLE_FAKE_TABLES_BIN) return use(process.env.BINNACLE_FAKE_TABLES_BIN);
       // A large workspace (the monorepo tree's is over 1 MiB) outgrows execFileSync's default buffer.
       const metadata = execFileSync("cargo", ["metadata", "--format-version", "1", "--no-deps"], {
         encoding: "utf8",

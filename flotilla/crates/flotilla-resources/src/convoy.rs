@@ -110,10 +110,7 @@ pub const CONVOY_UNREADABLE_ANNOTATION: &str = "flotilla.work/convoy-unreadable"
 /// What convoy launch `name` (`<launch_of>#<n>`) is a launch of; a name with no launch number
 /// returns as is.
 pub fn launch_of(name: &str) -> &str {
-    match name.rsplit_once('#') {
-        Some((launch_of, n)) if !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()) => launch_of,
-        _ => name,
-    }
+    crate::launch_name::LaunchName::launch_of(name)
 }
 
 /// The checkout `convoy` adopts, if admission recorded one.

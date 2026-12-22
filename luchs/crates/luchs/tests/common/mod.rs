@@ -67,6 +67,29 @@ pub fn record_pid(path: &Path) -> String {
     )
 }
 
+/// Write an executable script from a child process, so this process never
+/// holds it open for writing. Tests fork on parallel threads, and a child
+/// forked while that descriptor was open keeps it until it execs; an exec of
+/// the script in that window fails with ETXTBSY. The writer has exited when
+/// this returns.
+#[cfg(unix)]
+pub fn write_executable(path: &Path, contents: &str) {
+    use std::io::Write;
+    let mut writer = Command::new("/bin/sh")
+        .args(["-c", "cat > \"$1\" && chmod 700 \"$1\"", "sh"])
+        .arg(path)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    writer
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(contents.as_bytes())
+        .unwrap();
+    assert!(writer.wait().unwrap().success(), "write {}", path.display());
+}
+
 /// Write [`PYTHON_PROTOCOL`] and `body` as an executable `--helper` in `dir`.
 /// Windows cannot execute a script directly, so a `.cmd` launcher runs it;
 /// the helper transport accepts the interpreter it starts (see the helper job).
@@ -74,10 +97,8 @@ pub fn helper_script(dir: &Path, body: &str) -> PathBuf {
     let source = format!("#!/usr/bin/env python3\n{PYTHON_PROTOCOL}\n{body}");
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let script = dir.join("helper");
-        std::fs::write(&script, source).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o700)).unwrap();
+        write_executable(&script, &source);
         script
     }
     #[cfg(windows)]

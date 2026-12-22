@@ -128,6 +128,8 @@ fn attention(demo: &str, fact: usize, reason: &str, began_at: DateTime<Utc>) -> 
             )
         }
         4 => Attention::new(Fact::DeliveryHeld { session: "session-1".into(), convoy: convoy(), role: "coder".into() }, reason, began_at),
+        // The same seat as the held delivery, from another sender (#5046).
+        6 => Attention::new(Fact::AccountLimit { convoy: convoy(), role: "coder".into() }, reason, began_at),
         // About a checkout at its host: told through the convoy, but not a record under it.
         _ => Attention::new(
             Fact::ReclaimRefused { convoy: convoy(), what: Reclaiming::Checkout { host: "home-a".into(), checkout: "demo-work".into() } },
@@ -148,7 +150,7 @@ async fn episode_start() -> DateTime<Utc> {
     flotilla_resources::clock::now()
 }
 
-const FACTS: usize = 6;
+const FACTS: usize = 7;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {

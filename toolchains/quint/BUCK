@@ -1,0 +1,36 @@
+# What flotilla's Quint checks run on (flotilla/specs/primitives, run by the
+# quint-* targets in flotilla/targets.bzl): Quint 0.33.0, Apalache 0.62.1 (its
+# server, which Quint's compile and verify call, and the TLC it bundles) and a
+# Temurin 21 JRE for both. These are the versions the Quint CI jobs installed
+# with npm, setup-java and a curl of Apalache.
+#
+# Linux x86_64 only, where CI runs these checks. Quint's release binaries are
+# self-contained, so no Node is needed.
+
+# SHA-256 from the release's asset digests (gh release view v0.33.0 -R informalsystems/quint).
+http_file(
+    name = "quint",
+    urls = ["https://github.com/informalsystems/quint/releases/download/v0.33.0/quint-linux-amd64"],
+    sha256 = "79eaa33aeb28a72681122656974557db553f4d01b792e22727075b41806db4d3",
+    out = "quint",
+    executable = True,
+    visibility = ["PUBLIC"],
+)
+
+# The checksum flotilla/ci/quint/with-server.sh verified.
+http_archive(
+    name = "apalache",
+    urls = ["https://github.com/apalache-mc/apalache/releases/download/v0.62.1/apalache.tgz"],
+    sha256 = "38202a8c4ebeb3ab73e0fe5a7e4bb948442d46ad5de8a7fb45c9e5cac2beb2a6",
+    strip_prefix = "apalache",
+    visibility = ["PUBLIC"],
+)
+
+# SHA-256 from the release's asset digests (adoptium/temurin21-binaries).
+http_archive(
+    name = "jre",
+    urls = ["https://github.com/adoptium/temurin21-binaries/releases/download/jdk-21.0.13.1%2B2/OpenJDK21U-jre_x64_linux_hotspot_21.0.13.1_2.tar.gz"],
+    sha256 = "18f44fab9065217f3ba61d0eef8a7b5f3c3713aa7293001b0d4ac10ede3850f0",
+    strip_prefix = "jdk-21.0.13.1+2-jre",
+    visibility = ["PUBLIC"],
+)

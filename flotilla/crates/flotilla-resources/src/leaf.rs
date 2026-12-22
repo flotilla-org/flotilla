@@ -23,13 +23,12 @@ pub const ADMITTED_LEAF_VOCABULARY: &[(&str, &str)] = &[
     ("artifact", ".exists"),
 ];
 
-/// Phrasing is part of the closed actor-leaf vocabulary. An actor row without
-/// one cannot be armed, since it could never receive a meaningful nudge.
-pub fn actor_obligation(leaf: &Leaf) -> Result<String, String> {
+/// The seat an actor leaf obliges, as `(vessel, role)`: the closed actor-leaf vocabulary is a
+/// seat's work reaching `Done`. An actor row whose leaf names no seat cannot be armed, since it
+/// could never receive a meaningful nudge; the nudge's words are the crew brief's templates'.
+pub fn actor_obligation(leaf: &Leaf) -> Result<(String, String), String> {
     match (&leaf.address, crew_role_path(&leaf.field_path), leaf.operator, leaf.literal.as_str()) {
-        (LeafAddress::Work { work, .. }, Some(role), LeafOperator::Equal, "Done") => Ok(format!(
-            "You owe deliverables for {work}/{role}: submit your PR and decision-ledger artifact; your part ends when your promises are kept. Run `crew stall --reason <infra|scope|decision|access|other> --message …` if blocked."
-        )),
+        (LeafAddress::Work { work, .. }, Some(role), LeafOperator::Equal, "Done") => Ok((work.clone(), role.to_string())),
         _ => Err(format!("actor leaf `{leaf:?}` has no obligation phrasing")),
     }
 }

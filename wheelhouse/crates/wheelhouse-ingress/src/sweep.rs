@@ -119,9 +119,29 @@ mod tests {
             Uuid::new_v4().to_string()
         }
 
-        /// A dead socket: bound, then dropped without unlinking it.
+        /// A dead socket: bound, never listening, closed without unlinking it.
+        /// Not a dropped `UnixListener`: a child another test's thread forks
+        /// before the drop keeps a copy listening until it execs, and the
+        /// sweep rightly keeps a socket that answers.
         fn dead_socket(&self, name: &str) {
-            drop(UnixListener::bind(self.0.join(name)).unwrap());
+            let path = self.0.join(name);
+            // SAFETY: an all-zero sockaddr_un is valid, and its path is copied
+            // in bounds, NUL-terminated by the zeroes after it.
+            unsafe {
+                let mut address: libc::sockaddr_un = std::mem::zeroed();
+                address.sun_family = libc::AF_UNIX as libc::sa_family_t;
+                let bytes = path.as_os_str().as_encoded_bytes();
+                assert!(bytes.len() < address.sun_path.len());
+                for (slot, byte) in address.sun_path.iter_mut().zip(bytes) {
+                    *slot = *byte as libc::c_char;
+                }
+                let fd = libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0);
+                assert!(fd >= 0, "socket: {}", std::io::Error::last_os_error());
+                let bound = libc::bind(fd, (&raw const address).cast(), size_of::<libc::sockaddr_un>() as libc::socklen_t);
+                let error = std::io::Error::last_os_error();
+                libc::close(fd);
+                assert_eq!(bound, 0, "bind {}: {error}", path.display());
+            }
         }
 
         fn lock_file(&self, id: &str) -> PathBuf {

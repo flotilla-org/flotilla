@@ -18,6 +18,10 @@ target = "aarch64-apple-darwin"
 [platform.windows-msvc]
 target = "x86_64-pc-windows-msvc"
 
+# wheelhouse-core's wasm build (//wheelhouse:core-wasm32).
+[platform.wasm32]
+target = "wasm32-unknown-unknown"
+
 [buck]
 # A crate one platform alone uses is incompatible with the others, so
 # `buck2 build //...` on Linux skips Windows- and macOS-only crates.

@@ -102,6 +102,9 @@ pub enum Fact {
     DeliveryHeld { session: String, convoy: String, role: String },
     /// A convoy role's stall reached the operator with no person named to supervise it.
     Stalled { convoy: String, role: String },
+    /// A convoy role's account reached its usage limit and the crew stopped, under the fleet's
+    /// `at_limit: ask` (#5046), or under `move` with no other account usable.
+    AccountLimit { convoy: String, role: String },
 }
 
 impl Fact {
@@ -109,7 +112,7 @@ impl Fact {
         match self {
             Fact::Hold { .. } | Fact::Drift { .. } | Fact::Refused { .. } => Sender::Standing,
             Fact::ReclaimRefused { .. } => Sender::Teardown,
-            Fact::CredentialRefresh { .. } => Sender::Capabilities,
+            Fact::CredentialRefresh { .. } | Fact::AccountLimit { .. } => Sender::Capabilities,
             Fact::DeliveryHeld { .. } => Sender::TurnRules,
             Fact::Stalled { .. } => Sender::StallJudge,
         }
@@ -127,7 +130,7 @@ impl Fact {
                 Subject::StandingRole { project: project.clone(), role: role.clone() }
             }
             Fact::CredentialRefresh { convoy, vessel, .. } => Subject::Vessel { convoy: convoy.clone(), vessel: vessel.clone() },
-            Fact::DeliveryHeld { convoy, role, .. } | Fact::Stalled { convoy, role } => {
+            Fact::DeliveryHeld { convoy, role, .. } | Fact::Stalled { convoy, role } | Fact::AccountLimit { convoy, role } => {
                 Subject::ConvoyRole { convoy: convoy.clone(), role: role.clone() }
             }
         }
@@ -142,7 +145,8 @@ impl Fact {
             | Fact::ReclaimRefused { convoy, .. }
             | Fact::CredentialRefresh { convoy, .. }
             | Fact::DeliveryHeld { convoy, .. }
-            | Fact::Stalled { convoy, .. } => Some(convoy),
+            | Fact::Stalled { convoy, .. }
+            | Fact::AccountLimit { convoy, .. } => Some(convoy),
             Fact::Refused { .. } => None,
         }
     }

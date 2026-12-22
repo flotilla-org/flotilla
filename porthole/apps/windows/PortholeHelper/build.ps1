@@ -1,12 +1,14 @@
 $ErrorActionPreference = 'Stop'
 Push-Location $PSScriptRoot
 try {
-    & "$env:ProgramFiles\dotnet\dotnet.exe" restore ChannelChecks\ChannelChecks.csproj --locked-mode
-    if ($LASTEXITCODE) { throw 'Channel check restore failed' }
-    & "$env:ProgramFiles\dotnet\dotnet.exe" run --project ChannelChecks\ChannelChecks.csproj --no-restore
+    # Buck restores offline from the pinned SDK and packages (porthole/native_helpers.bzl).
+    & buck2 test //porthole:windows-helper-channel-checks
     if ($LASTEXITCODE) { throw 'Channel identity checks failed' }
-    & "$env:ProgramFiles\dotnet\dotnet.exe" publish Helper\Helper.csproj -c Release -p:RestoreLockedMode=true -o publish\Helper
+    if (Test-Path publish) { Remove-Item -Recurse -Force publish }
+    & buck2 build //porthole:windows-helper --out publish\buck
     if ($LASTEXITCODE) { throw 'WinUI publish failed' }
+    Copy-Item -Recurse -LiteralPath 'publish\buck\Helper' -Destination 'publish\Helper'
+    Remove-Item -Recurse -Force 'publish\buck'
     & "$env:USERPROFILE\.cargo\bin\cargo.exe" build --manifest-path Worker\Cargo.toml --release --locked
     if ($LASTEXITCODE) { throw 'Rust build failed' }
     $workerDir = Join-Path $PSScriptRoot 'publish\Helper\Worker'

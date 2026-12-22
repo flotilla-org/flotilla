@@ -251,7 +251,7 @@ async fn reconcile_provision(state: &Arc<ControllerRuntimeState>, namespace: &st
     let spec = &provision.spec;
     // A place that ended is gone: its environment is not launched again.
     if spec.place != state.host_direct_environment_name
-        && state.environment(&spec.place).await?.is_none_or(|environment| environment.ended())
+        && state.environment(&spec.place).await?.is_none_or(|environment| environment.reading.ended())
     {
         return accounts.delete_provision(namespace, name).await;
     }

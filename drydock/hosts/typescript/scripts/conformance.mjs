@@ -2,14 +2,14 @@
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 const test = "typescript_reference_conforms_through_main_server";
+// Buck (drydock/targets.bzl) passes the built test binary; by hand, Cargo
+// builds and runs it.
+const binary = process.env.DRYDOCK_TYPESCRIPT_CONFORMANCE_TEST;
+const runner = binary ?? "cargo";
 const args = [
-  "test",
-  "--locked",
-  "-p",
-  "drydock",
-  "--test",
-  "typescript",
-  "--",
+  ...(binary
+    ? []
+    : ["test", "--locked", "-p", "drydock", "--test", "typescript", "--"]),
   "--ignored",
   "--exact",
   test,
@@ -27,7 +27,7 @@ const options = {
 };
 // Test-name filtering alone would silently pass if the function lost its ignore
 // attribute or was renamed. Verify discovery before executing its body once.
-const listed = spawnSync("cargo", [...args, "--list"], {
+const listed = spawnSync(runner, [...args, "--list"], {
   ...options,
   encoding: "utf8",
 });
@@ -45,7 +45,7 @@ if (!listed.stdout.split("\n").includes(`${test}: test`)) {
   );
   process.exit(1);
 }
-const result = spawnSync("cargo", [...args, "--nocapture"], {
+const result = spawnSync(runner, [...args, "--nocapture"], {
   ...options,
   stdio: "inherit",
 });

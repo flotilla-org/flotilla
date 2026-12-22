@@ -44,6 +44,7 @@ sha2 = {workspace = true}
 flotilla-presentation-bake = {workspace = true}
 
 [dev-dependencies]
+flotilla-state-machines = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
 flotilla-engine-messages-testkit = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}

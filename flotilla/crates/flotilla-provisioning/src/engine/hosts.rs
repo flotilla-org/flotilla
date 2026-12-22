@@ -18,7 +18,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::{
-    follow::Followed,
     plain::{PendingChange, PlainError, PlainLog},
     views::ViewRead,
 };
@@ -29,7 +28,8 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     engine_records::{KindRecords, LogPosition, PatchStatus, Record, Since, Ticks, UnloggedJournal, WriteError},
-    host_records::{HostChange, HostFacts, HostRecords, HOST_CHANGES},
+    host_records::{HostFacts, HostRecords, HOST_CHANGES},
+    lifecycle_reads::RecordChange,
     ownership::Ownership,
     CredentialExpiry, FulfilmentFacts, HarnessFacts, Host, HostCondition, HostConnection, HostSpec, HostStatus, LocalImageInventories,
     AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, ENVIRONMENT_PROVIDERS_CAPABILITY,
@@ -309,7 +309,7 @@ pub struct EngineHosts {
     // One follower for every watcher of these records on this daemon.
     changes: SharedChanges,
     /// What [`EngineHosts::follow`] finds changed, for the planners' wakes.
-    host_changes: tokio::sync::broadcast::Sender<HostChange>,
+    host_changes: tokio::sync::broadcast::Sender<RecordChange>,
     /// Held across a write's read and its edit, so the observers at this home write one at a time.
     writing: tokio::sync::Mutex<()>,
     /// This run, which no change outside the log is counted in: a reading resumes only within it,
@@ -358,10 +358,7 @@ impl EngineHosts {
                 watch.woken().await;
                 let Some(hosts) = hosts.upgrade() else { return };
                 for followed in watch.take() {
-                    let change = match followed {
-                        Followed::Changed(identity) => HostChange::Changed { name: identity.name },
-                        Followed::Rescan(_) => HostChange::Rescanned,
-                    };
+                    let change = super::record_feed::written(followed);
                     // No follower is no reason to keep them: one may subscribe later.
                     drop(hosts.host_changes.send(change));
                 }
@@ -615,7 +612,7 @@ impl HostRecords for EngineHosts {
         }))
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<HostChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.host_changes.subscribe()
     }
 }

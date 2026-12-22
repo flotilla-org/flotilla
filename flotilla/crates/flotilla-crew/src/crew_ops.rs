@@ -43,7 +43,7 @@ use tracing::warn;
 
 use crate::ports::WorkCredentialReconciler;
 use crate::reconcilers::vessel::{feeder_choice, feeder_name};
-use flotilla_agent::adapter::{CrewAssignment, CrewBriefTemplateResolver};
+use flotilla_agent::adapter::CrewBriefTemplateResolver;
 
 use crate::crew_capabilities::{credential_references, session_card, CapabilityCardTracker, CardRecords};
 use crate::leaf_engine::{
@@ -264,6 +264,8 @@ impl PartialEq for CrewRoutingContext {
 }
 impl Eq for CrewRoutingContext {}
 
+/// The brief of handoff target `target`: `members` as the crew list reads them, with the target
+/// itself active, ending in its address book `book`.
 #[allow(clippy::too_many_arguments)]
 fn handoff_crew_brief(
     context: &ResolvedCrewContext,
@@ -274,47 +276,38 @@ fn handoff_crew_brief(
     requirement: &flotilla_resources::VesselRequirement,
     render_options: &flotilla_agent::adapter::CrewBriefRenderOptions,
     work_dir: Option<&str>,
+    book: &flotilla_messaging::CrewAddressBook,
 ) -> Result<TerminalBrief, String> {
     let repository_refs = requirement
         .repository_refs
         .clone()
         .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect());
-    let assignment = match prompt {
-        Some(prompt) => CrewAssignment::Prompt(prompt),
-        None if !convoy.spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-        None if convoy.spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
-        None => CrewAssignment::Unassigned,
-    };
-    let brief = flotilla_agent::adapter::build_convoy_crew_brief_with_options(
+    let members = members
+        .iter()
+        .map(|member| flotilla_agent::adapter::CrewBriefMember {
+            role: member.role.clone(),
+            state: if member.role == target && member.vessel.is_none() { "active".to_string() } else { member.state.clone() },
+            is_agent: member.kind == "agent",
+            vessel: member.vessel.clone(),
+        })
+        .collect::<Vec<_>>();
+    flotilla_agent::adapter::SeatBrief {
         convoy,
-        &TerminalCrewContext {
+        context: &TerminalCrewContext {
             namespace: context.namespace.clone(),
             convoy: context.convoy.clone(),
             vessel_ref: context.vessel_ref.clone(),
         },
-        &context.vessel,
-        target,
-        assignment,
-        &members
-            .iter()
-            .map(|member| flotilla_agent::adapter::CrewBriefMember {
-                role: member.role.clone(),
-                state: if member.role == target && member.vessel.is_none() { "active".to_string() } else { member.state.clone() },
-                is_agent: member.kind == "agent",
-                vessel: member.vessel.clone(),
-            })
-            .collect::<Vec<_>>(),
-        render_options,
-    );
-    let mut brief = brief?;
-    flotilla_agent::adapter::append_convoy_work_context(
-        &mut brief.content,
-        convoy,
-        &repository_refs,
-        &requirement.credential_scopes,
+        vessel: &context.vessel,
+        role: target,
+        prompt,
+        members: &members,
+        options: render_options,
+        repository_refs: &repository_refs,
+        credential_scopes: &requirement.credential_scopes,
         work_dir,
-    );
-    Ok(brief)
+    }
+    .render(book)
 }
 
 /// The adopted checkouts' paths among `repository_refs`, as the engine holds them.
@@ -1846,12 +1839,12 @@ impl CrewService {
                 let reason = format!("crew target `{target}` failed provisioning and cannot be revived");
                 return Err(self.refuse_undeliverable(&refused, reason).await);
             }
-            let running = newest.is_some_and(|launch| !launch.has_ended());
+            let running = newest.is_some_and(|launch| !launch.reading.ended());
             let launch = if running {
                 None
             } else {
-                let terminals = self.terminals()?.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.ended());
-                let fed = feeders.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.has_ended());
+                let terminals = self.terminals()?.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.reading.ended());
+                let fed = feeders.of_vessel(&context.vessel_ref)?.into_iter().filter(|launch| !launch.reading.ended());
                 let (environment, cwd) = terminals
                     .map(|launch| (launch.environment, launch.cwd))
                     .chain(fed.map(|launch| (launch.environment, launch.cwd)))
@@ -2152,13 +2145,11 @@ impl CrewService {
             target,
         );
         render_options.has_credential_scope = !task.credential_scopes.is_empty();
-        let mut brief = handoff_crew_brief(context, convoy, target, prompt, &current.members, task, &render_options, Some(cwd))?;
         let address = crew_role_address(&convoy.spec.project_ref, &context.convoy, &context.vessel, target);
         let book = flotilla_messaging::crew_address_book(&catalog.receivers, &catalog.cascade, &context.namespace, &address)
             .await
             .map_err(|error| error.to_string())?;
-        brief.content.push('\n');
-        brief.content.push_str(&book.render());
+        let mut brief = handoff_crew_brief(context, convoy, target, prompt, &current.members, task, &render_options, Some(cwd), &book)?;
         if let Some(writer) = self.brief_artifact_writer.read().await.clone() {
             let subject = format!("{}/handoff/{}", context.convoy, uuid::Uuid::new_v4().simple());
             brief.artifact_digest = Some(
@@ -3371,11 +3362,9 @@ impl CrewService {
         let notice = flotilla_resources::message_record_name(crew.as_str(), sender.as_str(), &format!("hold-notice:{hold_key}"));
         let notified = self.holds_message(&crew, &notice).await.map_err(|error| error.to_string())?;
         if crew != receiver && !notified {
-            let body = format!(
-                "Automatic `{}` turns for you are held.\n\n{reason}\n\nYou will not be woken for this condition again until its \
-                 subject moves on (for example a new commit on your PR) or `{receiver}` resumes you. Do not wait for that wake: \
-                 carry on with your work, or stall if you are blocked.",
-                request.source
+            let body = flotilla_agent::prompts::render(
+                flotilla_agent::prompts::HOLD_NOTICE,
+                serde_json::json!({ "source": request.source, "reason": reason, "receiver": receiver.to_string() }),
             );
             self.publish_message_intent(&request.namespace, &notice, &hold(crew, body)).await?;
         }
@@ -3386,9 +3375,15 @@ impl CrewService {
         if self.holds_message(&receiver, &name).await.map_err(|error| error.to_string())? {
             return Ok(());
         }
-        let body = format!(
-            "Automatic turn delivery is held for {}/{}/{} ({})\n\n{reason}",
-            request.convoy, request.vessel, request.role, request.source
+        let body = flotilla_agent::prompts::render(
+            flotilla_agent::prompts::HOLD_SIGNAL,
+            serde_json::json!({
+                "convoy": request.convoy,
+                "vessel": request.vessel,
+                "role": request.role,
+                "source": request.source,
+                "reason": reason,
+            }),
         );
         self.publish_message_intent(&request.namespace, &name, &hold(receiver, body)).await.map(|_| ())
     }
@@ -3527,7 +3522,7 @@ mod vessel_ending_tests {
             || pending.step(&retrying.object.metadata.name, VesselStep::Failed { cause: "provider refused".into(), retryable: true });
         fail();
         assert!(vessel_ending_reason(pending.reads.as_ref(), &retrying, "legacy").expect("no ending yet").is_none());
-        let ended = || engine_vessel(pending.reads.as_ref(), &retrying.object, None).expect("read").expect("launch").ended();
+        let ended = || engine_vessel(pending.reads.as_ref(), &retrying.object, None).expect("read").expect("launch").reading.ended();
         for _ in 0..32 {
             if ended() {
                 break;

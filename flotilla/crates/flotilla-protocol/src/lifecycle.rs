@@ -69,6 +69,17 @@ impl LifecycleReading {
         }
     }
 
+    /// Whether it is realised.
+    pub fn is_ready(&self) -> bool {
+        matches!(self, Self::Ready { .. })
+    }
+
+    /// Whether it has ended: released, lost, failed or given up. An exhausted reading has not: it
+    /// gives up on the next reconcile.
+    pub fn ended(&self) -> bool {
+        matches!(self, Self::Released | Self::Lost { .. } | Self::Failed { .. } | Self::GaveUp { .. })
+    }
+
     /// The cause a view gives for a reading that is not ready.
     pub fn reason(&self) -> Option<String> {
         match self {
@@ -105,6 +116,8 @@ mod reading_tests {
         for (reading, label) in readings {
             assert_eq!(reading.label(), label);
             assert_eq!(reading.reason().is_none(), label == "Ready", "{label}");
+            assert_eq!(reading.is_ready(), label == "Ready", "{label}");
+            assert_eq!(reading.ended(), ["Lost", "Released", "Failed", "GaveUp"].contains(&label), "{label}");
             let json = serde_json::to_value(&reading).expect("encodes");
             assert_eq!(
                 json["judgement"],

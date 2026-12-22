@@ -12,6 +12,7 @@
 //! shape is a read view composed here from the record and what it is joined with
 //! ([`VesselRecord::read_view`]); nothing is stored in it.
 
+use crate::lifecycle_reads::RecordChange;
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
@@ -76,17 +77,9 @@ impl VesselRecord {
         }
     }
 
-    /// Whether it has ended: released, lost, failed or given up.
-    pub fn ended(&self) -> bool {
-        matches!(
-            self.reading,
-            LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-        )
-    }
-
     /// Its launch number, ordered within its home.
     pub fn launch_number(&self) -> u64 {
-        self.name.rsplit_once('#').and_then(|(_, n)| n.parse().ok()).unwrap_or(0)
+        crate::launch_name::LaunchName::number_of(&self.name)
     }
 
     /// The crew agents of `requirement` wanted running (`active`, by crew index) whose session
@@ -112,7 +105,7 @@ impl VesselRecord {
             }
             if let Some(feeder) = newest_feeders.iter().find(|feeder| feeder.role() == Some(member.role.as_str())) {
                 let relaunching = !feeder.is_running()
-                    && !feeder.has_ended()
+                    && !feeder.reading.ended()
                     && feeders.iter().any(|earlier| {
                         earlier.home == feeder.home && launched(&earlier.name) == launched(&feeder.name) && earlier.name != feeder.name
                     });
@@ -233,15 +226,6 @@ pub enum VesselStep {
     Replaced,
 }
 
-/// What changed among the vessels, at any home.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum VesselChange {
-    /// The launch of this name at this home changed.
-    Changed { name: String, home: String },
-    /// Any of them may have changed: a home's log was read afresh.
-    Rescanned,
-}
-
 /// The vessel port, served by the engine's [`crate::lifecycle_reads::LifecycleReads`]. Each read
 /// is keyed or indexed. [`VesselRecords::request`] and [`VesselRecords::step`] are the only
 /// writes, and only at this home: a vessel's home is its single writer.
@@ -304,12 +288,12 @@ pub trait VesselRecords: Send + Sync {
     fn realise(&self, name: &str, realisation: LeaseRealisation) -> Result<(), String>;
     /// The vessels' changes from now on, as their records are written or replicated here. Where
     /// none are followed, the channel is closed.
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<VesselChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         tokio::sync::broadcast::channel(1).1
     }
     /// A cursor over the vessels' changes from now on, read from the log; none where no log is
     /// held, and a reader then reads everything afresh.
-    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<VesselChange>>> {
+    fn cursor(&self) -> Option<Box<dyn crate::lifecycle_reads::ChangeCursor<RecordChange>>> {
         None
     }
 }
@@ -423,7 +407,9 @@ pub fn environment_vessels(
         }
         let environment = match record.environment() {
             Some(identity) => Some(identity.to_owned()),
-            None => environment_records.held(&record.name)?.into_iter().find(|environment| !environment.ended()).map(|held| held.name),
+            None => {
+                environment_records.held(&record.name)?.into_iter().find(|environment| !environment.reading.ended()).map(|held| held.name)
+            }
         };
         let Some(environment) = environment.filter(|environment| environments.is_none_or(|set| set.contains(environment))) else {
             continue;
@@ -436,7 +422,7 @@ pub fn environment_vessels(
             found.without_convoy.push(VesselWithoutConvoy { vessel: record.name, convoy: record.convoy, convoy_home: record.convoy_home });
             continue;
         };
-        if record.ended() && convoy.is_terminal(&vessels.of_convoy(&convoy.name)?) {
+        if record.reading.ended() && convoy.is_terminal(&vessels.of_convoy(&convoy.name)?) {
             continue;
         }
         let Some(requirement) = convoy.admission.workflow_snapshot.vessels.iter().find(|requirement| requirement.name == record.work())
@@ -590,11 +576,11 @@ impl VesselRecord {
         let environment = joins.environment;
         let message = if phase == VesselPhase::Interrupted {
             interrupted_message(&interrupted)
-        } else if self.ended() || matches!(self.reading, LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }) {
+        } else if self.reading.ended() || matches!(self.reading, LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }) {
             self.reading.reason()
         } else if !ready {
             match environment {
-                Some(environment) => (!environment.is_ready()).then(|| match environment.reading.reason() {
+                Some(environment) => (!environment.reading.is_ready()).then(|| match environment.reading.reason() {
                     Some(reason) => format!("environment {}: {reason}", environment.name),
                     None => format!("environment {} to become ready", environment.name),
                 }),
@@ -617,7 +603,9 @@ impl VesselRecord {
         }
         let mut checkout_refs = BTreeMap::new();
         let mut degraded = BTreeMap::new();
-        for checkout in joins.checkouts.iter().filter(|checkout| checkout.is_ready() && repositories.contains(checkout.spec.repo_ref())) {
+        for checkout in
+            joins.checkouts.iter().filter(|checkout| checkout.reading.is_ready() && repositories.contains(checkout.spec.repo_ref()))
+        {
             checkout_refs.insert(checkout.spec.repo_ref().clone(), checkout.checkout_name().to_owned());
             if let Some(message) = &checkout.degraded {
                 degraded.insert(checkout.checkout_name().to_owned(), message.clone());

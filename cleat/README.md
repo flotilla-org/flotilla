@@ -166,7 +166,7 @@ The Unix prepare step requires ncurses `tic` (and `infocmp` for the check) and
 also installs the compiled `xterm-ghostty` database and Ghostty LICENSE under `.tools/ghostty-install/share/terminfo/`, using the same
 pinned source as the VT library. Check it with
 `infocmp -A .tools/ghostty-install/share/terminfo xterm-ghostty`;
-`./tools/check-ghostty-terminfo.sh` also checks byte-identical re-emission.
+`buck2 test //cleat:terminfo` compiles it from the pinned source and checks its 256 colours and byte-identical re-emission.
 
 On Windows, sessions run under the bundled ConPTY ([ADR 0006](docs/adr/0006-bundled-conpty-on-windows.md)) so Kitty graphics and sixel reach the VT engine; the inbox ConPTY drops them. `prepare-ghostty-vt.ps1` also runs `tools\prepare-conpty.ps1`, which fetches the package pinned in [`tools/conpty.toml`](tools/conpty.toml) from nuget.org and verifies its SHA-256. The build copies `conpty.dll`, `OpenConsole.exe` and `conpty-LICENSE.txt` next to the built executables. Without them, sessions fall back to the inbox ConPTY and `cleat list`/`inspect` report the degradation. Set `CLEAT_CONPTY=inbox` in the daemon's environment to force the fallback.
 

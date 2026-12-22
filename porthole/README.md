@@ -28,8 +28,8 @@ Recommended sequence: build the bundle, install it (helper + daemon + CLI go in 
 ```sh
 git clone https://github.com/flotilla-org/flotilla
 cd flotilla
-# Builds Porthole's own packages and the Swift helper, then assembles the bundle
-# under the tree's target directory.
+# Builds Porthole's own packages, and the Swift helper with buck2 (on PATH),
+# then assembles the bundle under the tree's target directory.
 cargo xtask bundle --platform macos --release
 
 # 1. Install: copies Porthole.app to /Applications, symlinks the CLI into

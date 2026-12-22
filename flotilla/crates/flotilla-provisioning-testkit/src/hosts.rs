@@ -5,13 +5,19 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use flotilla_resources::host_records::{HostChange, HostFacts, HostRecords, HOST_CHANGES};
+use flotilla_resources::{
+    host_records::{HostFacts, HostRecords, HOST_CHANGES},
+    lifecycle_reads::RecordChange,
+};
 
 /// A [`HostRecords`] over hosts held in memory: each put is told to its followers.
 pub struct HeldHosts {
     hosts: Mutex<BTreeMap<String, HostFacts>>,
-    changes: tokio::sync::broadcast::Sender<HostChange>,
+    changes: tokio::sync::broadcast::Sender<RecordChange>,
 }
+
+/// The one home held hosts are told as written at.
+const HOME: &str = "held";
 
 impl Default for HeldHosts {
     fn default() -> Self {
@@ -24,7 +30,7 @@ impl HeldHosts {
     pub fn put(&self, host: HostFacts) {
         let name = host.name.clone();
         self.hosts.lock().unwrap_or_else(PoisonError::into_inner).insert(name.clone(), host);
-        drop(self.changes.send(HostChange::Changed { name }));
+        drop(self.changes.send(RecordChange::Changed { name, home: HOME.into() }));
     }
 }
 
@@ -33,7 +39,7 @@ impl HostRecords for HeldHosts {
         Ok(self.hosts.lock().unwrap_or_else(PoisonError::into_inner).get(name).cloned())
     }
 
-    fn changes(&self) -> tokio::sync::broadcast::Receiver<HostChange> {
+    fn changes(&self) -> tokio::sync::broadcast::Receiver<RecordChange> {
         self.changes.subscribe()
     }
 }

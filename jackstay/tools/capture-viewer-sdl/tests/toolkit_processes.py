@@ -1,4 +1,7 @@
-"""The presentation-aware toolkit minimal example is the real handshake producer collaborator."""
+"""The presentation-aware toolkit minimal example is the real handshake producer collaborator.
+
+Usage: toolkit_processes.py MINIMAL_EXAMPLE VIEWER (//jackstay:producer-example-minimal).
+"""
 import os
 import pathlib
 import subprocess
@@ -8,13 +11,7 @@ import time
 
 with tempfile.TemporaryDirectory(prefix="js-toolkit-") as runtime:
     env = {**os.environ, "XDG_RUNTIME_DIR": runtime, "SDL_VIDEODRIVER": "dummy"}
-    command = [sys.argv[1], "run", "--locked", "--offline", "-p", "jackstay-producer", "--example", "minimal"]
-    # Preserve the macOS symbols needed by the already linked native viewer.
-    # Building the featureless dependency would replace its shared library.
-    if sys.platform == "darwin":
-        command += ["--features", "jackstay/backend-macos"]
-    source = subprocess.Popen(command,
-                              cwd=sys.argv[2], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    source = subprocess.Popen([sys.argv[1]], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
     try:
         endpoint = pathlib.Path(runtime) / f"jackstay-{os.geteuid()}" / "minimal-producer.sock"
         deadline = time.monotonic() + 60
@@ -22,7 +19,7 @@ with tempfile.TemporaryDirectory(prefix="js-toolkit-") as runtime:
             if source.poll() is not None or time.monotonic() >= deadline:
                 raise AssertionError(source.communicate(timeout=1))
             time.sleep(.02)
-        viewer = subprocess.run([sys.argv[3], "--source-socket", str(endpoint), "--observe",
+        viewer = subprocess.run([sys.argv[2], "--source-socket", str(endpoint), "--observe",
                                  "--affordances", "required", "--log-affordances", "--window-self-test", "--frames", "25"],
                                 env=env, capture_output=True, text=True, timeout=10)
         # The actual toolkit produces media and its window snapshot; the host closes independently.

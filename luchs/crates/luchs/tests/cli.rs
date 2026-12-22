@@ -71,8 +71,9 @@ frame()
 while True:
     try: cmd = command()
     except EOFError: break
-    ack(cmd)
+    # Logged before the ack: once acked, luchs may stop this helper.
     with open(os.environ['LUCHS_CONSOLE_LOG'], 'a') as out: out.write(json.dumps(cmd) + '\n')
+    ack(cmd)
 "#,
             pid.display()
         ),
@@ -191,10 +192,8 @@ fn immediate_helper_eof_without_consumer_never_publishes() {
     // without ever opening its pipe.
     #[cfg(unix)]
     let helper = {
-        use std::os::unix::fs::PermissionsExt;
         let helper = dir.path().join("helper");
-        std::fs::write(&helper, "#!/bin/sh\nexit 0\n").unwrap();
-        std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+        common::write_executable(&helper, "#!/bin/sh\nexit 0\n");
         helper
     };
     #[cfg(windows)]

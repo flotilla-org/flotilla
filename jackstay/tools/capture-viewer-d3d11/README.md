@@ -39,10 +39,11 @@ directly and needs nothing beyond the Windows SDK.
 
 ## Build and run
 
-`scripts/smoke-viewer.ps1` builds Jackstay with `backend-windows`, the
-`d3d11_source` example and this viewer (CMake with MSVC; the Visual Studio
-bundled CMake is found automatically), serves the source on a private endpoint
-and runs the viewer against it:
+Buck builds this viewer (`//jackstay:capture-viewer-d3d11`, MSVC) and the
+`d3d11_source` example (`//jackstay:d3d11-source`, with `backend-windows`).
+`buck2 test //jackstay:smoke-viewer-d3d11` is CI's smoke. `scripts/smoke-viewer.ps1`
+builds both with buck2 (or takes `-Viewer` and `-SourceExe`), serves the source
+on a private endpoint and runs the viewer against it:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\smoke-viewer.ps1
@@ -67,11 +68,10 @@ powershell -ExecutionPolicy Bypass -File scripts\smoke-viewer.ps1 -Adapter warp 
 To run the pieces by hand:
 
 ```powershell
-cargo build --workspace --locked --features backend-windows --lib --examples
-cmake -S tools/capture-viewer-d3d11 -B build/viewer-d3d11
-cmake --build build/viewer-d3d11 --config Debug
-target\debug\examples\d3d11_source.exe --endpoint my-source
-build\viewer-d3d11\Debug\capture-viewer-d3d11.exe --endpoint my-source --hold-ms 250
+buck2 build //jackstay:d3d11-source --out build\d3d11_source.exe
+buck2 build //jackstay:capture-viewer-d3d11 --out build\capture-viewer-d3d11.exe
+build\d3d11_source.exe --endpoint my-source
+build\capture-viewer-d3d11.exe --endpoint my-source --hold-ms 250
 ```
 
 Viewer options: `--endpoint NAME`, `--session-scope`, `--frames N` (0 or

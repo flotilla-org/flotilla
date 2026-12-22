@@ -1,5 +1,4 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt::Write;
 use std::sync::Arc;
 
 use chrono::{DateTime, Utc};
@@ -412,22 +411,40 @@ fn declared_seat_stalled(status: &ConvoyStatus, stall: &StalledCondition) -> boo
     stall.seat().and_then(|(vessel, role)| status.crew_work.get(vessel)?.get(role)).is_some_and(|work| work.phase == CrewWorkPhase::Stalled)
 }
 
+#[derive(Debug, Default, serde::Serialize)]
+struct Owed {
+    /// The open promises the seat has yet to submit.
+    unsubmitted: Vec<OwedPromise>,
+    /// The newest turn that asked the seat to act, when every open promise is submitted.
+    turn: Option<OwedTurnAsked>,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct OwedPromise {
+    id: String,
+    kind: &'static str,
+}
+
+#[derive(Debug, serde::Serialize)]
+struct OwedTurnAsked {
+    source: String,
+    accepted_at: String,
+    revision: String,
+    asked: String,
+}
+
 /// What seat `vessel`/`role` owes, for its nudge (run 4): the promises it has yet to submit, or,
 /// when every open promise is submitted, the newest of `unanswered`, the turns that asked it to
 /// act and it has not answered. `None` when its status names neither, and the nudge says what the
 /// leaf it is armed on does.
-fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super::wake::OwedTurn]) -> Option<String> {
-    const BLOCKED: &str = "Run `crew stall --reason <infra|scope|decision|access|other> --message …` if blocked.";
-    let unsubmitted: Vec<String> = flotilla_resources::promises::owned(status, vessel, role)
+fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super::wake::OwedTurn]) -> Option<Owed> {
+    let unsubmitted: Vec<OwedPromise> = flotilla_resources::promises::owned(status, vessel, role)
         .iter()
         .filter(|promise| promise.state == flotilla_resources::promises::PromiseState::Open)
-        .map(|promise| format!("`{}` ({})", promise.id, promise.kind.as_str()))
+        .map(|promise| OwedPromise { id: promise.id.to_string(), kind: promise.kind.as_str() })
         .collect();
     if !unsubmitted.is_empty() {
-        return Some(format!(
-            "You owe deliverables for {vessel}/{role}: submit {}; your part ends when your promises are kept. {BLOCKED}",
-            unsubmitted.join(", ")
-        ));
+        return Some(Owed { unsubmitted, turn: None });
     }
     let turn = unanswered.iter().max_by_key(|turn| turn.accepted_at)?;
     let asked = status
@@ -439,12 +456,15 @@ fn owed_now(status: &ConvoyStatus, vessel: &str, role: &str, unanswered: &[super
     // The revision of its subject the turn was delivered for. The seat has neither submitted nor
     // pushed since (`unanswered`), but it may have acted otherwise, so the nudge does not claim
     // the turn went unanswered (run 5 R5-2).
-    Some(format!(
-        "You owe deliverables for {vessel}/{role}: the newest turn that asked you to act is `{}`, delivered at {} for `{}`: {asked} Your submitted promises wait on it; act on it if you have not, and submit again where it changes them. {BLOCKED}",
-        turn.source,
-        turn.accepted_at.to_rfc3339(),
-        turn.revision,
-    ))
+    Some(Owed {
+        unsubmitted: Vec::new(),
+        turn: Some(OwedTurnAsked {
+            source: turn.source.to_string(),
+            accepted_at: turn.accepted_at.to_rfc3339(),
+            revision: turn.revision.to_string(),
+            asked: asked.to_owned(),
+        }),
+    })
 }
 
 /// The stall crew `role@vessel` declared, while its note is open.
@@ -461,58 +481,53 @@ fn judged_stall(status: &ConvoyStatus, vessel: &str, role: &str) -> bool {
 /// Shared by supervisor delivery and the operator backstop, so both identify
 /// the same crew and provide commands targeting the exact convoy record and crew.
 pub(super) fn stall_supervision_brief(convoy: &ResourceObject<Convoy>, condition: &StalledCondition) -> String {
-    let address = convoy_message_address(convoy);
-    let actor =
-        stalled_source_actor(condition).map(|(vessel, role)| format!("{role}@{vessel}")).unwrap_or_else(|| "unidentified crew".to_string());
-    let reason = condition.reason.map_or_else(|| "inferred stall".to_string(), |reason| reason.to_string());
-    let proposal = condition.proposed_disposition.map_or(String::new(), |disposition| format!(" Proposed disposition: {disposition}."));
-    let mut brief = format!(
-        "Supervise stalled crew {actor} in convoy {address} (resource ref: {}). Reason: {reason}. Evidence: {}.{proposal}",
-        convoy.metadata.name, condition.evidence,
-    );
-    if let Some((vessel, role)) = stalled_source_actor(condition) {
-        brief.push_str(" Resume it with guidance, convert it to failed, or escalate it.");
-        for action in ["resume", "convert-to-failed", "escalate"] {
-            write!(
-                brief,
-                "\n`flotilla crew supervise --convoy {} --vessel {} --role {} {action} --message 'guidance'`",
-                shell_quote(&convoy.metadata.name),
-                shell_quote(vessel),
-                shell_quote(role),
-            )
-            .expect("writing to a String cannot fail");
-        }
-        // A promise whose latest submission was rejected (a PR closed without merging) is kept
-        // or retracted only by a person's verdict: name both, with their real arguments. A
-        // rejection reopens a submitted promise, so an open promise with a submission is one; the
-        // view carries the verdict's reason only where it read the convoy's log.
-        let status = convoy.status.as_ref();
-        let rejected = status
-            .map(|status| flotilla_resources::convoy::promises::owned(status, vessel, role))
-            .unwrap_or_default()
+    let seat = stalled_source_actor(condition);
+    // A promise whose latest submission was rejected (a PR closed without merging) is kept
+    // or retracted only by a person's verdict: name both, with their real arguments. A
+    // rejection reopens a submitted promise, so an open promise with a submission is one; the
+    // view carries the verdict's reason only where it read the convoy's log.
+    let rejected = match (seat, convoy.status.as_ref()) {
+        (Some((vessel, role)), Some(status)) => flotilla_resources::convoy::promises::owned(status, vessel, role)
             .iter()
             .filter(|promise| promise.state == flotilla_resources::convoy::promises::PromiseState::Open)
-            .filter_map(|promise| Some((promise, promise.submissions.last()?)));
-        for (promise, submission) in rejected {
-            let why = submission
-                .verdict
-                .as_ref()
-                .filter(|verdict| !verdict.accepted)
-                .map_or(String::new(), |verdict| format!(" ({})", verdict.why));
-            write!(brief, "\nIts promise {} was rejected{why}: retract it, or keep it, by your verdict.", promise.id)
-                .expect("writing to a String cannot fail");
-            for verb in ["retract", "keep"] {
-                write!(
-                    brief,
-                    "\n`flotilla convoy {} promise {} {verb} --reason 'reason'`",
-                    shell_quote(&convoy.metadata.name),
-                    shell_quote(&promise.id),
-                )
-                .expect("writing to a String cannot fail");
-            }
-        }
-    }
-    brief
+            .filter_map(|promise| {
+                let submission = promise.submissions.last()?;
+                let why = submission.verdict.as_ref().filter(|verdict| !verdict.accepted).map(|verdict| verdict.why.clone());
+                Some(serde_json::json!({ "id": promise.id, "quoted_id": shell_quote(&promise.id), "why": why }))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+    flotilla_agent::prompts::render(
+        flotilla_agent::prompts::STALL_SUPERVISION,
+        serde_json::json!({
+            "seat": seat.map(|(vessel, role)| serde_json::json!({ "vessel": vessel, "role": role })),
+            "quoted": seat.map(|(vessel, role)| serde_json::json!({
+                "convoy": shell_quote(&convoy.metadata.name),
+                "vessel": shell_quote(vessel),
+                "role": shell_quote(role),
+            })),
+            "address": convoy_message_address(convoy),
+            "convoy": convoy.metadata.name,
+            "reason": condition.reason.map(|reason| reason.to_string()),
+            "evidence": condition.evidence,
+            "proposal": condition.proposed_disposition.map(|disposition| disposition.to_string()),
+            "rejected": rejected,
+        }),
+    )
+}
+
+/// A supervisor's escalation of `condition` from `from`, with its `message` where one was given.
+pub(super) fn stall_escalation_brief(
+    convoy: &ResourceObject<Convoy>,
+    condition: &StalledCondition,
+    from: &str,
+    message: Option<&str>,
+) -> String {
+    flotilla_agent::prompts::render(
+        flotilla_agent::prompts::STALL_ESCALATION,
+        serde_json::json!({ "from": from, "message": message, "supervision": stall_supervision_brief(convoy, condition) }),
+    )
 }
 
 pub(super) const DEFAULT_IDLE_GRACE_SECONDS: u32 = 180;
@@ -2202,8 +2217,8 @@ impl ReconcilerWake {
     ) -> Result<Result<(), String>, String> {
         let StallTick { namespace, .. } = tick;
         // The leaf's phrasing is the armability check; the nudge names what the seat owes.
-        let obligation = actor_obligation(leaf)?;
-        let obligation = match convoy.status.as_ref() {
+        let (owed_vessel, owed_role) = actor_obligation(leaf)?;
+        let owed = match convoy.status.as_ref() {
             Some(status) => {
                 let heads = super::wake::TurnHeads::read(convoy, &tick.inputs.forges, |name| tick.progress_observations.get(name).copied());
                 // Unread, the nudge names no turn rather than one the seat may have answered.
@@ -2214,10 +2229,24 @@ impl ReconcilerWake {
                 owed_now(status, vessel, role, &unanswered)
             }
             None => None,
-        }
-        .unwrap_or(obligation);
-        let brief =
-            format!("For {role}@{vessel} in {} (resource ref: {}):\n{obligation}", convoy_message_address(convoy), convoy.metadata.name);
+        };
+        // With nothing named, the nudge says what the leaf it is armed on asks of its seat.
+        let (owed, owed_seat) = match owed {
+            Some(owed) => (owed, (vessel, role)),
+            None => (Owed::default(), (owed_vessel.as_str(), owed_role.as_str())),
+        };
+        let brief = flotilla_agent::prompts::render(
+            flotilla_agent::prompts::OWED_DELIVERABLES,
+            serde_json::json!({
+                "role": role,
+                "vessel": vessel,
+                "address": convoy_message_address(convoy),
+                "convoy": convoy.metadata.name,
+                "owed": { "vessel": owed_seat.0, "role": owed_seat.1 },
+                "unsubmitted": owed.unsubmitted,
+                "turn": owed.turn,
+            }),
+        );
         // A condition or reference that names nothing fails this delivery like any other.
         let parts = flotilla_resources::address::leaf_condition(leaf, Some(&convoy.spec.project_ref), &[])
             .and_then(|condition| Ok((condition, convoy_reference(convoy)?)));
@@ -2285,7 +2314,7 @@ impl ReconcilerWake {
                 let from = stalled_source_actor(&*condition)
                     .map(|(vessel, role)| format!("{role}@{vessel} in {}", convoy_message_address(convoy)))
                     .unwrap_or_else(|| convoy_message_address(convoy));
-                let brief = format!("Escalated from {from}:\n\n{}", stall_supervision_brief(convoy, &*condition));
+                let brief = stall_escalation_brief(convoy, &*condition, &from, None);
                 let receiver = match target {
                     SupervisionTarget::Address { address } => Party::of_policy_address(address).map(Some),
                     _ => Ok(None),

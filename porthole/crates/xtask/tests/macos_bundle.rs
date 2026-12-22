@@ -8,7 +8,7 @@ use xtask::{
     macos_bundle::{
         MetadataPackage, build_command_args, own_packages, parse_apple_development_identity, profile_name, validate_sign_identity,
     },
-    macos_helper::{swift_build_args, swift_build_configuration},
+    macos_helper::buck_build_args,
 };
 
 fn workspace_root() -> PathBuf {
@@ -28,7 +28,7 @@ fn refresh_requires_bridge_before_replacing_existing_bundle() {
     for path in [
         target_dir.join("debug/portholed"),
         target_dir.join("debug/porthole"),
-        target_dir.join("swift/PortholeHelper/debug/PortholeHelper"),
+        target_dir.join("buck/PortholeHelper"),
         existing_bundle.clone(),
     ] {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -38,7 +38,6 @@ fn refresh_requires_bridge_before_replacing_existing_bundle() {
         .args(["bundle", "--platform", "macos", "--refresh", "--sign", "test identity"])
         .env_remove("JACKSTAY_BRIDGE_BIN")
         .env("CARGO_TARGET_DIR", &target_dir)
-        .env_remove("PORTHOLE_SWIFT_SCRATCH_PATH")
         .current_dir(root.path())
         .output()
         .unwrap();
@@ -208,7 +207,7 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
         "custom artifacts/debug/porthole",
         "custom artifacts/debug/portholed",
         "custom artifacts/debug/jackstay-bridge",
-        "custom artifacts/swift/PortholeHelper/debug/PortholeHelper",
+        "custom artifacts/buck/PortholeHelper",
     ] {
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -219,7 +218,6 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
         .env_remove("CARGO_TARGET_DIR")
         .env_remove("CARGO_BUILD_TARGET_DIR")
         .env_remove("JACKSTAY_BRIDGE_BIN")
-        .env_remove("PORTHOLE_SWIFT_SCRATCH_PATH")
         .args(["bundle", "--platform", "macos", "--refresh", "--unsigned"])
         .output()
         .unwrap();
@@ -237,43 +235,14 @@ fn unsigned_refresh_assembles_without_security_or_codesign() {
 }
 
 #[test]
-fn swift_build_configuration_tracks_rust_profile() {
-    assert_eq!(swift_build_configuration(false), "debug");
-    assert_eq!(swift_build_configuration(true), "release");
-}
-
-#[test]
-fn swift_build_uses_package_path_and_scratch_path() {
+fn helper_is_built_by_buck_into_the_target_directory() {
     assert_eq!(
-        swift_build_args(Path::new("build-output"), false),
+        buck_build_args(Path::new("build-output")),
         vec![
             "build",
-            "--package-path",
-            "apps/macos/PortholeHelper",
-            "--product",
-            "PortholeHelper",
-            "--scratch-path",
-            &Path::new("build-output").join("swift").join("PortholeHelper").to_string_lossy(),
-            "-c",
-            "debug",
-        ]
-    );
-}
-
-#[test]
-fn swift_build_release_uses_release_configuration() {
-    assert_eq!(
-        swift_build_args(Path::new("build-output"), true),
-        vec![
-            "build",
-            "--package-path",
-            "apps/macos/PortholeHelper",
-            "--product",
-            "PortholeHelper",
-            "--scratch-path",
-            &Path::new("build-output").join("swift").join("PortholeHelper").to_string_lossy(),
-            "-c",
-            "release",
+            "//porthole:PortholeHelper",
+            "--out",
+            &Path::new("build-output").join("buck").join("PortholeHelper").to_string_lossy(),
         ]
     );
 }

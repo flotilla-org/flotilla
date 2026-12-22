@@ -6,7 +6,9 @@ platform. On macOS/Linux the input and recovery checks also run against an
 absolute socket path, the form existing path-bound publications use.
 On Windows it also runs Jackstay's d3d11_source against the D3D11 paths
 (import, and read back on an adapter mismatch or without a renderer device).
-On Windows run this from a Visual Studio developer prompt (cl on PATH).
+Buck's //wheelhouse:jackstay passes every program built; otherwise they are
+built here with Cargo and a C compiler (on Windows, from a Visual Studio
+developer prompt, cl on PATH).
 """
 
 import argparse
@@ -290,22 +292,34 @@ def run_d3d11(consumer, source, mode, name):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ui-binary", type=Path, help="also verify mounted address submission (requires a display)")
 parser.add_argument("--macos-service", help="also test native media with an unavailable optional control link")
+# Built elsewhere (Buck: //wheelhouse:jackstay); otherwise built here, against
+# the Jackstay library native/build.sh built.
+parser.add_argument("--consumer", type=Path, help="tools/test-jackstay-session.c, built")
+parser.add_argument("--source", type=Path, help="Jackstay's capture-viewer input_source.c, built")
+parser.add_argument("--navigation", type=Path, help="jackstay-producer's navigation example, built")
+parser.add_argument("--d3d11-source", type=Path, help="Jackstay's d3d11_source example, built (Windows)")
 args = parser.parse_args()
 if args.macos_service and sys.platform != "darwin":
     parser.error("--macos-service requires macOS and a backend-macos Jackstay build")
+built = [args.consumer, args.source, args.navigation] + ([args.d3d11_source] if WINDOWS else [])
+if any(built) and not all(built):
+    parser.error("--consumer, --source and --navigation go together, with --d3d11-source on Windows")
+if args.d3d11_source and not WINDOWS:
+    parser.error("--d3d11-source is for Windows")
 
-override = os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR")
-LIB = ((ROOT / override).resolve() if override else target_directory(MANIFEST, cwd=ROOT)) / "debug"
+if not all(built):
+    override = os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR")
+    LIB = ((ROOT / override).resolve() if override else target_directory(MANIFEST, cwd=ROOT)) / "debug"
 
 with tempfile.TemporaryDirectory(prefix="wh-js-", dir=None if WINDOWS else "/tmp") as temporary:
     work = Path(temporary)
-    consumer, source = build(work)
+    consumer, source = (args.consumer.resolve(), args.source.resolve()) if args.consumer else build(work)
     subprocess.run([str(consumer), "unused", "mailbox"], check=True, timeout=15)
     if args.macos_service:
         subprocess.run([str(consumer), args.macos_service, "macos-media-only"], check=True, timeout=15)
     for mode in ("input", "observe", "refused", "recovery", "missing"):
         run(consumer, source, mode, f"wh-js-{os.getpid()}-{mode}")
-    navigation = build_navigation_producer()
+    navigation = args.navigation.resolve() if args.navigation else build_navigation_producer()
     run_affordances(consumer, navigation)
     if args.ui_binary:
         run_ui_navigation(args.ui_binary.resolve(), navigation)
@@ -313,7 +327,7 @@ with tempfile.TemporaryDirectory(prefix="wh-js-", dir=None if WINDOWS else "/tmp
         for mode in ("input", "recovery"):
             run(consumer, source, mode, work / mode)
     else:
-        d3d11_source = build_d3d11_source()
+        d3d11_source = args.d3d11_source.resolve() if args.d3d11_source else build_d3d11_source()
         for mode in ("d3d11-import", "d3d11-mismatch", "d3d11-readback"):
             run_d3d11(consumer, d3d11_source, mode, f"wh-js-{os.getpid()}-{mode}")
 print("All Jackstay session acceptance checks passed")

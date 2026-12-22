@@ -14,7 +14,7 @@ use flotilla_protocol::{
     Command, PrincipalRef,
 };
 use flotilla_resources::{
-    Convoy, FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
+    Convoy, FleetDesignation, FleetDesignationSpec, FleetPerson, Host, ResourceObject, WorkflowTemplate, FLEET_DESIGNATION_NAME,
 };
 use tender_types::{
     api::{Instance, PublishEndpoint},
@@ -193,4 +193,29 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
     let person_side = bound_to(&person, &side_door).await;
     let refused = refusal(&person_side).await.expect("the removed person is refused at the main socket");
     assert!(refused.contains(&studio.fingerprint.0), "the refusal names the person's instance: {refused}");
+}
+
+// Behaviour (#5116): a home follows only the homes its own designation lists. The first host's
+// designation lists only itself; the second, with none of its own, publishes its door to its
+// whole Trusted Group, so once the two Tenders trust each other the first holds a Binding of the
+// second's door. The first does not follow it, so it holds none of the second's records, until its
+// designation lists the second too.
+#[tokio::test(start_paused = true)]
+async fn a_home_follows_only_the_homes_its_designation_lists() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let first = TestDaemon::builder().settings("host_name = \"first\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let second = TestDaemon::builder().settings("host_name = \"second\"\n").tender(true).start().await;
+    let (home, unlisted) = (first.account_tender().identity().await, second.account_tender().identity().await);
+    first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home], &[])).await;
+    first.account_tender().trust(&unlisted, "second").await;
+    second.account_tender().trust(&home, "first").await;
+    until_bound(first.account_tender(), &unlisted, true).await;
+    logged(&logs, &["not following a home whose Tender instance", &format!("home={}", second.home())]).await;
+    let hosts = first.every::<Host>().await;
+    assert!(hosts.iter().all(|host| host.spec.display_name != "second"), "the unlisted home's records were copied: {hosts:?}");
+
+    first.apply::<FleetDesignation>(FLEET_DESIGNATION_NAME, designation(&[&home, &unlisted], &[])).await;
+    first.wait("the home, once listed, followed", |host: &ResourceObject<Host>| host.spec.display_name == "second").await;
 }

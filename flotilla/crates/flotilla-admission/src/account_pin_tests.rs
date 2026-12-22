@@ -167,7 +167,7 @@ impl EngineConvoys for Interleaved {
 /// A project whose one `coder` role runs `claude-code`, which needs a `claude:subscription`
 /// account, with four Claude credentials granted to the project and held by its one host. Its
 /// convoy path holds each launch's write until `release` fires, telling `written` of it first.
-async fn fixture(
+pub(crate) async fn fixture(
     written: tokio::sync::mpsc::UnboundedSender<String>,
     release: tokio::sync::oneshot::Receiver<()>,
 ) -> HandlerContractFixture {

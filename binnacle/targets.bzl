@@ -1,5 +1,7 @@
 """Binnacle's hand-written Buck targets; the generated BUCK calls `targets()`."""
 
+load(":web.bzl", "web")
+
 def targets():
     # binnacle.h, for C that links binnacle-ffi through another crate
     # (Wheelhouse's native app, through wheelhouse-ffi).
@@ -10,3 +12,6 @@ def targets():
         exported_deps = [":binnacle-ffi"],
         visibility = ["PUBLIC"],
     )
+
+    # The web adapter (web.bzl).
+    web()

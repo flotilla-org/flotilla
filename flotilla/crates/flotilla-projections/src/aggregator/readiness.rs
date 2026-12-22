@@ -4,7 +4,7 @@ use flotilla_protocol::{
     result_set::{Readiness, ReadinessBlocker, ReadinessState},
     LifecycleReading,
 };
-use flotilla_resources::checkout_records::{CheckoutChange, CheckoutLaunch};
+use flotilla_resources::{checkout_records::CheckoutLaunch, lifecycle_reads::RecordChange};
 use flotilla_resources::{CrewWorkPhase, CrewWorkState, VesselPhase};
 
 use super::*;
@@ -236,13 +236,13 @@ pub(super) type HeldCheckouts = Result<BTreeMap<String, CheckoutLaunch>, String>
 
 /// Waits for the engine's next checkout commit: what changed (a rescan where changes were
 /// missed), none once the changes end; never returns where none are followed.
-pub(super) async fn next_checkout_change(changes: &mut Option<tokio::sync::broadcast::Receiver<CheckoutChange>>) -> Option<CheckoutChange> {
+pub(super) async fn next_checkout_change(changes: &mut Option<tokio::sync::broadcast::Receiver<RecordChange>>) -> Option<RecordChange> {
     let Some(receiver) = changes.as_mut() else {
         return std::future::pending().await;
     };
     match receiver.recv().await {
         Ok(change) => Some(change),
-        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(CheckoutChange::Rescanned),
+        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => Some(RecordChange::Rescanned),
         Err(tokio::sync::broadcast::error::RecvError::Closed) => {
             *changes = None;
             None

@@ -45,6 +45,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -138,6 +139,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -346,6 +348,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
     },
     visibility = [],
     deps = [":gimli-0.34"],
@@ -386,6 +389,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -433,6 +437,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -484,6 +489,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -526,6 +532,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -572,6 +579,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":winapi-0.3"],
         ),
@@ -619,6 +627,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":anstyle-wincon-3"],
         ),
@@ -673,6 +682,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -717,6 +727,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -758,6 +769,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.101"],
         ),
@@ -843,6 +855,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -897,6 +910,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -937,6 +951,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -977,6 +992,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -1023,6 +1039,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -1073,6 +1090,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -1120,6 +1138,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -1166,6 +1185,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -1602,6 +1622,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -1647,6 +1668,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -1741,6 +1763,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -1787,6 +1810,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -1970,6 +1994,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2030,6 +2055,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2107,6 +2133,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2178,6 +2205,14 @@ third_party.rust_library(
                 ":object-0.40",
             ],
         ),
+        "wasm32": dict(
+            deps = [
+                ":addr2line-0.27",
+                ":libc-0.2",
+                ":miniz_oxide-0.9",
+                ":object-0.40",
+            ],
+        ),
         "windows-msvc": dict(
             deps = [":windows-link-0.2"],
         ),
@@ -2225,6 +2260,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2276,6 +2312,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2328,6 +2365,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2369,6 +2407,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2410,6 +2449,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2496,6 +2536,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2538,6 +2579,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2620,6 +2662,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2661,6 +2704,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2712,6 +2756,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2753,6 +2798,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2794,6 +2840,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2985,6 +3032,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3031,6 +3079,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -3081,6 +3130,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3122,6 +3172,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3163,6 +3214,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3217,6 +3269,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3258,6 +3311,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -3308,6 +3362,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3352,6 +3407,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3402,6 +3458,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3442,6 +3499,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3483,6 +3541,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3532,6 +3591,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :catppuccin-2-build-script-run[rustc_flags])"],
@@ -3566,6 +3626,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3600,6 +3661,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "2.9.1",
@@ -3650,6 +3712,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3697,6 +3760,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3748,6 +3812,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3798,6 +3863,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3838,6 +3904,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -3881,6 +3948,7 @@ third_party.rust_library(
             deps = [":cpufeatures-0.3"],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":cpufeatures-0.3"],
         ),
@@ -3952,6 +4020,12 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":iana-time-zone-0.1"],
         ),
+        "wasm32": dict(
+            deps = [
+                ":js-sys-0.3",
+                ":wasm-bindgen-0.2",
+            ],
+        ),
         "windows-msvc": dict(
             deps = [":windows-link-0.2"],
         ),
@@ -3999,6 +4073,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :chrono-tz-0.10-build-script-run[rustc_flags])"],
@@ -4035,6 +4110,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4059,6 +4135,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.10.4",
@@ -4109,6 +4186,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4158,6 +4236,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4198,6 +4277,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4260,6 +4340,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4314,6 +4395,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4361,6 +4443,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -4408,6 +4491,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4448,6 +4532,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4543,6 +4628,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4593,6 +4679,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :color-spantrace-0.3-build-script-run[rustc_flags])"],
@@ -4631,6 +4718,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4655,6 +4743,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.3.0",
@@ -4695,6 +4784,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4745,6 +4835,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4791,6 +4882,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4886,6 +4978,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
                 ":encode_unicode-1",
@@ -4938,6 +5031,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4982,6 +5076,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5022,6 +5117,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5062,6 +5158,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5483,6 +5580,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5524,6 +5622,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5574,6 +5673,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5621,6 +5721,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -5810,6 +5911,7 @@ third_party.rust_library(
                 ":signal-hook-mio-0.2",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
                 ":crossterm_winapi-0.9",
@@ -5906,6 +6008,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5953,6 +6056,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -5997,6 +6101,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6050,6 +6155,7 @@ third_party.rust_library(
             ],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
                 ":cpufeatures-0.2",
@@ -6099,6 +6205,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6130,6 +6237,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "4.1.3",
@@ -6219,6 +6327,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6267,6 +6376,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6314,6 +6424,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -6360,6 +6471,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6401,6 +6513,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6458,6 +6571,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6511,6 +6625,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6562,6 +6677,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6614,6 +6730,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6660,6 +6777,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6705,6 +6823,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -6769,6 +6888,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6824,6 +6944,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6874,6 +6995,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -6919,6 +7041,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.101"],
         ),
@@ -6972,6 +7095,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -7058,6 +7182,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -7100,6 +7225,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7154,6 +7280,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7213,6 +7340,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7272,6 +7400,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7324,6 +7453,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7377,6 +7507,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7439,6 +7570,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7646,6 +7778,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7686,6 +7819,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -7734,6 +7868,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7778,6 +7913,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -7824,6 +7960,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -7878,6 +8015,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.61"],
         ),
@@ -7923,15 +8061,19 @@ third_party.rust_library(
         "std",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [":parking-2"],
+        ),
+        "macos-arm64": dict(
+            deps = [":parking-2"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            deps = [":parking-2"],
+        ),
     },
     visibility = [],
-    deps = [
-        ":parking-2",
-        ":pin-project-lite-0.2",
-    ],
+    deps = [":pin-project-lite-0.2"],
 )
 
 http_archive(
@@ -7973,6 +8115,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8023,6 +8166,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :eyre-0.6-build-script-run[rustc_flags])"],
@@ -8064,6 +8208,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8094,6 +8239,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.6.14",
@@ -8138,6 +8284,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8178,6 +8325,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8225,6 +8373,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8275,6 +8424,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8315,6 +8465,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8357,6 +8508,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8406,6 +8558,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :filetime-0.2-build-script-run[rustc_flags])"],
@@ -8439,6 +8592,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8463,6 +8617,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.2.30",
@@ -8503,6 +8658,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8556,6 +8712,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8607,6 +8764,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8656,6 +8814,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8696,6 +8855,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8746,6 +8906,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8790,6 +8951,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -8852,6 +9014,7 @@ third_party.rust_library(
                 ":objc2-foundation-0.3",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
                 ":windows-0.62",
@@ -9045,6 +9208,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9090,6 +9254,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9148,6 +9313,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9210,6 +9376,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9265,6 +9432,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9315,6 +9483,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9370,6 +9539,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9422,6 +9592,7 @@ third_party.rust_library(
             ],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9469,6 +9640,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -9526,6 +9698,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9576,6 +9749,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9616,6 +9790,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9678,6 +9853,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9739,6 +9915,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9791,6 +9968,9 @@ third_party.rust_library(
             deps = [":rustix-1"],
         ),
         "macos-arm64": dict(
+            deps = [":rustix-1"],
+        ),
+        "wasm32": dict(
             deps = [":rustix-1"],
         ),
         "windows-msvc": dict(
@@ -9846,6 +10026,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -9897,6 +10078,10 @@ third_party.rust_library(
         ),
         "macos-arm64": dict(
             deps = [":libc-0.2"],
+        ),
+        "wasm32": dict(
+            features = ["wasm_js"],
+            deps = [":wasm-bindgen-0.2"],
         ),
         "windows-msvc": dict(),
     },
@@ -9953,6 +10138,10 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(
+            features = ["wasm_js"],
+            deps = [":wasm-bindgen-0.2"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10001,6 +10190,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
     },
     visibility = [],
 )
@@ -10066,6 +10256,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10107,6 +10298,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10148,6 +10340,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10193,6 +10386,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10243,16 +10437,24 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["num-traits"],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            features = ["num-traits"],
+            deps = [":num-traits-0.2"],
+        ),
+        "macos-arm64": dict(
+            features = ["num-traits"],
+            deps = [":num-traits-0.2"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            features = ["num-traits"],
+            deps = [":num-traits-0.2"],
+        ),
     },
     visibility = [],
     deps = [
         ":cfg-if-1",
-        ":num-traits-0.2",
         ":zerocopy-0.8",
     ],
 )
@@ -10293,6 +10495,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10339,6 +10542,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10384,6 +10588,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10439,6 +10644,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10498,6 +10704,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10543,6 +10750,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10590,6 +10798,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10639,6 +10848,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10688,6 +10898,7 @@ third_party.rust_library(
             deps = [":spin-0.9"],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":spin-0.9"],
         ),
@@ -10732,6 +10943,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10762,6 +10974,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.7.17",
@@ -10802,6 +11015,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10853,6 +11067,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :hegeltest-0.48-build-script-run[rustc_flags])"],
@@ -10894,6 +11109,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10922,6 +11138,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.48.1",
@@ -10973,6 +11190,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :hegeltest-0.49-build-script-run[rustc_flags])"],
@@ -11014,6 +11232,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11042,6 +11261,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.49.2",
@@ -11088,6 +11308,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":rustix-1"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.61"],
         ),
@@ -11146,6 +11367,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":rustix-1"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.61"],
         ),
@@ -11198,6 +11420,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -11244,6 +11467,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -11301,6 +11525,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11347,6 +11572,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11403,6 +11629,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11451,6 +11678,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11502,6 +11730,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11552,6 +11781,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11603,6 +11833,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11660,6 +11891,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11700,6 +11932,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11746,6 +11979,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11786,6 +12020,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11840,6 +12075,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -11960,6 +12196,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12024,12 +12261,26 @@ third_party.rust_library(
         "tokio",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(
-            deps = [":system-configuration-0.8"],
+        "linux-x86_64": dict(
+            deps = [
+                ":libc-0.2",
+                ":socket2-0.6",
+            ],
         ),
+        "macos-arm64": dict(
+            deps = [
+                ":libc-0.2",
+                ":socket2-0.6",
+                ":system-configuration-0.8",
+            ],
+        ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            deps = [":windows-registry-0.101"],
+            deps = [
+                ":libc-0.2",
+                ":socket2-0.6",
+                ":windows-registry-0.101",
+            ],
         ),
     },
     visibility = [],
@@ -12043,10 +12294,8 @@ third_party.rust_library(
         ":httparse-1",
         ":hyper-1",
         ":ipnet-2",
-        ":libc-0.2",
         ":percent-encoding-2",
         ":pin-project-lite-0.2",
-        ":socket2-0.6",
         ":sync_wrapper-1",
         ":tokio-1",
         ":tower-service-0.3",
@@ -12131,6 +12380,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12183,6 +12433,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12231,6 +12482,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12279,6 +12531,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12320,6 +12573,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12367,6 +12621,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12408,6 +12663,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12457,6 +12713,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12501,6 +12758,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12552,6 +12810,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12603,6 +12862,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12643,6 +12903,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12688,6 +12949,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12734,6 +12996,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12785,6 +13048,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12888,6 +13152,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12940,6 +13205,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -12981,6 +13247,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13032,6 +13299,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13077,6 +13345,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -13211,6 +13480,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13257,6 +13527,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -13316,6 +13587,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13357,6 +13629,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13397,6 +13670,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13449,6 +13723,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13495,6 +13770,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13536,6 +13812,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13587,6 +13864,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13642,6 +13920,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13697,6 +13976,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13747,6 +14027,9 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [":getrandom-0.3"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13808,6 +14091,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13854,6 +14138,9 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [":getrandom-0.3"],
+        ),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :jsonschema-value-0.60-build-script-run[rustc_flags])"],
@@ -13900,6 +14187,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -13928,6 +14216,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.60.2",
@@ -13979,6 +14268,12 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [
+                ":getrandom-0.2",
+                ":js-sys-0.3",
+            ],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14036,6 +14331,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14086,6 +14382,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14225,6 +14522,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14278,6 +14576,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :libc-0.2-build-script-run[rustc_flags])"],
@@ -14315,6 +14614,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14344,6 +14644,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.2.191",
@@ -14434,6 +14735,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14489,6 +14791,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14509,6 +14812,7 @@ third_party.cxx_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     preferred_linkage = "static",
@@ -14574,6 +14878,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14615,6 +14920,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14656,6 +14962,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14800,6 +15107,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14840,6 +15148,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14884,6 +15193,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14935,6 +15245,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -14979,6 +15290,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15020,6 +15332,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15062,6 +15375,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15102,6 +15416,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15157,6 +15472,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15201,6 +15517,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15241,6 +15558,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15283,6 +15601,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :memoffset-0.9-build-script-run[rustc_flags])"],
@@ -15316,6 +15635,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15342,6 +15662,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.9.1",
@@ -15383,6 +15704,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15424,6 +15746,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15470,6 +15793,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -15516,6 +15840,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15573,6 +15898,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15618,6 +15944,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15664,6 +15991,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15720,6 +16048,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15768,25 +16097,44 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     features = [
-        "default",
-        "log",
         "net",
         "os-ext",
         "os-poll",
     ],
     platform = {
         "linux-x86_64": dict(
-            deps = [":libc-0.2"],
+            features = [
+                "default",
+                "log",
+            ],
+            deps = [
+                ":libc-0.2",
+                ":log-0.4",
+            ],
         ),
         "macos-arm64": dict(
-            deps = [":libc-0.2"],
+            features = [
+                "default",
+                "log",
+            ],
+            deps = [
+                ":libc-0.2",
+                ":log-0.4",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            deps = [":windows-sys-0.61"],
+            features = [
+                "default",
+                "log",
+            ],
+            deps = [
+                ":log-0.4",
+                ":windows-sys-0.61",
+            ],
         ),
     },
     visibility = [],
-    deps = [":log-0.4"],
 )
 
 http_archive(
@@ -15840,6 +16188,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -15925,6 +16274,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16101,6 +16451,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16312,6 +16663,7 @@ third_party.rust_library(
             features = ["ioctl"],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :nix-0.31-build-script-run[rustc_flags])"],
@@ -16364,6 +16716,7 @@ third_party.rust_binary(
             features = ["ioctl"],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16403,6 +16756,7 @@ third_party.buildscript_run(
             features = ["ioctl"],
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.31.4",
@@ -16448,6 +16802,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16514,6 +16869,7 @@ third_party.rust_library(
                 ":mio-1",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.61"],
         ),
@@ -16562,6 +16918,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16650,6 +17007,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             named_deps = {
                 "windows": ":windows-sys-0.61",
@@ -16698,6 +17056,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16756,6 +17115,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16808,6 +17168,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :num-bigint-dig-0.8-build-script-run[rustc_flags])"],
@@ -16857,6 +17218,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16888,6 +17250,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.8.6",
@@ -16928,6 +17291,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16969,6 +17333,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17010,6 +17375,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17054,14 +17420,20 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
     },
     features = [
-        "default",
         "i128",
         "std",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            features = ["default"],
+        ),
+        "macos-arm64": dict(
+            features = ["default"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            features = ["default"],
+        ),
     },
     visibility = [],
     deps = [":num-traits-0.2"],
@@ -17106,6 +17478,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17150,6 +17523,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17195,6 +17569,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17253,6 +17628,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :num-traits-0.2-build-script-run[rustc_flags])"],
@@ -17292,6 +17668,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -17323,6 +17700,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.2.19",
@@ -18249,6 +18627,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
     },
     visibility = [],
     deps = [":memchr-2"],
@@ -18314,6 +18693,12 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [
+                ":wasm-bindgen-futures-0.4",
+                ":web-time-1",
+            ],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18383,6 +18768,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :oid-registry-0.8-build-script-run[rustc_flags])"],
@@ -18416,6 +18802,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18441,6 +18828,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.8.1",
@@ -18495,6 +18883,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18578,6 +18967,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18671,6 +19061,9 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [":js-sys-0.3"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18721,6 +19114,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18785,6 +19179,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18842,6 +19237,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18899,6 +19295,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18948,6 +19345,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -18988,6 +19386,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19032,6 +19431,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19072,6 +19472,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19128,6 +19529,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19190,6 +19592,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19235,6 +19638,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19276,6 +19680,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19325,6 +19730,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-link-0.2"],
         ),
@@ -19363,6 +19769,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19387,6 +19794,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.9.12",
@@ -19428,6 +19836,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19478,6 +19887,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19527,6 +19937,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19572,6 +19983,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19616,6 +20028,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19670,6 +20083,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -19711,6 +20125,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -19756,6 +20171,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19801,6 +20217,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19843,6 +20260,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19895,6 +20313,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -19935,6 +20354,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20112,6 +20532,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20193,6 +20614,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20234,6 +20656,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -20280,6 +20703,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20375,6 +20799,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20431,6 +20856,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20481,6 +20907,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20527,6 +20954,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20580,6 +21008,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20657,6 +21086,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :portable-atomic-1-build-script-run[rustc_flags])"],
@@ -20676,6 +21106,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20689,6 +21120,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.15.0",
@@ -20741,6 +21173,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20791,6 +21224,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20835,6 +21269,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20879,6 +21314,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20920,6 +21356,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -20964,6 +21401,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21005,6 +21443,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21057,6 +21496,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :proc-macro2-1-build-script-run[rustc_flags])"],
@@ -21094,6 +21534,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21122,6 +21563,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.107",
@@ -21162,6 +21604,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21208,6 +21651,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21265,6 +21709,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21309,6 +21754,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -21367,6 +21813,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21413,6 +21860,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21454,6 +21902,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21540,6 +21989,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21594,6 +22044,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21647,6 +22098,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21706,6 +22158,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21758,6 +22211,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21804,6 +22258,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21849,6 +22304,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21904,6 +22360,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21955,6 +22412,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -21996,6 +22454,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22036,6 +22495,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22093,6 +22553,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22146,6 +22607,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22208,6 +22670,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22253,6 +22716,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22301,6 +22765,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22358,6 +22823,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22462,6 +22928,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22520,6 +22987,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22552,6 +23020,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :ref-cast-1-build-script-run[rustc_flags])"],
@@ -22571,6 +23040,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22586,6 +23056,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.27",
@@ -22626,6 +23097,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -22673,6 +23145,9 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [":getrandom-0.3"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22748,6 +23223,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22828,6 +23304,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22891,6 +23368,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -22932,6 +23410,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23019,9 +23498,82 @@ third_party.rust_library(
         "stream",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-native-certs-0.8",
+                ":rustls-pki-types-1",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
+        "macos-arm64": dict(
+            deps = [
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-native-certs-0.8",
+                ":rustls-pki-types-1",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
+        "wasm32": dict(
+            deps = [
+                ":js-sys-0.3",
+                ":serde_json-1",
+                ":wasm-bindgen-0.2",
+                ":wasm-bindgen-futures-0.4",
+                ":wasm-streams-0.4",
+                ":web-sys-0.3",
+            ],
+        ),
+        "windows-msvc": dict(
+            deps = [
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-native-certs-0.8",
+                ":rustls-pki-types-1",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
     },
     visibility = [],
     deps = [
@@ -23029,28 +23581,10 @@ third_party.rust_library(
         ":bytes-1",
         ":futures-core-0.3",
         ":futures-util-0.3",
-        ":h2-0.4",
         ":http-1",
-        ":http-body-1",
-        ":http-body-util-0.1",
-        ":hyper-1",
-        ":hyper-rustls-0.27",
-        ":hyper-util-0.1",
-        ":log-0.4",
-        ":percent-encoding-2",
-        ":pin-project-lite-0.2",
-        ":rustls-0.23",
-        ":rustls-native-certs-0.8",
-        ":rustls-pki-types-1",
         ":serde-1",
         ":serde_urlencoded-0.7",
         ":sync_wrapper-1",
-        ":tokio-1",
-        ":tokio-rustls-0.26",
-        ":tokio-util-0.7",
-        ":tower-0.5",
-        ":tower-http-0.6",
-        ":tower-service-0.3",
         ":url-2",
     ],
 )
@@ -23106,42 +23640,102 @@ third_party.rust_library(
         "system-proxy",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [
+                ":encoding_rs-0.8",
+                ":futures-channel-0.3",
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":mime-0.3",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-pki-types-1",
+                ":rustls-platform-verifier-0.7",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
+        "macos-arm64": dict(
+            deps = [
+                ":encoding_rs-0.8",
+                ":futures-channel-0.3",
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":mime-0.3",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-pki-types-1",
+                ":rustls-platform-verifier-0.7",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
+        "wasm32": dict(
+            deps = [
+                ":js-sys-0.3",
+                ":wasm-bindgen-0.2",
+                ":wasm-bindgen-futures-0.4",
+                ":wasm-streams-0.5",
+                ":web-sys-0.3",
+            ],
+        ),
+        "windows-msvc": dict(
+            deps = [
+                ":encoding_rs-0.8",
+                ":futures-channel-0.3",
+                ":h2-0.4",
+                ":http-body-1",
+                ":http-body-util-0.1",
+                ":hyper-1",
+                ":hyper-rustls-0.27",
+                ":hyper-util-0.1",
+                ":log-0.4",
+                ":mime-0.3",
+                ":percent-encoding-2",
+                ":pin-project-lite-0.2",
+                ":rustls-0.23",
+                ":rustls-pki-types-1",
+                ":rustls-platform-verifier-0.7",
+                ":tokio-1",
+                ":tokio-rustls-0.26",
+                ":tokio-util-0.7",
+                ":tower-0.5",
+                ":tower-http-0.6",
+                ":tower-service-0.3",
+            ],
+        ),
     },
     visibility = [],
     deps = [
         ":base64-0.23",
         ":bytes-1",
-        ":encoding_rs-0.8",
-        ":futures-channel-0.3",
         ":futures-core-0.3",
         ":futures-util-0.3",
-        ":h2-0.4",
         ":http-1",
-        ":http-body-1",
-        ":http-body-util-0.1",
-        ":hyper-1",
-        ":hyper-rustls-0.27",
-        ":hyper-util-0.1",
-        ":log-0.4",
-        ":mime-0.3",
-        ":percent-encoding-2",
-        ":pin-project-lite-0.2",
-        ":rustls-0.23",
-        ":rustls-pki-types-1",
-        ":rustls-platform-verifier-0.7",
         ":serde-1",
         ":serde_json-1",
         ":serde_urlencoded-0.7",
         ":sync_wrapper-1",
-        ":tokio-1",
-        ":tokio-rustls-0.26",
-        ":tokio-util-0.7",
-        ":tower-0.5",
-        ":tower-http-0.6",
-        ":tower-service-0.3",
         ":url-2",
     ],
 )
@@ -23181,6 +23775,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23319,6 +23914,7 @@ third_party.rust_library(
                 ":ring-0.17-ring-c-asm-macos-arm64",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
                 ":ring-0.17-ring-asm-windows-x86_84-aes-gcm-avx2-x86_64-nasm.o",
@@ -23719,6 +24315,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23783,6 +24380,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23833,6 +24431,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -23881,6 +24480,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -23910,6 +24510,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.23.0",
@@ -23962,6 +24563,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24010,6 +24612,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24050,6 +24653,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24090,6 +24694,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24130,6 +24735,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24171,6 +24777,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24370,6 +24977,12 @@ third_party.rust_library(
             },
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(
+            named_deps = {
+                "libc_errno": ":errno-0.3",
+            },
+            deps = [":libc-0.2"],
+        ),
         "windows-msvc": dict(
             named_deps = {
                 "libc_errno": ":errno-0.3",
@@ -24431,6 +25044,7 @@ third_party.rust_binary(
         "macos-arm64": dict(
             features = ["rand"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24478,6 +25092,7 @@ third_party.buildscript_run(
         "macos-arm64": dict(
             features = ["rand"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.1.6",
@@ -24534,6 +25149,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24595,6 +25211,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":security-framework-3"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":schannel-0.1"],
         ),
@@ -24642,6 +25259,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24699,6 +25317,12 @@ third_party.rust_library(
                 ":core-foundation-sys-0.8",
                 ":security-framework-3",
                 ":security-framework-sys-2",
+            ],
+        ),
+        "wasm32": dict(
+            deps = [
+                ":rustls-webpki-0.103",
+                ":webpki-root-certs-1",
             ],
         ),
         "windows-msvc": dict(
@@ -24761,6 +25385,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24806,6 +25431,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -24839,6 +25465,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24864,6 +25491,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.23",
@@ -24904,6 +25532,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24948,6 +25577,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -24989,6 +25619,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":winapi-util-0.1"],
         ),
@@ -25081,6 +25712,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25128,6 +25760,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -25175,6 +25808,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25226,6 +25860,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25381,6 +26016,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25422,6 +26058,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :serde-1-build-script-run[rustc_flags])"],
@@ -25452,6 +26089,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25475,6 +26113,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.230",
@@ -25521,6 +26160,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25566,6 +26206,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :serde_core-1-build-script-run[rustc_flags])"],
@@ -25591,6 +26232,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25613,6 +26255,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.230",
@@ -25654,6 +26297,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -25700,6 +26344,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25745,6 +26390,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25796,6 +26442,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25851,6 +26498,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :serde_json-1-build-script-run[rustc_flags])"],
@@ -25896,6 +26544,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -25927,6 +26576,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.157",
@@ -25973,6 +26623,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26026,6 +26677,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26070,6 +26722,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -26117,6 +26770,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26163,6 +26817,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26210,6 +26865,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26264,6 +26920,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :serde_yml-0.0.12-build-script-run[rustc_flags])"],
@@ -26305,6 +26962,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26331,6 +26989,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.0.12",
@@ -26373,14 +27032,20 @@ third_party.rust_library(
         "std",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "macos-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
     },
     visibility = [],
     deps = [
         ":cfg-if-1",
-        ":cpufeatures-0.2",
         ":digest-0.10",
     ],
 )
@@ -26423,14 +27088,20 @@ third_party.rust_library(
         "oid",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [":cpufeatures-0.3"],
+        ),
+        "macos-arm64": dict(
+            deps = [":cpufeatures-0.3"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            deps = [":cpufeatures-0.3"],
+        ),
     },
     visibility = [],
     deps = [
         ":cfg-if-1",
-        ":cpufeatures-0.3",
         ":digest-0.11",
     ],
 )
@@ -26479,14 +27150,20 @@ third_party.rust_library(
         "std",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "macos-arm64": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            deps = [":cpufeatures-0.2"],
+        ),
     },
     visibility = [],
     deps = [
         ":cfg-if-1",
-        ":cpufeatures-0.2",
         ":digest-0.10",
     ],
 )
@@ -26526,6 +27203,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26571,6 +27249,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26622,6 +27301,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26716,6 +27396,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26772,6 +27453,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26821,6 +27503,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26910,6 +27593,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -26950,6 +27634,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27000,6 +27685,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27041,6 +27727,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27095,6 +27782,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27147,6 +27835,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             features = ["union"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27187,6 +27876,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27238,6 +27928,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":windows-sys-0.61"],
         ),
@@ -27295,6 +27986,7 @@ third_party.rust_library(
             },
         ),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             features = [
                 "barrier",
@@ -27360,6 +28052,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27402,6 +28095,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27442,6 +28136,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27482,6 +28177,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27522,6 +28218,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27574,6 +28271,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27615,6 +28313,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -27673,6 +28372,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27732,6 +28432,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27796,6 +28497,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27851,6 +28553,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27896,6 +28599,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -27945,6 +28649,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28003,27 +28708,29 @@ third_party.rust_library(
         "user",
     ],
     platform = {
-        "linux-x86_64": dict(),
+        "linux-x86_64": dict(
+            deps = [":libc-0.2"],
+        ),
         "macos-arm64": dict(
             features = ["objc2-core-foundation"],
             deps = [
+                ":libc-0.2",
                 ":objc2-core-foundation-0.3",
                 ":objc2-io-kit-0.3",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             features = ["windows"],
             deps = [
+                ":libc-0.2",
                 ":ntapi-0.4",
                 ":windows-0.62",
             ],
         ),
     },
     visibility = [],
-    deps = [
-        ":libc-0.2",
-        ":memchr-2",
-    ],
+    deps = [":memchr-2"],
 )
 
 http_archive(
@@ -28209,6 +28916,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28251,6 +28959,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :target-tuple-1-build-script-run[rustc_flags])"],
@@ -28283,6 +28992,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28307,6 +29017,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.2",
@@ -28356,19 +29067,28 @@ third_party.rust_library(
     ],
     platform = {
         "linux-x86_64": dict(
-            deps = [":rustix-1"],
+            deps = [
+                ":getrandom-0.4",
+                ":rustix-1",
+            ],
         ),
         "macos-arm64": dict(
-            deps = [":rustix-1"],
+            deps = [
+                ":getrandom-0.4",
+                ":rustix-1",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            deps = [":windows-sys-0.61"],
+            deps = [
+                ":getrandom-0.4",
+                ":windows-sys-0.61",
+            ],
         ),
     },
     visibility = [],
     deps = [
         ":fastrand-2",
-        ":getrandom-0.4",
         ":once_cell-1",
     ],
 )
@@ -28408,6 +29128,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":winapi-util-0.1"],
         ),
@@ -28464,6 +29185,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28496,6 +29218,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :thiserror-1-build-script-run[rustc_flags])"],
@@ -28515,6 +29238,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28530,6 +29254,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.69",
@@ -28567,6 +29292,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :thiserror-2-build-script-run[rustc_flags])"],
@@ -28590,6 +29316,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28609,6 +29336,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "2.0.21",
@@ -28649,6 +29377,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -28695,6 +29424,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -28741,6 +29471,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28809,6 +29540,7 @@ third_party.rust_library(
                 ":num_threads-0.1",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28857,6 +29589,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28902,6 +29635,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -28951,6 +29685,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -28999,6 +29734,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29071,17 +29807,23 @@ third_party.rust_library(
             deps = [
                 ":libc-0.2",
                 ":signal-hook-registry-1",
+                ":socket2-0.6",
             ],
         ),
         "macos-arm64": dict(
             deps = [
                 ":libc-0.2",
                 ":signal-hook-registry-1",
+                ":socket2-0.6",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             features = ["windows-sys"],
-            deps = [":windows-sys-0.61"],
+            deps = [
+                ":socket2-0.6",
+                ":windows-sys-0.61",
+            ],
         ),
     },
     visibility = [],
@@ -29090,7 +29832,6 @@ third_party.rust_library(
         ":mio-1",
         ":parking_lot-0.12",
         ":pin-project-lite-0.2",
-        ":socket2-0.6",
         ":tokio-macros-2",
     ],
 )
@@ -29130,6 +29871,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -29187,6 +29929,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29231,6 +29974,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29294,6 +30038,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29351,6 +30096,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29418,6 +30164,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             deps = [":libc-0.2"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29529,6 +30276,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29588,6 +30336,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29637,6 +30386,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29684,6 +30434,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29737,6 +30488,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29786,6 +30538,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29837,6 +30590,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29883,6 +30637,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29927,6 +30682,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -29982,6 +30738,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30052,6 +30809,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30126,6 +30884,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30193,6 +30952,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30257,6 +31017,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30306,6 +31067,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30346,6 +31108,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30399,6 +31162,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30445,6 +31209,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -30501,6 +31266,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30545,6 +31311,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30593,6 +31360,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30644,6 +31412,12 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            deps = [
+                ":js-sys-0.3",
+                ":web-time-1",
+            ],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30690,6 +31464,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30761,6 +31536,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30816,6 +31592,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30862,6 +31639,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30921,6 +31699,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -30971,6 +31750,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -31029,6 +31809,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31084,6 +31865,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31143,6 +31925,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31197,6 +31980,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31244,6 +32028,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31327,6 +32112,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31368,6 +32154,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :unicode-general-category-1-build-script-run[rustc_flags])"],
@@ -31400,6 +32187,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31424,6 +32212,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.1.0",
@@ -31464,6 +32253,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31510,6 +32300,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31551,6 +32342,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31600,6 +32392,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31650,6 +32443,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31690,6 +32484,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31730,6 +32525,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31780,6 +32576,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31831,6 +32628,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31871,6 +32669,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31913,6 +32712,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -31953,6 +32753,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32003,6 +32804,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32055,6 +32857,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32102,6 +32905,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -32153,21 +32957,35 @@ third_party.rust_library(
     },
     features = [
         "default",
-        "rng",
         "serde",
         "std",
-        "v4",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
+            deps = [":getrandom-0.4"],
+        ),
+        "macos-arm64": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
+            deps = [":getrandom-0.4"],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            features = [
+                "rng",
+                "v4",
+            ],
+            deps = [":getrandom-0.4"],
+        ),
     },
     visibility = [],
-    deps = [
-        ":getrandom-0.4",
-        ":serde_core-1",
-    ],
+    deps = [":serde_core-1"],
 )
 
 http_archive(
@@ -32210,6 +33028,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32254,6 +33073,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32300,6 +33120,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -32351,6 +33172,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32433,6 +33255,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [":winapi-util-0.1"],
         ),
@@ -32476,6 +33299,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32528,6 +33352,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :wasm-bindgen-0.2-build-script-run[rustc_flags])"],
@@ -32572,6 +33397,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32600,6 +33426,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.2.130",
@@ -32641,6 +33468,9 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(
+            features = ["default"],
+        ),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32685,6 +33515,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -32730,6 +33561,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32778,6 +33610,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :wasm-bindgen-shared-0.2-build-script-run[rustc_flags])"],
@@ -32811,6 +33644,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32836,6 +33670,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "0.2.130",
@@ -32886,6 +33721,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -32940,6 +33776,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -32986,9 +33823,229 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
+)
+
+http_archive(
+    name = "wasm-streams-0.4.2.crate",
+    sha256 = "15053d8d85c7eccdbefef60f06769760a563c7f0a9d6902a13d35c7800b0ad65",
+    size_bytes = 36773,
+    strip_prefix = "wasm-streams-0.4.2",
+    urls = ["https://static.crates.io/crates/wasm-streams/0.4.2/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasm-streams-0.4",
+    srcs = [":wasm-streams-0.4.2.crate"],
+    crate = "wasm_streams",
+    crate_root = "wasm-streams-0.4.2.crate/src/lib.rs",
+    dlopen_enable = True,
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "wasm_streams",
+        "CARGO_CRATE_NAME": "wasm_streams",
+        "CARGO_MANIFEST_DIR": "wasm-streams-0.4.2.crate",
+        "CARGO_PKG_AUTHORS": "Mattias Buelens <mattias@buelens.com>",
+        "CARGO_PKG_DESCRIPTION": "Bridging between web streams and Rust streams using WebAssembly\n",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasm-streams",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/MattiasBuelens/wasm-streams/",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.4.2",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "4",
+        "CARGO_PKG_VERSION_PATCH": "2",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":futures-util-0.3",
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+        ":wasm-bindgen-futures-0.4",
+        ":web-sys-0.3",
+    ],
+)
+
+http_archive(
+    name = "wasm-streams-0.5.0.crate",
+    sha256 = "9d1ec4f6517c9e11ae630e200b2b65d193279042e28edd4a2cda233e46670bbb",
+    size_bytes = 37790,
+    strip_prefix = "wasm-streams-0.5.0",
+    urls = ["https://static.crates.io/crates/wasm-streams/0.5.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "wasm-streams-0.5",
+    srcs = [":wasm-streams-0.5.0.crate"],
+    crate = "wasm_streams",
+    crate_root = "wasm-streams-0.5.0.crate/src/lib.rs",
+    dlopen_enable = True,
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "wasm_streams",
+        "CARGO_CRATE_NAME": "wasm_streams",
+        "CARGO_MANIFEST_DIR": "wasm-streams-0.5.0.crate",
+        "CARGO_PKG_AUTHORS": "Mattias Buelens <mattias@buelens.com>",
+        "CARGO_PKG_DESCRIPTION": "Bridging between web streams and Rust streams using WebAssembly\n",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "wasm-streams",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/MattiasBuelens/wasm-streams/",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.5.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "5",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":futures-util-0.3",
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+        ":wasm-bindgen-futures-0.4",
+        ":web-sys-0.3",
+    ],
+)
+
+http_archive(
+    name = "web-sys-0.3.107.crate",
+    sha256 = "d7d179596ff5ec0f6de4db64d54011bde6289cc49603d3a6e4ce3f329207ab88",
+    size_bytes = 682676,
+    strip_prefix = "web-sys-0.3.107",
+    urls = ["https://static.crates.io/crates/web-sys/0.3.107/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "web-sys-0.3",
+    srcs = [":web-sys-0.3.107.crate"],
+    crate = "web_sys",
+    crate_root = "web-sys-0.3.107.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "web_sys",
+        "CARGO_CRATE_NAME": "web_sys",
+        "CARGO_MANIFEST_DIR": "web-sys-0.3.107.crate",
+        "CARGO_PKG_AUTHORS": "The wasm-bindgen Developers",
+        "CARGO_PKG_DESCRIPTION": "Bindings for all Web APIs, a procedurally generated crate from WebIDL\n",
+        "CARGO_PKG_HOMEPAGE": "https://wasm-bindgen.github.io/wasm-bindgen/web-sys/index.html",
+        "CARGO_PKG_NAME": "web-sys",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/wasm-bindgen/wasm-bindgen/tree/master/crates/web-sys",
+        "CARGO_PKG_RUST_VERSION": "1.81",
+        "CARGO_PKG_VERSION": "0.3.107",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "3",
+        "CARGO_PKG_VERSION_PATCH": "107",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    features = [
+        "AbortController",
+        "AbortSignal",
+        "Blob",
+        "BlobPropertyBag",
+        "EventTarget",
+        "File",
+        "FormData",
+        "Headers",
+        "QueuingStrategy",
+        "ReadableByteStreamController",
+        "ReadableStream",
+        "ReadableStreamByobReader",
+        "ReadableStreamByobRequest",
+        "ReadableStreamDefaultController",
+        "ReadableStreamDefaultReader",
+        "ReadableStreamGetReaderOptions",
+        "ReadableStreamReadResult",
+        "ReadableStreamReaderMode",
+        "ReadableStreamType",
+        "ReadableWritablePair",
+        "ReferrerPolicy",
+        "Request",
+        "RequestCache",
+        "RequestCredentials",
+        "RequestInit",
+        "RequestMode",
+        "Response",
+        "ServiceWorkerGlobalScope",
+        "StreamPipeOptions",
+        "TransformStream",
+        "TransformStreamDefaultController",
+        "Transformer",
+        "UnderlyingSink",
+        "UnderlyingSource",
+        "Window",
+        "WorkerGlobalScope",
+        "WritableStream",
+        "WritableStreamDefaultController",
+        "WritableStreamDefaultWriter",
+        "default",
+        "std",
+    ],
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+    ],
+)
+
+http_archive(
+    name = "web-time-1.1.0.crate",
+    sha256 = "5a6580f308b1fad9207618087a65c04e7a10bc77e02c8e84e9b00dd4b12fa0bb",
+    size_bytes = 18026,
+    strip_prefix = "web-time-1.1.0",
+    urls = ["https://static.crates.io/crates/web-time/1.1.0/download"],
+    visibility = [],
+)
+
+third_party.rust_library(
+    name = "web-time-1",
+    srcs = [":web-time-1.1.0.crate"],
+    crate = "web_time",
+    crate_root = "web-time-1.1.0.crate/src/lib.rs",
+    edition = "2021",
+    env = {
+        "CARGO_BIN_NAME": "web_time",
+        "CARGO_CRATE_NAME": "web_time",
+        "CARGO_MANIFEST_DIR": "web-time-1.1.0.crate",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "Drop-in replacement for std::time for Wasm in browsers",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_NAME": "web-time",
+        "CARGO_PKG_README": "README.md",
+        "CARGO_PKG_REPOSITORY": "https://github.com/daxpedda/web-time",
+        "CARGO_PKG_RUST_VERSION": "1.60",
+        "CARGO_PKG_VERSION": "1.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "1",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    platform = {
+        "wasm32": dict(),
+    },
+    visibility = [],
+    deps = [
+        ":js-sys-0.3",
+        ":wasm-bindgen-0.2",
+    ],
 )
 
 alias(
@@ -33035,6 +34092,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -33078,6 +34136,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -33127,6 +34186,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -33178,9 +34238,28 @@ third_party.rust_library(
         "wgsl",
     ],
     platform = {
-        "linux-x86_64": dict(),
-        "macos-arm64": dict(),
-        "windows-msvc": dict(),
+        "linux-x86_64": dict(
+            deps = [
+                ":smallvec-1",
+                ":wgpu-core-30",
+                ":wgpu-hal-30",
+            ],
+        ),
+        "macos-arm64": dict(
+            deps = [
+                ":smallvec-1",
+                ":wgpu-core-30",
+                ":wgpu-hal-30",
+            ],
+        ),
+        "wasm32": dict(),
+        "windows-msvc": dict(
+            deps = [
+                ":smallvec-1",
+                ":wgpu-core-30",
+                ":wgpu-hal-30",
+            ],
+        ),
     },
     rustc_flags = ["@$(location :wgpu-30-build-script-run[rustc_flags])"],
     visibility = [],
@@ -33195,10 +34274,7 @@ third_party.rust_library(
         ":parking_lot-0.12",
         ":profiling-1",
         ":raw-window-handle-0.6",
-        ":smallvec-1",
         ":static_assertions-1",
-        ":wgpu-core-30",
-        ":wgpu-hal-30",
         ":wgpu-types-30",
     ],
 )
@@ -33235,6 +34311,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -33266,6 +34343,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "30.0.2",
@@ -33748,6 +34826,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -33800,6 +34879,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -34902,6 +35982,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -34956,6 +36037,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -34997,6 +36079,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35042,6 +36125,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35099,6 +36183,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35245,6 +36330,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35290,6 +36376,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -35357,6 +36444,7 @@ third_party.rust_library(
                 ":async-io-2",
                 ":async-lock-3",
                 ":async-process-2",
+                ":async-recursion-1",
                 ":async-task-4",
                 ":blocking-1",
                 ":libc-0.2",
@@ -35365,12 +36453,15 @@ third_party.rust_library(
         ),
         "macos-arm64": dict(
             deps = [
+                ":async-recursion-1",
                 ":libc-0.2",
                 ":rustix-1",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
             deps = [
+                ":async-recursion-1",
                 ":uds_windows-1",
                 ":windows-sys-0.61",
             ],
@@ -35379,7 +36470,6 @@ third_party.rust_library(
     visibility = [],
     deps = [
         ":async-broadcast-0.7",
-        ":async-recursion-1",
         ":async-trait-0.1",
         ":enumflags2-0.7",
         ":event-listener-5",
@@ -35594,6 +36684,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -35693,6 +36784,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35835,6 +36927,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35887,6 +36980,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -35928,6 +37022,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -35978,6 +37073,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36019,6 +37115,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -36078,6 +37175,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36119,6 +37217,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -36170,6 +37269,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36220,6 +37320,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36265,6 +37366,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -36312,6 +37414,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :zmij-1-build-script-run[rustc_flags])"],
@@ -36344,6 +37447,7 @@ third_party.rust_binary(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36368,6 +37472,7 @@ third_party.buildscript_run(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "1.0.23",
@@ -36460,6 +37565,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -36510,6 +37616,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     proc_macro = True,
@@ -36559,6 +37666,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],

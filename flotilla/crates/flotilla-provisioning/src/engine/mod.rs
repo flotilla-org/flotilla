@@ -33,6 +33,7 @@ pub mod projects;
 pub(crate) mod provenance;
 pub mod reached;
 pub mod reads;
+pub mod record_feed;
 pub mod repositories;
 pub mod standing_roles;
 pub mod terminal_actuator;
@@ -222,6 +223,35 @@ pub type Dependencies<R> = Arc<dyn Fn(&R) -> Result<Option<Gather<bool>>, String
 /// neither taken by a new holder nor replaced until its teardown ends it.
 pub(crate) fn releasing(kind: &str, name: &str, launch: &str) -> EngineError {
     EngineError::Failed(format!("{kind} {name} is being released ({launch})"))
+}
+
+/// One try at the launch of `of` that serves `request`, a `noun`'s: its newest launch while that
+/// accepts holders, else the next launch after it, or its first. A newest launch `conflicts`
+/// refuses, naming why, is held for another request and serves none.
+pub(crate) fn serve_launch<K: LifecycleKind>(
+    lifecycles: &dyn Lifecycles<K>,
+    of: &str,
+    request: &K::Request,
+    conflicts: impl FnOnce(&K::Request) -> Option<String>,
+    noun: &str,
+) -> Result<String, EngineError>
+where
+    K::Request: Clone,
+{
+    let now = Timestamp::from_datetime(&flotilla_resources::clock::now());
+    let Some(held) = lifecycles.newest_launch(of)? else {
+        return lifecycles.request(of, request.clone(), now).map(|created| created.name().to_owned());
+    };
+    if let Some(conflict) = conflicts(held.spec()) {
+        return Err(EngineError::Failed(conflict));
+    }
+    if held.state().accepting() {
+        Ok(held.name().to_owned())
+    } else if held.state().releasing() {
+        Err(releasing(noun, of, held.name()))
+    } else {
+        lifecycles.replace_launch(of, held.name(), request.clone(), now)
+    }
 }
 
 /// Why the engine did not take a write.
@@ -587,5 +617,5 @@ fn apply_attempt<K: LifecycleKind, E>(
 /// The old object a launch key (`<old>#<n>`) is of, split at the last `#`, so an old name
 /// holding a `#` of its own is kept whole.
 pub fn launched(name: &str) -> &str {
-    name.rsplit_once('#').map_or(name, |(old, _)| old)
+    flotilla_resources::launch_name::LaunchName::launch_of(name)
 }

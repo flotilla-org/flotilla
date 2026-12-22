@@ -23,6 +23,7 @@ pub mod roles;
 pub mod sweep;
 pub mod view;
 
+use flotilla_resources::launch_name::LaunchName;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
@@ -419,7 +420,7 @@ impl Sessions {
     /// session prefixes with a lower number. A launch that never named its thread is passed over
     /// for the one before it; a crew with none starts afresh.
     pub fn earlier_thread(&self, launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
-        let Some((session, _)) = launch.rsplit_once('#') else { return Ok(None) };
+        let Some(LaunchName { of: session, .. }) = LaunchName::parse(launch) else { return Ok(None) };
         self.earlier_thread_in(&[session.to_owned()], launch, harness)
     }
 
@@ -428,7 +429,7 @@ impl Sessions {
     /// session, named for that vessel launch, whose earlier ones are those of the work's earlier
     /// vessel launches. Every launch of an earlier session is earlier than `launch`.
     pub fn earlier_thread_in(&self, lineage: &[String], launch: &str, harness: &str) -> Result<Option<EarlierThread>, String> {
-        let Some((session, number)) = launch.rsplit_once('#').and_then(|(session, n)| Some((session, n.parse::<u64>().ok()?))) else {
+        let Some(LaunchName { of: session, number }) = LaunchName::parse(launch) else {
             return Ok(None);
         };
         let mut sessions = Vec::new();

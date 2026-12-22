@@ -43,7 +43,7 @@ async fn a_request_is_served_by_its_live_launch_and_an_ended_one_starts_the_next
     assert_ne!(second, first);
     // The checkout's name reads its latest launch; a launch's name reads that launch.
     assert_eq!(fixture.checkouts.get("co", None).expect("read").expect("held").name, second);
-    assert!(fixture.record(&first).ended());
+    assert!(fixture.record(&first).reading.ended());
 }
 
 // Behaviour: a checkout whose release is decided takes no new request: one for it is refused while
@@ -74,7 +74,7 @@ async fn a_realised_checkout_reads_back_with_its_facts_through_each_index() {
     let standing = fixture.put_ready("standing", &worktree("standing"), Some(&fixture.holder("c3")));
 
     let record = fixture.record(&held);
-    assert!(record.is_ready());
+    assert!(record.reading.is_ready());
     assert_eq!(record.spec, worktree("feature"));
     assert_eq!(record.holder, Some(fixture.holder("c1")));
     assert_eq!(record.degraded.as_deref(), Some("objects not shared"));
