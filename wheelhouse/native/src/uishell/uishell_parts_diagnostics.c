@@ -291,9 +291,10 @@ uishell_page_parts_diagnostics(RD_WindowState *ws)
         UI_Box *menu = uishell_parts_diag_box(str8_lit("###parts_reach_menu"));
         Rng2F32 chip = uishell_parts_diag_box(str8_lit("###parts_reach_chip"))->rect;
         Vec4F32 surface = uishell_parts_diag_box(str8_lit("###parts_brief_card"))->background_color;
-        PartsCheck(uishell_look_contrast(menu->background_color, surface) >= 1.1f && uishell_look_contrast(menu->border_color, menu->background_color) >= 1.5f &&
+        PartsCheck(menu->background_color.w >= 0.99f && uishell_look_contrast(menu->background_color, look.background) >= 1.05f &&
+                   uishell_look_contrast(menu->background_color, surface) >= 1.1f && uishell_look_contrast(menu->border_color, menu->background_color) >= 1.5f &&
                    (menu->flags & UI_BoxFlag_DrawBorder) && menu->rect.y0 - chip.y1 >= look.space_xs,
-                   push_str8f(scratch.arena, "%s: a menu stands apart from a card, edged, a gap from its chip", theme).str);
+                   push_str8f(scratch.arena, "%s: a menu is an opaque surface apart from the page and a card, edged, a gap from its chip", theme).str);
       }
       if(uishell_parts_diag_screenshots_dir.size)
       {
