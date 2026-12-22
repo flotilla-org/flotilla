@@ -5,7 +5,7 @@ Start with the [profile acceptance cases](overview-acceptance.md). A document su
 ## One state pair per window
 
 1. Keep an `overview::spatial::SpatialInputs` and an `overview::navigation::Navigation` beside each `OverviewWindow`. Before updating the window, an additional lens can request detail with `set_detail_target(Some((group, cluster)))`. Clear it when the lens leaves. This spends the same item budget as the primary view.
-2. Call `SpatialInputs::refresh(&window, use_depth)` after the update. Content version and depth choice determine whether the tile and branch arrays need rebuilding. Moving a camera alone reuses those arrays.
+2. Call `SpatialInputs::refresh(&window)` after the update. Content version determines whether the tile and branch arrays need rebuilding. Moving a camera alone reuses those arrays.
 3. Call `Navigation::advance` with the scene, content revision, mode, fitted group, time in milliseconds and motion preference. Draw from the pose and arrays. On a revision change the path retains only its connected prefix. During an upward flight the departing branch must still belong to its original parent.
 4. The host projects geometry and hit-tests it. Supply the actual `SpatialPick` at both press and release, including the producer generation, group, cluster and item. A drag, changed target or stale press cancels activation. Resolve a successful click against the current revision. `SpatialInputs::destination` descends one edge at a time even when a deeper item is visible. For keyboard movement pass the projected centres to `directional_focus`.
 
@@ -15,8 +15,7 @@ The [host adapter](../../crates/wheelhouse-ffi/src/overview/navigation.rs) owns
 the input protocol. Each handle has its own navigation state and scene cache.
 An ordinary overview update requests detail only while a branch is open.
 
-* After updating the window, call `wheelhouse_spatial_prepare` with the depth
-  choice. Check the returned revision against the frame before using counts.
+* After updating the window, call `wheelhouse_navigation_prepare` and check the returned revision against the frame before using counts.
   The branch and tile arrays stay in Rust.
 * Call `wheelhouse_spatial_camera` before resolving a target. Pass zero for
   the root group. A result of 2 requests another frame. Both the prepared
@@ -46,5 +45,6 @@ The adapter test uses a two-workspace sidebar and the ordinary frame API.
 It checks input before preparation, stale activation, replacement during a
 press, drag cancellation, descent, return, clipping and idle allocations.
 The [combined trial](https://github.com/flotilla-org/flotilla/tree/codex/overview-976-stack/wheelhouse)
-also runs this adapter in the signed client with additional native UI and
-rendering code. Its evidence applies to that build.
+uses a larger adapter in the signed client. Its separate preparation
+entry point also binds depth and visual attributes. Keep the two headers
+paired with their own libraries. The signed evidence applies to that build.

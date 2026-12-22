@@ -3842,10 +3842,8 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
 
-// Refresh the per-window scene after overview update. Enable depth for a bound Z axis.
-uint32_t wheelhouse_spatial_prepare(WheelhouseCore *h,
-                                    uint32_t depth,
-                                    WheelhouseSpatialInputs *out);
+// Refresh the per-window scene after overview update.
+uint32_t wheelhouse_navigation_prepare(WheelhouseCore *h, WheelhouseSpatialInputs *out);
 
 // Resolve the displayed occurrence at the prepared revision. Inspect leaves the path unchanged.
 uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
@@ -3892,16 +3890,6 @@ size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
                                  double aspect,
                                  int32_t dx,
                                  int32_t dy);
-
-// Navigate displayed labels or group marks. Both borrowed arrays hold
-// count entries in the same order. No entry is implicitly selected.
-size_t wheelhouse_overview_mark_focus(const WheelhouseOverviewCursor *keys,
-                                      const WheelhouseOverviewRect *targets,
-                                      size_t count,
-                                      WheelhouseOverviewCursor *cursor,
-                                      double aspect,
-                                      int32_t dx,
-                                      int32_t dy);
 
 // How many entries the dropdown has.
 size_t wheelhouse_picker_entry_count(void);

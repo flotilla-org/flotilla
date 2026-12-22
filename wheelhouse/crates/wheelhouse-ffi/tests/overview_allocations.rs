@@ -136,7 +136,7 @@ fn navigate_the_host_frame_without_a_renderer() {
         let mut inputs = MaybeUninit::uninit();
         let mut pose = SpatialPose::default();
         assert_eq!(wheelhouse_spatial_camera(h, 1, 0, 42_000., 0, &mut pose), 0);
-        let busy = allocations(|| assert_eq!(wheelhouse_spatial_prepare(h, 0, inputs.as_mut_ptr()), 1));
+        let busy = allocations(|| assert_eq!(wheelhouse_navigation_prepare(h, inputs.as_mut_ptr()), 1));
         let mut inputs = inputs.assume_init();
         assert_eq!(inputs.revision, (*frame).content_version);
         assert_eq!(inputs.tile_count, 2);
@@ -170,7 +170,7 @@ fn navigate_the_host_frame_without_a_renderer() {
         assert_eq!(cursor.active, 0);
         let steady = allocations(|| {
             for i in 0..1000 {
-                assert_eq!(wheelhouse_spatial_prepare(h, 0, &mut inputs), 1);
+                assert_eq!(wheelhouse_navigation_prepare(h, &mut inputs), 1);
                 assert_eq!(wheelhouse_spatial_camera(h, 1, pick.group, 43_000. + f64::from(i), 0, &mut pose), 1);
                 assert_eq!(wheelhouse_overview_focus(frame, rects.as_ptr(), 2, &mut cursor, 1.6, -1, 0), 0);
             }

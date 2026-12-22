@@ -210,14 +210,14 @@ fn rotating_a_cached_overview_reuses_the_spatial_inputs() {
     let mut scene = SpatialInputs::default();
     let mut nav = Navigation::default();
     let revision = window.content_version();
-    let busy = allocations(|| assert!(scene.refresh(&window, true)));
+    let busy = allocations(|| assert!(scene.refresh(&window)));
     assert!(!scene.tiles().is_empty());
     nav.advance(&scene, revision, 1, None, 1., true);
     let start = nav.pose().yaw;
     nav.press(None);
     let rotating = allocations(|| {
         for tick in 1..=1000 {
-            assert!(!scene.refresh(&window, true));
+            assert!(!scene.refresh(&window));
             nav.advance(&scene, revision, 1, None, f64::from(tick * 10), true);
             nav.drag([tick as f32, 0.], [1440., 900.]);
             black_box((nav.pose(), scene.tiles(), scene.branches()));

@@ -2044,10 +2044,17 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     use super::spatial::{Destination, SpatialInputs};
     let mut projection = SpatialInputs::default();
     let fleet = cluster_fleet(65, 2);
-    assert!(projection.refresh(&fleet, false));
-    assert_eq!(projection.tiles().iter().map(|t| t.summary_count.max(1)).sum::<u32>(), 130);
-    assert_eq!(projection.tiles().iter().filter(|t| t.summary_count > 0).count(), 1);
-    assert!(!projection.refresh(&fleet, false));
+    assert!(projection.refresh(&fleet));
+    let summary = projection.tiles()[0];
+    assert_eq!(summary.item, 0);
+    assert_eq!(projection.tiles().len(), 129);
+    assert!(projection.tiles()[1..].iter().all(|t| t.item != 0));
+    assert_eq!(
+        projection.destination(fleet.content_version(), summary.group, summary.group, summary.cluster, 0),
+        Some(Destination::Branch(summary.cluster))
+    );
+    assert_eq!(projection.destination(fleet.content_version(), summary.cluster, summary.group, summary.cluster, 1), None);
+    assert!(!projection.refresh(&fleet));
 
     let mut window = OverviewWindow::default();
     let mut projection = SpatialInputs::default();
@@ -2071,7 +2078,7 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     window.set_facts(vec![facts.clone()]);
     window.update(entries, None, 1.6, 1.);
     let before = window.content_version();
-    assert!(projection.refresh(&window, true));
+    assert!(projection.refresh(&window));
     let [left, right] = projection.tiles() else { panic!("expected both copies") };
     let (left, right) = (*left, *right);
     assert_eq!(left.item, right.item);
@@ -2082,7 +2089,7 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     facts.hosts.retain(|h| h == "feta");
     window.set_facts(vec![facts]);
     window.update_unchanged(None, 1.6, 2.);
-    assert!(projection.refresh(&window, true));
+    assert!(projection.refresh(&window));
     assert_eq!(projection.tiles(), &[right]);
     assert_eq!(projection.destination(before, right.group, right.group, right.cluster, right.item), None);
     assert_eq!(
