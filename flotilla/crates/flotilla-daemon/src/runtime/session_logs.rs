@@ -59,16 +59,9 @@ use crate::blobs::FleetStore;
 /// The fleet's blob stores, by location.
 pub(super) type Stores = Vec<(String, Arc<dyn ObjectStore>)>;
 
-/// The stores of `[[blob_stores]]`; none, with a warning, when one cannot be reached.
-pub(super) fn connect(configured: &[flotilla_config::BlobStoreConfig]) -> Stores {
-    configured
-        .iter()
-        .map(|store| FleetStore::connect(store).map(|store| (store.location(), store.objects())))
-        .collect::<Result<_, _>>()
-        .unwrap_or_else(|error| {
-            warn!(%error, "a blob store cannot be reached: no session log is shipped");
-            Vec::new()
-        })
+/// `fleet`'s stores, each at its root, which session logs ship to.
+pub(super) fn stores(fleet: &[Arc<FleetStore>]) -> Stores {
+    fleet.iter().map(|store| (store.location(), store.objects())).collect()
 }
 
 /// The `session_logs` table, and the task shipping session logs when this host has a fleet store

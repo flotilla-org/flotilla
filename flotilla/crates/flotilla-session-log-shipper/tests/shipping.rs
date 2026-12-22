@@ -1,5 +1,5 @@
 //! The shipper's contract, held against `object_store`'s in-memory and local-filesystem stores
-//! through the crate's public interface.
+//! and an install's bucket on a relay, through the crate's public interface.
 
 use std::{
     collections::HashMap,
@@ -64,7 +64,7 @@ fn key() -> StreamKey {
 fn stores() -> Vec<(Arc<dyn ObjectStore>, Option<tempfile::TempDir>)> {
     let directory = tempfile::tempdir().expect("a store directory");
     let local = LocalFileSystem::new_with_prefix(directory.path()).expect("a local store");
-    vec![(Arc::new(InMemory::new()), None), (Arc::new(local), Some(directory))]
+    vec![(Arc::new(InMemory::new()), None), (Arc::new(local), Some(directory)), (flotilla_relay_store_testkit::store(), None)]
 }
 
 /// What the store should hold, kept by the test from what the harness and the shipper did.

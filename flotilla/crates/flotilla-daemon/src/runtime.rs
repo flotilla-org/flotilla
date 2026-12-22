@@ -89,7 +89,7 @@ use self::tasks::{
 use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
-    blobs::TieredBlobStore,
+    blobs::{FleetStore, TieredBlobStore},
     kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
@@ -247,9 +247,10 @@ impl DaemonRuntime {
             Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
         )?;
         daemon.admission().set_usage_readings(Arc::new(usage));
+        let fleet_stores = FleetStore::connect_all(&daemon_config)?;
         // Each launch's decision document is kept beside the session logs (#5047). Installed before
         // this returns, since the daemon serves queries from then on, while it restores (#5184).
-        let session_log_stores = options.session_log_stores.clone().unwrap_or_else(|| session_logs::connect(&daemon_config.blob_stores));
+        let session_log_stores = options.session_log_stores.clone().unwrap_or_else(|| session_logs::stores(&fleet_stores));
         if !session_log_stores.is_empty() {
             daemon.admission().set_decision_documents(Arc::new(decisions::FleetDecisions::new(session_log_stores.clone())));
         }
@@ -257,7 +258,7 @@ impl DaemonRuntime {
         let relay = daemon_config.relay;
         let ntfy = daemon_config.notify.ntfy;
         let forge_default_branches = crate::dummy_fleet::dummy_forge_default_branches(daemon_config.dummy_fleet.as_ref());
-        let blob_store = Arc::new(TieredBlobStore::from_config(config.state_dir().as_path(), &daemon_config.blob_stores)?);
+        let blob_store = Arc::new(TieredBlobStore::over(config.state_dir().as_path(), &fleet_stores));
         phase(
             "set_brief_artifact_writer",
             daemon.set_brief_artifact_writer(Arc::new(crate::artifact::SystemBriefArtifactWriter {
@@ -504,7 +505,7 @@ impl DaemonRuntime {
                 runtime_health.clone(),
             ),
         ]);
-        if let Some((shipper, service)) = archive_shipper(&daemon, &daemon_config.blob_stores, &runtime_health)? {
+        if let Some((shipper, service)) = archive_shipper(&daemon, fleet_stores, &runtime_health) {
             tasks.push(tokio::spawn(attributed(caller("archive shipper"), shipper.run(service))));
         }
         if let Some(relay) = relay {
@@ -1148,15 +1149,15 @@ pub fn engine_opener(config: &ConfigStore) -> flotilla_core::in_process::EngineO
 /// store. None without a store to ship to.
 fn archive_shipper(
     daemon: &Arc<InProcessDaemon>,
-    stores: &[flotilla_config::BlobStoreConfig],
+    stores: Vec<Arc<FleetStore>>,
     health: &RuntimeHealth,
-) -> Result<Option<(archive::ArchiveShipper, Arc<flotilla_schema_sqlite::stream::Service>)>, String> {
+) -> Option<(archive::ArchiveShipper, Arc<flotilla_schema_sqlite::stream::Service>)> {
     let decided = daemon.decided_store();
     if stores.is_empty() {
         info!("no [[blob_stores]] configured: ended engine resources stay local");
-        return Ok(None);
+        return None;
     }
-    let targets = archive::targets(stores)?;
+    let targets = archive::targets(stores);
     let health = health.clone();
     let shipper = archive::ArchiveShipper::new(
         decided.store(),
@@ -1165,7 +1166,7 @@ fn archive_shipper(
         daemon.clock_for_scenarios(),
         Arc::new(move |condition| health.report_archive(condition)),
     );
-    Ok(Some((shipper, decided)))
+    Some((shipper, decided))
 }
 
 /// `work` with its engine reads counted for `caller` in this daemon's controller metrics.

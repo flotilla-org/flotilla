@@ -397,7 +397,7 @@ impl<'a> RequestDispatcher<'a> {
                 })?;
             }
             let registry = crate::runtime::decided_registry().map_err(|error| format!("decided store registry: {error:?}"))?;
-            let targets = archive::targets(&self.daemon.config_store().load_daemon_config()?.blob_stores)?;
+            let targets = archive::targets(crate::blobs::FleetStore::connect_all(&self.daemon.config_store().load_daemon_config()?)?);
             let home = home.unwrap_or_else(|| self.daemon.node_id().as_str().to_owned());
             match archive::read_by_name(&targets, &registry, &kind, &name, &home).await {
                 Ok(Some(resource)) => Ok(Response::ArchiveRead { resource }),

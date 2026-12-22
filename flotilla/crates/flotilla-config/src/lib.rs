@@ -602,10 +602,47 @@ impl NtfyConfig {
     }
 }
 
-/// Fleet blob storage is configured only on the daemon. The referenced file
-/// contains S3 credentials and is never copied into a crew environment.
+/// One `[[blob_stores]]` entry. Fleet blob storage is configured only on the daemon.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlobStoreConfig {
+    /// An S3 bucket: an entry with no `kind`, or `kind = "s3"`.
+    S3(S3StoreConfig),
+    /// `kind = "flotilla-work"`: this install's own bucket on flotilla.work. It has no other
+    /// field: the endpoint, install and consumer token file are `[relay]`'s.
+    FlotillaWork,
+}
+
+impl<'de> Deserialize<'de> for BlobStoreConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error;
+        let mut entry = toml::Table::deserialize(deserializer)?;
+        match entry.remove("kind") {
+            None => entry.try_into().map(Self::S3).map_err(Error::custom),
+            Some(toml::Value::String(kind)) if kind == "s3" => entry.try_into().map(Self::S3).map_err(Error::custom),
+            Some(toml::Value::String(kind)) if kind == "flotilla-work" => match entry.keys().next() {
+                None => Ok(Self::FlotillaWork),
+                Some(field) => Err(Error::custom(format!(
+                    "a flotilla-work blob store has no field `{field}`: the endpoint, install and token file are [relay]'s"
+                ))),
+            },
+            Some(kind) => Err(Error::custom(format!("unknown blob store kind {kind}: expected \"s3\" or \"flotilla-work\""))),
+        }
+    }
+}
+
+impl Serialize for BlobStoreConfig {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::S3(store) => store.serialize(serializer),
+            Self::FlotillaWork => BTreeMap::from([("kind", "flotilla-work")]).serialize(serializer),
+        }
+    }
+}
+
+/// An S3 bucket holding fleet blobs. The referenced file contains S3 credentials and is never
+/// copied into a crew environment.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
-pub struct BlobStoreConfig {
+pub struct S3StoreConfig {
     pub endpoint: String,
     pub bucket: String,
     #[serde(default = "default_blob_store_region")]
@@ -626,9 +663,11 @@ pub fn artifact_view_url(artifact: &flotilla_resources::ArtifactSpec, stores: &[
     artifact_view_url_for_digest(&artifact.digest, stores)
 }
 
-/// Used when a caller has a digest reference before its artifact envelope arrives.
+/// Used when a caller has a digest reference before its artifact envelope arrives. A store on
+/// flotilla.work gives no view link, as an S3 store without `view_base_url` gives none.
 pub fn artifact_view_url_for_digest(digest: &str, stores: &[BlobStoreConfig]) -> Option<String> {
     stores.iter().find_map(|store| {
+        let BlobStoreConfig::S3(store) = store else { return None };
         let base = store.view_base_url.as_deref()?;
         let url = url::Url::parse(base).ok()?;
         if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
@@ -654,7 +693,7 @@ mod artifact_view_url_tests {
             .media_type("text/markdown".into())
             .expires_at(chrono::DateTime::<chrono::Utc>::UNIX_EPOCH)
             .build();
-        let mut store = BlobStoreConfig {
+        let mut store = S3StoreConfig {
             endpoint: "https://storage.example.test".into(),
             bucket: "artifacts".into(),
             region: "us-east-1".into(),
@@ -663,9 +702,33 @@ mod artifact_view_url_tests {
             allow_insecure_http: false,
             view_base_url: None,
         };
-        assert_eq!(artifact_view_url(&artifact, &[store.clone()]), None);
+        assert_eq!(artifact_view_url(&artifact, &[BlobStoreConfig::S3(store.clone()), BlobStoreConfig::FlotillaWork]), None);
         store.view_base_url = Some("https://artifacts.example.test/artifacts/fleet/".into());
-        assert_eq!(artifact_view_url(&artifact, &[store]), Some("https://artifacts.example.test/artifacts/fleet/abc123".into()));
+        assert_eq!(
+            artifact_view_url(&artifact, &[BlobStoreConfig::FlotillaWork, BlobStoreConfig::S3(store)]),
+            Some("https://artifacts.example.test/artifacts/fleet/abc123".into())
+        );
+    }
+
+    // An entry without a kind is the S3 store it always was. One on flotilla.work is its kind
+    // alone, so the relay's settings have one place to be written.
+    #[test]
+    fn a_blob_store_is_an_s3_bucket_or_a_kind_alone() {
+        let parse = |text: &str| toml::from_str::<DaemonConfig>(text).map(|config| config.blob_stores).map_err(|error| error.to_string());
+        let s3 = "endpoint = \"https://storage.example.test\"\nbucket = \"artifacts\"\ncredential_file = \"c.json\"";
+        let plain = parse(&format!("[[blob_stores]]\n{s3}")).expect("an S3 store");
+        assert!(matches!(plain.as_slice(), [BlobStoreConfig::S3(store)] if store.bucket == "artifacts" && store.region == "us-east-1"));
+        assert_eq!(parse(&format!("[[blob_stores]]\nkind = \"s3\"\n{s3}")).expect("a named S3 store"), plain);
+        assert_eq!(parse("[[blob_stores]]\nkind = \"flotilla-work\"").expect("a relay store"), [BlobStoreConfig::FlotillaWork]);
+        let refused =
+            parse("[[blob_stores]]\nkind = \"flotilla-work\"\nendpoint = \"https://relay.example.test\"").expect_err("a second endpoint");
+        assert!(refused.contains("`endpoint`") && refused.contains("[relay]"), "{refused}");
+        assert!(parse("[[blob_stores]]\nkind = \"gcs\"").expect_err("an unknown kind").contains("gcs"));
+        assert!(parse("[[blob_stores]]\nbucket = \"b\"").expect_err("a missing endpoint").contains("endpoint"));
+        for store in plain.into_iter().chain([BlobStoreConfig::FlotillaWork]) {
+            let written = toml::to_string(&store).expect("writes");
+            assert_eq!(toml::from_str::<BlobStoreConfig>(&written).expect("reads back"), store);
+        }
     }
 }
 

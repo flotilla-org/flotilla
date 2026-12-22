@@ -3550,6 +3550,8 @@ dependencies = [
  "flotilla-provisioning",
  "flotilla-provisioning-testkit",
  "flotilla-read-surface",
+ "flotilla-relay-store",
+ "flotilla-relay-store-testkit",
  "flotilla-replay-testkit",
  "flotilla-resources",
  "flotilla-review-bundle-object-store",
@@ -4820,6 +4822,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "flotilla-relay-store"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-types",
+ "flotilla-config",
+ "http",
+ "object_store",
+ "rigging-tls",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "flotilla-relay-store-testkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "flotilla-build-features-hmac",
+ "flotilla-build-features-http",
+ "flotilla-build-features-types",
+ "flotilla-config",
+ "flotilla-relay-store",
+ "http",
+ "http-body-util",
+ "object_store",
+ "percent-encoding",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+]
+
+[[package]]
 name = "flotilla-replay-testkit"
 version = "0.1.0"
 dependencies = [
@@ -5002,6 +5040,7 @@ dependencies = [
  "flotilla-connector-codex",
  "flotilla-environment",
  "flotilla-provider-runtime",
+ "flotilla-relay-store-testkit",
  "flotilla-resources",
  "futures",
  "hegeltest 0.49.2",

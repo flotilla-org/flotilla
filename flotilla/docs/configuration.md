@@ -1071,6 +1071,40 @@ host only after sync reaches a fleet store. On startup, sync recovers pending
 uploads from local blobs and per-store markers; later passes process new writes
 and cache fills without walking the full local blob directory.
 
+### Storage on flotilla.work
+
+A host with [`[relay]`](#event-relay) can keep its fleet's blobs, session logs,
+archive bundles and decision documents in its install's own bucket on
+flotilla.work:
+
+```toml
+[[blob_stores]]
+kind = "flotilla-work"
+```
+
+The entry has no other field. The endpoint, install and consumer token file are
+`[relay]`'s, and the daemon refuses to start with the entry and no `[relay]`. The
+endpoint must be HTTPS, or loopback HTTP. An entry without `kind` is an S3 store
+(`kind = "s3"`), and a host may have both. A build older than this one refuses the
+entry, so add it once the host has rolled.
+
+The daemon holds no bucket credential. It sends S3 requests to
+`<endpoint>/i/<install_id>/objects`, with the consumer token in place of an S3
+signature, and the relay passes them to the install's bucket. The token file is
+read on each request, so a rotation needs no restart. An install whose bucket is
+not set up on the relay is refused, naming the binding it lacks (the flotilla.work
+README says how to add one).
+
+Blobs over 8 MiB are uploaded in parts of 8 MiB, so a blob's size is not limited by
+Cloudflare's 100 MB limit on a request. A session-log chunk is one request: a single
+transcript line over 100 MB is refused and its stream stops there, with the error in
+`flotilla table session_logs`.
+
+While the relay is down, nothing is lost: each request is retried for up to three
+minutes, blob sync then backs off and retries as for any store, and session logs stay
+in their vessels until a later flush ships them. Artifacts in this store have no
+`view_url`.
+
 ### Session logs
 
 When a blob store is configured, the daemon ships each identified crew's

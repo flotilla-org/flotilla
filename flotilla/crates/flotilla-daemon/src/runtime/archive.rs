@@ -391,8 +391,8 @@ impl ArchiveShipper {
 }
 
 /// The archive's object stores: every configured fleet blob store.
-pub(crate) fn targets(stores: &[flotilla_config::BlobStoreConfig]) -> Result<Vec<Arc<dyn ArchiveTarget>>, String> {
-    stores.iter().map(|config| FleetStore::connect(config).map(|store| Arc::new(store) as Arc<dyn ArchiveTarget>)).collect()
+pub(crate) fn targets(stores: Vec<Arc<FleetStore>>) -> Vec<Arc<dyn ArchiveTarget>> {
+    stores.into_iter().map(|store| store as Arc<dyn ArchiveTarget>).collect()
 }
 
 /// One archived resource by name, as [`readable`] shows it: `kind` is the kind's name (any case)
