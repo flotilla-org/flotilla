@@ -2,6 +2,7 @@
 """Canonical validation for fleet candidates and promoted generations."""
 
 import argparse
+import base64
 import contextlib
 import copy
 import datetime
@@ -14,6 +15,8 @@ import re
 import secrets
 import shlex
 import shutil
+import socket
+import ssl
 import stat
 import struct
 import subprocess
@@ -1258,7 +1261,7 @@ def require_payload_file(root, relative):
 # bytes, this module, or the installed tools beside it do not match, before it
 # publishes or signs anything (#4862).
 RELEASE_TOOLS = ("generation_validation.py", "lab-fleet-promote", "lab-fleet-promote-follow",
-                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap")
+                 "lab-fleet-finalize-darwin", "lab-darwin-sign", "lab-release-bootstrap", "lab-fleet-publish")
 
 
 def release_tool_digests(directory):
@@ -1670,6 +1673,11 @@ FOLLOW_DEFAULTS = {
     # `channels/<channel>.json` and `packages/<generation>/` laid out as `--from` reads them. Empty
     # (the default) reads Forgejo. A staging lane's publisher writes it (scripts/staging-lane).
     "source_dir": "",
+    # An HTTPS release store laid out as `source_dir` is (the flotilla.work relay's `/i/<install>`),
+    # read with the install's consumer token, whose relay stream wakes the follower. Empty (the
+    # default) reads Forgejo; set at most one of `source_dir` and `source_url`.
+    "source_url": "",
+    "source_token_file": "~/.config/flotilla/fleet-relay-token",
     # An executable run after each healthy install the follower makes, with FLEET_GENERATION,
     # FLEET_CHANNEL and FLEET_SEQUENCE set; its exit status is posted with the result. Empty runs none.
     "after_install": "",
@@ -1717,6 +1725,10 @@ def follow_config(path):
     for key in values:
         if key.endswith("_file") or (key in ("source_dir", "after_install") and values[key]):
             values[key] = os.path.expanduser(values[key])
+    if values["source_dir"] and values["source_url"]:
+        raise ValidationError(f"follow configuration {path} sets both source_dir and source_url; set one")
+    if values["source_url"]:
+        values["source_url"] = require_source_url(values["source_url"], path)
     if canary is not None:
         if not isinstance(canary, dict) or set(canary) != set(CANARY_KEYS):
             raise ValidationError(f"follow configuration {path} canary needs exactly the keys {', '.join(CANARY_KEYS)}")
@@ -1842,6 +1854,29 @@ def _generation_run(generation):
     return int(re.search(r"-r(\d+)-", generation).group(1))
 
 
+def next_channel(previous, name, flotilla, generations):
+    """The channel document naming GENERATIONS after PREVIOUS (None for a new channel), and whether
+    that moves it: a channel already naming them stays as it is, and one naming a later run for a
+    platform is never moved back."""
+    if previous is not None and previous["generations"] == generations:
+        return previous, False
+    if previous is not None:
+        for platform, entry in previous["generations"].items():
+            if platform in generations and _generation_run(entry["generation"]) > _generation_run(generations[platform]["generation"]):
+                raise ValidationError(
+                    f"channel {name} names {entry['generation']} for {platform}, from a later run than "
+                    f"{generations[platform]['generation']}; not moving it back"
+                )
+    document = {
+        "schema": CHANNEL_SCHEMA,
+        "channel": name,
+        "sequence": 1 if previous is None else previous["sequence"] + 1,
+        "flotilla": flotilla,
+        "generations": generations,
+    }
+    return validate_channel(document, name), True
+
+
 def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, generations, committer):
     """Moves channel NAME to GENERATIONS with the next sequence, as one commit pushed to REPOSITORY.
 
@@ -1873,24 +1908,10 @@ def commit_channel(repository, branch, name, deploy_key, known_hosts, flotilla, 
                 previous = validate_channel(json.loads(path.read_bytes()), name)
             except (ValidationError, ValueError) as error:
                 raise ValidationError(f"the committed channel {name} is invalid: {error}") from error
-        if previous is not None and previous["generations"] == generations:
+        document, moved = next_channel(previous, name, flotilla, generations)
+        if not moved:
             print(f"channel {name} already names these generations at sequence {previous['sequence']}")
             return previous["sequence"]
-        if previous is not None:
-            for platform, entry in previous["generations"].items():
-                if platform in generations and _generation_run(entry["generation"]) > _generation_run(generations[platform]["generation"]):
-                    raise ValidationError(
-                        f"channel {name} names {entry['generation']} for {platform}, from a later run than "
-                        f"{generations[platform]['generation']}; not moving it back"
-                    )
-        document = {
-            "schema": CHANNEL_SCHEMA,
-            "channel": name,
-            "sequence": 1 if previous is None else previous["sequence"] + 1,
-            "flotilla": flotilla,
-            "generations": generations,
-        }
-        validate_channel(document, name)
         path.parent.mkdir(exist_ok=True)
         path.write_text(json.dumps(document, indent=2) + "\n")
         git(["add", str(path.relative_to(checkout))], cwd=checkout)
@@ -1980,6 +2001,270 @@ def ntfy_publish(url, topic, token, title, body):
             response.read()
     except (urllib.error.URLError, OSError) as error:
         raise ValidationError(f"cannot post to ntfy topic {topic}: {error}") from error
+
+
+def require_source_url(url, path):
+    """HTTPS only: the install token is never sent in the clear, except to this host in tests."""
+    parts = urllib.parse.urlsplit(url)
+    local = parts.scheme == "http" and parts.hostname in ("127.0.0.1", "localhost")
+    if (parts.scheme != "https" and not local) or not parts.hostname or parts.query or parts.fragment or parts.username:
+        raise ValidationError(f"follow configuration {path} source_url must be an https URL with no query: {url}")
+    return url.rstrip("/")
+
+
+# A follower's stream to the relay is silent while nothing moves. It sends `ping` this often,
+# which the relay answers with `pong`, and treats a stream silent for RELAY_SILENCE_SECONDS as
+# dropped: the process ends and its service manager reconnects it.
+RELAY_KEEPALIVE_SECONDS = 30
+RELAY_SILENCE_SECONDS = 90
+# Each HTTPS request to the release store fails once a read waits this long.
+SOURCE_REQUEST_SECONDS = 60
+WEBSOCKET_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+
+
+class TokenRefused(ValidationError):
+    pass
+
+
+def token_refused(token_file):
+    return TokenRefused(
+        f"the relay refused the install token in {token_file} (revoked, wrong, or another install's); nothing was read"
+    )
+
+
+def source_request(url, token, data=None, headers=None, method=None):
+    request = urllib.request.Request(
+        url, data=data, method=method, headers={"Authorization": f"Bearer {token}", "User-Agent": "fleet-install", **(headers or {})},
+    )
+    return http_open(request, SOURCE_REQUEST_SECONDS)
+
+
+def source_channel_fetch(source_url, token_file, name, destination, etag=""):
+    """Reads channel NAME from the release store; returns its ETag, or None when unchanged since `etag`."""
+    require_channel_name(name)
+    token = read_secret(token_file)
+    url = f"{source_url}/channels/{name}.json"
+    try:
+        with source_request(url, token, headers={"If-None-Match": etag} if etag else None) as response:
+            Path(destination).write_bytes(response.read())
+            return response.headers.get("ETag", "")
+    except urllib.error.HTTPError as error:
+        if error.code == 304 and etag:
+            return None
+        if error.code == 401:
+            raise token_refused(token_file) from error
+        if error.code == 404:
+            raise ValidationError(f"channel {name} is not served to this install: it does not exist, or the install does not follow it") from error
+        raise ValidationError(f"channel request {url} returned HTTP {error.code}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise ValidationError(f"channel request {url} failed: {error}") from error
+
+
+def source_fetch(source_url, token_file, generation, file, destination):
+    """Fetches one file of a generation from the release store; returns the HTTP status (200 or 404)."""
+    if not GENERATION_PATTERN.fullmatch(generation) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]*", file):
+        raise ValidationError(f"invalid package file {generation}/{file}")
+    token = read_secret(token_file)
+    url = f"{source_url}/packages/{generation}/{file}"
+    try:
+        with source_request(url, token) as response, open(destination, "wb") as output:
+            shutil.copyfileobj(response, output, 1024 * 1024)
+        return 200
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise token_refused(token_file) from error
+        if error.code == 404:
+            return 404
+        raise ValidationError(f"package request {url} returned HTTP {error.code}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise ValidationError(f"package request {url} failed: {error}") from error
+
+
+def source_status(source_url, token_file, host, title, body):
+    """Appends a follower's result to its install's log on the relay."""
+    host = re.sub(r"[^A-Za-z0-9_-]", "-", host)[:64] or "host"
+    text = body.decode(errors="replace")
+    document = json.dumps({"title": title, "text": text[-60000:]}).encode()
+    try:
+        with source_request(f"{source_url}/status/{host}", read_secret(token_file), document,
+                            {"Content-Type": "application/json"}, "POST") as response:
+            response.read()
+    except urllib.error.HTTPError as error:
+        if error.code == 401:
+            raise token_refused(token_file) from error
+        raise ValidationError(f"cannot post the status to the relay: HTTP {error.code}") from error
+    except (urllib.error.URLError, OSError) as error:
+        raise ValidationError(f"cannot post the status to the relay: {error}") from error
+
+
+class Websocket:
+    """A client of one RFC 6455 text stream; enough for the relay's frames."""
+
+    def __init__(self, url, token, token_file):
+        parts = urllib.parse.urlsplit(url)
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        connection = socket.create_connection((parts.hostname, port), timeout=SOURCE_REQUEST_SECONDS)
+        if parts.scheme == "https":
+            connection = ssl.create_default_context().wrap_socket(connection, server_hostname=parts.hostname)
+        self.socket = connection
+        self.buffer = b""
+        key = base64.b64encode(os.urandom(16)).decode()
+        target = parts.path + (f"?{parts.query}" if parts.query else "")
+        host = parts.hostname if parts.port is None else f"{parts.hostname}:{parts.port}"
+        self.socket.sendall((
+            f"GET {target} HTTP/1.1\r\nHost: {host}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+            f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\nAuthorization: Bearer {token}\r\n"
+            "User-Agent: fleet-install\r\n\r\n"
+        ).encode())
+        while b"\r\n\r\n" not in self.buffer:
+            if len(self.buffer) > 65536:
+                raise ValidationError("the relay stream sent an oversized handshake")
+            self.buffer += self.read_some()
+        head, self.buffer = self.buffer.split(b"\r\n\r\n", 1)
+        lines = head.decode("latin-1").split("\r\n")
+        status = lines[0].split(" ")[1] if len(lines[0].split(" ")) > 1 else ""
+        if status == "401":
+            raise token_refused(token_file)
+        if status != "101":
+            raise ValidationError(f"the relay stream answered {lines[0]!r}")
+        headers = {line.split(":", 1)[0].strip().lower(): line.split(":", 1)[1].strip() for line in lines[1:] if ":" in line}
+        accept = base64.b64encode(hashlib.sha1((key + WEBSOCKET_GUID).encode()).digest()).decode()
+        if headers.get("sec-websocket-accept") != accept:
+            raise ValidationError("the relay stream answered with a wrong Sec-WebSocket-Accept")
+
+    def read_some(self):
+        data = self.socket.recv(65536)
+        if not data:
+            raise ValidationError("the relay stream closed")
+        return data
+
+    def read_exactly(self, count):
+        while len(self.buffer) < count:
+            self.buffer += self.read_some()
+        data, self.buffer = self.buffer[:count], self.buffer[count:]
+        return data
+
+    def send(self, opcode, payload=b""):
+        mask = os.urandom(4)
+        length = len(payload)
+        if length < 126:
+            header = struct.pack("!BB", 0x80 | opcode, 0x80 | length)
+        elif length < 65536:
+            header = struct.pack("!BBH", 0x80 | opcode, 0x80 | 126, length)
+        else:
+            header = struct.pack("!BBQ", 0x80 | opcode, 0x80 | 127, length)
+        self.socket.sendall(header + mask + bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload)))
+
+    def receive(self, timeout):
+        """The next text message, or None when nothing arrived within `timeout` seconds."""
+        self.socket.settimeout(timeout)
+        message = b""
+        try:
+            while True:
+                first, second = self.read_exactly(2)
+                self.socket.settimeout(SOURCE_REQUEST_SECONDS)
+                length = second & 0x7F
+                if length == 126:
+                    (length,) = struct.unpack("!H", self.read_exactly(2))
+                elif length == 127:
+                    (length,) = struct.unpack("!Q", self.read_exactly(8))
+                if length > 64 * 1024 * 1024:
+                    raise ValidationError("the relay stream sent an oversized frame")
+                mask = self.read_exactly(4) if second & 0x80 else b""
+                payload = self.read_exactly(length)
+                if mask:
+                    payload = bytes(byte ^ mask[index % 4] for index, byte in enumerate(payload))
+                opcode = first & 0x0F
+                if opcode == 0x8:
+                    code = struct.unpack("!H", payload[:2])[0] if len(payload) >= 2 else 1005
+                    raise StreamClosed(code, payload[2:].decode(errors="replace"))
+                if opcode == 0x9:
+                    self.send(0xA, payload)
+                    continue
+                if opcode in (0x1, 0x0):
+                    message += payload
+                    if first & 0x80:
+                        return message.decode()
+        # socket.timeout: on Python 3.9 (macOS's system python3) it is not yet TimeoutError.
+        except socket.timeout:
+            if message:
+                raise ValidationError("the relay stream stalled inside a message") from None
+            return None
+
+
+class StreamClosed(ValidationError):
+    def __init__(self, code, reason):
+        super().__init__(f"the relay closed the stream ({code} {reason})")
+        self.code = code
+        self.reason = reason
+
+
+def read_stream_cursor(path, source_url):
+    try:
+        state = json.loads(Path(path).read_text())
+    except (FileNotFoundError, ValueError):
+        return 0
+    if not isinstance(state, dict) or state.get("source_url") != source_url:
+        return 0
+    cursor = state.get("cursor")
+    return cursor if isinstance(cursor, int) and not isinstance(cursor, bool) and cursor >= 0 else 0
+
+
+def record_stream_cursor(path, source_url, cursor):
+    write_atomically(path, json.dumps({"source_url": source_url, "cursor": cursor}) + "\n")
+
+
+def relay_events(source_url, token_file, name, cursor_file, keepalive=RELAY_KEEPALIVE_SECONDS, silence=RELAY_SILENCE_SECONDS):
+    """Yields ("open", None) once the stream has caught up, then ("message", cursor) per move of
+    channel NAME, until the stream drops. Moves in the backlog are the reading that follows open."""
+    require_channel_name(name)
+    token = read_secret(token_file)
+    cursor = read_stream_cursor(cursor_file, source_url)
+    query = urllib.parse.urlencode({"cursor": cursor, "source": "release", "subject_prefix": f"channel/{name}", "bodies": "false"})
+    stream = Websocket(f"{source_url}/stream?{query}", token, token_file)
+    opened = False
+    quiet = 0.0
+    try:
+        while True:
+            text = stream.receive(keepalive)
+            if text is None:
+                quiet += keepalive
+                if quiet >= silence:
+                    raise ValidationError(f"the relay stream was silent for {silence} seconds")
+                stream.send(0x1, b"ping")
+                continue
+            quiet = 0.0
+            if text == "pong":
+                continue
+            frame = json.loads(text)
+            kind = frame.get("type") if isinstance(frame, dict) else None
+            if kind == "delivery":
+                cursor = frame["cursor"]
+            elif kind == "gap":
+                cursor = frame["latest_cursor"]
+            elif kind == "ready":
+                cursor = frame["cursor"]
+            elif kind == "error":
+                if "ahead" in str(frame.get("message")):
+                    # The install's log was reset; the next connect reads it from the start.
+                    record_stream_cursor(cursor_file, source_url, 0)
+                raise ValidationError(f"the relay stream refused: {frame.get('message')}")
+            else:
+                continue
+            if not isinstance(cursor, int) or isinstance(cursor, bool) or cursor < 0:
+                raise ValidationError("the relay stream sent an invalid cursor")
+            record_stream_cursor(cursor_file, source_url, cursor)
+            if kind == "ready" and not opened:
+                opened = True
+                yield "open", None
+            elif kind != "ready" and opened:
+                yield "message", cursor
+    except StreamClosed as closed:
+        if closed.code == 1008 and "revoked" in closed.reason:
+            raise token_refused(token_file) from closed
+        raise
+    except (OSError, json.JSONDecodeError, KeyError, UnicodeDecodeError) as error:
+        raise ValidationError(f"the relay stream dropped: {error}") from error
 
 
 def write_launchd_follow_agent(destination, label, installer, channel, path, fleet_root, bin_dir, stderr_path, stdout_path):
@@ -2461,6 +2746,19 @@ def main():
     helper.add_argument("topic")
     helper.add_argument("token_file")
     helper.add_argument("since", nargs="?", default="")
+    helper = sub.add_parser("source-channel-fetch")
+    for argument in ("source_url", "token_file", "channel", "destination"):
+        helper.add_argument(argument)
+    helper.add_argument("etag_file", nargs="?", default="")
+    helper = sub.add_parser("source-fetch")
+    for argument in ("source_url", "token_file", "generation", "file", "destination"):
+        helper.add_argument(argument)
+    helper = sub.add_parser("source-status")
+    for argument in ("source_url", "token_file", "host", "title", "body_file"):
+        helper.add_argument(argument)
+    helper = sub.add_parser("relay-stream")
+    for argument in ("source_url", "token_file", "channel", "cursor_file"):
+        helper.add_argument(argument)
     helper = sub.add_parser("channel-copy")
     helper.add_argument("source")
     helper.add_argument("destination")
@@ -2570,6 +2868,18 @@ def main():
         elif args.command == "ntfy-stream":
             for kind, message_id in ntfy_events(args.url, args.topic, read_secret(args.token_file), args.since):
                 print(kind if message_id is None else f"{kind} {message_id}", flush=True)
+        elif args.command == "source-channel-fetch":
+            etag_path = Path(args.etag_file) if args.etag_file else None
+            etag = etag_path.read_text().strip() if etag_path and etag_path.exists() else ""
+            fetched = source_channel_fetch(args.source_url, args.token_file, args.channel, args.destination, etag)
+            print("304" if fetched is None else f"200 {fetched}")
+        elif args.command == "source-fetch":
+            print(source_fetch(args.source_url, args.token_file, args.generation, args.file, args.destination))
+        elif args.command == "source-status":
+            source_status(args.source_url, args.token_file, args.host, args.title, Path(args.body_file).read_bytes())
+        elif args.command == "relay-stream":
+            for kind, cursor in relay_events(args.source_url, args.token_file, args.channel, args.cursor_file):
+                print(kind if cursor is None else f"{kind} {cursor}", flush=True)
         elif args.command == "channel-copy":
             etag_path = Path(args.etag_file) if args.etag_file else None
             etag = etag_path.read_text().strip() if etag_path and etag_path.exists() else ""

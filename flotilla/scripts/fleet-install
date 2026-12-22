@@ -40,6 +40,8 @@ readonly PENDING_CONFIRMATION="$FLEET_ROOT/.pending-confirmation"
 # The channel this host installs from and the last sequence it acted on: a lower one is refused.
 readonly CHANNEL_STATE="$FLEET_ROOT/channel.json"
 readonly FOLLOW_SINCE="$FLEET_ROOT/.follow-since"
+# The relay stream's cursor, with the source_url it belongs to.
+readonly FOLLOW_CURSOR="$FLEET_ROOT/.follow-cursor"
 readonly FOLLOW_ETAG="$FLEET_ROOT/.follow-etag"
 # A canary runner's own record of the `from` channel: the sequence whose generation it last probed.
 readonly CANARY_STATE="$FLEET_ROOT/canary.json"
@@ -90,6 +92,8 @@ CONFIRMATION_LOG=""
 CONFIRMATION_DONE=""
 # Set by --from: a pushed package directory replaces the Forgejo package store.
 SOURCE_DIR=""
+# Set from the follow configuration's source_url: the release store replaces Forgejo's.
+SOURCE_URL=""
 # Set by --rollback --reason: the operator accepts installing an older flotilla.
 ROLLBACK_REASON=""
 # Set by --offline, --start and --no-rollback. Carried as the environment, so the bootstrap's
@@ -227,6 +231,12 @@ download_generation_manifest() {
   return "$rc"
 }
 
+# Fetches one file of a generation from the release store at SOURCE_URL with the install token.
+# Prints the HTTP status: 200, or 404 for a file the store does not hold.
+fetch_source_file() {
+  python3 "$GENERATION_VALIDATOR" source-fetch -- "$SOURCE_URL" "$FOLLOW_SOURCE_TOKEN_FILE" "$1" "$2" "$3"
+}
+
 # Copies one file of a generation from the pushed package directory, laid out
 # like the package store (<dir>/<generation>/<file>). A missing manifest means
 # the generation is incomplete, as a 404 does for the store.
@@ -247,8 +257,11 @@ fetch_generation_manifest() {
   local generation="$1"
   local destination="$2"
   require_generation "$generation"
-  local result
-  if [[ -n "$SOURCE_DIR" ]]; then
+  local result http_status
+  if [[ -n "$SOURCE_URL" ]]; then
+    http_status="$(fetch_source_file "$generation" generation.json "$destination")" || die "could not fetch generation $generation"
+    [[ "$http_status" == 200 ]] || return "$GENERATION_INCOMPLETE_EXIT"
+  elif [[ -n "$SOURCE_DIR" ]]; then
     copy_pushed_file "$generation" generation.json "$destination" || {
       result=$?
       return "$result"
@@ -300,17 +313,21 @@ load_follow_config() {
       canary_deploy_key) FOLLOW_CANARY_DEPLOY_KEY="$value" ;;
       canary_known_hosts) FOLLOW_CANARY_KNOWN_HOSTS="$value" ;;
       source_dir) FOLLOW_SOURCE_DIR="$value" ;;
+      source_url) FOLLOW_SOURCE_URL="$value" ;;
+      source_token_file) FOLLOW_SOURCE_TOKEN_FILE="$value" ;;
       after_install) FOLLOW_AFTER_INSTALL="$value" ;;
     esac
   done <<<"$config"
 }
 
 # A follower configured with `source_dir` reads its channel and generations from that local
-# directory, laid out as `--from` reads them, instead of Forgejo.
+# directory, laid out as `--from` reads them, instead of Forgejo; one configured with `source_url`
+# reads them from that release store with the install token.
 use_follow_source() {
   require_generation_validator
   load_follow_config
   [[ -z "${FOLLOW_SOURCE_DIR:-}" ]] || SOURCE_DIR="$FOLLOW_SOURCE_DIR/packages"
+  [[ -z "${FOLLOW_SOURCE_URL:-}" ]] || SOURCE_URL="$FOLLOW_SOURCE_URL"
 }
 
 require_channel_name() {
@@ -328,6 +345,11 @@ fetch_channel() {
   load_follow_config
   if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
     python3 "$GENERATION_VALIDATOR" channel-copy -- "$FOLLOW_SOURCE_DIR/channels/$name.json" "$destination" ${etag_file:+"$etag_file"}
+    return
+  fi
+  if [[ -n "${FOLLOW_SOURCE_URL:-}" ]]; then
+    python3 "$GENERATION_VALIDATOR" source-channel-fetch -- "$FOLLOW_SOURCE_URL" "$FOLLOW_SOURCE_TOKEN_FILE" "$name" "$destination" \
+      ${etag_file:+"$etag_file"}
     return
   fi
   url="$(python3 "$GENERATION_VALIDATOR" channel-url -- "$FLEET_API_URL" "$FOLLOW_CONFIG" "$name")" || return 1
@@ -395,6 +417,11 @@ follow_without_installing() {
 
 post_follow_status() {
   local title="$1" body="$2"
+  if [[ -n "${FOLLOW_SOURCE_URL:-}" ]]; then
+    python3 "$GENERATION_VALIDATOR" source-status -- "$FOLLOW_SOURCE_URL" "$FOLLOW_SOURCE_TOKEN_FILE" "$(hostname -s)" "$title" "$body" \
+      || printf 'fleet-install: could not post the result to the relay\n' >&2
+    return 0
+  fi
   if [[ -n "${FOLLOW_SOURCE_DIR:-}" ]]; then
     { printf '%s %s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$title"; cat "$body"; } >>"$FLEET_ROOT/follow-status.log"
     return 0
@@ -543,15 +570,23 @@ follow_channel() {
     follow_source_dir "$name"
     return
   fi
-  [[ ! -f "$FOLLOW_SINCE" ]] || since="$(<"$FOLLOW_SINCE")"
+  local stream_name="the $FOLLOW_CHANNELS_TOPIC stream"
   mkfifo "$WORK_DIR/stream"
-  python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
-    >"$WORK_DIR/stream" &
+  if [[ -n "${FOLLOW_SOURCE_URL:-}" ]]; then
+    # The install's relay stream carries each move of the channel; it resumes from its cursor.
+    stream_name="the relay stream"
+    python3 "$GENERATION_VALIDATOR" relay-stream -- "$FOLLOW_SOURCE_URL" "$FOLLOW_SOURCE_TOKEN_FILE" "$name" "$FOLLOW_CURSOR" \
+      >"$WORK_DIR/stream" &
+  else
+    [[ ! -f "$FOLLOW_SINCE" ]] || since="$(<"$FOLLOW_SINCE")"
+    python3 "$GENERATION_VALIDATOR" ntfy-stream -- "$FOLLOW_NTFY_URL" "$FOLLOW_CHANNELS_TOPIC" "$FOLLOW_NTFY_TOKEN_FILE" "$since" \
+      >"$WORK_DIR/stream" &
+  fi
   STREAM_PID=$!
   exec 7<"$WORK_DIR/stream"
   # Reading only once subscribed means a move published meanwhile still arrives as a message.
-  IFS= read -r line <&7 && [[ "$line" == open ]] || die "the $FOLLOW_CHANNELS_TOPIC stream did not open"
-  printf 'fleet-install: following channel %s on %s\n' "$name" "$FOLLOW_CHANNELS_TOPIC"
+  IFS= read -r line <&7 && [[ "$line" == open ]] || die "$stream_name did not open"
+  printf 'fleet-install: following channel %s on %s\n' "$name" "${FOLLOW_SOURCE_URL:-$FOLLOW_CHANNELS_TOPIC}"
   while true; do
     result=0
     follow_step "$name" || result=$?
@@ -562,8 +597,8 @@ follow_channel() {
       exec "$CURRENT_LINK/install.sh" follow "$name"
     fi
     ((result == 0)) || exit "$result"
-    IFS= read -r line <&7 || die "the $FOLLOW_CHANNELS_TOPIC stream dropped"
-    [[ "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
+    IFS= read -r line <&7 || die "$stream_name dropped"
+    [[ -n "${FOLLOW_SOURCE_URL:-}" || "$line" != message\ * ]] || printf '%s\n' "${line#message }" >"$FOLLOW_SINCE"
   done
 }
 
@@ -1992,7 +2027,11 @@ install_generation() {
   artifact="$(platform_value "$outer" artifact)"
   expected="$(platform_value "$outer" sha256)"
   expected_size="$(platform_value "$outer" size_bytes)"
-  if [[ -n "$SOURCE_DIR" ]]; then
+  if [[ -n "$SOURCE_URL" ]]; then
+    local http_status
+    http_status="$(fetch_source_file "$generation" "$artifact" "$archive")" || die "could not fetch $artifact of generation $generation"
+    [[ "$http_status" == 200 ]] || die "the release store does not hold $artifact of generation $generation"
+  elif [[ -n "$SOURCE_DIR" ]]; then
     copy_pushed_file "$generation" "$artifact" "$archive"
   else
     download "$FLEET_PACKAGE_URL/$FLEET_OWNER/generic/$FLEET_PACKAGE/$generation/$artifact" "$archive"

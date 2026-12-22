@@ -1,7 +1,7 @@
 id = "claude-code"
 revision = 3
 min_engine = "0.1.0"
-verified = ["claude-code =2.1.287", "claude-code =2.1.303", "claude-code =2.1.337"]
+verified = ["claude-code =2.1.287", "claude-code =2.1.303", "claude-code =2.1.337", "claude-code =2.1.354"]
 
 # Original rules derived from the adjacent recordings, not a herdr translation.
 # A composer is the cursor-bearing region between horizontal rules. The footer's
@@ -47,6 +47,16 @@ kind = "approval"
 
 [[rule]]
 select = 'screen > region:has-text("Type something."):has(+ region:matches(/^─+$/) + region:has-text("Enter to select"))'
+role = "dialog"
+value = ""
+state = "blocked"
+kind = "question"
+
+# 2.1.354 draws the question dialog as one region under its top rule: the free-text
+# option reads "Type something else" and the footer "↑/↓ to navigate · enter to select ·
+# esc to cancel", with no rule before it.
+[[rule]]
+select = 'screen > region:has-text("Type something else"):has-text("enter to select · esc to cancel")'
 role = "dialog"
 value = ""
 state = "blocked"
