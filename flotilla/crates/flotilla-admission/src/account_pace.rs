@@ -17,51 +17,15 @@ use std::collections::BTreeMap;
 
 use chrono::{DateTime, Duration, Utc};
 use flotilla_resources::account_usage::{Readings, WindowReading};
-use serde::Serialize;
 
-/// One window as the judgement used it.
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub struct WindowJudged {
-    pub window: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub limit: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub model: Option<String>,
-    /// Where the reading came from: its source, and the host that received it when not this one.
-    pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub host: Option<String>,
-    pub used_percent: f64,
-    /// How long before the judgement the reading was received, in seconds.
-    pub age_seconds: i64,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub resets_at: Option<String>,
-    /// The window's pace in points; none when its length or reset is unknown, which counts as on
-    /// pace.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub pace: Option<f64>,
-}
+// An account's judgement is the decision document's (#5047): one type, logged and kept.
+pub use flotilla_protocol::decisions::{AccountPace, WindowJudged};
 
-/// One account's judgement.
-#[derive(Clone, Debug, Default, PartialEq, Serialize)]
-pub struct AccountPace {
-    /// The tightest window's pace in points; 0 (on pace) with no window that has one.
-    pub pace: f64,
-    /// Each window read, newest reading per window.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub windows: Vec<WindowJudged>,
-    /// Why the account is under the reserve, when it is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub under_reserve: Option<String>,
-}
-
-impl AccountPace {
-    /// The account's weight in the draw: 100 plus its pace, so an account 23 points spare weighs
-    /// 123 against an on-pace account's 100, and never below 1, so a draw can still reach an account
-    /// far behind its pace while it keeps its reserve.
-    pub fn weight(&self) -> f64 {
-        (100.0 + self.pace).max(1.0)
-    }
+/// An account's weight in the draw: 100 plus its pace, so an account 23 points spare weighs 123
+/// against an on-pace account's 100, and never below 1, so a draw can still reach an account far
+/// behind its pace while it keeps its reserve.
+pub fn weight(pace: &AccountPace) -> f64 {
+    (100.0 + pace.pace).max(1.0)
 }
 
 /// How long `window` is: as the vendor states it in minutes, or by Claude Code's names for its
@@ -229,7 +193,7 @@ mod tests {
             assert_eq!(judged.windows.len(), newest.len(), "{credential}: one judged reading per current window");
             let under = reserve.is_some_and(|reserve| newest.values().any(|reading| 100.0 - reading.used_percent < reserve));
             assert_eq!(judged.under_reserve.is_some(), under, "{credential}: {judged:?}");
-            assert!(judged.weight() >= 1.0);
+            assert!(weight(&judged) >= 1.0);
         }
     }
 

@@ -13,7 +13,7 @@
 //! are spec collections only edges write. Its reported usage limits (`limits`, #4906) are a
 //! third such collection, appended by `observe_limit` when the requester's harness reports one.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use flotilla_resources::account_access::{
     AccessName, CredentialName, Delivered, EpochEntry, GrantName, GrantScope, ProvisionPlan, Selection, UsageLimitEntry,
@@ -51,11 +51,10 @@ pub struct BindingSpec {
     /// only by `regrant`.
     #[store(child)]
     pub grants: BTreeMap<GrantName, GrantScope>,
-    /// The selection record: every authorised candidate, the exclusions with their reasons.
-    #[store(child)]
-    pub candidates: BTreeSet<CredentialName>,
-    #[store(child)]
-    pub exclusions: BTreeMap<CredentialName, Text>,
+    /// How the credential was chosen, with a draw's chance. The candidates, their odds and the
+    /// exclusions' reasons are the launch's decision document's (#5047): the tables
+    /// `account_binding_candidates` and `account_binding_exclusions` that held them are dropped
+    /// on opening (`drop_retired_tables`), and an older entry's rows for them are left out.
     pub selection: Selection,
     /// The epoch lineage, oldest first. Appended only by `observe_epoch`.
     #[store(records)]

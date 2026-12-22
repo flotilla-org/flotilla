@@ -14,6 +14,12 @@ export_file(
     visibility = ["PUBLIC"],
 )
 
+# Runs a part of a Rust test binary's tests (sharded_rust_test in defs.bzl).
+export_file(
+    name = "rust_shard.py",
+    visibility = ["PUBLIC"],
+)
+
 # Programs that must fail to compile are compatible only with this
 # (compile_fail_diagnostics in defs.bzl).
 constraint_setting(name = "compile-fail")

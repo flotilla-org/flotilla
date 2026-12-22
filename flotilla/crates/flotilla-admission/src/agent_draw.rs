@@ -13,11 +13,9 @@
 
 use std::collections::BTreeMap;
 
+use crate::random::RandomSource;
 use flotilla_agent_connector::TUI_SHAPE;
 use flotilla_resources::{dispatch_weights::canonical_capability, DispatchSurface, DispatchWeightsSpec};
-use serde::Serialize;
-
-use crate::random::RandomSource;
 
 /// What a role's configuration already fixes: each is a pin the draw keeps.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -28,102 +26,27 @@ pub struct Pins {
     pub shape: Option<String>,
 }
 
-/// One drawn choice.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Drawn {
-    pub harness: String,
-    /// The model family drawn.
-    pub model: String,
-    /// The harness's name for the family that was drawn, a name, alias or exact version; none
-    /// runs the harness's default.
-    pub spelling: Option<String>,
-    /// The shape the harness runs in; none for a harness that declares no shapes.
-    pub shape: Option<String>,
-    /// The probability the family was drawn with.
-    pub model_p: f64,
-    /// The probability the harness was drawn with, given the family.
-    pub harness_p: f64,
-    /// The probability the name was drawn with, given the family and the harness.
-    pub version_p: f64,
-}
+// The draw's working is the decision document's (#5047): one type, logged on the span and kept.
+pub use flotilla_protocol::decisions::{AccountsFor, Drawn, Dropped, Working};
 
-/// The accounts one role could use on one harness for this start (#5044): those granted to the
-/// project for the harness's account access, less any at a reported usage limit (#4906).
-#[derive(Debug, Clone, Default, PartialEq, Serialize)]
-pub struct AccountsFor {
-    /// The access the harness's account must supply, such as `claude:subscription`.
-    pub access: String,
-    /// The usable credentials, sorted.
-    pub usable: Vec<String>,
-    /// Each granted credential that is not usable, with why.
-    pub unusable: BTreeMap<String, String>,
-    /// When the first unusable credential at a limit resets (RFC 3339, UTC).
-    pub earliest_reset: Option<String>,
-    /// Why the harness has no usable account beyond the credentials: no grant authorizes any, or
-    /// the role's account pin is not one it can use.
-    pub refusal: Option<String>,
-    /// Each credential's pace and the readings it was judged from, their age and source (#5046);
-    /// a credential with no reading is on pace and absent here.
-    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub paces: BTreeMap<String, crate::account_pace::AccountPace>,
-    /// Why readings beyond this host's own could not be read, when they could not: the draw went
-    /// ahead as if those accounts had no reading.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub readings_unavailable: Option<String>,
-}
-
-impl AccountsFor {
-    /// Why the harness is dropped for want of an account; none while one is usable.
-    fn drop_reason(&self) -> Option<String> {
-        if !self.usable.is_empty() {
-            return None;
-        }
-        if let Some(refusal) = &self.refusal {
-            return Some(refusal.clone());
-        }
-        if self.unusable.is_empty() {
-            return Some(format!("no CredentialGrant authorizes an account that supplies `{}`", self.access));
-        }
-        let reasons: Vec<String> = self.unusable.iter().map(|(credential, reason)| format!("`{credential}`: {reason}")).collect();
-        Some(format!("no usable account for `{}`: {}", self.access, reasons.join("; ")))
+/// Why the harness `accounts` are for is dropped for want of an account; none while one is usable.
+fn drop_reason(accounts: &AccountsFor) -> Option<String> {
+    if !accounts.usable.is_empty() {
+        return None;
     }
+    if let Some(refusal) = &accounts.refusal {
+        return Some(refusal.clone());
+    }
+    if accounts.unusable.is_empty() {
+        return Some(format!("no CredentialGrant authorizes an account that supplies `{}`", accounts.access));
+    }
+    let reasons: Vec<String> = accounts.unusable.iter().map(|(credential, reason)| format!("`{credential}`: {reason}")).collect();
+    Some(format!("no usable account for `{}`: {}", accounts.access, reasons.join("; ")))
 }
 
 /// The accounts the role could use on each harness that declares account access; a harness absent
 /// from it declares none, and is never dropped for want of an account.
 pub type AccountsOf<'a> = &'a BTreeMap<String, AccountsFor>;
-
-/// Why a harness or model was dropped before the draw.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Dropped {
-    pub name: String,
-    pub reason: String,
-}
-
-/// The draw's working, logged on the `dispatch.draw` span.
-#[derive(Debug, Clone, PartialEq, Serialize)]
-pub struct Working {
-    pub capability: String,
-    pub surface: &'static str,
-    pub features: Vec<String>,
-    pub base: BTreeMap<String, f64>,
-    /// Per model, the multiplier each feature with a cell for it applied.
-    pub multipliers: BTreeMap<String, BTreeMap<String, f64>>,
-    /// The sentence each applied feature's row gives for when it applies.
-    pub feature_sentences: BTreeMap<String, String>,
-    /// Per harness that declares account access, the accounts usable for this start and why each
-    /// other is not, with the earliest reset.
-    pub accounts: BTreeMap<String, AccountsFor>,
-    pub dropped_harnesses: Vec<Dropped>,
-    pub dropped_models: Vec<Dropped>,
-    /// The normalised family distribution drawn from.
-    pub models: BTreeMap<String, f64>,
-    /// The normalised harness distribution for the drawn family.
-    pub harnesses: BTreeMap<String, f64>,
-    /// The normalised distribution over the drawn harness's names for the drawn family.
-    pub versions: BTreeMap<String, f64>,
-    pub drawn: Option<Drawn>,
-}
 
 /// The shapes `harness` declares, its default first; empty when it declares none.
 pub type ShapesOf<'a> = &'a dyn Fn(&str) -> Vec<String>;
@@ -177,7 +100,7 @@ pub fn draw(
 ) -> (Working, Result<Drawn, String>) {
     let mut working = Working {
         capability: capability.to_owned(),
-        surface: surface.as_str(),
+        surface: surface.as_str().to_owned(),
         features: features.to_vec(),
         base: BTreeMap::new(),
         multipliers: BTreeMap::new(),
@@ -226,7 +149,7 @@ pub fn draw(
             }
             shapes = vec![pinned.clone()];
         }
-        if let Some(reason) = accounts.get(name).and_then(AccountsFor::drop_reason) {
+        if let Some(reason) = accounts.get(name).and_then(drop_reason) {
             working.dropped_harnesses.push(drop(reason));
             continue;
         }

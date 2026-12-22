@@ -56,6 +56,7 @@ pub fn tui_actionable_action(action: &CommandAction) -> bool {
         | CommandAction::QuerySessionLogs { .. }
         | CommandAction::QuerySessionLog { .. }
         | CommandAction::QueryExplainConvoy { .. }
+        | CommandAction::QueryDecisionDocument { .. }
         | CommandAction::QueryResourceList { .. }
         | CommandAction::QueryManifestRoots { .. }
         | CommandAction::QueryResourceGet { .. }

@@ -29,6 +29,40 @@
 // of a stand-in for flotillad (--fake_flotillad, written by the script),
 // which the scenario starts and stops.
 
+// Facts as JSON, for the patches below. JSON string contents: runs of plain bytes are kept as they are, with only
+// quotes, backslashes and control characters escaped.
+internal String8
+uishell_sidebar_json_text(Arena *arena, String8 text)
+{
+  String8List parts = {0};
+  U64 run = 0;
+  for(U64 i = 0; i < text.size; i++)
+  {
+    U8 c = text.str[i];
+    if(c != '"' && c != '\\' && c >= 0x20) { continue; }
+    if(i > run) { str8_list_push(arena, &parts, str8(text.str+run, i-run)); }
+    if(c < 0x20) { str8_list_pushf(arena, &parts, "\\u%04x", c); }
+    else { str8_list_pushf(arena, &parts, "\\%c", c); }
+    run = i+1;
+  }
+  if(parts.node_count == 0) { return text; }
+  if(text.size > run) { str8_list_push(arena, &parts, str8(text.str+run, text.size-run)); }
+  return str8_list_join(arena, &parts, 0);
+}
+
+internal String8
+uishell_sidebar_json_fact_text(Arena *arena, String8 key, String8 value)
+{
+  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"text\",\"value\":\"%S\"}}", key, uishell_sidebar_json_text(arena, value));
+}
+
+internal String8
+uishell_sidebar_json_fact_ref(Arena *arena, String8 key, String8 kind, String8 id)
+{
+  return push_str8f(arena, "\"%S\":{\"value\":{\"type\":\"entity-refs\",\"value\":[{\"kind\":\"%S\",\"id\":\"%S\"}]}}",
+    key, uishell_sidebar_json_text(arena, kind), uishell_sidebar_json_text(arena, id));
+}
+
 #define StateCheck(x) do { if(!(x)) { fprintf(stderr, "FAIL state behaviour line %d: %s\n", __LINE__, #x); state_failures++; } } while(0)
 global U32 state_failures;
 // The fixture's subjects the scenario opens: convoy multi, whose workspace
@@ -1386,18 +1420,27 @@ entry_point(CmdLine *cmdline)
     UIShell_SidebarNode project = {0};
     StateCheck(state_find(state, str8_lit("project"), str8_lit("project:p"), &project) && !project.collapsed);
     state_click(ws, uishell_sidebar_toggle_intent(project));
-    // A row drop commits the run's whole order once the render ends.
+    // Row drops commit once the render ends: each row dropped first, in
+    // turn, reverses the run, and the run's order is saved.
     U64 row = state_find_local(state, str8_lit("Notes"));
     StateCheck(row != WHEELHOUSE_NONE);
     String8 loop = push_str8_copy(scratch.arena, uishell_sidebar_loop_key(state, row));
     WheelhouseEntity *siblings = 0;
     U64 count = uishell_sidebar_siblings(scratch.arena, state, loop, &siblings);
     StateCheck(count >= 2);
-    WheelhouseEntity *order = push_array(scratch.arena, WheelhouseEntity, count);
-    for(U64 i = 0; i < count; i++) { order[i] = siblings[count-1-i]; }
+    // Copied: each commit refreshes the model the run was read from.
+    for(U64 i = 0; i < count; i++) { siblings[i] = uishell_sidebar_card_entity_copy(scratch.arena, siblings[i]); }
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_publish(state, &split);
-    uishell_sidebar_set_order(state, loop, order, count);
+    for(U64 i = 0; i < count; i++)
+    {
+      state->order_pending = 1;
+      state->order_loop = loop;
+      state->order_row = siblings[i];
+      state->order_at = 1;
+      state->order_index = 0;
+      uishell_sidebar_order_commit(state);
+    }
     state_frame(ws);
   }
 

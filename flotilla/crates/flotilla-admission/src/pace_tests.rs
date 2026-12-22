@@ -78,7 +78,8 @@ async fn accounts_with_more_to_spare_are_drawn_more_often_and_with_no_readings_u
     for seed in 0..64 {
         let selected = select(&set, None, &none, &SeededRandom::new(seed)).expect("drawn");
         let index = SeededRandom::new(seed).below(4);
-        assert_eq!(selected.selection, Selection::Draw { index }, "seed {seed}: the uniform draw");
+        let Selection::Draw { index: drawn, chance_ppm } = selected.selection else { panic!("seed {seed}: a draw") };
+        assert_eq!((drawn, chance_ppm), (index, Some(250_000)), "seed {seed}: the uniform draw, one in four");
         assert_eq!(selected.credential.0.as_ref(), CREDENTIALS[index as usize]);
     }
 
@@ -104,7 +105,7 @@ async fn accounts_with_more_to_spare_are_drawn_more_often_and_with_no_readings_u
 }
 
 // Behaviour (#5046): an account with less than the reserve left in any window is not drawn, and the
-// reason is recorded: in the start's working and as the binding's exclusion. The accounts the host
+// reason is recorded: in the start's working and in its launch's decision document (#5047). The accounts the host
 // holds are otherwise usable, so over seeds each of the others is drawn.
 #[tokio::test(start_paused = true)]
 async fn an_account_under_the_reserve_is_not_drawn_and_the_reason_is_recorded() {
@@ -112,6 +113,7 @@ async fn an_account_under_the_reserve_is_not_drawn_and_the_reason_is_recorded() 
     let now = flotilla_resources::clock::now();
     let readings = Readings { windows: vec![week("claude-a", 95.0, 1, now), week("claude-b", 50.0, 1, now)], ..Readings::default() };
     fixture.owner.set_usage_readings(Arc::new(Fixed(readings)));
+    let kept = crate::decision_tests::keep(&fixture);
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
     let _default = tracing::dispatcher::set_default(&dispatch);
     let mut landed = BTreeSet::new();
@@ -119,7 +121,7 @@ async fn an_account_under_the_reserve_is_not_drawn_and_the_reason_is_recorded() 
         let launch = start(&fixture, seed, &format!("reserve-{seed}")).await.expect("started");
         let bound = open_binding(&fixture, &launch).await;
         assert_ne!(bound.spec.credential.0.as_ref(), "claude-a", "seed {seed}");
-        let reason = bound.spec.exclusions.get(&CredentialName("claude-a".into())).expect("the reason is recorded");
+        let reason = crate::decision_tests::exclusion(&kept, &launch, "claude-a").await.expect("the reason is recorded");
         assert!(reason.starts_with("under the 10% reserve: `seven_day` has 5% left"), "{reason}");
         landed.insert(bound.spec.credential.0.to_string());
     }
@@ -138,11 +140,12 @@ async fn a_published_limit_excludes_and_unavailable_readings_leave_the_hosts_own
     let resets = flotilla_resources::clock::now() + Duration::hours(3);
     let readings = Readings { limits: BTreeMap::from([("claude-b".to_owned(), resets)]), ..Readings::default() };
     fixture.owner.set_usage_readings(Arc::new(Fixed(readings)));
+    let kept = crate::decision_tests::keep(&fixture);
     for seed in 0..8 {
         let launch = start(&fixture, seed, &format!("published-{seed}")).await.expect("started");
         let bound = open_binding(&fixture, &launch).await;
         assert_ne!(bound.spec.credential.0.as_ref(), "claude-b", "seed {seed}");
-        let reason = bound.spec.exclusions.get(&CredentialName("claude-b".into())).expect("excluded");
+        let reason = crate::decision_tests::exclusion(&kept, &launch, "claude-b").await.expect("excluded");
         assert!(reason.ends_with("as the fleet's metrics report"), "{reason}");
     }
 
