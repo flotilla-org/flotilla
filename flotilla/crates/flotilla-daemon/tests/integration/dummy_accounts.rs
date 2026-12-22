@@ -11,11 +11,12 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     dispatch_weights::FLEET_WEIGHTS, AtLimit, Convoy, ConvoyPhase, CredentialGrant, CredentialSpec, DispatchWeights, DispatchWeightsSpec,
-    Message, ResourceObject, Weight,
+    FulfilmentKind, Host, Message, ResourceObject, Weight,
 };
 
 use crate::{
     dummy_fleet::convoy_named,
+    message_delivery::operator_message,
     person_push::{get_page, person_inbox},
 };
 
@@ -40,6 +41,12 @@ async fn fleet(accounts: &str, weights: DispatchWeightsSpec) -> TestDaemon {
     // A crew thinks before it reaches its limit, so an operator can act between its start and that.
     let agent = format!("account_access = \"claude:subscription\"\nsession_start_delay_ms = 60000\n{accounts}");
     let fleet = TestDaemon::builder().agent(&agent).settings("[http]\nmetrics = true").start().await;
+    declare(&fleet, weights).await;
+    fleet
+}
+
+/// Declares the accounts on `fleet`'s host, granted to its project, drawn by `weights`.
+async fn declare(fleet: &TestDaemon, weights: DispatchWeightsSpec) {
     for account in ACCOUNTS {
         // The placeholder token's text is the credential's name, which the crew knows it by.
         let token = fleet.config_dir().join(format!("{account}.token"));
@@ -51,9 +58,8 @@ async fn fleet(accounts: &str, weights: DispatchWeightsSpec) -> TestDaemon {
         });
         fleet.apply::<CredentialSpec>(account, serde_json::from_value(spec).expect("credential")).await;
     }
-    grant(&fleet, &ACCOUNTS).await;
+    grant(fleet, &ACCOUNTS).await;
     fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, weights).await;
-    fleet
 }
 
 /// Grants the project `accounts`, and no other.
@@ -68,7 +74,12 @@ fn weights(at_limit: AtLimit) -> DispatchWeightsSpec {
 
 /// Starts a lone coder, its account pinned when `pin` names one, as `flotilla convoy start` does.
 async fn start(fleet: &TestDaemon, name: &str, pin: Option<&str>) -> String {
-    let mut action = catalog::dispatch(name, CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND);
+    start_on(fleet, name, pin, DUMMY_FULFILMENT_KIND).await
+}
+
+/// [`start`], its vessel placed by fulfilment kind `kind`.
+async fn start_on(fleet: &TestDaemon, name: &str, pin: Option<&str>, kind: &str) -> String {
+    let mut action = catalog::dispatch(name, CrewMix::Coder.workflow_name(), kind);
     let CommandAction::ConvoyStart { intent } = &mut action else { unreachable!("a start") };
     intent.account_pins = pin.iter().map(|account| ("coder".to_owned(), (*account).to_owned())).collect();
     let started = fleet.execute(action).await;
@@ -258,4 +269,100 @@ async fn an_account_reported_nearly_used_up_is_kept_in_reserve_and_on_metrics() 
         let drawn = start(&fleet, name, None).await;
         assert_eq!(account(&fleet, &drawn).await, "claude-b");
     }
+}
+
+/// The kind `there` places its convoys' vessels on `here` with.
+const ON_HERE: &str = "on-here";
+
+/// Waits until `/metrics` of `fleet`'s host shows `used` percent of `account`'s week used.
+async fn usage_on(fleet: &TestDaemon, account: &str, used: f64) {
+    let line = |text: &str| {
+        text.lines().any(|line| {
+            line.starts_with("flotilla_account_usage_used_percent")
+                && line.contains(account)
+                && line.rsplit(' ').next().and_then(|value| value.parse().ok()) == Some(used)
+        })
+    };
+    let mut text = String::new();
+    // A crew reports its account's usage before its turn ends, which changes its session.
+    let read = async {
+        let mut sessions = fleet.watch_table("agent_session").await;
+        loop {
+            text = metrics(fleet).await;
+            if line(&text) {
+                return;
+            }
+            sessions.next().await;
+        }
+    };
+    let found = tokio::time::timeout(std::time::Duration::from_secs(600), read).await;
+    let shown = text.lines().filter(|line| line.starts_with("flotilla_account_")).collect::<Vec<_>>();
+    assert!(found.is_ok(), "{account}'s usage never showed: {shown:?}");
+}
+
+// Behaviour (#5188): a crew placed away from its convoy's home has its usage recorded on the host it
+// runs on, under the credential its convoy's home bound it to; after a rebind, under the new one's.
+#[tokio::test(start_paused = true)]
+async fn a_crew_away_from_its_convoys_home_has_its_usage_recorded_where_it_runs() {
+    let accounts = used("claude-a", 44.0) + &used("claude-b", 20.0);
+    let agent = format!("account_access = \"claude:subscription\"\nsession_start_delay_ms = 60000\n{accounts}");
+    // Its change request stays open, so the convoy lives through the rebind.
+    let host =
+        |settings| TestDaemon::builder().agent(&agent).change_request("merge_after_ms = 86400000").settings(settings).tender(true).start();
+    // The host whose project is the older is the project's home, and so its convoys'.
+    let there = host("host_name = \"there\"\n[http]\nmetrics = true").await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let here = host("host_name = \"here\"\n[http]\nmetrics = true").await;
+    declare(&there, weights(AtLimit::Ask)).await;
+    declare(&here, weights(AtLimit::Ask)).await;
+    let own = here.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("here's own kind");
+    here.apply::<FulfilmentKind>(ON_HERE, catalog::fulfilment_kind(&own.spec.host_ref)).await;
+    TestDaemon::trust(&there, &here).await;
+    there
+        .wait("here's host probed for its kind", |host: &ResourceObject<Host>| {
+            let facts = host.status.as_ref().and_then(|status| status.fulfilment_facts.get(ON_HERE));
+            host.metadata.name == own.spec.host_ref && facts.is_some_and(|facts| !facts.harnesses.is_empty())
+        })
+        .await;
+
+    let convoy = start_on(&there, "away", Some("claude-a"), ON_HERE).await;
+    usage_on(&here, "claude-a", 44.0).await;
+    rebind(&there, &convoy, Some("claude-b")).await;
+    usage_on(&here, "claude-b", 20.0).await;
+    assert_eq!((there.counts().sessions_launched, here.counts().sessions_launched), (0, 2), "both launches ran on here");
+}
+
+// Behaviour (#5189): a turn typed to a crew stopped at its account's limit is never taken. When a
+// rebind ends that launch, the turn is typed once to the next, as soon as it runs, and only the next
+// launch's own taking it up confirms it; the convoy then lands without waiting out the turn's hold.
+#[tokio::test(start_paused = true)]
+async fn a_turn_held_over_a_rebind_reaches_the_next_launch_once() {
+    let fleet = fleet(&limited("claude-a"), weights(AtLimit::Ask)).await;
+    let convoy = start(&fleet, "held", Some("claude-a")).await;
+    told(&fleet, "claude-a").await;
+    let project = flotilla_address::Address::project(FLEET_PROJECT).expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, &convoy, "coder").expect("the coder's seat");
+    let document = operator_message("while-limited", &inbox.to_string());
+    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "the message is admitted: {applied:?}");
+    let field = |row: &flotilla_protocol::table::Row, field: &str| {
+        row.get(field).and_then(serde_json::Value::as_str).unwrap_or_default().to_owned()
+    };
+    let ours = |row: &flotilla_protocol::table::Row| field(row, "resource.name").ends_with("/message:while-limited");
+    // Typing gives up on a sign that the turn was taken well within this. A nudge the stopped crew is
+    // sent as well can go in the same turn or in one of its own.
+    tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+    let typed = fleet.counts().turns_received;
+    assert!(typed >= 1, "the turn is typed to the stopped launch");
+    let held = fleet.rows("message", "").await.into_iter().find(ours).expect("the message");
+    assert_eq!(field(&held, "state"), "Pending", "nothing took it: {held:?}");
+
+    let moved = tokio::time::Instant::now();
+    rebind(&fleet, &convoy, Some("claude-b")).await;
+    fleet.wait_row("the message received", "message", "", |row| ours(row) && !field(row, "receiver_id").is_empty()).await;
+    assert_eq!(fleet.counts().sessions_launched, 2, "by the next launch");
+    landed(&fleet, &convoy).await;
+    assert_eq!(fleet.counts().turns_received, typed + 1, "the next launch is typed one turn");
+    let hold = flotilla_resources::delivery_hold::DELIVERY_HOLD_FOR.to_std().expect("a hold");
+    assert!(moved.elapsed() < hold, "nothing waited out the hold: {:?}", moved.elapsed());
 }

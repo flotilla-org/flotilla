@@ -866,6 +866,35 @@ WebSocket first and uses long polling if the upgrade is unavailable. A healthy
 connection slows change-request polling to a 15-minute backstop; disconnects
 and retention gaps trigger a full refresh of locally owned demanded subjects.
 
+### GitHub App tokens minted by flotilla.work
+
+A GitHub App `CredentialSpec` whose source is `flotilla-work` holds no App key on
+any host. The daemon mints each installation token on this host's relay install,
+with the same `[relay]` endpoint, install and consumer token file:
+
+```yaml
+spec:
+  consumer: {adapter: github-app, actor_login: example-crew[bot], installation_repository: example/repo}
+  source: {kind: flotilla-work}
+  lifecycle: refreshable
+```
+
+The relay's operator binds the install to the GitHub App installations it may use
+(`relay-admin github bind`); the relay refuses any other, naming it. An
+`installation_repository` is looked up among those bindings by its owner. Every
+token is narrowed to the grant's repositories and permissions, as with a host-held
+key. The consumer token file is read on each request, so a rotation takes effect at
+once.
+
+The source is held only on a host with `[relay]` whose consumer token file is not
+empty; elsewhere delivery fails naming `[relay]`. Tokens last an hour and are
+refreshed half-way, so a token already delivered outlives a relay outage of at
+least 30 minutes; failed refreshes back off from 30 seconds to 5 minutes and raise
+the vessel's credential attention as they do for a host-held key. A build older
+than this one cannot read a `flotilla-work` declaration: author it only once every
+host has rolled. The `github-app` source, with `app_id_path` and
+`private_key_path`, stays for an operator who runs their own App.
+
 ## Pushes to a person
 
 When a Message addressed to a person is admitted (a crew's question, an escalated

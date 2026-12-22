@@ -291,6 +291,14 @@ CREATE TABLE "credential_spec" (
       AND "source_name" IS NULL
       AND "source_command" IS NULL
       AND "source_args" IS NULL
+      END),
+  CHECK (CASE WHEN "source" = 'fw'
+      THEN "source_path" IS NULL
+      AND "source_name" IS NULL
+      AND "source_command" IS NULL
+      AND "source_args" IS NULL
+      AND "source_app_id_path" IS NULL
+      AND "source_private_key_path" IS NULL
       END)
 ) STRICT;
 CREATE TABLE "credential_spec_binaries" (
@@ -311,6 +319,7 @@ INSERT INTO "codes" ("kind", "field", "code", "name") VALUES
   ('cp', 'consumer', 'rb', 'ReviewBundleStore'),
   ('cp', 'source', 'en', 'Env'),
   ('cp', 'source', 'fi', 'File'),
+  ('cp', 'source', 'fw', 'FlotillaWork'),
   ('cp', 'source', 'ga', 'GithubApp'),
   ('cp', 'source', 'ic', 'IssueCommand'),
   ('cp', 'lifecycle', 'is', 'Issued'),

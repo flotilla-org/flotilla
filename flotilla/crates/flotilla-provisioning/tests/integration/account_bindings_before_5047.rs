@@ -122,7 +122,15 @@ fn opens_intact(path: &std::path::Path, home: &str) -> String {
     let conn = Connection::open(path).expect("open");
     let mut kept = 0;
     for (table, (columns, rows)) in before.iter().filter(|(table, _)| !is_retired(table)) {
-        assert_eq!(&table_rows(&conn, table, columns), rows, "{table}: every row kept");
+        let after = table_rows(&conn, table, columns);
+        if table == "codes" {
+            // `codes` lists every code the opening build knows, so a build that added a code since
+            // the fixture was written adds its row: the fixture's rows must all still be there.
+            let lost: Vec<&String> = rows.iter().filter(|row| !after.contains(row)).collect();
+            assert!(lost.is_empty(), "{table}: every row kept, but lost {lost:?}");
+        } else {
+            assert_eq!(&after, rows, "{table}: every row kept");
+        }
         kept += rows.len();
     }
     assert_eq!(retired_held(&conn), 0, "the retired tables and views are dropped");

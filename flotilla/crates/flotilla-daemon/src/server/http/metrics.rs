@@ -12,7 +12,7 @@ use axum::{
 use flotilla_core::in_process::local_host::LocalHostReading;
 use flotilla_store::load_metrics::{callers, ControllerMetricsRegistry, HistogramSnapshot, ReadCounts, ReplicationLoadMetrics};
 
-use super::RouterState;
+use super::{process_memory::ProcessMemory, RouterState};
 
 #[derive(Default)]
 pub(in crate::server) struct LoadMetrics {
@@ -92,6 +92,10 @@ impl Exposition {
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
             "flotilla_daemon_start_time_seconds" => "When this daemon started, in Unix seconds.",
+            "flotilla_heap_in_use_bytes" => "Bytes this daemon has allocated from its heap and not freed.",
+            "flotilla_heap_free_bytes" => "Bytes the allocator holds that this daemon has freed, for it to allocate again.",
+            "flotilla_memory_resident_bytes" => "Bytes of this daemon's memory in RAM.",
+            "flotilla_memory_swapped_bytes" => "Bytes of this daemon's memory in swap.",
             "flotilla_blob_sync_pending" => "Blobs written locally that the fleet tiers do not hold yet.",
             "flotilla_blob_sync_failing" => "1 while the last blob sync pass failed; the error is logged when it changes.",
             "flotilla_account_usage_used_percent" => {
@@ -162,6 +166,17 @@ fn render(
     }
     if let Some(started_at) = local.daemon_started_at {
         out.number("flotilla_daemon_start_time_seconds", "gauge", "", started_at.timestamp());
+    }
+    let memory = ProcessMemory::read();
+    for (name, bytes) in [
+        ("flotilla_heap_in_use_bytes", memory.heap_in_use),
+        ("flotilla_heap_free_bytes", memory.heap_free),
+        ("flotilla_memory_resident_bytes", memory.resident),
+        ("flotilla_memory_swapped_bytes", memory.swapped),
+    ] {
+        if let Some(bytes) = bytes {
+            out.number(name, "gauge", "", bytes);
+        }
     }
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
@@ -629,13 +644,23 @@ mod tests {
             assert!(text.lines().any(|line| line == sample), "missing {sample}");
         }
         assert!(!text.contains("fleet unreachable"), "the sync error text is not a label");
+        // The daemon's own memory (#5149): every figure where the platform gives it, none elsewhere.
+        for (name, given) in [
+            ("flotilla_heap_in_use_bytes", cfg!(all(target_os = "linux", target_env = "gnu"))),
+            ("flotilla_heap_free_bytes", cfg!(all(target_os = "linux", target_env = "gnu"))),
+            ("flotilla_memory_resident_bytes", cfg!(target_os = "linux")),
+            ("flotilla_memory_swapped_bytes", cfg!(target_os = "linux")),
+        ] {
+            assert_eq!(text.lines().any(|line| line.starts_with(&format!("{name}{{"))), given, "{name}");
+        }
     }
 
     // Behaviour (#5045): a running Claude Code crew's status line, as Claude Code 2.1.337 sent it on
     // a crew setup token, reaches `/metrics` under the credential its role is bound to: only the
     // window it reported (`seven_day`), with the share and reset as reported and the time it was
     // received. A status line from before the first reply, carrying no `rate_limits`, publishes
-    // nothing, and a crew with no bound credential names no account, so publishes nothing either.
+    // nothing, and a crew with no bound credential, or whose binding has ended (#5188), names no
+    // account, so publishes nothing either.
     #[tokio::test]
     async fn a_crews_reported_usage_windows_are_published_by_its_bound_credential() {
         use flotilla_protocol::AgentHookTerminalRef;
@@ -677,26 +702,31 @@ mod tests {
         };
         crew("terminal-bound-coder", "bound");
         crew("terminal-unbound-coder", "unbound");
+        crew("terminal-ended-coder", "ended");
         let access = AccessName(flotilla_agent::account_access::CLAUDE_SUBSCRIPTION.into());
         let opened = Timestamp::from_micros(0);
         let mut epochs = Records::new();
         epochs.append(1, EpochEntry { epoch: "1".into(), observed_at: opened }).unwrap();
-        let binding = PendingBinding {
-            name: binding_name("bound", "coder", &access),
+        let binding = |convoy: &str, credential: &str| PendingBinding {
+            name: binding_name(convoy, "coder", &access),
             spec: AccountBindingSpec {
-                requester: requester_address(Some("demo"), "bound", "coder").unwrap(),
+                requester: requester_address(Some("demo"), convoy, "coder").unwrap(),
                 item: "claude-code".into(),
-                requirement: access,
-                credential: CredentialName("claude-work-oauth".into()),
+                requirement: access.clone(),
+                credential: CredentialName(credential.into()),
                 account: Some("ada@example.com".into()),
                 grants: Default::default(),
                 selection: Selection::Draw { index: 0, chance_ppm: None },
-                epochs,
+                epochs: epochs.clone(),
                 opened_at: opened,
                 state: State::new(BindingState::Open, opened),
             },
         };
-        daemon.account_records().open(NAMESPACE, vec![binding]).await.unwrap();
+        let accounts = daemon.account_records();
+        accounts.open(NAMESPACE, vec![binding("bound", "claude-work-oauth"), binding("ended", "claude-old-oauth")]).await.unwrap();
+        let ended = accounts.requester_binding(NAMESPACE, "ended", "coder", &access).await.unwrap().unwrap();
+        let closed = BindingState::Closed { reason: "the convoy ended".into(), delivered_until: None };
+        accounts.end(NAMESPACE, &ended, closed, opened).await.unwrap();
 
         let agents = flotilla_agent::shared_in_memory_agent_state_store();
         let hook = |session: &str, event: &str, payload: &str| {
@@ -707,7 +737,7 @@ mod tests {
         let policy = HookIdentityPolicy::PlacedTerminal;
         let before = include_str!("../../../../flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-before-reply.json");
         let after = include_str!("../../../../flotilla-agent/tests/fixtures/claude-code-2.1.337/status-line-after-reply.json");
-        for session in ["terminal-bound-coder", "terminal-unbound-coder"] {
+        for session in ["terminal-bound-coder", "terminal-unbound-coder", "terminal-ended-coder"] {
             let start = serde_json::json!({ "session_id": session, "cwd": "/workspace", "hook_event_name": "SessionStart" }).to_string();
             for (event, payload) in [("session-start", start.as_str()), ("status-line", before), ("status-line", after)] {
                 handle_agent_hook(&agents, policy, Some(Arc::clone(&daemon)), hook(session, event, payload)).await.unwrap();

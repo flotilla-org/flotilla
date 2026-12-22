@@ -25,6 +25,25 @@ pub fn priority(value: &str) -> Result<Priority, String> {
     }
 }
 
+/// What [`parse_mission_fields`] reads of a tracker's field values, and nothing else of them.
+pub fn kept_mission_fields(values: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    values
+        .iter()
+        .filter(|value| value["issue_field_name"].as_str().is_none_or(is_mission_field))
+        .map(|value| {
+            serde_json::json!({
+                "issue_field_name": value["issue_field_name"],
+                "value": value["value"],
+                "single_select_option": {"name": value["single_select_option"]["name"]},
+            })
+        })
+        .collect()
+}
+
+fn is_mission_field(name: &str) -> bool {
+    matches!(name, "Priority" | "Weight")
+}
+
 /// Missing/null fields fall back; invalid or duplicate known fields fail closed.
 /// Retired mission fields and unrelated organization fields are ignored.
 pub fn parse_mission_fields(values: &[serde_json::Value]) -> Result<MissionFields, String> {
@@ -32,7 +51,7 @@ pub fn parse_mission_fields(values: &[serde_json::Value]) -> Result<MissionField
     let mut seen = BTreeSet::new();
     for value in values {
         let name = value["issue_field_name"].as_str().ok_or("issue field lacks name")?;
-        if !matches!(name, "Priority" | "Weight") {
+        if !is_mission_field(name) {
             continue;
         }
         if !seen.insert(name) {

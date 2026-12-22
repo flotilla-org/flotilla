@@ -8,6 +8,7 @@ use flotilla_forge_github::github_observation::ObservationTelemetry;
 use flotilla_forge_github::github_observation::ParsedObservationResponse;
 use flotilla_forge_github::github_observation::QueryShape;
 use flotilla_forge_github::github_poll::PollCache;
+use flotilla_forge_github::pull_revision::{PullHead, PullRevision, Reply};
 use flotilla_protocol::{ChangeRequest, ChangeRequestStatus};
 use flotilla_provider_runtime::gh_api_channel_label;
 use flotilla_provider_runtime::run;
@@ -125,8 +126,8 @@ impl GitHubChangeRequest {
         }
     }
 
-    pub fn with_poll_directory(mut self, directory: std::path::PathBuf) -> Self {
-        self.poll = Some(PollCache::default().with_directory(directory));
+    pub fn with_polls(mut self, polls: impl Into<PollCache>) -> Self {
+        self.poll = Some(polls.into());
         self
     }
 
@@ -140,13 +141,17 @@ impl GitHubChangeRequest {
         self
     }
 
+    /// Read what tells a change apart, conditionally on what `held` was read from.
     async fn poll_revision(
         &self,
         number: u64,
         crew_logins: &flotilla_change_request::CrewGithubLoginsByRequest,
-    ) -> Result<String, flotilla_forge_github::github::GhApiFailure> {
+        held: Option<&PullRevision>,
+    ) -> Result<PullRevision, flotilla_forge_github::github::GhApiFailure> {
         let endpoint = format!("repos/{}/pulls/{number}", self.repo_slug);
-        let response = match self.api.get_classified_response(&endpoint, execution_root(), &gh_api_channel_label("GET", &endpoint)).await {
+        let held_etag = held.and_then(|held| held.0.as_deref());
+        let label = gh_api_channel_label("GET", &endpoint);
+        let response = match self.api.get_if_changed(&endpoint, execution_root(), &label, held_etag).await {
             Ok(response) => response,
             Err(mut failure) => {
                 // A private repository can hide lost access behind 404. Confirm
@@ -160,35 +165,27 @@ impl GitHubChangeRequest {
                 return Err(failure);
             }
         };
-        let value: serde_json::Value = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
+        let (updated_at, sha) = match held {
+            Some(held) if response.unchanged_since(held_etag) => (held.1.clone(), held.2.clone()),
+            _ => {
+                let pull: PullHead = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
+                (pull.updated_at, pull.head.and_then(|head| head.sha))
+            }
+        };
         let mut checks = Vec::new();
-        if let Some(sha) = value["head"]["sha"].as_str() {
-            for suffix in [format!("commits/{sha}/status"), format!("commits/{sha}/check-runs?per_page=100")] {
+        if let Some(sha) = &sha {
+            // The replies held are about this head only while it is the head.
+            let held = held.filter(|held| held.2.as_ref() == Some(sha)).map_or(&[][..], |held| &held.3);
+            for (index, suffix) in [format!("commits/{sha}/status"), format!("commits/{sha}/check-runs?per_page=100")].iter().enumerate() {
                 let endpoint = format!("repos/{}/{suffix}", self.repo_slug);
+                let held = held.get(index);
+                let label = gh_api_channel_label("GET", &endpoint);
                 let response =
-                    self.api.get_classified_response(&endpoint, execution_root(), &gh_api_channel_label("GET", &endpoint)).await?;
-                checks.push((response.etag, response.body));
+                    self.api.get_if_changed(&endpoint, execution_root(), &label, held.and_then(|held| held.0.as_deref())).await?;
+                checks.push(Reply::of(response, held));
             }
         }
-        let revision =
-            serde_json::to_string(&(response.etag, &value["updated_at"], &value["head"]["sha"], checks, crew_logins.get(&number)))
-                .map_err(|e| e.to_string())?;
-        Ok(revision)
-    }
-
-    async fn poll_pull_requests(&self) -> Result<Vec<serde_json::Value>, String> {
-        let poll = self.poll.as_ref().ok_or("durable PR observer is not configured")?;
-        let mut cache = poll.state.lock().await;
-        let key = format!("{}/pulls", self.repo_slug);
-        let state = cache.entry(key.clone()).or_insert(poll.load(&key)?);
-        let mut next = state.clone();
-        for item in next.pulls.changes(self.api.as_ref(), execution_root(), &self.repo_slug, "pulls").await? {
-            next.pulls.commit(&item, item.clone())?;
-        }
-        poll.save(&key, &next)?;
-        let items = next.pulls.details.values().cloned().collect();
-        *state = next;
-        Ok(items)
+        Ok(PullRevision(response.etag, updated_at, sha, checks, crew_logins.get(&number).cloned()))
     }
 
     async fn observe_changed(
@@ -435,16 +432,19 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         let Some(poll) = &self.poll else {
             return self.observe_changed(numbers, crew_logins).await;
         };
-        let mut cache = poll.state.lock().await;
-        let key = format!("{}/bound", self.repo_slug);
-        let state = cache.entry(key.clone()).or_insert(poll.load(&key)?);
-        let mut next = state.clone();
+        let mut state = poll
+            .open(&format!("{}/bound", self.repo_slug), |state| {
+                state.pulls.upgrade(PullRevision::upgraded, str::to_owned, |item| Ok(item.clone()), |_| ());
+            })
+            .await?;
+        state.pulls.forget_unasked(numbers.iter().map(u64::to_string));
         let mut changed = Vec::new();
         let mut revisions = HashMap::new();
         let mut statuses = HashMap::new();
         for number in numbers {
             let id = number.to_string();
-            let revision = match self.poll_revision(*number, crew_logins).await {
+            let held = state.pulls.revision(&id).and_then(PullRevision::decode);
+            let revision = match self.poll_revision(*number, crew_logins, held.as_ref()).await {
                 Ok(revision) => revision,
                 Err(failure) => {
                     // Authentication, throttling and failures without an HTTP
@@ -461,10 +461,9 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
                     continue;
                 }
             };
-            if next.pulls.revisions.get(&id) == Some(&revision) {
-                if let Some(detail) = next.pulls.details.get(&id) {
-                    let mut validated: flotilla_resources::ChangeRequestStatus =
-                        serde_json::from_value(detail.clone()).map_err(|e| e.to_string())?;
+            if held.as_ref() == Some(&revision) {
+                if let Some(detail) = state.pulls.decode_detail(&id) {
+                    let mut validated: flotilla_resources::ChangeRequestStatus = detail?;
                     let now = flotilla_resources::clock::now();
                     validated.title.observed_at = now;
                     validated.author.observed_at = now;
@@ -484,28 +483,16 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
         }
         for (number, result) in self.observe_changed(&changed, crew_logins).await? {
             if let Ok(detail) = &result {
-                let id = number.to_string();
-                next.pulls.revisions.insert(id.clone(), revisions.remove(&number).ok_or("changed PR has no revision")?);
-                next.pulls.details.insert(id, serde_json::to_value(detail).map_err(|e| e.to_string())?);
+                let revision = revisions.remove(&number).ok_or("changed PR has no revision")?.encode()?;
+                state.pulls.record(&number.to_string(), revision, serde_json::to_value(detail).map_err(|e| e.to_string())?);
             }
             statuses.insert(number, result);
         }
-        poll.save(&key, &next)?;
-        *state = next;
+        state.save()?;
         Ok(statuses)
     }
 
     async fn list_change_requests(&self, limit: usize) -> Result<Vec<(String, ChangeRequest)>, String> {
-        if self.poll.is_some() {
-            return Ok(self
-                .poll_pull_requests()
-                .await?
-                .iter()
-                .filter(|v| v["state"] == "open")
-                .filter_map(|v| Self::parse_pull_request(v).map(|pr| self.gh_pr_to_change_request(&pr)))
-                .take(limit)
-                .collect());
-        }
         let per_page = clamp_per_page(limit);
         let endpoint = format!("repos/{}/pulls?state=open&per_page={}", self.repo_slug, per_page);
         let body = gh_api_get!(self.api, &endpoint, execution_root())?;
@@ -579,16 +566,6 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
     }
 
     async fn list_merged_branch_names(&self, limit: usize) -> Result<Vec<String>, String> {
-        if self.poll.is_some() {
-            return Ok(self
-                .poll_pull_requests()
-                .await?
-                .iter()
-                .filter(|v| v["merged_at"].as_str().is_some())
-                .filter_map(|v| v["head"]["ref"].as_str().map(str::to_string))
-                .take(limit)
-                .collect());
-        }
         let per_page = clamp_per_page(limit);
         let endpoint = format!("repos/{}/pulls?state=closed&sort=updated&direction=desc&per_page={}", self.repo_slug, per_page);
         let body = gh_api_get!(self.api, &endpoint, execution_root())?;
@@ -601,6 +578,10 @@ impl flotilla_change_request::ChangeRequestTracker for GitHubChangeRequest {
             .collect())
     }
 }
+
+#[cfg(test)]
+#[path = "change_request_poll_tests.rs"]
+mod poll_tests;
 
 #[cfg(test)]
 mod tests {
@@ -1273,7 +1254,7 @@ mod tests {
             let runner = Arc::new(MockRunner::with_outputs(vec![output(404), output(repository_status)]));
             let provider =
                 GitHubChangeRequest::new("github".into(), "team/one".into(), Arc::new(GhApiClient::new(runner.clone())), runner.clone());
-            let error = provider.poll_revision(70, &Default::default()).await.unwrap_err().error;
+            let error = provider.poll_revision(70, &Default::default(), None).await.unwrap_err().error;
             assert_eq!(matches!(error, ObservationError::NotFound(_)), repository_status == 200);
             assert!(runner.calls()[1].1.contains(&"repos/team/one/pulls?state=all&per_page=1".to_string()));
             assert_eq!(runner.remaining(), 0);
@@ -1331,7 +1312,7 @@ mod tests {
                     Arc::new(GhApiClient::new(runner.clone())),
                     runner.clone(),
                 )
-                .with_poll_directory(directory.path().into());
+                .with_polls(directory.path().to_path_buf());
                 let result = provider.observe_bound(&[1, 2], &Default::default(), None).await;
                 if expect_local {
                     let statuses = result.expect("independent outcomes");
@@ -1360,62 +1341,5 @@ mod tests {
                 assert_eq!(runner.remaining(), 0);
             }
         }
-    }
-
-    #[tokio::test]
-    async fn bound_details_survive_restart_and_refresh_when_checks_change() {
-        fn rest(etag: &str, body: serde_json::Value) -> String {
-            format!("HTTP/2 200 OK\r\nETag: {etag}\r\n\r\n{body}")
-        }
-        fn detail(title: &str) -> String {
-            format!(
-                "HTTP/2 200 OK\r\n\r\n{}",
-                serde_json::json!({"data":{"repository":{"pr1":{
-                "title":title,"state":"OPEN","headRefOid":"abc","reviewDecision":null,"mergeable":"MERGEABLE",
-                "commits":{"nodes":[{"commit":{"statusCheckRollup":{"contexts":{"nodes":[]}}}}]}
-            }},"rateLimit":{"cost":1}}})
-            )
-        }
-        let unchanged = "HTTP/2 304 Not Modified\r\n\r\n".to_string();
-        let runner = Arc::new(MockRunner::new(vec![
-            Ok(rest("pr", serde_json::json!({"number":1,"updated_at":"2026-10-07T00:00:00Z","head":{"sha":"abc"}}))),
-            Ok(rest("status", serde_json::json!({"state":"pending"}))),
-            Ok(rest("checks-1", serde_json::json!({"check_runs":[]}))),
-            Ok(detail("Initial")),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(unchanged.clone()),
-            Ok(rest("checks-2", serde_json::json!({"check_runs":[{"status":"completed"}]}))),
-            Ok(detail("Refreshed")),
-        ]));
-        let directory = tempfile::tempdir().expect("persistent observation cache");
-        let make = || {
-            GitHubChangeRequest::new(
-                "github".into(),
-                "team/repo".into(),
-                Arc::new(GhApiClient::new(runner.clone()).with_persistence(directory.path().join("rest"))),
-                runner.clone(),
-            )
-            .with_poll_directory(directory.path().join("bound"))
-        };
-        let provider = make();
-        let first = provider.observe_bound(&[1], &Default::default(), None).await.expect("first");
-        assert_eq!(first[&1].as_ref().expect("observed").title.value.as_deref(), Some("Initial"));
-        provider.observe_bound(&[1], &Default::default(), None).await.expect("quiet");
-        drop(provider);
-        let provider = make();
-        let restarted = provider.observe_bound(&[1], &Default::default(), None).await.expect("restart");
-        assert_eq!(restarted[&1].as_ref().expect("cached").title.value.as_deref(), Some("Initial"));
-        let changed = provider.observe_bound(&[1], &Default::default(), None).await.expect("checks updated");
-        assert_eq!(changed[&1].as_ref().expect("refreshed").title.value.as_deref(), Some("Refreshed"));
-        let calls = runner.calls();
-        assert_eq!(calls.iter().filter(|(_, args)| args.contains(&"graphql".into())).count(), 2);
-        assert!(calls[4..10].iter().all(|(_, args)| args.iter().any(|arg| arg.starts_with("If-None-Match:"))));
-        assert_eq!(runner.remaining(), 0);
     }
 }
