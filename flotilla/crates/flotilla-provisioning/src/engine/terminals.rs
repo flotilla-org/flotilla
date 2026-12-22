@@ -153,6 +153,8 @@ pub(crate) fn stored_agent(agent: &AgentLaunch) -> StoredAgent {
         stance: agent.stance.as_str().into(),
         home: agent.home.as_deref().map(Text::from),
         version: agent.version.as_deref().map(Text::from),
+        // Not written until the column's schema is agreed (#4960).
+        fresh_thread_reason: None,
     }
 }
 

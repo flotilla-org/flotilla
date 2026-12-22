@@ -227,7 +227,8 @@ CREATE TABLE "process_launch_facts" (
   "agent_model" TEXT,
   "agent_stance" TEXT NOT NULL,
   "agent_home" TEXT,
-  "agent_version" TEXT
+  "agent_version" TEXT,
+  "agent_fresh_thread_reason" TEXT
 ) STRICT;
 CREATE VIEW "process_launch_facts_view" AS SELECT
   "process_launch_facts"."id",
@@ -236,7 +237,8 @@ CREATE VIEW "process_launch_facts_view" AS SELECT
   "process_launch_facts"."agent_model",
   "process_launch_facts"."agent_stance",
   "process_launch_facts"."agent_home",
-  "process_launch_facts"."agent_version"
+  "process_launch_facts"."agent_version",
+  "process_launch_facts"."agent_fresh_thread_reason"
 FROM "process_launch_facts";
 CREATE TABLE "terminal_launch_facts" (
   "id" INTEGER PRIMARY KEY REFERENCES "resource_identity" ("id"),
@@ -248,6 +250,7 @@ CREATE TABLE "terminal_launch_facts" (
   "agent_stance" TEXT,
   "agent_home" TEXT,
   "agent_version" TEXT,
+  "agent_fresh_thread_reason" TEXT,
   "build_jobs" INTEGER,
   CHECK (CASE WHEN "endpoint_runtime_root" IS NOT NULL
       THEN "endpoint_daemon" IS NOT NULL
@@ -259,6 +262,7 @@ CREATE TABLE "terminal_launch_facts" (
       AND "agent_stance" IS NULL
       AND "agent_home" IS NULL
       AND "agent_version" IS NULL
+      AND "agent_fresh_thread_reason" IS NULL
       END)
 ) STRICT;
 CREATE VIEW "terminal_launch_facts_view" AS SELECT
@@ -271,6 +275,7 @@ CREATE VIEW "terminal_launch_facts_view" AS SELECT
   "terminal_launch_facts"."agent_stance",
   "terminal_launch_facts"."agent_home",
   "terminal_launch_facts"."agent_version",
+  "terminal_launch_facts"."agent_fresh_thread_reason",
   "terminal_launch_facts"."build_jobs"
 FROM "terminal_launch_facts";
 CREATE TABLE "terminal_session" (

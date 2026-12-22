@@ -65,4 +65,8 @@ pub struct AgentLaunch {
     /// The harness version the launch ran, as its placement's harness facts observed it: what
     /// the session-log shipper reads that version's log by. Absent where none was observed.
     pub version: Option<Text>,
+    /// Why the launch started a new thread although an earlier launch of its crew left one (#4960):
+    /// what kept that thread's log from being restored whole. Absent for a launch that resumed
+    /// its crew's thread or had none to resume.
+    pub fresh_thread_reason: Option<Text>,
 }
