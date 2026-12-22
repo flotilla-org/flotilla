@@ -2334,8 +2334,7 @@ impl Aggregator {
             .issues(
                 convoy
                     .spec
-                    .issues
-                    .iter()
+                    .issues()
                     .map(|issue| flotilla_protocol::result_set::ConvoyIssueRow {
                         reference: issue.reference.clone(),
                         title: issue.snapshot.title.clone(),

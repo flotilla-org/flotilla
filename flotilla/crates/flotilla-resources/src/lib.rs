@@ -48,10 +48,10 @@ mod image_layer;
 pub use image_layer::stdlib;
 pub mod builtins;
 pub use image_layer::{
-    capability_satisfies, image_identity, is_legacy_template, parse_layer_directory, parse_layer_directory_with_executables, resolve_image,
-    validate_capability, EffectiveImageCatalogue, ImageCatalogue, ImageContextFile, ImageLayer, ImageLayerPin, ImageLayerResourceSpec,
-    ImageLayerSource, ImageLayerSpec, ImageLayerTier, ImageRequest, ImageResolutionError, ImageSelection, PinArtifact, PinUnpack,
-    ResolvedImage, ShadowedImageLayer, ANY_ARCHITECTURE, LAYER_DEFINITION_FILE, LAYER_FRAGMENT_FILE, MAX_CONTEXT_FILE_BYTES,
+    capability_satisfies, image_identity, parse_layer_directory, parse_layer_directory_with_executables, resolve_image,
+    validate_capability, EffectiveImageCatalogue, ImageCatalogue, ImageContextFile, ImageLayer, ImageLayerPin, ImageLayerSource,
+    ImageLayerSpec, ImageLayerTier, ImageRequest, ImageResolutionError, ImageSelection, PinArtifact, PinUnpack, ResolvedImage,
+    ShadowedImageLayer, ANY_ARCHITECTURE, LAYER_DEFINITION_FILE, LAYER_FRAGMENT_FILE, MAX_CONTEXT_FILE_BYTES,
 };
 pub mod delivery_hold;
 #[doc(hidden)]
@@ -179,7 +179,7 @@ pub use credential::{
     CredentialSpec, CredentialSpecSpec, LandingCredentialScope, RepositoryTrust, CREDENTIAL_PERMISSIONS_ANNOTATION,
     CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_PERMISSIONS_SESSION_TAG, CREDENTIAL_REFS_ANNOTATION, CREDENTIAL_REFS_ENV,
     CREDENTIAL_REF_SESSION_TAG, CREDENTIAL_SCOPES_ANNOTATION, CREDENTIAL_SCOPES_ENV, CREDENTIAL_SCOPES_SESSION_TAG, CREW_SKILLS_ENV,
-    INITIAL_AUTHORIZATION_EPOCH, ISSUE_TRACKER_CREDENTIAL_SUFFIX, RESOLVED_SKILLS_ENV, RETIRED_CREW_HOME_KEYS_ENV,
+    INITIAL_AUTHORIZATION_EPOCH, ISSUE_TRACKER_CREDENTIAL_SUFFIX, RESOLVED_SKILLS_ENV,
 };
 pub use environment::{
     host_direct_environment_name, validate_environment_provider_address, CloudSandboxEnvironmentSpec, CloudSandboxSize,
@@ -249,7 +249,7 @@ pub use repository::{
 };
 pub use resource::{
     api_version, ApiPaths, CausalDot, FieldMergeMetadata, InputMeta, K8sListMeta, K8sObjectMeta, K8sResourceList, K8sResourceObject,
-    K8sWatchEvent, MergeConflictSibling, MergeMetadata, ObjectMeta, OwnerReference, Resource, ResourceObject, BOOTSTRAP_PATH_ANNOTATION,
+    K8sWatchEvent, MergeConflictSibling, MergeMetadata, ObjectMeta, OwnerReference, Resource, ResourceObject,
 };
 pub use retention::{
     EventHistory, EventRetention, ResourceDecodeQuarantine, ResourceEventDecodeQuarantine, ResourceReplicaQuarantine,
@@ -273,13 +273,13 @@ pub use vessel::{
 pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};
 pub use workflow_template::{
-    builtin_workflow_templates, conversation_workflow_spec, current_builtin_workflow_name, implement_review_workflow_spec,
-    interactive_single_workflow_spec, leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, resolve_inputs,
-    single_agent_shepherd_workflow_spec, single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision,
-    ArtifactSubjectBinding, ClaimExit, CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct,
-    InputDefinition, InputRefusal, InputType, InterpolationField, InterpolationLocation, LegacyCompletionExpectation, RoleHandoff,
-    Selector, StallNudgePolicy, Stance, SubjectVariable, SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget,
-    ValidationError, VesselRequirement, WorkflowStart, WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
+    builtin_workflow_templates, conversation_workflow_spec, implement_review_workflow_spec, interactive_single_workflow_spec,
+    leaf_operator, legacy_field_path, legacy_template_text, parse_leaf_template, resolve_inputs, single_agent_shepherd_workflow_spec,
+    single_agent_workflow_spec, task_workflow_spec, template_leaf, validate, AllocationDecision, ArtifactSubjectBinding, ClaimExit,
+    CompletionCondition, CrewCompletionExpectation, CrewSource, CrewSpec, ExitDeclaration, HoldAct, InputDefinition, InputRefusal,
+    InputType, InterpolationField, InterpolationLocation, RoleHandoff, Selector, StallNudgePolicy, Stance, SubjectVariable,
+    SupervisionTarget, TemplatePromise, TurnDeliveryRule, TurnDeliveryTarget, ValidationError, VesselRequirement, WorkflowStart,
+    WorkflowTemplate, WorkflowTemplateSpec, CONVERSATION_WORKFLOW, TASK_WORKFLOW,
 };
 
 pub mod role_cascade;

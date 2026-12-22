@@ -54,28 +54,7 @@ impl Serialize for FulfilmentGrant {
 
 impl<'de> Deserialize<'de> for FulfilmentGrant {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Shim `fulfilment-grant-tagged`: reads the old tagged variants. Retires when no stored
-        // FulfilmentKind holds one.
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Record {
-            Capability(String),
-            Legacy { kind: String, value: Option<String> },
-        }
-        let capability = match Record::deserialize(deserializer)? {
-            Record::Capability(value) => value,
-            Record::Legacy { kind, value } => match kind.as_str() {
-                "platform" | "network" | "toolchain" => {
-                    format!("{kind}:{}", value.ok_or_else(|| serde::de::Error::custom("grant requires a value"))?)
-                }
-                "gui_session" => "display:gui-session".into(),
-                "gpu" => "hardware:gpu".into(),
-                "host_devices" => "hardware:host-devices".into(),
-                "host_account_reach" => "account:host".into(),
-                "container_runtime" => "runtime:container".into(),
-                _ => return Err(serde::de::Error::custom(format!("unknown legacy grant `{kind}`"))),
-            },
-        };
+        let capability = String::deserialize(deserializer)?;
         crate::validate_capability(&capability).map_err(serde::de::Error::custom)?;
         Ok(Self(capability))
     }
@@ -275,9 +254,7 @@ pub fn version_at_least(actual: &str, required: &str) -> bool {
 pub struct FulfilmentKindSpec {
     pub host_ref: String,
     pub pool: String,
-    /// Billing class used after the least-privilege cut. Shim `fulfilment-cost-class-default`: a
-    /// record without it reads as owned capacity. Retires when every stored FulfilmentKind holds it.
-    #[serde(default)]
+    /// Billing class used after the least-privilege cut.
     #[builder(default)]
     pub cost_class: FulfilmentCostClass,
     #[builder(default)]
@@ -339,7 +316,7 @@ pub enum FulfilmentRealisation {
     },
     DockerPerVessel {
         /// `None` is the vessel's composed image.
-        #[serde(default, deserialize_with = "crate::placement::decode_optional_image_source", skip_serializing_if = "Option::is_none")]
+        #[serde(default, skip_serializing_if = "Option::is_none")]
         image: Option<crate::PlacementImageSource>,
     },
     HostDirect,

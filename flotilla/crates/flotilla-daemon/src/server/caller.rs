@@ -175,49 +175,17 @@ pub(super) fn mountinfo(_pid: u32) -> Result<String, String> {
 #[derive(Debug)]
 pub(super) struct PeerMounts {
     pub mountinfo: String,
-    pub legacy_main_directory: bool,
 }
 
-#[cfg(target_os = "linux")]
-fn same_directory(left: &std::fs::Metadata, right: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    left.is_dir() && right.is_dir() && left.dev() == right.dev() && left.ino() == right.ino()
+pub(super) fn peer_mounts(pid: u32) -> Result<PeerMounts, String> {
+    Ok(PeerMounts { mountinfo: mountinfo(pid)? })
 }
 
-pub(super) fn peer_mounts(pid: u32, socket_path: Option<&std::path::Path>) -> Result<PeerMounts, String> {
-    // Both supported contained generations mount the canonical daemon socket
-    // directory. Alternate main-socket routes without it are unsupported and
-    // fail closed here; an absent directory must not enable legacy authority.
-    let mountinfo = mountinfo(pid)?;
-    #[cfg(target_os = "linux")]
-    let legacy_main_directory = match socket_path.and_then(std::path::Path::parent) {
-        Some(directory) => {
-            let directory = if directory.as_os_str().is_empty() { Path::new(".") } else { directory };
-            let peer_directory = Path::new("/proc")
-                .join(pid.to_string())
-                .join("root")
-                .join(flotilla_environment::environment::CONTAINED_DAEMON_SOCKET_DIRECTORY.trim_start_matches('/'));
-            let peer =
-                fs::metadata(peer_directory).map_err(|e| format!("CallerIdentityUnavailable: cannot identify peer socket mount: {e}"))?;
-            let host =
-                fs::metadata(directory).map_err(|e| format!("CallerIdentityUnavailable: cannot identify main socket directory: {e}"))?;
-            same_directory(&peer, &host)
-        }
-        None => false,
-    };
-    #[cfg(not(target_os = "linux"))]
-    let legacy_main_directory = {
-        let _ = socket_path;
-        false
-    };
-    Ok(PeerMounts { mountinfo, legacy_main_directory })
-}
-
-fn environment_socket_is_mounted(environment: Option<&EnvironmentId>, mounts: &str) -> Result<bool, String> {
+fn environment_socket_is_mounted(environment: &EnvironmentId, mounts: &str) -> Result<bool, String> {
     if mounts.trim().is_empty() {
         return Err("CallerIdentityUnavailable: empty peer mount table".into());
     }
-    let directory = environment.map(super::environment_sockets::directory_name);
+    let directory = super::environment_sockets::directory_name(environment);
     for line in mounts.lines() {
         let (fields, _) = line.split_once(" - ").ok_or("CallerIdentityUnavailable: malformed peer mount table")?;
         let fields: Vec<_> = fields.split_whitespace().collect();
@@ -227,12 +195,7 @@ fn environment_socket_is_mounted(environment: Option<&EnvironmentId>, mounts: &s
         // Docker's immutable bind mount source is the daemon-created dedicated
         // directory. The main socket used the daemon run directory instead.
         let source = std::path::Path::new(fields[3]).file_name().and_then(|name| name.to_str()).unwrap_or_default();
-        // Without a resolved environment, recognize any dedicated socket source
-        // to prevent mixed old/new mounts from selecting legacy authority.
-        let matches = directory
-            .as_deref()
-            .map_or_else(|| source.len() == 32 && source.bytes().all(|byte| byte.is_ascii_hexdigit()), |directory| source == directory);
-        if fields[4] == flotilla_environment::environment::CONTAINED_DAEMON_SOCKET_DIRECTORY && matches {
+        if fields[4] == flotilla_environment::environment::CONTAINED_DAEMON_SOCKET_DIRECTORY && source == directory {
             return Ok(true);
         }
     }
@@ -252,16 +215,6 @@ pub(super) async fn resolve_main_caller(
         return Ok(CallerResolution { caller, transport_bound: false });
     };
     let mounts = mounts.ok_or("CallerIdentityUnavailable: peer mount evidence unavailable")?;
-    if mounts.legacy_main_directory && !environment_socket_is_mounted(None, &mounts.mountinfo)? {
-        // Shim `pre-env-socket-vessel-identity`: a vessel from before environment sockets mounts
-        // the main run directory. Retires when no such vessel remains.
-        // A kernel device/inode comparison proves the peer still mounts this
-        // daemon's main run directory, not an environment socket directory.
-        // It works before adoption and without a prior immutable-ID observation.
-        tracing::info!(%container, "using pre-environment-socket vessel identity compatibility");
-        caller.crew = legacy_crew_identity(claims);
-        return Ok(CallerResolution { caller, transport_bound: false });
-    }
     // The container is the backing a contained environment of this home was realised under.
     let reads = daemon.lifecycle_reads();
     let live = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.environments()?.live()))
@@ -276,7 +229,7 @@ pub(super) async fn resolve_main_caller(
         return Err("CallerIdentityAmbiguous: container maps to multiple environments".into());
     }
     let environment = EnvironmentId::new(environment.name);
-    if !environment_socket_is_mounted(Some(&environment), &mounts.mountinfo)? {
+    if !environment_socket_is_mounted(&environment, &mounts.mountinfo)? {
         return Err("CallerIdentityMismatch: container has no matching environment socket mount".into());
     }
     let crews = super::environment_connection::environment_crews(daemon, &environment).await?;
@@ -476,26 +429,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    // Device/inode identity, rather than a directory name or an agent claim,
-    // proves the actual legacy main-directory mount. Symlink aliases preserve
-    // identity; a distinct socket directory and non-directory never match.
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn main_mount_comparison_requires_directory_identity() {
-        let root = tempfile::tempdir().unwrap();
-        let main = root.path().join("run");
-        let bound = root.path().join("environment");
-        let alias = root.path().join("alias");
-        fs::create_dir(&main).unwrap();
-        fs::create_dir(&bound).unwrap();
-        std::os::unix::fs::symlink(&main, &alias).unwrap();
-        fs::write(root.path().join("file"), "not a directory").unwrap();
-        let metadata = fs::metadata(&main).unwrap();
-        assert!(same_directory(&metadata, &fs::metadata(alias).unwrap()));
-        assert!(!same_directory(&metadata, &fs::metadata(bound).unwrap()));
-        assert!(!same_directory(&metadata, &fs::metadata(root.path().join("file")).unwrap()));
     }
 
     // Unavailable kernel evidence must refuse, never downgrade a container to host.

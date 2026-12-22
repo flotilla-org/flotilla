@@ -406,7 +406,7 @@ impl DaemonServer {
             .with_hooks(hook_endpoint.clone())
             .with_link_prefix(daemon_config.web.link_prefix.clone())
             .with_load_metrics(Arc::clone(&load_metrics), daemon_config.http.metrics)
-            .with_commands(remote_command_router.clone(), shutdown_request_tx.clone(), socket_path.clone())
+            .with_commands(remote_command_router.clone(), shutdown_request_tx.clone())
             .into_router();
         Ok(Self {
             daemon,
@@ -810,8 +810,7 @@ async fn handle_client_with_caller(
         }
         MainSocketCaller::Local => {
             let peer = caller::socket_peer_credential(&stream);
-            let socket_path = stream.local_addr().ok().and_then(|address| address.as_pathname().map(Path::to_path_buf));
-            CallerIdentity::UnixPeer { peer, socket_path }
+            CallerIdentity::UnixPeer { peer }
         }
     };
     handle_client_session_with_identity(
@@ -928,7 +927,7 @@ pub struct MainHttp(axum::Router);
 impl MainHttp {
     /// `daemon`'s router, serving hooks with `hooks`, and `/metrics` where its `[http] metrics` says
     /// so, as flotillad's own; a shutdown its commands ask for goes nowhere.
-    pub fn for_daemon(daemon: &Arc<InProcessDaemon>, hooks: HookEndpoint, socket_path: PathBuf) -> Self {
+    pub fn for_daemon(daemon: &Arc<InProcessDaemon>, hooks: HookEndpoint) -> Self {
         let commands = build_remote_command_router(daemon);
         let (shutdown_requests, _) = mpsc::unbounded_channel();
         let logins = Arc::new(http::LoginStore::new(daemon.clock_for_scenarios()));
@@ -936,7 +935,7 @@ impl MainHttp {
         let router = http::HttpRouter::for_daemon(Arc::clone(daemon), logins, http::ListenerOrigin::default())
             .with_hooks(hooks)
             .with_load_metrics(Arc::default(), metrics)
-            .with_commands(commands, shutdown_requests, socket_path)
+            .with_commands(commands, shutdown_requests)
             .into_router();
         Self(router)
     }
@@ -1001,7 +1000,7 @@ fn bind_surface_principal(
 enum CallerIdentity {
     // In-process callers have already crossed their authentication boundary.
     Supplied(Option<Box<flotilla_protocol::CommandCaller>>),
-    UnixPeer { peer: Option<caller::PeerCredential>, socket_path: Option<PathBuf> },
+    UnixPeer { peer: Option<caller::PeerCredential> },
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1062,7 +1061,7 @@ async fn handle_client_session_with_identity(
             if connection_role == Some(ConnectionRole::Client) {
                 // Only framed clients use crew identity; HTTP authority stays on its own path.
                 let (caller, transport_bound) = match identity {
-                    CallerIdentity::UnixPeer { peer, socket_path } => {
+                    CallerIdentity::UnixPeer { peer } => {
                         let namespace = daemon.provisioning_namespace().await;
                         let evidence = tokio::task::spawn_blocking(move || {
                             let claims = caller::claims_from_peer(peer);
@@ -1071,7 +1070,7 @@ async fn handle_client_session_with_identity(
                                 .process
                                 .as_ref()
                                 .filter(|process| process.container.is_some())
-                                .map(|process| caller::peer_mounts(process.pid, socket_path.as_deref()))
+                                .map(|process| caller::peer_mounts(process.pid))
                                 .transpose()?;
                             Ok::<_, String>((caller, claims, mounts))
                         })

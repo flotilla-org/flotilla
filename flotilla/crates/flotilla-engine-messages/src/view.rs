@@ -158,10 +158,6 @@ pub fn condition_leaf(condition: &Condition, work: impl FnOnce(&str, &str) -> Re
             let rest = path.strip_prefix('.').unwrap_or(&path);
             (LeafAddress::Work { convoy, work }, format!(".crew.{}.{rest}", address.name()))
         }
-        Kind::Account => (
-            LeafAddress::Usage { provider: address.get(Kind::Usage).unwrap_or_default().to_owned(), account: address.name().to_owned() },
-            path,
-        ),
         Kind::Artifact => {
             let convoy = address.get(Kind::Convoy).ok_or("an artifact condition names its convoy")?;
             let producer = address.get(Kind::Role).ok_or("an artifact condition names its role")?;

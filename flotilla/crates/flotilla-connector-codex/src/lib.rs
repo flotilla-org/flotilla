@@ -107,8 +107,6 @@ impl SessionLogs for Codex {
             "0.179.0" => Some(&Rollouts),
             // Shim `codex-0-174-session-log`: retires when no host runs a 0.174.0 image.
             "0.174.0" => Some(&Rollouts),
-            // Shim `codex-0-160-session-log`: retires when no host runs a 0.160.0 image.
-            "0.160.0" => Some(&Rollouts),
             _ => None,
         }
     }
@@ -118,9 +116,8 @@ impl SessionLogs for Codex {
     }
 }
 
-/// Codex 0.179.0, recorded in `tests/fixtures/codex-0.179.0.json`, and 0.174.0 and 0.160.0 before it,
-/// recorded in `tests/fixtures/codex-0.174.0.json` and `tests/fixtures/codex-0.160.0.json`, which
-/// wrote the same layout. A thread's rollout is created
+/// Codex 0.179.0, recorded in `tests/fixtures/codex-0.179.0.json`, and 0.174.0 before it, recorded
+/// in `tests/fixtures/codex-0.174.0.json`, which wrote the same layout. A thread's rollout is created
 /// at its first write, `session_meta` first, under the local date. A fork and a revert write a
 /// new rollout whose `session_meta.history_base` names the rollout holding its earlier history;
 /// that one is never written again. The SQLite databases beside the rollouts are rebuilt from

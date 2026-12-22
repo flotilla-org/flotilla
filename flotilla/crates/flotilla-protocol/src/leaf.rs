@@ -50,9 +50,6 @@ pub enum LeafAddress {
     Work { convoy: String, work: String },
     ChangeRequest { service: String, scope: String, number: u64 },
     Issue { service: String, scope: String, number: u64 },
-    // Shim `leaf-usage-address`: retired with the Usage kind; kept so stored conditions decode,
-    // never admitted or observed. Retires when no stored condition names a usage subject.
-    Usage { provider: String, account: String },
     Artifact { convoy: String, producer: String, kind: String, subject: String },
 }
 
@@ -64,7 +61,6 @@ impl LeafAddress {
             Self::Work { .. } => LeafKind::Work,
             Self::ChangeRequest { .. } => LeafKind::ChangeRequest,
             Self::Issue { .. } => LeafKind::Issue,
-            Self::Usage { .. } => LeafKind::Usage,
             Self::Artifact { .. } => LeafKind::Artifact,
         }
     }
@@ -88,9 +84,6 @@ impl FromStr for LeafAddress {
             ["issue", service, scope @ .., number] if !service.is_empty() && !scope.is_empty() => {
                 let number = number.parse().map_err(|_| format!("invalid issue number `{number}` in leaf address `{value}`"))?;
                 Ok(Self::Issue { service: (*service).to_string(), scope: scope.join("/"), number })
-            }
-            ["usage", provider, account] if !provider.is_empty() && !account.is_empty() => {
-                Ok(Self::Usage { provider: (*provider).to_string(), account: (*account).to_string() })
             }
             ["artifact", convoy, producer, kind, subject @ ..]
                 if !convoy.is_empty() && !producer.is_empty() && !kind.is_empty() && !subject.is_empty() =>
@@ -117,7 +110,6 @@ impl fmt::Display for LeafAddress {
             Self::Work { convoy, work } => write!(f, "work/{convoy}/{work}"),
             Self::ChangeRequest { service, scope, number } => write!(f, "cr/{service}/{scope}/{number}"),
             Self::Issue { service, scope, number } => write!(f, "issue/{service}/{scope}/{number}"),
-            Self::Usage { provider, account } => write!(f, "usage/{provider}/{account}"),
             Self::Artifact { convoy, producer, kind, subject } => write!(f, "artifact/{convoy}/{producer}/{kind}/{subject}"),
         }
     }
@@ -131,7 +123,6 @@ pub enum LeafKind {
     Work,
     ChangeRequest,
     Issue,
-    Usage,
     Artifact,
 }
 
@@ -143,7 +134,6 @@ impl fmt::Display for LeafKind {
             Self::Work => "work",
             Self::ChangeRequest => "cr",
             Self::Issue => "issue",
-            Self::Usage => "usage",
             Self::Artifact => "artifact",
         })
     }
@@ -262,12 +252,5 @@ mod tests {
         ] {
             assert!(address.parse::<LeafAddress>().is_err(), "collection or query address must be rejected: {address}");
         }
-    }
-
-    #[test]
-    fn parses_subject_keyed_usage_address() {
-        let leaf: Leaf = "usage/codex/user@example.com .windows.weekly.used-percent > 90".parse().expect("parse usage leaf");
-        assert_eq!(leaf.address, LeafAddress::Usage { provider: "codex".to_string(), account: "user@example.com".to_string() });
-        assert_eq!(leaf.to_string(), "usage/codex/user@example.com .windows.weekly.used-percent > 90");
     }
 }

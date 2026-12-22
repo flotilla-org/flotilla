@@ -82,8 +82,6 @@ impl RowDependencies {
                     ObjectKind::Issue
                 }
                 LeafAddress::Artifact { .. } => ObjectKind::Artifact,
-                // Usage retired (#3824): nothing to watch; admission refuses a usage leaf.
-                LeafAddress::Usage { .. } => continue,
             };
             match address.and_then(|address| record_name(&address).ok_or_else(|| format!("{address} names no record"))) {
                 Ok(name) => {

@@ -15,7 +15,7 @@ pub fn convoy_change_request_id(
     repo_ref: &crate::RepositoryKey,
     forges: &[crate::ForgeSpec],
 ) -> Option<String> {
-    if let Some(bound) = convoy.spec.change_request.as_ref().filter(|bound| bound.repository_ref == *repo_ref) {
+    if let Some(bound) = convoy.spec.change_request().filter(|bound| bound.repository_ref == *repo_ref) {
         return Some(bound.id.clone());
     }
     subject_change_request_id(convoy, repo_ref, forges)

@@ -17,8 +17,8 @@ use flotilla_charter::{
         VERIFICATION_PROVENANCE_ANNOTATION,
     },
     project_declaration::{
-        declaration_directory, parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_PATH_ANNOTATION,
-        BOOTSTRAP_REPOSITORY_ANNOTATION, DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
+        declaration_directory, parse_project_declaration, ProjectDeclaration, BOOTSTRAP_COMMIT_ANNOTATION, BOOTSTRAP_REPOSITORY_ANNOTATION,
+        DECLARATION_FILE, DECLARATION_FILE_ANNOTATION,
     },
 };
 use flotilla_config::FollowedBootstrap;
@@ -745,8 +745,6 @@ impl ProjectService<'_> {
         for (annotation, value) in provenance {
             meta.annotations.insert(annotation, value);
         }
-        // Shim `bootstrap-path-annotation`: accept old annotations, but never rewrite the retired path.
-        meta.annotations.remove(BOOTSTRAP_PATH_ANNOTATION);
         let mut converged =
             existing_project.as_ref().is_none_or(|project| project.spec != spec || project.metadata.annotations != meta.annotations);
         // The Project's own admission is the one refusal a write can still meet, so it is written

@@ -44,7 +44,7 @@ async fn run() -> Result<()> {
             frontend::logs::run_wait(&cli, args.leaves, args.namespace, args.fresher_than, args.timeout, format).await
         }
         Some(SubCommand::Logs(args)) => frontend::logs::run_logs(&cli, args.host.as_deref(), args.since, args.level, args.target).await,
-        Some(SubCommand::Hook(args)) => frontend::hooks::run_hook(&cli, &args.harness, &args.event_type, args.payload.as_deref()).await,
+        Some(SubCommand::Hook(args)) => frontend::hooks::run_hook(&cli, &args.harness, &args.event_type).await,
         Some(SubCommand::Hooks { command }) => frontend::hooks::run_hooks_command(&command).await,
         Some(SubCommand::Artifact { command }) => frontend::artifact::run_artifact_command(&cli, command, format).await,
         Some(SubCommand::SessionLog { command }) => frontend::session_log::run_session_log_command(&cli, command, format).await,

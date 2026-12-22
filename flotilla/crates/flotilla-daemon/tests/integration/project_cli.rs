@@ -20,7 +20,6 @@ use flotilla_charter::ops_entry::SOURCE_COMMIT_ANNOTATION;
 use flotilla_charter::ops_entry::SOURCE_REPOSITORY_ANNOTATION;
 use flotilla_charter::ops_entry::VERIFICATION_PROJECT_ANNOTATION;
 use flotilla_charter::project_declaration::BOOTSTRAP_COMMIT_ANNOTATION;
-use flotilla_charter::project_declaration::BOOTSTRAP_PATH_ANNOTATION;
 use flotilla_charter::project_declaration::BOOTSTRAP_REPOSITORY_ANNOTATION;
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
@@ -402,8 +401,6 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
         CommandValue::ProjectRegistered { name: "flotilla".to_string(), members: 1, moved_from: None }
     );
     let flotilla = backend.keyed::<Project>().get("flotilla", "flotilla").await.expect("flotilla project");
-    // Issue #2484: only portable provenance may be replicated.
-    assert!(!flotilla.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
     // The host-local observation root survives restart even when the bootstrap
     // repository is not itself a Project member. Roots are stored canonical
     // (macOS temp dirs resolve /var to /private/var).
@@ -437,11 +434,6 @@ async fn project_declarations_register_single_and_multi_member_projects_with_pro
         split.spec.repositories.iter().map(|member| member.alias.as_deref()).collect::<Vec<_>>(),
         vec![Some("app"), Some("operations")]
     );
-    for member in &split.spec.repositories {
-        // A Repository keeps no bootstrap stamps on the engine: nothing reads them from it.
-        let repository = backend.keyed::<Repository>().get("flotilla", &member.repo.to_string()).await.expect("member repository");
-        assert!(!repository.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
-    }
 }
 
 // An upgraded Project may have portable bootstrap identity (its declaring
@@ -462,7 +454,6 @@ async fn legacy_project_without_local_bootstrap_requires_reregistration() {
                     .annotations(BTreeMap::from([
                         (BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), key.to_string()),
                         (BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "legacy-commit".to_string()),
-                        (BOOTSTRAP_PATH_ANNOTATION.to_string(), "/another-host/bootstrap".to_string()),
                     ]))
                     .build(),
             ),
@@ -748,10 +739,7 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
         original.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app member").repo.clone();
     let mut drifted = original.spec.clone();
     drifted.display_name = "hand edited".to_string();
-    // Issue #2484: legacy metadata may name another host's bootstrap checkout;
-    // refresh must use this host's observations and retire that annotation.
-    let mut old_meta = InputMeta::from(&original.metadata);
-    old_meta.annotations.insert(BOOTSTRAP_PATH_ANNOTATION.to_string(), "/another-host/bootstrap".to_string());
+    let old_meta = InputMeta::from(&original.metadata);
     projects.apply("flotilla", ApplyMeta::of(&old_meta), drifted.clone()).await.expect("introduce drift");
 
     *commit.write().expect("commit lock should not be poisoned") = "commit-two".to_string();
@@ -771,7 +759,6 @@ async fn project_refresh_rebinds_alias_when_a_superseding_declaration_changes_it
         }
     );
     let refreshed = projects.get("flotilla", "demo").await.expect("refreshed project");
-    assert!(!refreshed.metadata.annotations.contains_key(BOOTSTRAP_PATH_ANNOTATION));
     assert_eq!(refreshed.spec.display_name, "demo");
     assert_eq!(refreshed.spec.default_workflow_ref, "single-agent");
     let app = refreshed.spec.repositories.iter().find(|member| member.alias.as_deref() == Some("app")).expect("app member");
@@ -1091,7 +1078,6 @@ async fn a_replica_project_is_refused_a_refresh_naming_its_home() {
     let mut annotations = BTreeMap::new();
     annotations.insert(BOOTSTRAP_REPOSITORY_ANNOTATION.to_string(), ops_spec.key().to_string());
     annotations.insert(BOOTSTRAP_COMMIT_ANNOTATION.to_string(), "replica-commit".to_string());
-    annotations.insert(BOOTSTRAP_PATH_ANNOTATION.to_string(), tmp.path().to_string_lossy().into_owned());
     let app = RepositorySpec::remote("https://github.com/example/app").expect("app spec");
     let spec = ProjectSpec::builder()
         .display_name("replicated".to_string())
@@ -2496,7 +2482,7 @@ async fn image_check_command_reads_the_ref_and_reports_its_build() {
     ] {
         backend
             .keyed::<ImageLayer>()
-            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name(spec.resource_name()).build()), spec.into())
+            .apply("flotilla", ApplyMeta::of(&InputMeta::builder().name(spec.resource_name()).build()), spec)
             .await
             .expect("layer");
     }

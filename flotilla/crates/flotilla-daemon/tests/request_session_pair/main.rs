@@ -1313,11 +1313,7 @@ async fn router_verb_scenario_table_runs_verbs_at_the_subject_home() {
         };
         let sockets = tempfile::Builder::new().prefix("vr-").tempdir_in("/tmp").expect("socket directory");
         let socket = sockets.path().join("desk.sock");
-        let http = flotilla_daemon::server::MainHttp::for_daemon(
-            &topology.leader,
-            flotilla_daemon::server::HookEndpoint::default(),
-            socket.clone(),
-        );
+        let http = flotilla_daemon::server::MainHttp::for_daemon(&topology.leader, flotilla_daemon::server::HookEndpoint::default());
         let listener = tokio::net::UnixListener::bind(&socket).expect("bind the desk's socket");
         let serving = tokio::spawn(flotilla_daemon_testkit::front_door::serve_http(listener, http));
 
@@ -3310,7 +3306,7 @@ async fn seed_supervision_crew_in(daemon: &InProcessDaemon, namespace: &str, nam
         source: flotilla_resources::TerminalAttentionSource::Hook,
     };
     TerminalRecords::observations(terminals.terminals.as_ref()).update(&launch, |observation| {
-        observation.observe_attention(attention, Some("codex"));
+        observation.observe_attention(attention);
     });
     launch
 }

@@ -331,8 +331,11 @@ fn missing_change_request_is_reported_once_across_terminal_exit_entries() {
         .workspace_slug("flotilla".to_string())
         .subpaths(Vec::new())
         .build()];
-    spec.change_request =
-        Some(BoundChangeRequest::builder().id("1624".to_string()).repository_ref(repo_ref).title("merged change".to_string()).build());
+    spec.declare_subjects(
+        Vec::new(),
+        Some(BoundChangeRequest::builder().id("1624".to_string()).repository_ref(repo_ref).title("merged change".to_string()).build()),
+    )
+    .expect("subjects");
     let convoy = convoy_object("missing-observation", spec, Some(status));
 
     let evaluation = evaluate_landing_settlement(
@@ -918,13 +921,17 @@ async fn reconcile_terminal_bound_change_request(
                 .build(),
         );
     }
-    spec.change_request = Some(
-        BoundChangeRequest::builder()
-            .id("42".to_string())
-            .repository_ref(repo_ref.clone())
-            .title("bound terminal change request".to_string())
-            .build(),
-    );
+    spec.declare_subjects(
+        Vec::new(),
+        Some(
+            BoundChangeRequest::builder()
+                .id("42".to_string())
+                .repository_ref(repo_ref.clone())
+                .title("bound terminal change request".to_string())
+                .build(),
+        ),
+    )
+    .expect("subjects");
     let source = convoy_object("convoy-a", spec, Some(status));
 
     let not_landed = Inspection { landed: Some(false), ..Inspection::default() };

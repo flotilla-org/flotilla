@@ -1664,21 +1664,12 @@ See [recovery](development.md#rehydrating-work-after-host-loss).
 
 ## Cleat submission guard
 
-Crew turns use cleat's atomic paste-and-Enter transaction. In `config.toml`,
-set the controller quiet window in milliseconds:
+Crew turns use cleat's atomic paste-and-Enter transaction, guarded by a fixed
+two-second controller quiet window (`--controller-idle 2s`); there is no setting
+for it. A controller input refusal keeps the turn queued for retry. Screen
+classification still decides readiness; a composer-empty guard will follow when
+cleat supports it.
 
-```toml
-[terminal_pool]
-controller_idle_ms = 1000
-```
-
-The default is 1000 ms, matching the existing screen quiet period. A controller
-input refusal keeps the turn queued for retry. Screen classification still
-decides readiness; a composer-empty guard will follow when cleat supports it.
-
-A zero window disables only the elapsed quiet-time requirement; cleat's
-controller-output fence still applies. An unreadable config prevents constructing
-the pool rather than silently shortening a configured guard to the default.
 This requires the fleet-pinned cleat with `--submit` and `--controller-idle`;
 unsupported flags remain visible transport errors, with no unguarded fallback.
 

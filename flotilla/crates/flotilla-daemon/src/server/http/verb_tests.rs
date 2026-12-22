@@ -739,11 +739,11 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
 }
 
 /// The daemon's own route, with its command routing, as the main socket serves it.
-fn routed(daemon: &Arc<InProcessDaemon>, dir: &std::path::Path) -> Router {
+fn routed(daemon: &Arc<InProcessDaemon>) -> Router {
     let remote = crate::server::build_remote_command_router(daemon);
     let (shutdown, _) = tokio::sync::mpsc::unbounded_channel();
     HttpRouter::for_daemon(Arc::clone(daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
-        .with_commands(remote, shutdown, dir.join("daemon.sock"))
+        .with_commands(remote, shutdown)
         .into_router()
 }
 
@@ -753,7 +753,7 @@ fn routed(daemon: &Arc<InProcessDaemon>, dir: &std::path::Path) -> Router {
 // answer are checked in for clients to test against.
 #[tokio::test]
 async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
-    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let namespace = daemon.provisioning_namespace().await;
     let reads = daemon.resource_reads();
     let engine = daemon.convoy_engine_path();
@@ -769,7 +769,7 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
     engine.keep_by_verdict(&landed, &scope, "operator", "landed").await.expect("keep the work");
     let evidence = flotilla_resources::convoy::engine::SettlementEvidence::after(engine.position().expect("position"));
     engine.deliver(&landed, "claim", &evidence).await.expect("deliver");
-    let router = routed(&daemon, dir.path());
+    let router = routed(&daemon);
 
     let verbs = rows(&router, "/tables/verbs/rows").await;
     let abandon = verbs.iter().find(|verb| verb["name"] == "convoy.abandon").expect("listed");
@@ -805,12 +805,12 @@ async fn convoy_abandon_abandons_each_live_convoy_and_not_a_landed_one() {
 // document refuses writes nothing and is the subject's refusal, and the catalog lists the verbs.
 #[tokio::test]
 async fn the_fleet_weights_verbs_edit_the_fleets_dispatch_weights() {
-    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let namespace = daemon.provisioning_namespace().await;
     let weights = daemon.resource_reads().keyed::<flotilla_resources::DispatchWeights>();
     let meta = flotilla_resources::InputMeta::builder().name(flotilla_resources::dispatch_weights::FLEET_WEIGHTS.into()).build();
     weights.create(&namespace, &meta, flotilla_resources::DispatchWeightsSpec::builtin()).await.expect("weights");
-    let router = routed(&daemon, dir.path());
+    let router = routed(&daemon);
     let verbs = rows(&router, "/tables/verbs/rows").await;
     for name in ["fleet.weigh", "fleet.spell", "fleet.drop", "fleet.surface"] {
         let verb = verbs.iter().find(|verb| verb["name"] == name).unwrap_or_else(|| panic!("{name} listed"));
@@ -916,8 +916,8 @@ fn ndjson(lines: &[Value]) -> String {
 // opening lines are checked in for clients to test against.
 #[tokio::test]
 async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
-    let (dir, daemon) = super::super::tests::empty_daemon().await;
-    let router = routed(&daemon, dir.path());
+    let (_dir, daemon) = super::super::tests::empty_daemon().await;
+    let router = routed(&daemon);
     let mut catalogue = rigging_verbs::Catalogue::new();
     for (table, upsert) in [
         ("verbs", rigging_verbs::Catalogue::upsert_verb as fn(&mut rigging_verbs::Catalogue, rigging_verbs::Fields) -> _),
@@ -993,7 +993,7 @@ async fn a_client_reads_the_convoy_verbs_from_the_daemons_watches() {
 async fn a_bound_row_subject_picks_one_convoys_vessels() {
     use super::table_tests::{call, condition, decode, error_body};
     use futures::StreamExt;
-    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let namespace = daemon.provisioning_namespace().await;
     let mut launches = Vec::new();
     for record in ["convoy-a", "convoy-b"] {
@@ -1006,7 +1006,7 @@ async fn a_bound_row_subject_picks_one_convoys_vessels() {
     for launch in &launches {
         engine.vessels.request(launch, "work", "home");
     }
-    let router = routed(&daemon, dir.path());
+    let router = routed(&daemon);
     let convoys = rows(&router, &format!("/tables/convoys/rows?namespace={namespace}")).await;
     let subject = convoys.iter().find(|row| row["metadata.name"] == json!(launches[0])).expect("convoy-a's row")["address"].clone();
     let subject = subject.as_str().expect("an address").to_owned();

@@ -1322,11 +1322,7 @@ async fn membership_drift(reads: &EnsureReads, namespace: &str, ensure: &Resourc
     let mut workflow = None;
     if !workflow_ref.is_empty() {
         let owners = cascade.as_ref().map_or_else(|| vec![ensure.spec.project_ref.clone()], |cascade| cascade.project_chain.clone());
-        let names = owners
-            .iter()
-            .rev()
-            .map(|owner| materialized_workflow_name(owner, workflow_ref))
-            .chain([flotilla_resources::current_builtin_workflow_name(workflow_ref).to_string()]);
+        let names = owners.iter().rev().map(|owner| materialized_workflow_name(owner, workflow_ref)).chain([workflow_ref.to_string()]);
         for name in names {
             match reads.workflows.get(namespace, &name).await {
                 Ok(found) => {

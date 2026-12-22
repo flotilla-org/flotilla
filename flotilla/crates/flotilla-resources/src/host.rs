@@ -90,9 +90,6 @@ pub struct HostSpec {
     /// Number of Rust crews this host is sized for; does not divide CPU
     /// capacity or build parallelism. Currently no admission or memory budget
     /// consumes it.
-    /// Shim `host-rust-crews-default`: a Host record without it reads the default. Retires when
-    /// every stored Host record holds it.
-    #[serde(default = "default_expected_concurrent_rust_crews")]
     pub expected_concurrent_rust_crews: u32,
     /// ADR 0047: absent means placement-host builds; retain default for one roll.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -108,10 +105,6 @@ pub struct HostSpec {
     /// omit it (ADR 0047).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub single_tenant: bool,
-}
-
-const fn default_expected_concurrent_rust_crews() -> u32 {
-    4
 }
 
 impl Default for HostSpec {
@@ -150,10 +143,10 @@ impl HostSpec {
 pub enum HostConnection {
     #[default]
     Daemon,
-    // Shim `host-agentless-ssh-alias`: reads the old name `agentless_ssh`, which the cut-over
-    // import meets in older stores. Retires when no stored Host holds it.
-    #[serde(alias = "agentless_ssh")]
-    SshHost { owning_daemon: String, destination: String },
+    SshHost {
+        owning_daemon: String,
+        destination: String,
+    },
 }
 
 impl HostConnection {
@@ -282,7 +275,7 @@ pub struct FulfilmentFacts {
     pub observed_at: DateTime<Utc>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FulfilmentImage {
     pub image_ref: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,22 +286,6 @@ pub struct FulfilmentImage {
 impl From<String> for FulfilmentImage {
     fn from(image_ref: String) -> Self {
         Self { image_ref, local_image_id: None, registry_digest: None }
-    }
-}
-impl<'de> Deserialize<'de> for FulfilmentImage {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        // Shim `fulfilment-image-string`: reads the old bare image string. Retires when no stored
-        // record holds one.
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Record {
-            Legacy(String),
-            Current { image_ref: String, local_image_id: Option<String>, registry_digest: Option<String> },
-        }
-        Ok(match Record::deserialize(deserializer)? {
-            Record::Legacy(image_ref) => image_ref.into(),
-            Record::Current { image_ref, local_image_id, registry_digest } => Self { image_ref, local_image_id, registry_digest },
-        })
     }
 }
 
@@ -573,7 +550,6 @@ mod build_parallelism_tests {
 /// ```
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 #[builder(on(String, into))]
-#[serde(from = "StoredHostCondition")]
 pub struct HostCondition {
     #[serde(rename = "type")]
     pub condition_type: String,
@@ -600,37 +576,6 @@ impl HostCondition {
 
     pub fn blocks_readiness(&self) -> bool {
         self.blocks_readiness && self.value == ConditionValue::False
-    }
-}
-
-// Shim `host-condition-observation-default`: older Host conditions lack an observation decision;
-// they keep their old admission-blocking policy until their owner republishes an explicit
-// classification. Retires when no stored Host condition lacks one. Never default new builders.
-#[derive(Deserialize)]
-struct StoredHostCondition {
-    #[serde(rename = "type")]
-    condition_type: String,
-    value: ConditionValue,
-    reason: String,
-    message: String,
-    observed_at: DateTime<Utc>,
-    #[serde(default = "default_true")]
-    blocks_readiness: bool,
-    #[serde(default)]
-    blocks_forge_observation: Option<bool>,
-}
-
-impl From<StoredHostCondition> for HostCondition {
-    fn from(stored: StoredHostCondition) -> Self {
-        Self {
-            condition_type: stored.condition_type,
-            value: stored.value,
-            reason: stored.reason,
-            message: stored.message,
-            observed_at: stored.observed_at,
-            blocks_readiness: stored.blocks_readiness,
-            blocks_forge_observation: stored.blocks_forge_observation.unwrap_or(stored.blocks_readiness),
-        }
     }
 }
 

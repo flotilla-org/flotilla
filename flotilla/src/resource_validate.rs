@@ -244,20 +244,12 @@ async fn validate_daemon_with_preview(
         return Err(eyre!("daemon kind discovery failed: {status}: {body}"));
     };
 
-    let mut collections = kind_namespaces.into_iter().map(|(kind, namespaces)| (base.to_string(), kind, namespaces)).collect::<Vec<_>>();
-    for prefix in additional_stores {
-        // Deliberately fail closed: admitting an unknown store would skip
-        // persisted records that this candidate cannot inventory before a roll.
-        // Shim `observed-store-prefix`: only older daemons advertise `/observed`, their replicated
-        // observations. Retires when no host advertises it.
-        if prefix != "/observed" {
-            return Err(eyre!("unknown advertised resource store {prefix:?}"));
-        }
-        let store_base = format!("{base}{prefix}");
-        let document: Value = daemon.get(format!("{store_base}/apis/flotilla.work/v1")).await?.error_for_status()?.json()?;
-        collections
-            .extend(discovery_kind_namespaces(&document)?.into_iter().map(|(kind, namespaces)| (store_base.clone(), kind, namespaces)));
+    // Deliberately fail closed: admitting an unknown store would skip
+    // persisted records that this candidate cannot inventory before a roll.
+    if let Some(prefix) = additional_stores.first() {
+        return Err(eyre!("unknown advertised resource store {prefix:?}"));
     }
+    let collections = kind_namespaces.into_iter().map(|(kind, namespaces)| (base.to_string(), kind, namespaces)).collect::<Vec<_>>();
 
     let mut failed = false;
     let mut count = 0;
@@ -413,7 +405,7 @@ async fn validate_daemon_with_preview(
             }
         }
     }
-    // Build the old-endpoint fallback lazily, once for all namespaces.
+    // Build the local inspection lazily, once for all namespaces.
     let mut local_inventory = None;
     for (namespace, registered) in projects {
         let response = daemon.get(format!("{base}/apis/flotilla.work/v1/namespaces/{namespace}/operationalentries")).await?;
@@ -423,20 +415,15 @@ async fn validate_daemon_with_preview(
             validate_ops_inventory(&serde_json::from_value(document)?)
         } else {
             let body = body.unwrap_or_default();
-            let absent = ops_inventory_endpoint_absent(status, &body);
             match local_roots {
                 // A peer's inventory can only be replaced by inspection on that host.
-                None if absent => Err(eyre!("ops inventory endpoint not found on peer; run the candidate validation on that host")),
                 None => Err(eyre!("{namespace}: cannot inspect operational entries: {body}")),
                 Some(roots) => {
                     // The gate checks the candidate's selection and parsing rules, so on
                     // this host a refusal from the running daemon's inventory (which applies
                     // the previous generation's rules) is re-inspected by the candidate
-                    // rather than blocking the fix for it. An absent endpoint never means
-                    // an empty inventory either.
-                    if !absent {
-                        eprintln!("{namespace}: running daemon refused its ops inventory ({status}: {body}); inspecting this host's checkouts with the candidate");
-                    }
+                    // rather than blocking the fix for it.
+                    eprintln!("{namespace}: running daemon refused its ops inventory ({status}: {body}); inspecting this host's checkouts with the candidate");
                     async {
                         if local_inventory.is_none() {
                             local_inventory = Some(local_ops_inventory(roots).await);
@@ -622,20 +609,6 @@ fn discovery_kind_namespaces(document: &Value) -> Result<Vec<(String, Vec<String
             Ok((kind, found))
         })
         .collect::<Result<Vec<_>>>()
-}
-
-/// Whether a daemon lacks the operational-entries inventory endpoint. Previous
-/// generations either have no route (404) or reject the kind as unknown (400),
-/// and both fall back to candidate-side local inspection. Validating a peer
-/// without local roots fails closed either way; on the daemon's own host the
-/// candidate also re-inspects after any other inventory refusal.
-///
-/// Shim `ops-inventory-endpoint-absent`: the 400 match is coupled to older daemons' message for
-/// an unregistered kind ("unknown resource kind '<kind>' (supported: ...)"). Retires when every
-/// host serves the endpoint.
-#[cfg(unix)]
-fn ops_inventory_endpoint_absent(status: reqwest::StatusCode, body: &str) -> bool {
-    status == reqwest::StatusCode::NOT_FOUND || (status == reqwest::StatusCode::BAD_REQUEST && body.contains("unknown resource kind"))
 }
 
 #[cfg(unix)]
@@ -925,8 +898,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        collect_files, inspect_validation_roots, ops_inventory_endpoint_absent, parse_documents, validate_daemon, validate_grant_documents,
-        validate_path, validate_project_ops, VALIDATION_INSPECTION_HOST,
+        collect_files, inspect_validation_roots, parse_documents, validate_daemon, validate_grant_documents, validate_path,
+        validate_project_ops, VALIDATION_INSPECTION_HOST,
     };
 
     /// Record `meta.name` in `namespace` as the daemon's resource API lists it.
@@ -1012,19 +985,6 @@ mod tests {
     }
 
     #[test]
-    fn previous_generation_daemons_fall_back_to_local_ops_inspection() {
-        // A previous-generation daemon rejects the new kind as unknown (live r445 behaviour):
-        // the pre-roll check must inspect ops locally, not fail the install.
-        let unknown = "invalid resource: unknown resource kind 'operationalentries' (supported: artifacts, convoys)";
-        assert!(ops_inventory_endpoint_absent(reqwest::StatusCode::BAD_REQUEST, unknown));
-        assert!(ops_inventory_endpoint_absent(reqwest::StatusCode::NOT_FOUND, ""));
-        // Real refusals stay refusals.
-        assert!(!ops_inventory_endpoint_absent(reqwest::StatusCode::BAD_REQUEST, "invalid namespace"));
-        assert!(!ops_inventory_endpoint_absent(reqwest::StatusCode::UNPROCESSABLE_ENTITY, "unknown resource kind"));
-        assert!(!ops_inventory_endpoint_absent(reqwest::StatusCode::INTERNAL_SERVER_ERROR, ""));
-    }
-
-    #[test]
     fn reports_the_nested_field_of_a_stale_manifest() {
         let yaml = "apiVersion: flotilla.work/v1\nkind: CredentialSpec\nmetadata:\n  name: lab\nspec:\n  consumer:\n    adapter: forgejo\n    server_url: https://forge.example\n    username: bot\n  source: {}\n  lifecycle: {}\n";
         let document = &parse_documents(Path::new("credential.yaml"), yaml).expect("parse yaml")[0];
@@ -1081,11 +1041,10 @@ mod tests {
         super::validate_stored_record(&document).expect("previous-generation Host record decodes");
     }
 
-    // Process-boundary stand-in serves previous-generation raw records. The
-    // candidate inspects every advertised store, and a retired field
+    // Process-boundary stand-in serves previous-generation raw records: a retired field
     // (`legacy_message_receipts`) decodes and is dropped.
     #[tokio::test]
-    async fn daemon_gate_reads_every_advertised_store() {
+    async fn daemon_gate_decodes_previous_generation_records() {
         use flotilla_resources::{TerminalSession, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus};
         use tokio::{
             io::{AsyncReadExt, AsyncWriteExt},
@@ -1106,9 +1065,8 @@ mod tests {
             );
             let mut document = serde_json::to_value(record.to_k8s_object()).unwrap();
             document["status"] = serde_json::to_value(TerminalSessionStatus::default()).unwrap();
-            let mut old = document.clone();
             if legacy {
-                old["status"]["legacy_message_receipts"] = serde_json::json!({"old-input":{"sender":null,"receiver":null}});
+                document["status"]["legacy_message_receipts"] = serde_json::json!({"old-input":{"sender":null,"receiver":null}});
             }
             let socket_dir = TestSocketDir::new();
             let socket = socket_dir.socket_path("old-message-api.sock");
@@ -1117,19 +1075,11 @@ mod tests {
                 for (path, body) in [
                     (
                         "/apis/flotilla.work/v1",
-                        serde_json::json!({"kinds":["terminalsessions"], "namespaces":{"terminalsessions":["flotilla"]},"stores":["/observed"]}),
-                    ),
-                    (
-                        "/observed/apis/flotilla.work/v1",
                         serde_json::json!({"kinds":["terminalsessions"], "namespaces":{"terminalsessions":["flotilla"]}}),
                     ),
                     (
                         "/apis/flotilla.work/v1/namespaces/flotilla/terminalsessions?replicaSources=true",
                         serde_json::json!({"items":[document]}),
-                    ),
-                    (
-                        "/observed/apis/flotilla.work/v1/namespaces/flotilla/terminalsessions?replicaSources=true",
-                        serde_json::json!({"items":[old]}),
                     ),
                 ] {
                     let (mut stream, _) = listener.accept().await.unwrap();
@@ -1145,7 +1095,7 @@ mod tests {
                     stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
                 }
             });
-            assert_eq!(validate_daemon(&socket, None, None).await.expect("every store's records decode"), 2);
+            assert_eq!(validate_daemon(&socket, None, None).await.expect("the records decode"), 1);
             server.await.unwrap();
         }
     }
@@ -1198,12 +1148,7 @@ mod tests {
                             kinds.push("workflowtemplates");
                             namespaces["workflowtemplates"] = serde_json::json!(["flotilla"]);
                         }
-                        serde_json::json!({"kinds":kinds,"namespaces":namespaces,"stores":["/observed"]})
-                    } else if path == "/observed/apis/flotilla.work/v1" {
-                        serde_json::json!({"kinds":["workflowtemplates"],"namespaces":{"workflowtemplates":["flotilla"]}})
-                    } else if path.starts_with("/observed/") {
-                        assert!(path.ends_with("workflowtemplates?replicaSources=true"));
-                        serde_json::json!({"items":[template.clone()]})
+                        serde_json::json!({"kinds":kinds,"namespaces":namespaces})
                     } else if path.ends_with("/projects?replicaSources=true") {
                         serde_json::json!({"items":[project.clone()]})
                     } else if path.ends_with("/projects?includeReplicas=true") {

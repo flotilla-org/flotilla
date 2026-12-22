@@ -203,8 +203,11 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
                     subpaths: Vec::new(),
                 }])
                 .build();
-            spec.change_request =
-                Some(BoundChangeRequest { id: id.to_string(), repository_ref: repository_key.clone(), title: format!("PR {id}") });
+            spec.declare_subjects(
+                Vec::new(),
+                Some(BoundChangeRequest { id: id.to_string(), repository_ref: repository_key.clone(), title: format!("PR {id}") }),
+            )
+            .expect("subjects");
             super::support::admit(&daemon, &format!("convoy-{id}"), spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
             subjects.push(
                 ChangeRequestKey::new(
@@ -243,7 +246,8 @@ async fn live_bound_observation_batches_two_repositories_and_caches_rate_limit()
             subpaths: Vec::new(),
         }])
         .build();
-    spec.change_request = Some(BoundChangeRequest { id: "6".into(), repository_ref: repository_key, title: "PR 6".into() });
+    spec.declare_subjects(Vec::new(), Some(BoundChangeRequest { id: "6".into(), repository_ref: repository_key, title: "PR 6".into() }))
+        .expect("subjects");
     super::support::admit(&daemon, "convoy-6", spec, flotilla_engine_convoys_testkit::single_agent("coder")).await;
     daemon.change_request_observation_source.observe(first).await.expect("expanded batch");
     assert_eq!(runner.calls.lock().expect("calls").len(), 3, "a new bound CR invalidates its repository batch");

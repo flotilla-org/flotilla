@@ -227,10 +227,8 @@ impl ProjectService<'_> {
             for other in layers.definitions(namespace).await.map_err(|error| error.to_string())? {
                 let charter_authored = other.metadata.deletion_timestamp.is_none()
                     && other.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) != Some(PROJECT_IMAGE_MANAGER)
-                    && other
-                        .spec
-                        .current()
-                        .is_some_and(|spec| spec.source == ImageLayerSource::Project && spec.project.as_deref() == Some(project));
+                    && other.spec.source == ImageLayerSource::Project
+                    && other.spec.project.as_deref() == Some(project);
                 if charter_authored {
                     return Err(format!(
                         "project `{project}` defines its image layer twice: `{PROJECT_IMAGE_LAYER_PATH}/` in its declaring repository and \
@@ -255,10 +253,10 @@ impl ProjectService<'_> {
             }
             // The definition, not the revision, is the layer: an unrelated
             // commit to the repository leaves an unchanged layer untouched.
-            if current.as_ref().is_none_or(|current| current.spec.current() != Some(layer)) {
+            if current.as_ref().is_none_or(|current| &current.spec != layer) {
                 let meta = InputMeta::builder().name(name.clone()).labels(labels).annotations(annotations).build();
                 layers
-                    .apply(namespace, ApplyMeta::of(&meta), layer.clone().into())
+                    .apply(namespace, ApplyMeta::of(&meta), layer.clone())
                     .await
                     .map_err(|error| format!("apply ImageLayer `{name}`: {error}"))?;
             }
@@ -720,7 +718,7 @@ mod tests {
             })
         );
         let layer = layers.get("flotilla", &layer_name("1.0.0")).await.expect("project layer");
-        let spec = layer.spec.current().expect("current");
+        let spec = &layer.spec;
         assert_eq!((spec.source, spec.project.as_deref(), spec.tier), (ImageLayerSource::Project, Some("app"), ImageLayerTier::Project));
         assert_eq!(spec.context_files["apt.txt"].content, "libx11-dev\n");
         service.reconcile_project_image_layers().await.expect("unchanged");
@@ -819,7 +817,7 @@ mod tests {
                         ]))
                         .build(),
                 ),
-                charter.clone().into(),
+                charter.clone(),
             )
             .await
             .expect("charter-authored layer");

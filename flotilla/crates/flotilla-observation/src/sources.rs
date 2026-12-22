@@ -185,7 +185,7 @@ impl crate::issue_observer::IssueObservationSource for ProviderIssueObservationS
             .await
             .map_err(|error| error.to_string())?
             .into_iter()
-            .flat_map(|convoy| convoy.object.spec.issues)
+            .flat_map(|convoy| convoy.object.spec.issues().cloned().collect::<Vec<_>>())
             .map(|issue| issue.reference)
             .find(|reference| issue_reference_address(reference, &forges).is_ok_and(|address| &address == subject.address()))
             .unwrap_or(fallback);
@@ -330,9 +330,7 @@ impl ProviderChangeRequestObservationSource {
             if convoy.object.status.as_ref().is_some_and(|status| status.phase.is_terminal()) {
                 continue;
             }
-            if let Some(bound) =
-                convoy.object.spec.change_request.as_ref().filter(|bound| bound.repository_ref == repository.object.spec.key())
-            {
+            if let Some(bound) = convoy.object.spec.change_request().filter(|bound| bound.repository_ref == repository.object.spec.key()) {
                 if let Ok(number) = bound.id.parse() {
                     numbers.insert(number);
                 }

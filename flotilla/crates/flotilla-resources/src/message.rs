@@ -317,13 +317,6 @@ impl MessageSpec {
         }
         let mut left = self.clone();
         let mut right = other.clone();
-        // Shim `message-delivery-condition-compare`: an admission stored without a delivery
-        // condition retries without changing its immutable spec; delivery recovers the old guard
-        // from the workflow receipt. Retires when no stored Message lacks a delivery condition.
-        if left.delivery_condition.is_none() || right.delivery_condition.is_none() {
-            left.delivery_condition = None;
-            right.delivery_condition = None;
-        }
         let digest = |spec: &Self| spec.body_digest.clone().unwrap_or_else(|| message_body_digest(&spec.body));
         let same_body = digest(&left) == digest(&right);
         left.body.clear();

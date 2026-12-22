@@ -300,22 +300,6 @@ enum EnvironmentInfoTagged {
     },
 }
 
-#[derive(Debug, Deserialize)]
-struct LegacyProvisionedEnvironmentInfo {
-    id: EnvironmentId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    display_name: Option<String>,
-    image: ImageId,
-    status: EnvironmentStatus,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum EnvironmentInfoRepr {
-    Tagged(EnvironmentInfoTagged),
-    LegacyProvisioned(LegacyProvisionedEnvironmentInfo),
-}
-
 impl From<EnvironmentInfoTagged> for EnvironmentInfo {
     fn from(value: EnvironmentInfoTagged) -> Self {
         match value {
@@ -325,18 +309,9 @@ impl From<EnvironmentInfoTagged> for EnvironmentInfo {
     }
 }
 
-impl From<LegacyProvisionedEnvironmentInfo> for EnvironmentInfo {
-    fn from(value: LegacyProvisionedEnvironmentInfo) -> Self {
-        Self::Provisioned { id: value.id, display_name: value.display_name, image: value.image, status: value.status }
-    }
-}
-
 impl<'de> Deserialize<'de> for EnvironmentInfo {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        match EnvironmentInfoRepr::deserialize(deserializer)? {
-            EnvironmentInfoRepr::Tagged(value) => Ok(value.into()),
-            EnvironmentInfoRepr::LegacyProvisioned(value) => Ok(value.into()),
-        }
+        EnvironmentInfoTagged::deserialize(deserializer).map(Into::into)
     }
 }
 
@@ -463,22 +438,6 @@ token_env_vars: []
     fn environment_info_requires_image_for_provisioned_environments() {
         serde_json::from_str::<EnvironmentInfo>(r#"{"kind":"provisioned","id":"env-provisioned","status":"Stopped"}"#)
             .expect_err("provisioned environments should require an image");
-    }
-
-    #[test]
-    fn environment_info_deserializes_legacy_provisioned_shape_without_kind() {
-        let info: EnvironmentInfo = serde_json::from_str(r#"{"id":"env-provisioned","image":"ubuntu:24.04","status":"Stopped"}"#)
-            .expect("legacy provisioned environments without kind should still deserialize");
-
-        assert_eq!(
-            info,
-            EnvironmentInfo::Provisioned {
-                id: EnvironmentId::new("env-provisioned"),
-                display_name: None,
-                image: ImageId::new("ubuntu:24.04"),
-                status: EnvironmentStatus::Stopped,
-            }
-        );
     }
 }
 

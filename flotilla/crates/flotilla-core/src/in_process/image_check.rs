@@ -27,8 +27,8 @@ use flotilla_provisioning::engine::image_build_actuator::build_logs_of;
 use flotilla_resources::{image_build_records::ImageBuildRecord, lifecycle_reads::LifecycleReads};
 use flotilla_resources::{
     parse_layer_directory, CapabilityNeed, CharterSource, FleetDesignation, Forge, Host, ImageBuildSpec, ImageCatalogue, ImageDelivery,
-    ImageLayer, ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageRequest, ImageResolutionError, Project, ProjectSpec,
-    Repository, ResourceError, MANAGED_BY_LABEL,
+    ImageLayer, ImageLayerSource, ImageLayerSpec, ImageRequest, ImageResolutionError, Project, ProjectSpec, Repository, ResourceError,
+    MANAGED_BY_LABEL,
 };
 use flotilla_store::kind_ports::{KindKeyed, KindListed};
 use flotilla_store::CascadeSources;
@@ -248,18 +248,16 @@ async fn catalogue_with_branch_layer(
     let mut charter_layer = None;
     let mut specs = Vec::new();
     for layer in flotilla_admission::image_build::declared_image_layers(layers, namespace).await? {
-        if let Some(spec) = layer.spec.current() {
-            if spec.source == ImageLayerSource::Project && spec.project.as_deref() == Some(project) {
-                if layer.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(PROJECT_IMAGE_MANAGER) {
-                    continue;
-                }
-                charter_layer = Some(layer.metadata.name.clone());
+        if layer.spec.source == ImageLayerSource::Project && layer.spec.project.as_deref() == Some(project) {
+            if layer.metadata.labels.get(MANAGED_BY_LABEL).map(String::as_str) == Some(PROJECT_IMAGE_MANAGER) {
+                continue;
             }
+            charter_layer = Some(layer.metadata.name.clone());
         }
         specs.push(layer.spec);
     }
-    specs.extend(branch_layer.map(ImageLayerResourceSpec::from));
-    Ok((ImageCatalogue::from_specs(&specs), charter_layer))
+    specs.extend(branch_layer);
+    Ok((ImageCatalogue::new(specs), charter_layer))
 }
 
 /// The layer names a resolution error names.

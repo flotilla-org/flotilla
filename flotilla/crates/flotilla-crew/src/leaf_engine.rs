@@ -494,8 +494,8 @@ pub(crate) use supervision::EscalationAdmission;
 mod turn_delivery;
 mod wake;
 
+pub(crate) use stalls::crew_role_address;
 pub use stalls::NO_EXIT_STALL_EVIDENCE;
-pub(crate) use stalls::{crew_role_address, supervision_message_source};
 pub use supervision::supervises;
 pub(crate) use turn_delivery::turn_message_producer_key;
 

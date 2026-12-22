@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::OnceLock};
 
 use serde_json::Value;
 
-use crate::{builtin_workflow_templates, stdlib::stdlib_image_layers, ImageLayerResourceSpec, MANAGED_BY_LABEL};
+use crate::{builtin_workflow_templates, stdlib::stdlib_image_layers, MANAGED_BY_LABEL};
 
 /// The `managed-by` label a built-in workflow template carries.
 pub const BUILTIN_MANAGER: &str = "builtin";
@@ -49,8 +49,7 @@ pub fn builtin_definitions(kind: &str) -> Result<&'static [BuiltinDefinition], S
                 let mut layers: Vec<_> = stdlib
                     .iter()
                     .map(|layer| {
-                        let spec = ImageLayerResourceSpec::from(layer.clone());
-                        definition(layer.resource_name(), STDLIB_MANAGER, serde_json::to_value(spec).expect("a layer serializes"))
+                        definition(layer.resource_name(), STDLIB_MANAGER, serde_json::to_value(layer).expect("a layer serializes"))
                     })
                     .collect();
                 layers.sort_by(|left, right| left.name.cmp(&right.name));

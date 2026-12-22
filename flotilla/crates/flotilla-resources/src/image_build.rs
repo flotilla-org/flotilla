@@ -149,27 +149,10 @@ impl PlacedImageIdentity {
     }
 }
 
-/// Stored host inventory. Shim `local-image-inventory-list`: an old host-only list decodes
-/// without attributing its contents to an arbitrary provider. Retires when no stored host
-/// inventory is a list.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+/// Stored host inventory: each cache instance's held digests.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct LocalImageInventories(pub BTreeMap<String, BTreeSet<String>>);
-
-impl<'de> Deserialize<'de> for LocalImageInventories {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Record {
-            PerCache(BTreeMap<String, BTreeSet<String>>),
-            Legacy(BTreeSet<String>),
-        }
-        Ok(match Record::deserialize(deserializer)? {
-            Record::PerCache(caches) => Self(caches),
-            Record::Legacy(_digests) => Self::default(),
-        })
-    }
-}
 
 impl LocalImageInventories {
     /// An omitted instance resolves only when exactly one cache is observed.

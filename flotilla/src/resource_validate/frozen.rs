@@ -175,9 +175,6 @@ impl Probes for CandidateProbes<'_> {
             if inventory
                 .and_then(|value| serde_json::from_value::<flotilla_resources::LocalImageInventories>(value.clone()).ok())
                 .is_some_and(|inventory| inventory.0.values().any(|held| held.contains(reference) || held.contains(digest)))
-                // Shim `local-image-inventory-list`: old host-only evidence can establish
-                // fleet-wide existence, but never a specific cache.
-                || inventory.and_then(Value::as_array).is_some_and(|held| held.iter().any(|value| value == reference || value == digest))
             {
                 return Ok(());
             }
@@ -389,15 +386,9 @@ pub(super) async fn check(
         } else {
             // Pending admissions still depend on a live definition. They have
             // no snapshot yet, so confirm the candidate can admit the workflow.
-            let canonical = flotilla_resources::current_builtin_workflow_name(workflow_ref);
             let template = inventory
                 .iter()
-                .find(|document| document["kind"] == "WorkflowTemplate" && namespace(document) == ns && name(document) == workflow_ref)
-                .or_else(|| {
-                    inventory
-                        .iter()
-                        .find(|document| document["kind"] == "WorkflowTemplate" && namespace(document) == ns && name(document) == canonical)
-                });
+                .find(|document| document["kind"] == "WorkflowTemplate" && namespace(document) == ns && name(document) == workflow_ref);
             let result = template.ok_or_else(|| "pending workflow definition is unavailable".to_string()).and_then(|template| {
                 let spec: WorkflowTemplateSpec = serde_json::from_value(template["spec"].clone()).map_err(|error| error.to_string())?;
                 flotilla_resources::validate(&spec).map_err(|errors| format!("workflow is not executable: {errors:?}"))

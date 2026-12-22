@@ -538,7 +538,6 @@ where
     }
 
     async fn observe(&self, record: &TerminalRecord, session_id: &str) {
-        let adapter = record.agent().map(|agent| agent.adapter.clone());
         match self.provider.daemon_reach(record).await {
             Ok(unreachable) => {
                 self.records.observations().update(&record.name, |observation| observation.daemon_unreachable = unreachable);
@@ -558,9 +557,9 @@ where
                     .as_ref()
                     .filter(|attention| attention.source == flotilla_resources::TerminalAttentionSource::Screen)
                     .map(|_| reading.obstruction.clone());
-                self.records.observations().update(&record.name, |observation| {
-                    observation.observe(reading.attention, obstruction, reading.occupancy, adapter.as_deref())
-                });
+                self.records
+                    .observations()
+                    .update(&record.name, |observation| observation.observe(reading.attention, obstruction, reading.occupancy));
             }
             Ok(None) => {
                 // Evidence that aged out says nothing any more.

@@ -63,9 +63,6 @@ pub struct ClaudeAiUtilityConfig {
 
 #[derive(Debug, Clone, Default, Deserialize, Serialize)]
 pub struct TerminalPoolConfig {
-    /// Shim `controller-idle-ms`: the retired setting, accepted and unused; crew deliveries always
-    /// use a 2s cleat guard. Retires when no host's config holds it.
-    pub controller_idle_ms: Option<u64>,
     #[serde(flatten)]
     pub preference: ProviderPreference,
 }

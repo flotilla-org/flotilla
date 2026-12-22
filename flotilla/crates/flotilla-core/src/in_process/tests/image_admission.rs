@@ -76,7 +76,7 @@ async fn fixture(layers: Vec<ImageLayerSpec>, image: Option<ImageSelection>) -> 
     for spec in layers {
         resources
             .keyed::<ImageLayer>()
-            .apply(NS, flotilla_store::kind_ports::ApplyMeta::of(&test_meta(&spec.resource_name())), spec.into())
+            .apply(NS, flotilla_store::kind_ports::ApplyMeta::of(&test_meta(&spec.resource_name())), spec)
             .await
             .expect("layer");
     }

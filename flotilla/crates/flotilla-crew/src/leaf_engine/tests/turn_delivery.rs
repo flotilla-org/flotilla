@@ -521,18 +521,22 @@ async fn issue_turn_delivery_fires_once_for_changed_issue() {
             .workspace_slug("flotilla".into())
             .subpaths(Vec::new())
             .build()])
-        .issues(vec![flotilla_resources::ConvoyIssue {
-            reference: reference.clone(),
-            repository_ref: None,
-            snapshot: flotilla_resources::IssueSnapshot {
-                title: "Issue".into(),
-                body: None,
-                state: flotilla_protocol::IssueState::Open,
-                labels: vec![],
-                as_of: flotilla_resources::clock::now(),
-            },
-        }])
-        .build();
+        .build()
+        .with_subjects(
+            vec![flotilla_resources::ConvoyIssue {
+                reference: reference.clone(),
+                repository_ref: None,
+                snapshot: flotilla_resources::IssueSnapshot {
+                    title: "Issue".into(),
+                    body: None,
+                    state: flotilla_protocol::IssueState::Open,
+                    labels: vec![],
+                    as_of: flotilla_resources::clock::now(),
+                },
+            }],
+            None,
+        )
+        .expect("subjects");
     let convoys = surface.listed::<Convoy>();
     let claim_at = flotilla_resources::clock::now() - chrono::Duration::seconds(2);
     // The coder kept the decision ledger it owed, at https://example.com/ledger: the launch is landing.
@@ -1345,8 +1349,12 @@ async fn artifact_rounds_at_one_head_hold_until_the_head_moves() {
             .workspace_slug("flotilla".into())
             .subpaths(Vec::new())
             .build()])
-        .change_request(BoundChangeRequest::builder().id("1392".into()).repository_ref(repo_ref).title("rounds".into()).build())
-        .build();
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(BoundChangeRequest::builder().id("1392".into()).repository_ref(repo_ref).title("rounds".into()).build()),
+        )
+        .expect("subjects");
     let convoys = surface.listed::<Convoy>();
     let base = flotilla_resources::clock::now();
     // The coder kept what it owed: the launch is landing.

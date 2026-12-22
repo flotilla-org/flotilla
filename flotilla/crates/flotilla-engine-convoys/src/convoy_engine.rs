@@ -77,7 +77,8 @@ impl ConvoyEngine {
         let produced: Vec<Subject> = match convoy.spec.continuation {
             Some(_) => convoy
                 .spec
-                .declared_subjects()?
+                .subjects
+                .clone()
                 .into_iter()
                 .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Produces)
                 .map(|entry| entry.subject)

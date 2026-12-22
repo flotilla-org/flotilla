@@ -28,118 +28,15 @@ pub const MAX_CONTEXT_FILE_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImageLayer;
 impl Resource for ImageLayer {
-    type Spec = ImageLayerResourceSpec;
+    type Spec = ImageLayerSpec;
     type Status = ();
     type StatusPatch = NoStatusPatch;
     const API_PATHS: ApiPaths =
         ApiPaths { group: "flotilla.work", version: crate::resource::API_VERSION, plural: "imagelayers", kind: "ImageLayer" };
     const REPLICATION_CLASS: ReplicationClass = ReplicationClass::Definitions;
-    /// Retired records stay admissible so that previous-generation manifests in
-    /// ops repositories apply during the roll; they are inert for resolution.
     fn validate_spec(_meta: &InputMeta, spec: &Self::Spec) -> Result<(), ResourceError> {
-        match spec {
-            ImageLayerResourceSpec::Current(spec) => spec.validate().map_err(ResourceError::invalid),
-            ImageLayerResourceSpec::Retired => Ok(()),
-        }
+        spec.validate().map_err(ResourceError::invalid)
     }
-}
-
-/// The stored spec of an ImageLayer: a current definition, or (shim `retired-staged-image-layer`)
-/// a retired staged-layer record that is ignored by resolution. Retired values serialize as
-/// `{"retired": true}`, never as the old shape. The shim retires when no stored ImageLayer or ops
-/// manifest holds a staged record.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum ImageLayerResourceSpec {
-    Current(Box<ImageLayerSpec>),
-    Retired,
-}
-
-impl ImageLayerResourceSpec {
-    pub fn current(&self) -> Option<&ImageLayerSpec> {
-        match self {
-            Self::Current(spec) => Some(spec),
-            Self::Retired => None,
-        }
-    }
-
-    pub fn into_current(self) -> Option<ImageLayerSpec> {
-        match self {
-            Self::Current(spec) => Some(*spec),
-            Self::Retired => None,
-        }
-    }
-
-    pub fn is_retired(&self) -> bool {
-        matches!(self, Self::Retired)
-    }
-}
-
-impl From<ImageLayerSpec> for ImageLayerResourceSpec {
-    fn from(spec: ImageLayerSpec) -> Self {
-        Self::Current(Box::new(spec))
-    }
-}
-
-impl Serialize for ImageLayerResourceSpec {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self {
-            Self::Current(spec) => spec.serialize(serializer),
-            Self::Retired => RetiredMarker { retired: true }.serialize(serializer),
-        }
-    }
-}
-
-impl<'de> Deserialize<'de> for ImageLayerResourceSpec {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = serde_json::Value::deserialize(deserializer)?;
-        match retired_dispatch(&value, "tier", "stage") {
-            Shape::Current => serde_json::from_value(value).map(|spec: ImageLayerSpec| spec.into()).map_err(serde::de::Error::custom),
-            Shape::Retired => {
-                serde_json::from_value::<RetiredImageLayerRecord>(value).map_err(serde::de::Error::custom)?;
-                Ok(Self::Retired)
-            }
-            Shape::Marker => {
-                serde_json::from_value::<RetiredMarker>(value).map_err(serde::de::Error::custom)?;
-                Ok(Self::Retired)
-            }
-            Shape::Unknown => Err(serde::de::Error::custom("image layer spec needs `tier` (ADR 0062 definition)")),
-        }
-    }
-}
-
-#[derive(Serialize, Deserialize)]
-pub(crate) struct RetiredMarker {
-    pub(crate) retired: bool,
-}
-
-pub(crate) enum Shape {
-    Current,
-    Retired,
-    Marker,
-    Unknown,
-}
-
-/// Classify a stored object by its discriminating field: the current shape's
-/// required field, a retired shape's required field, or the retired marker.
-pub(crate) fn retired_dispatch(value: &serde_json::Value, current: &str, retired: &str) -> Shape {
-    let Some(object) = value.as_object() else { return Shape::Unknown };
-    if object.contains_key(current) {
-        Shape::Current
-    } else if object.contains_key(retired) {
-        Shape::Retired
-    } else if object.contains_key("retired") {
-        Shape::Marker
-    } else {
-        Shape::Unknown
-    }
-}
-
-/// Shim `retired-staged-image-layer`: a staged layer record, known by its `stage`, accepted and
-/// dropped.
-#[derive(Deserialize)]
-struct RetiredImageLayerRecord {
-    #[serde(rename = "stage")]
-    _stage: serde::de::IgnoredAny,
 }
 
 /// One layer definition. The spec, not the resource name, is authoritative.
@@ -242,7 +139,7 @@ impl std::fmt::Display for ImageLayerTier {
 /// exact artifact for each architecture (decision 3 on #3909). Image fragments
 /// and the vessel agent's fetch read the same entries; there are no URL
 /// templates.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct ImageLayerPin {
     pub version: String,
     /// Keyed by architecture (`amd64`, `arm64`), or the single key
@@ -292,75 +189,6 @@ impl ImageLayerPin {
     pub fn artifact(&self, architecture: &str) -> Option<&PinArtifact> {
         self.artifacts.get(architecture).or_else(|| self.artifacts.get(ANY_ARCHITECTURE))
     }
-}
-
-impl<'de> Deserialize<'de> for ImageLayerPin {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let record = PinRecord::deserialize(deserializer)?;
-        match (record.artifacts, record.url, record.sha256) {
-            (Some(artifacts), None, None) => Ok(Self { version: record.version, artifacts }),
-            (Some(_), _, _) => Err(serde::de::Error::custom("pin declares `artifacts` together with the previous `url`/`sha256` fields")),
-            (None, url, sha256) => Ok(Self { version: record.version, artifacts: legacy_artifacts(url, sha256) }),
-        }
-    }
-}
-
-/// Every pin field either shape may carry. The previous shape (`url` with an
-/// optional `{arch}` template, and one `sha256` or one per architecture) is
-/// accepted and converted; only `artifacts` is written.
-///
-/// Shim `image-pin-url-sha256`: `url`, `sha256`, [`ImagePinDigest`] and [`legacy_artifacts`].
-/// Retires when no stored ImageLayer or layer manifest holds a pin without `artifacts`.
-#[derive(Deserialize)]
-struct PinRecord {
-    version: String,
-    #[serde(default)]
-    artifacts: Option<BTreeMap<String, PinArtifact>>,
-    #[serde(default)]
-    url: Option<String>,
-    #[serde(default)]
-    sha256: Option<ImagePinDigest>,
-}
-
-/// The previous shape's download checksum: one digest, or one per architecture.
-/// Decode-only (see [`PinRecord`]).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum ImagePinDigest {
-    Single(String),
-    PerArchitecture(BTreeMap<String, String>),
-}
-
-/// Convert a previous-shape pin. A URL with an `{arch}` template keeps it
-/// verbatim in each architecture's entry: that layer's own fragment still
-/// substitutes its architecture token, and nothing else can fetch it. A
-/// checksum without a URL never named a download and is dropped. `unpack` is
-/// a guess from the URL's suffix (anything else, including a query string,
-/// reads as `file`); previous-shape fragments unpack for themselves, so only
-/// a reader of the converted pin could see a wrong guess before the shim goes.
-fn legacy_artifacts(url: Option<String>, sha256: Option<ImagePinDigest>) -> BTreeMap<String, PinArtifact> {
-    let Some(url) = url else { return BTreeMap::new() };
-    let unpack = if url.ends_with(".tar.gz") || url.ends_with(".tgz") {
-        PinUnpack::TarGz
-    } else if url.ends_with(".tar.xz") {
-        PinUnpack::TarXz
-    } else {
-        PinUnpack::File
-    };
-    let artifact = |sha256: String| PinArtifact { url: url.clone(), sha256, unpack };
-    match sha256 {
-        None => BTreeMap::from([(ANY_ARCHITECTURE.to_string(), artifact(String::new()))]),
-        Some(ImagePinDigest::Single(sha256)) => BTreeMap::from([(ANY_ARCHITECTURE.to_string(), artifact(sha256))]),
-        Some(ImagePinDigest::PerArchitecture(digests)) => {
-            digests.into_iter().map(|(architecture, sha256)| (architecture, artifact(sha256))).collect()
-        }
-    }
-}
-
-/// Whether `url` still carries a previous-shape `{arch}` template: part of shim
-/// `image-pin-url-sha256`.
-pub fn is_legacy_template(url: &str) -> bool {
-    url.contains("{arch}")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -551,10 +379,6 @@ fn validate_pin(name: &str, pin: &ImageLayerPin) -> Result<(), String> {
         }
         if artifact.url.trim().is_empty() {
             return Err(format!("pin `{name}` has an empty url for `{architecture}`"));
-        }
-        // A previous-shape template with one digest names no fetchable bytes.
-        if architecture == ANY_ARCHITECTURE && is_legacy_template(&artifact.url) {
-            return Err(format!("pin `{name}` shares an `{{arch}}` url across architectures"));
         }
         if !is_lower_hex_sha256(&artifact.sha256) {
             return Err(format!("pin `{name}` downloads a url without a sha256 (64 lowercase hex) for `{architecture}`"));

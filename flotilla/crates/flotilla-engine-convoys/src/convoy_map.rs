@@ -449,7 +449,7 @@ pub fn admission(convoy: &ResourceObject<OldConvoy>) -> Result<(String, Frozen<A
         repositories: spec.repositories.clone(),
         r#ref: spec.r#ref.clone(),
         adopted_checkout_refs: spec.adopted_checkout_refs.clone(),
-        subjects: spec.declared_subjects()?,
+        subjects: spec.subjects.clone(),
         instruction: spec.instruction.clone(),
         workflow_template: annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).cloned(),
         placement_snapshot: annotations.get(flotilla_resources::PLACEMENT_SNAPSHOT_ANNOTATION).cloned(),

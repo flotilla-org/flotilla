@@ -952,7 +952,7 @@ impl ConvoyAdmission {
         .await?;
         self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         let address = convoy_address(&admission.spec.role, &admission.spec.project_ref);
-        let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).chain(admission.notes).collect();
+        let warnings = admission.spec.issues().flat_map(|issue| issue.placement_needs().1).chain(admission.notes).collect();
         Ok((admission.name, address, admission.naming, warnings))
     }
 
@@ -1687,8 +1687,6 @@ impl ConvoyAdmission {
             project_ref,
             adopted_checkout_refs,
             subjects: Vec::new(),
-            issues: Vec::new(),
-            change_request: None,
             instruction: None,
             promises: Vec::new(),
             features: Default::default(),
@@ -2434,7 +2432,6 @@ impl AdmissionReadContext<'_> {
         let mut workflow_names = BTreeSet::new();
         for reference in refs {
             workflow_names.insert(reference.clone());
-            workflow_names.insert(flotilla_resources::current_builtin_workflow_name(&reference).to_string());
             for project in &cascade.project_chain {
                 workflow_names.insert(flotilla_charter::ops_entry::materialized_workflow_name(project, &reference));
             }
@@ -2856,7 +2853,7 @@ impl AdmissionReadContext<'_> {
         let PlacementContext { namespace, project_ref, repositories, intent, purpose } = *context;
         let mut cascade = self.kinds.cascade().cascade(namespace, project_ref, project).await.map_err(|error| error.to_string())?;
         let inherited = cascade.workflow(intent.standing_role.as_deref()).clone();
-        let mut workflow_ref = match intent.workflow_ref.as_deref() {
+        let workflow_ref = match intent.workflow_ref.as_deref() {
             Some(workflow_ref) => required_admission_value(workflow_ref, "workflow")?.to_string(),
             None if intent.change_request.is_some() => "single-agent-shepherd".to_string(),
             None => inherited.value.clone(),
@@ -2892,13 +2889,10 @@ impl AdmissionReadContext<'_> {
         }
         let mut workflow = match found {
             Some(workflow) => workflow,
-            None => {
-                workflow_ref = flotilla_resources::current_builtin_workflow_name(&workflow_ref).to_string();
-                templates
-                    .get(namespace, &workflow_ref)
-                    .await
-                    .map_err(|error| format!("workflow template {workflow_ref} for project {project_ref}: {error}"))?
-            }
+            None => templates
+                .get(namespace, &workflow_ref)
+                .await
+                .map_err(|error| format!("workflow template {workflow_ref} for project {project_ref}: {error}"))?,
         };
         if workflow.metadata.annotations.get(MATERIALIZED_PROJECT_ANNOTATION).is_some_and(|owner| !cascade.project_chain.contains(owner)) {
             return Err(format!("workflow template {workflow_ref} is materialized by another project"));
@@ -4027,7 +4021,7 @@ impl AdmissionReadContext<'_> {
             }),
             None => None,
         };
-        let spec = ConvoySpec {
+        let mut spec = ConvoySpec {
             title: (intent.title.clone().filter(|title| !title.trim().is_empty()))
                 .or_else(|| intent.instruction.as_deref().and_then(crate::convoy_title::title_from_brief)),
             started_by: intent.started_by.clone(),
@@ -4043,12 +4037,11 @@ impl AdmissionReadContext<'_> {
             project_ref: project_ref.to_string(),
             adopted_checkout_refs: BTreeMap::new(),
             subjects: Vec::new(),
-            issues,
-            change_request: change_request.map(|change_request| change_request.binding),
             instruction: intent.instruction.clone(),
             promises,
             features: flotilla_resources::convoy_features(labels.iter().map(String::as_str), &intent.features),
         };
+        spec.declare_subjects(issues, change_request.map(|change_request| change_request.binding))?;
         Ok(PreparedConvoyAdmission::builder()
             .evidence(self.kinds.clone())
             .name(String::new())
