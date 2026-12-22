@@ -660,7 +660,10 @@ covers the probe's lifecycle scenarios through injected subprocess seams. It
 also runs the production setup through convoy admission against the CLI and
 daemon Buck builds (`FLEET_CANARY_FLOTILLA` and `FLEET_CANARY_FLOTILLAD`), then
 stops without waiting for Docker. `buck2 test //flotilla:fleet-install` builds
-both and runs the suite. Real
+both and runs the suite: each part in `scripts/fleet-install-tests/` as a test
+of its own (`//flotilla:fleet-install-linux` and so on), side by side, and a new
+part without being listed. `scripts/test-fleet-install.sh linux` runs one part
+by hand. Real
 Docker runs on the canary runner are the operator's acceptance after merge. This gate replaces the manual
 post-roll "does a fresh crew launch" check.
 

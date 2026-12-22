@@ -138,18 +138,24 @@ def targets():
     )
 
     # The fleet installer, its canary and follow runners, and the bootstrap
-    # helpers in ci/fleet-candidates; the canary's real-daemon contract runs
-    # the CLI and daemon Buck builds.
-    script_test(
-        name = "fleet-install",
-        cmd = ["scripts/test-fleet-install.sh"],
-        srcs = native.glob(["scripts/**", "ci/fleet-candidates/**"]),
-        env = {
-            "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
-            "FLEET_CANARY_FLOTILLAD": "$(location :flotilla-bin-flotillad)",
-        },
-        target_compatible_with = ["prelude//os:linux"],
-    )
+    # helpers in ci/fleet-candidates: each of scripts/fleet-install-tests'
+    # parts as a test of its own, side by side (#5156). The canary's
+    # real-daemon contract runs the CLI and daemon Buck builds.
+    fleet_install_tests = []
+    for script in native.glob(["scripts/fleet-install-tests/*.sh"], exclude = ["scripts/fleet-install-tests/fixtures.sh"]):
+        part = script.removeprefix("scripts/fleet-install-tests/").removesuffix(".sh")
+        fleet_install_tests.append(":fleet-install-" + part)
+        script_test(
+            name = "fleet-install-" + part,
+            cmd = [script],
+            srcs = native.glob(["scripts/**", "ci/fleet-candidates/**"]),
+            env = {
+                "FLEET_CANARY_FLOTILLA": "$(location :flotilla-bin-flotilla)",
+                "FLEET_CANARY_FLOTILLAD": "$(location :flotilla-bin-flotillad)",
+            } if part == "canary" else {},
+            target_compatible_with = ["prelude//os:linux"],
+        )
+    native.test_suite(name = "fleet-install", tests = fleet_install_tests)
 
     # The staging lane's scenario and setup-drydock, against stand-in
     # daemons and engines.
