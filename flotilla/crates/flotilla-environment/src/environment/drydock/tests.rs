@@ -440,43 +440,118 @@ fn a_protocol_error_keeps_the_providers_explanation() {
     );
 }
 
-/// Whom a vessel's processes run as, and what it mounted, given its capture and mounts on an
-/// engine that keeps users as they are and checkouts owned by the guest's root.
-async fn crew_user(
-    capture: Option<&str>,
-    mounts: Vec<flotilla_resources::EnvironmentMount>,
-) -> (Option<flotilla_resources::EnvironmentUser>, Vec<String>) {
-    let fixture = Fixture::new();
+const fn user(uid: u32, gid: u32) -> flotilla_resources::EnvironmentUser {
+    flotilla_resources::EnvironmentUser { uid, gid }
+}
+
+/// Every process the vessel ran, but the look-up of its image's user, ran as one user, returned.
+fn ran_as(fixture: &Fixture) -> flotilla_resources::EnvironmentUser {
+    let users = fixture.agent.users();
+    let mut users = users.iter().skip_while(|user| user.is_none());
+    let crew = users.next().copied().flatten().expect("a process as the vessel's user");
+    assert!(users.all(|user| *user == Some(crew)), "every process runs as one user: {:?}", fixture.agent.users());
+    crew
+}
+
+/// Provisions a vessel, captured or open, whose checkouts are mounted as `owner`'s, on an engine
+/// that keeps users as they are; returns whom it runs as and what it mounted.
+async fn crew(fixture: &Fixture, captured: bool, owner: Option<flotilla_resources::EnvironmentUser>) -> Result<Vec<String>, String> {
     fixture.api.declaration.lock().unwrap().capabilities.remaps_users = Some(false);
     let provider = fixture.provider();
     let mut input = spec();
     let sandbox = input.cloud_sandbox.as_mut().expect("cloud sandbox");
-    sandbox.capture = capture.map(Into::into);
-    sandbox.mounts = mounts;
-    sandbox.user = Some(flotilla_resources::EnvironmentUser { uid: 0, gid: 0 });
+    sandbox.capture = captured.then(|| "purser:lab".into());
+    sandbox.user = owner;
+    sandbox.mounts = owner.iter().map(|_| checkout()).collect();
     let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
-    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+    let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.map_err(|error| error.to_string())?;
     vessel.runner().run("true", &[], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await.unwrap();
-    let users = fixture.agent.users();
-    assert!(users.windows(2).all(|pair| pair[0] == pair[1]), "every process runs as one user: {users:?}");
-    (users.last().copied().flatten(), vessel.provider_descriptor().expect("descriptor").mounted)
+    Ok(vessel.provider_descriptor().expect("descriptor").mounted)
 }
 
-// A captured vessel's crew never runs as the guest's root, which keeps the agent's
-// CAP_NET_ADMIN and can read the purser client secret (#4718): mounts it could work in only as
-// root are left unmet, so it clones, and it runs as an unprivileged user. An open vessel runs
-// as its mounts' owner.
-#[tokio::test]
-async fn a_captured_vessels_crew_is_never_root() {
-    let checkout = flotilla_resources::EnvironmentMount {
+fn checkout() -> flotilla_resources::EnvironmentMount {
+    flotilla_resources::EnvironmentMount {
         source_path: "/srv/checkouts/crew".into(),
         target_path: "/srv/checkouts/crew".into(),
         mode: flotilla_resources::EnvironmentMountMode::Rw,
-    };
-    let unprivileged = Some(flotilla_resources::EnvironmentUser { uid: 1000, gid: 1000 });
-    let root = Some(flotilla_resources::EnvironmentUser { uid: 0, gid: 0 });
+    }
+}
 
-    assert_eq!(crew_user(Some("purser:lab"), Vec::new()).await, (unprivileged, Vec::new()));
-    assert_eq!(crew_user(Some("purser:lab"), vec![checkout.clone()]).await, (unprivileged, Vec::new()));
-    assert_eq!(crew_user(None, vec![checkout.clone()]).await, (root, vec![checkout.target_path]));
+// A vessel without mounts, captured or open, runs as the user its image declares, named or
+// numbered as an image may, and its workspace is that user's even where the image ships it.
+#[tokio::test]
+async fn a_vessel_runs_as_its_images_declared_user() {
+    // `daemon` is user and group 1 on every host these tests run on.
+    let declared =
+        [("2001:2002", user(2001, 2002)), ("4000000001", user(4_000_000_001, 0)), ("daemon", user(1, 1)), ("2001:daemon", user(2001, 1))];
+    for captured in [false, true] {
+        for (declared, expected) in declared {
+            let fixture = Fixture::new();
+            std::fs::create_dir(&fixture.workspace).unwrap();
+            *fixture.api.image_user.lock().unwrap() = Some(declared.into());
+            assert_eq!(crew(&fixture, captured, None).await, Ok(Vec::new()));
+            assert_eq!(ran_as(&fixture), expected, "{declared}, captured {captured}");
+            assert_eq!(fixture.agent.directory_owner(&fixture.workspace), Some(expected), "{declared}");
+        }
+    }
+}
+
+// A vessel, captured or open, runs as its mounts' owner. Mounts only root could work in are left
+// unmet, so it clones, as its image's user.
+#[tokio::test]
+async fn a_vessel_runs_as_its_mounts_owner_unless_that_is_root() {
+    for captured in [false, true] {
+        let fixture = Fixture::new();
+        assert_eq!(crew(&fixture, captured, Some(user(501, 20))).await, Ok(vec![checkout().target_path]));
+        assert_eq!(ran_as(&fixture), user(501, 20), "captured {captured}");
+        let fixture = Fixture::new();
+        assert_eq!(crew(&fixture, captured, Some(user(0, 0))).await, Ok(Vec::new()));
+        assert_eq!(ran_as(&fixture), user(1234, 1234), "captured {captured}");
+    }
+}
+
+// An image that declares no user, declares root or a user it lacks, or whose declaration drydock
+// does not report fails its vessel, captured or open, saying which it was and naming the image.
+// The vessel is destroyed, having run nothing for a crew.
+#[tokio::test]
+async fn a_vessel_without_a_declared_unprivileged_user_is_refused() {
+    let cases = [
+        (None, "`memory` module does not report"),
+        (Some(""), "declares none"),
+        (Some("root"), "`root`, which is root"),
+        (Some("0:1234"), "`0:1234`, which is root"),
+        (Some("no-such-user"), "`no-such-user`, which it has no account for"),
+        (Some("2001:no-such-group"), "`2001:no-such-group`, which it has no account for"),
+    ];
+    for captured in [false, true] {
+        for (declared, reason) in cases {
+            let fixture = Fixture::new();
+            *fixture.api.image_user.lock().unwrap() = declared.map(Into::into);
+            let error = crew(&fixture, captured, None).await.expect_err("no user");
+            let image = spec().cloud_sandbox.unwrap().image;
+            assert!(error.contains(reason) && error.contains(&image), "{declared:?}: {error}");
+            assert!(fixture.api.environments.lock().unwrap().is_empty(), "{declared:?}: destroyed");
+            assert!(fixture.agent.users().len() <= 1, "{declared:?}: nothing runs but the look-up");
+        }
+    }
+}
+
+// A vessel on its host's own filesystem runs no image: it keeps its agent's user, and leaves the
+// directory it works in as it was.
+#[tokio::test]
+async fn a_vessel_on_the_host_filesystem_keeps_its_agents_user() {
+    let fixture = Fixture::new();
+    std::fs::create_dir(&fixture.workspace).unwrap();
+    fixture.api.declaration.lock().unwrap().capabilities.host_filesystem = true;
+    *fixture.api.image_user.lock().unwrap() = None;
+    let made = crew(&fixture, false, None).await;
+    // The stand-in vessel is this host, whose user may be root.
+    match std::os::unix::fs::MetadataExt::uid(&std::fs::metadata(&fixture.workspace).unwrap()) {
+        0 => assert!(made.unwrap_err().contains("never runs as root")),
+        _ => {
+            made.unwrap();
+            assert!(fixture.agent.users().iter().all(Option::is_none), "{:?}", fixture.agent.users());
+            assert_eq!(fixture.agent.directory_owner(&fixture.workspace), None);
+        }
+    }
 }

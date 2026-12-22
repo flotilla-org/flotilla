@@ -333,6 +333,10 @@ pub struct Environment {
     /// What the engine reports mounted; absent where it cannot observe mounts.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mounts: Option<Vec<Mounted>>,
+    /// The user the environment's image declares, as the image writes it. Empty where it
+    /// declares none; absent where drydock's module does not report it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_user: Option<String>,
 }
 /// A mount as the engine reports it, as far as this adapter reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

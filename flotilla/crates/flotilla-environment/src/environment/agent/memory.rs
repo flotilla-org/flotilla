@@ -33,6 +33,8 @@ pub(crate) struct Agent {
     inwards: Mutex<BTreeMap<String, Endpoint>>,
     /// Whom each command asked to run as, in order.
     users: Mutex<Vec<Option<flotilla_resources::EnvironmentUser>>>,
+    /// Whom each directory was made for or given to.
+    directories: Mutex<BTreeMap<std::path::PathBuf, Option<flotilla_resources::EnvironmentUser>>>,
     stopped: AtomicBool,
 }
 
@@ -57,6 +59,10 @@ impl MemoryAgent {
     /// Whom each command it ran asked to run as. It runs them all as this process.
     pub(crate) fn users(&self) -> Vec<Option<flotilla_resources::EnvironmentUser>> {
         self.0.users.lock().expect("users").clone()
+    }
+    /// Whom `path` was last made for or given to; the files are all this process's.
+    pub(crate) fn directory_owner(&self, path: &Path) -> Option<flotilla_resources::EnvironmentUser> {
+        self.0.directories.lock().expect("directories").get(path).copied().flatten()
     }
 }
 
@@ -203,6 +209,7 @@ impl AgentClient for Agent {
         if let Some(mode) = options.mode {
             tokio::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).await?;
         }
+        self.directories.lock().expect("directories").insert(path.into(), options.owner);
         Ok(())
     }
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {

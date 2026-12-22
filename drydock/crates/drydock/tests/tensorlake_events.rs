@@ -52,6 +52,7 @@ fn listed(provider: &str) -> Environment {
         timestamp: None,
         vendor: Some(VendorState { state: "pending".into(), reason: None, tags: None }),
         mounts: None,
+        image_user: None,
     }
 }
 /// drydockd with the `tensorlake` instance reading the relay at `url`, its
