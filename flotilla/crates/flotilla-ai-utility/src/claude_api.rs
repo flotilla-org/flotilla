@@ -88,28 +88,12 @@ enum ContentBlock {
 impl super::AiUtility for ClaudeApiAiUtility {
     async fn generate_branch_name(&self, context: &str) -> Result<String, String> {
         info!("ai: generating branch name via API");
-        let prompt = format!(
-            "Suggest a short git branch name for this context. \
-             Output ONLY the branch name, nothing else. Use kebab-case: {context}"
-        );
-
-        let output = self.prompt(&prompt).await?;
-        let branch = output.trim().trim_matches(|c| c == '`' || c == '"' || c == '\'').trim().to_string();
-        if branch.is_empty() {
-            Err("claude returned empty output".to_string())
-        } else {
-            info!(%branch, "ai: suggested branch name");
-            Ok(branch)
-        }
+        super::parse_branch_name(&self.prompt(&super::branch_name_prompt(context)).await?)
     }
 
     async fn generate_convoy_names(&self, context: &str) -> Result<super::ConvoyNames, String> {
         info!("ai: generating convoy and branch names via API");
-        let prompt = format!(
-            "Suggest a coherent short convoy resource name and git branch name for this context. \
-             Return ONLY JSON with string fields name and branch. Use lowercase kebab-case; the branch may contain one slash: {context}"
-        );
-        super::parse_convoy_names(&self.prompt(&prompt).await?)
+        super::parse_convoy_names(&self.prompt(&super::convoy_names_prompt(context)).await?)
     }
 }
 

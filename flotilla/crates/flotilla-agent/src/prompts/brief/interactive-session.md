@@ -1,0 +1,3 @@
+{% extends "builtin/crew.md" %}
+{% import "builtin/partials.md" as say %}
+{% block delivery %}For interactive sessions, keep the user-facing loop tight: make progress without waiting when the next step is clear, ask only when blocked by missing intent or external access, and submit the promised deliverables and your decision ledger when the session's requested outcome is reached. Submit PRs with {{ say.pr_submit() }} and publish your ledger with {{ say.ledger_put() }}. {{ say.part_ends() }} If the work cannot proceed, run {{ say.stall_command() }}, with {{ say.propose_flag() }} if useful. Use `scope` or `decision` when the brief is wrong and state what is achievable. A supervisor decides whether to convert the stall to failed.{% endblock %}
