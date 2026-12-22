@@ -25,7 +25,6 @@ pub enum Stage {
     Workflow,
     Agents,
     Placement,
-    Account,
 }
 
 /// What the draw was about to work from, kept so a refused draw still shows its options.
@@ -47,6 +46,7 @@ pub struct PreviewLog {
     drawing: Option<Drawing>,
     workings: BTreeMap<String, Working>,
     input_refusals: Vec<InputRefusal>,
+    supposed: BTreeMap<String, String>,
 }
 
 impl PreviewLog {
@@ -68,8 +68,56 @@ impl PreviewLog {
         self.workings = workings;
     }
 
+    /// Settles `role`'s draw on `harness`, as a start that drew it would.
+    pub fn suppose(&mut self, role: &str, harness: &str) {
+        self.supposed.insert(role.to_owned(), harness.to_owned());
+    }
+
     pub fn inputs(&mut self, refusals: Vec<InputRefusal>) {
         self.input_refusals = refusals;
+    }
+
+    pub fn supposed(&self) -> &BTreeMap<String, String> {
+        &self.supposed
+    }
+
+    /// Each harness the draw left open for a role other than the one `workflow` settled on, with
+    /// its chance.
+    pub fn open_harnesses(&self, workflow: &WorkflowTemplateSpec) -> Vec<OpenHarness> {
+        let settled: BTreeMap<&str, Option<&str>> = workflow
+            .roles
+            .iter()
+            .chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew))
+            .filter_map(|crew| match &crew.source {
+                CrewSource::Agent { selector, .. } => Some((crew.role.as_str(), selector.adapter.as_deref())),
+                _ => None,
+            })
+            .collect();
+        self.workings
+            .iter()
+            .flat_map(|(role, working)| {
+                let settled = settled.get(role.as_str()).copied().flatten();
+                working.harness_odds.iter().filter(move |(harness, chance)| **chance > 0.0 && Some(harness.as_str()) != settled).map(
+                    |(harness, chance)| OpenHarness { role: role.clone(), harness: harness.clone(), chance: *chance, outcome: Ok(None) },
+                )
+            })
+            .collect()
+    }
+}
+
+/// A harness the draw may settle a role on besides the one the preview resolved with, and what the
+/// start would do with it: refuse, or place it elsewhere.
+pub struct OpenHarness {
+    pub role: String,
+    pub harness: String,
+    pub chance: f64,
+    /// The placement it would take where that differs from the preview's.
+    pub outcome: Result<Option<String>, String>,
+}
+
+impl OpenHarness {
+    fn condition(&self) -> String {
+        format!("if `{}` is drawn ({:.0}%)", self.harness, self.chance * 100.0)
     }
 }
 
@@ -90,6 +138,7 @@ pub struct Resolved<'a> {
     pub accounts: Option<Result<AccountAlternatives, String>>,
     pub templates: &'a dyn KindListed<WorkflowTemplate>,
     pub namespace: &'a str,
+    pub open: Vec<OpenHarness>,
 }
 
 /// A preview refused before its resolution began.
@@ -135,7 +184,7 @@ fn drawn(field: &mut PreviewField, odds: &BTreeMap<String, f64>) {
 }
 
 pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
-    let Resolved { intent, log, notes, prepared, accounts, templates, namespace } = resolved;
+    let Resolved { intent, log, notes, prepared, accounts, templates, namespace, open } = resolved;
     let mut preview = ConvoyPreview { unchecked: log.unchecked.clone(), ..Default::default() };
     for refusal in &log.input_refusals {
         preview.refusals.push(PreviewRefusal { field: Some(format!("inputs.{}", refusal.input)), role: None, reason: refusal.to_string() });
@@ -146,7 +195,6 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
             Stage::Workflow => "workflow",
             Stage::Agents => "model",
             Stage::Placement => "placement",
-            Stage::Account => "account",
         };
         preview.refusals.push(PreviewRefusal { field: Some(field.to_owned()), role, reason: reason.clone() });
     }
@@ -193,7 +241,21 @@ pub async fn document(resolved: Resolved<'_>) -> ConvoyPreview {
         preview.refusals.push(PreviewRefusal { field: Some("account".into()), role: None, reason });
     }
     if let Some(prepared) = prepared {
-        preview.fields.push(placement_field(intent, prepared));
+        let mut placement = placement_field(intent, prepared);
+        for open in &open {
+            match &open.outcome {
+                Ok(None) => {}
+                Ok(Some(elsewhere)) => {
+                    placement.notes.push(format!("{} for role `{}`: placed on `{elsewhere}`", open.condition(), open.role));
+                }
+                Err(reason) => preview.refusals.push(PreviewRefusal {
+                    field: Some("harness".into()),
+                    role: Some(open.role.clone()),
+                    reason: format!("{}: {reason}", open.condition()),
+                }),
+            }
+        }
+        preview.fields.push(placement);
         let mut needs = field("needs", None, "Needs");
         let union: std::collections::BTreeSet<String> = prepared
             .workflow

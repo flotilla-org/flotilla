@@ -186,6 +186,23 @@ async fn a_preview_and_the_start_after_it_agree() {
 // Behaviour: a preview reads no forge and writes nothing: one continuing a pull request the forge
 // does not hold answers, saying it did not read it, where the start is refused.
 #[tokio::test(start_paused = true)]
+async fn a_harness_the_draw_may_settle_on_is_judged_where_it_would_run() {
+    let fleet = fleet().await;
+    // The dummy harness is likelier, but a start may draw codex, which no machine here runs.
+    fleet
+        .weigh(json!({
+            DUMMY_AGENT_ADAPTER: { "weight": 3.0, "models": { "fam-a": "a" } },
+            "codex": { "weight": 1.0, "models": { "fam-a": "x" } },
+        }))
+        .await;
+    let preview = fleet.preview(task(None)).await;
+    assert!(!preview.ready, "{preview:?}");
+    let [refusal] = preview.refusals.as_slice() else { panic!("one refusal: {preview:?}") };
+    assert_eq!((refusal.field.as_deref(), refusal.role.as_deref()), (Some("harness"), Some("worker")), "{refusal:?}");
+    assert!(refusal.reason.starts_with("if `codex` is drawn (25%): ") && refusal.reason.contains("harness:codex"), "{refusal:?}");
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_preview_writes_nothing_and_reads_no_forge() {
     let fleet = fleet().await;
     let mut params = task(Some(DUMMY_AGENT_ADAPTER));

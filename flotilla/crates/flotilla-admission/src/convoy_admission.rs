@@ -715,18 +715,17 @@ impl ConvoyAdmission {
             Ok(reads) => reads,
             Err(reason) => return crate::preview::refused(reason),
         };
-        reads.with_preview(|log| log.stage(crate::preview::Stage::Workflow));
         let prepared = reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await;
-        let accounts = match &prepared {
-            Ok(admission) => {
-                reads.with_preview(|log| log.stage(crate::preview::Stage::Account));
-                Some(self.preview_accounts(namespace, intent, admission).await)
-            }
-            Err(_) => None,
-        };
         let notes = reads.notes.lock().unwrap_or_else(|poisoned| poisoned.into_inner()).clone();
         let log =
             reads.preview.expect("a preview's resolution keeps its log").into_inner().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (accounts, open) = match &prepared {
+            Ok(admission) => (
+                Some(self.preview_accounts(namespace, intent, admission).await),
+                self.judge_open_harnesses(namespace, intent, dispatching_principal_ref, &log, admission).await,
+            ),
+            Err(_) => (None, Vec::new()),
+        };
         crate::preview::document(crate::preview::Resolved {
             intent,
             log,
@@ -735,8 +734,42 @@ impl ConvoyAdmission {
             accounts,
             templates: &*self.kinds.workflow_templates,
             namespace,
+            open,
         })
         .await
+    }
+
+    /// Each harness the preview's draw left open, judged by the same resolution settled on it: a
+    /// start that drew it may be refused, or placed elsewhere, where the likeliest is not.
+    async fn judge_open_harnesses(
+        &self,
+        namespace: &str,
+        intent: &flotilla_protocol::ConvoyStartIntent,
+        dispatching_principal_ref: &PrincipalRef,
+        log: &crate::preview::PreviewLog,
+        admission: &PreparedConvoyAdmission,
+    ) -> Vec<crate::preview::OpenHarness> {
+        let placed = |admission: &PreparedConvoyAdmission| {
+            admission
+                .placement_decision
+                .as_ref()
+                .or(admission.vessel_placements.values().next().map(|(_, decision)| decision))
+                .map(|decision| decision.kind.clone())
+        };
+        let mut open = log.open_harnesses(&admission.workflow);
+        for harness in &mut open {
+            harness.outcome = match AdmissionReadContext::load(self, namespace, intent, None, true).await {
+                Ok(reads) => {
+                    reads.with_preview(|log| log.suppose(&harness.role, &harness.harness));
+                    match reads.prepare_convoy_admission_with_preferences(namespace, intent, dispatching_principal_ref, None).await {
+                        Ok(other) => Ok(Some(placed(&other)).filter(|other| *other != placed(admission)).flatten()),
+                        Err(reason) => Err(reason),
+                    }
+                }
+                Err(reason) => Err(reason),
+            };
+        }
+        open
     }
 
     pub async fn admit_convoy_start(
@@ -2794,7 +2827,10 @@ impl AdmissionReadContext<'_> {
             true => crate::agent_draw::Pick::Likeliest,
             false => crate::agent_draw::Pick::Random(&*random),
         };
+        let mut supposed = BTreeMap::new();
+        self.with_preview(|log| supposed = log.supposed().clone());
         let draw = AgentDraw {
+            supposed: &supposed,
             weights: &weights,
             version,
             features: &features,
@@ -5042,6 +5078,8 @@ pub struct AgentDraw<'a> {
     /// dropped for want of an account.
     pub accounts: &'a BTreeMap<String, BTreeMap<String, crate::agent_draw::AccountsFor>>,
     pub pick: crate::agent_draw::Pick<'a>,
+    /// Per role, the harness a preview settles its draw on, as though drawn.
+    pub supposed: &'a BTreeMap<String, String>,
 }
 
 /// The shapes `harness`'s connector declares, its default first; none for a harness without one.
@@ -5140,7 +5178,7 @@ pub fn choose_agents(
             // A model the weights don't name rides on whichever harness is drawn, as a model
             // without a harness always reskinned the capability's harness.
             let pins = crate::agent_draw::Pins {
-                harness: selector.adapter.clone(),
+                harness: selector.adapter.clone().or_else(|| draw.supposed.get(&crew.role).cloned()),
                 model: selector.model.clone().filter(|model| crate::agent_draw::known_model(draw.weights, model)),
                 shape: selector.shape.clone(),
             };

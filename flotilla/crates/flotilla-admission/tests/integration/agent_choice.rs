@@ -17,6 +17,7 @@ fn builtin<T>(then: impl FnOnce(&AgentDraw<'_>) -> T) -> T {
         surface_requested: false,
         accounts: &Default::default(),
         pick: flotilla_admission::agent_draw::Pick::Random(&random),
+        supposed: &Default::default(),
     })
 }
 
