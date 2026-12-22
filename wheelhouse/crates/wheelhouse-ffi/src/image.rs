@@ -79,10 +79,8 @@ fn decode<'a>(data: &[u8], alloc: impl FnOnce(usize) -> Option<&'a mut [u8]>) ->
     let mut reader = decoder.read_info().ok()?;
     let pixels = usize::try_from(pixels).ok()?;
     let rgba = alloc(pixels * 4)?;
+    // The decoder refuses a default frame of another size than IHDR's.
     let frame = reader.next_frame(rgba).ok()?;
-    if (frame.width, frame.height) != (width, height) {
-        return None;
-    }
     if frame.color_type == ColorType::GrayscaleAlpha {
         // From the end, so each pixel's source is read before it is written over.
         for i in (0..pixels).rev() {

@@ -259,3 +259,30 @@ fn a_damaged_png_is_decoded_or_refused_cleanly(tc: hegel::TestCase) {
         assert!(w <= WH_IMAGE_MAX_DIMENSION && h <= WH_IMAGE_MAX_DIMENSION);
     }
 }
+
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut chunk = (data.len() as u32).to_be_bytes().to_vec();
+    chunk.extend_from_slice(kind);
+    chunk.extend_from_slice(data);
+    chunk.extend_from_slice(&crc32(&chunk[4..]).to_be_bytes());
+    chunk
+}
+
+/// An animated PNG whose default image is a frame smaller than the header
+/// says: the spec forbids it, and the decoder must not hand over a buffer
+/// only partly written.
+#[test]
+fn a_default_frame_smaller_than_the_header_is_refused() {
+    let png = small_png();
+    let idat = png.windows(4).position(|w| w == b"IDAT").unwrap() - 4;
+    let mut fctl = 0u32.to_be_bytes().to_vec();
+    for v in [16u32, 16, 0, 0] {
+        fctl.extend_from_slice(&v.to_be_bytes());
+    }
+    fctl.extend_from_slice(&[0, 1, 0, 1, 0, 0]);
+    let mut apng = png[..idat].to_vec();
+    apng.extend(chunk(b"acTL", &[0, 0, 0, 1, 0, 0, 0, 0]));
+    apng.extend(chunk(b"fcTL", &fctl));
+    apng.extend_from_slice(&png[idat..]);
+    assert!(decode(&apng, &mut Arena::default()).is_none());
+}
