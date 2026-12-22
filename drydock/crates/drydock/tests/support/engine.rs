@@ -143,7 +143,9 @@ impl Engine {
                 let mut entry = |path: &str, kind, (uid, gid)| {
                     let mut header = tar::Header::new_gnu();
                     header.set_entry_type(kind);
-                    (header.set_uid(uid), header.set_gid(gid), header.set_size(0));
+                    header.set_uid(uid);
+                    header.set_gid(gid);
+                    header.set_size(0);
                     archive.append_data(&mut header, path, std::io::empty()).unwrap();
                 };
                 entry("work/", tar::EntryType::Directory, self.owner);

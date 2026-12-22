@@ -5,6 +5,7 @@
 mod drydockd;
 #[path = "support/engine.rs"]
 mod engine;
+#[allow(dead_code)]
 #[path = "support/tender.rs"]
 mod tender_support;
 use drydock::{
