@@ -20,7 +20,8 @@
 // change, through a temporary file renamed over the old one, and at once
 // when the sidebar is released (its window closing, or quitting). Nothing
 // here reads one: what Wheelhouse needs of the Dashboard's comes from
-// wheelhouse_dashboard_get, and of a workspace's from its own getters.
+// wheelhouse_locals_get and wheelhouse_dashboard_get, and of a workspace's
+// from its own getters.
 
 enum { UIShell_RecordsDelayMs = 1000 };
 
@@ -51,6 +52,22 @@ uishell_sidebar_record_names(Arena *arena, WheelhouseCore *core)
   String8 names = core && wheelhouse_record_names(core, &bytes, 0) ? uishell_sidebar_bytes_copy(arena, bytes) : str8_zero();
   U8 newline = '\n';
   return str8_split(arena, names, &newline, 1, 0);
+}
+
+// The core's record names, as of their generation: read every frame, they
+// are fetched (and allocated) only when a workspace was registered or
+// forgotten.
+internal String8List
+uishell_sidebar_records_names(UIShell_SidebarState *state)
+{
+  U64 generation = wheelhouse_record_names_generation(state->core, 0);
+  if(state->record_names_read && state->record_names_generation == generation) { return state->record_names; }
+  if(!state->record_names_arena) { state->record_names_arena = arena_alloc(); }
+  arena_clear(state->record_names_arena);
+  state->record_names = uishell_sidebar_record_names(state->record_names_arena, state->core);
+  state->record_names_generation = generation;
+  state->record_names_read = 1;
+  return state->record_names;
 }
 
 internal U64
@@ -142,7 +159,7 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
 {
   if(!state->core || !state->records_dir.size) { return; }
   Temp scratch = scratch_begin(0, 0);
-  String8List names = uishell_sidebar_record_names(scratch.arena, state->core);
+  String8List names = uishell_sidebar_records_names(state);
   U64 present = 0, written = 0;
   for(String8Node *n = names.first; n; n = n->next) { present += uishell_sidebar_record_written(state, n->string) != 0; }
   for(UIShell_SidebarRecord *r = state->records; r; r = r->next) { written++; }
@@ -205,8 +222,8 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
 //- The Dashboard's local entities and saved orders (wheelhouse_dashboard_get)
 
 // The core's Dashboard, read again when the dashboard record's generation
-// moves. Its local sections, groups and pins are read through
-// uishell_sidebar_locals.
+// moves, for its saved orders. Its local sections, groups and pins are read
+// through uishell_sidebar_locals.
 internal WheelhouseDashboard *
 uishell_sidebar_dashboard(UIShell_SidebarState *state)
 {

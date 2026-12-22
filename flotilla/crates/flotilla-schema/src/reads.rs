@@ -332,6 +332,14 @@ pub fn attributed<F: Future>(caller: Arc<CallerReads>, work: F) -> Attributed<F>
     Attributed { caller, waiting: None, work: Box::pin(work) }
 }
 
+/// `work`, to be spawned, counted for `caller`, and for the measures waiting where it is made: a
+/// task with a caller of its own whose commits still count for whatever collects them where it
+/// was spawned, such as the call whose command spawned it (#5113).
+pub fn attributed_inheriting<F: Future>(caller: Arc<CallerReads>, work: F) -> Attributed<F> {
+    let waiting = WAITING.with(|waiting| waiting.borrow().clone());
+    Attributed { caller, waiting: Some(waiting), work: Box::pin(work) }
+}
+
 /// `work`, to be spawned, counted for the caller current where it is made, and for the measures
 /// waiting there: spawned work keeps its spawner's caller, and a measure counts what the work it
 /// measures spawns.

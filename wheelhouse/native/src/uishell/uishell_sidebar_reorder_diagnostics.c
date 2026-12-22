@@ -349,7 +349,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     {
       UIShell_LocalPin pin = {.ghost = string_from_guid(scratch.arena, make_guid()), .compact = 1,
         .target = uishell_sidebar_entity(uishell_sidebar_host_provider, str8_lit("convoy"), str8_cstring(existing[i]))};
-      uishell_sidebar_local_put_pin(&state, &pin, area, i);
+      uishell_sidebar_local_add_pin(&state, &pin, area, i);
       ghosts[i] = pin.ghost;
     }
     uishell_sidebar_publish(&state, &split);
@@ -473,7 +473,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     ReorderCheck(str8_match(migrated->string, str8_lit("sidebar_section"), 0) &&
                  rd_view_address_match(migrated_panel->selected, rd_view_address_from_cfg(migrated)) &&
                  uishell_sidebar_section_collapsed(migrated) &&
-                 group && str8_match(uishell_sidebar_local_title(scratch.arena, group->section), str8_lit("Docked pins"), 0) &&
+                 group && str8_match(group->section->label, str8_lit("Docked pins"), 0) &&
                  pin && str8_match(pin->ghost, str8_lit("docked-pin"), 0) && str8_match(uishell_sidebar_string(pin->target.id), str8_lit("c1"), 0) &&
                  !uishell_sidebar_pin_expanded(pin),
                  "a docked pinned area migrates in place into a section and group, keeping its pins and state");
