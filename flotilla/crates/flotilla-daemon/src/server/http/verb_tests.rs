@@ -99,6 +99,30 @@ impl NativeVerb for Looked {
     }
 }
 
+/// A read verb that waits for a change that never comes, reporting its start and its end.
+#[derive(Verb, Deserialize)]
+#[verb(name = "convoy.hold", subject = "convoy", effect = "read")]
+struct Hold {}
+
+struct Holding(tokio::sync::mpsc::UnboundedSender<&'static str>);
+
+#[async_trait]
+impl NativeVerb for Holding {
+    type Params = Hold;
+
+    async fn run(&self, _call: Call<'_>, _params: &Hold) -> Result<Option<Value>, Failure> {
+        struct Ended(tokio::sync::mpsc::UnboundedSender<&'static str>);
+        impl Drop for Ended {
+            fn drop(&mut self) {
+                let _ = self.0.send("ended");
+            }
+        }
+        let _ended = Ended(self.0.clone());
+        let _ = self.0.send("started");
+        std::future::pending().await
+    }
+}
+
 /// Convoy rows by address, with the `convoys` table's columns.
 struct Rows(BTreeMap<String, Row>);
 
@@ -128,6 +152,11 @@ struct Fixture {
 
 /// The route over test verbs and rows; the daemon serves only caller resolution.
 async fn fixture() -> Fixture {
+    fixture_with(|_| ()).await
+}
+
+/// [`fixture`], with the verbs `register` adds.
+async fn fixture_with(register: impl FnOnce(&mut VerbRegistry)) -> Fixture {
     let (dir, daemon) = super::super::tests::empty_daemon().await;
     let runs = Arc::new(AtomicUsize::new(0));
     let touched = Arc::new(Mutex::new(BTreeSet::new()));
@@ -145,6 +174,7 @@ async fn fixture() -> Fixture {
     let counted = Counted { runs: Arc::clone(&runs), touched: Arc::clone(&touched), callers: Arc::clone(&callers) };
     registry.register(counted).unwrap();
     registry.register(Looked).unwrap();
+    register(&mut registry);
     registry.present([presentation]).unwrap();
     let verbs = verbs::serve(registry, subjects, Arc::new(verbs::AllowAll), Arc::new(verbs::commands::NoHomes));
     let router = HttpRouter::builder()
@@ -1040,7 +1070,7 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     let serving = tokio::spawn(async move { axum::serve(listener, served).await });
     let verbs = SocketVerbs::new(socket, evidence.claims.clone().into_iter().collect());
     let context = Context::new(Some("project:flotilla/convoy:convoy-1/role:coder".parse().unwrap()));
-    let mut server = Server::new(verbs, context, Caller::Crew { role: "coder".into(), convoy: "convoy-1".into() });
+    let server = Server::new(verbs, context, Caller::Crew { role: "coder".into(), convoy: "convoy-1".into() });
     let mut id = 0;
     let mut request = async |method: &str, params: Value| {
         id += 1;
@@ -1101,4 +1131,70 @@ async fn an_mcp_client_calls_verbs_as_the_agent() {
     let unknown = request("tools/call", json!({"name": "convoy_look", "arguments": {"subjects": [RUNNING]}})).await;
     assert_eq!(unknown["error"]["code"], -32602, "{unknown}");
     serving.abort();
+}
+
+/// Serves `router` on `socket` as flotillad serves its main socket, to this machine's user.
+fn serve_main_socket(router: Router, socket: &std::path::Path) -> tokio::task::JoinHandle<()> {
+    use tokio::io::AsyncReadExt;
+    let listener = tokio::net::UnixListener::bind(socket).expect("bind the socket");
+    tokio::spawn(async move {
+        while let Ok((mut stream, _)) = listener.accept().await {
+            let router = router.clone();
+            tokio::spawn(async move {
+                let Ok(first) = stream.read_u8().await else { return };
+                let caller = |peer| CallerAuth::Socket(Some(peer));
+                let _ = super::serve_sniffed(stream, first, router, caller, std::future::pending()).await;
+            });
+        }
+    })
+}
+
+// Behaviour: requests over one MCP session are served side by side. While a wait is
+// outstanding another call answers; cancelling the wait ends the verb at the daemon and answers
+// nothing for it; and the input's end ends the session with a wait outstanding, and that wait at
+// the daemon.
+#[tokio::test(start_paused = true)]
+async fn an_mcp_wait_holds_up_no_other_call_and_ends_when_cancelled() {
+    use flotilla_mcp::{
+        daemon::SocketVerbs,
+        server::{Caller, Server},
+        tools::Context,
+    };
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+    let (told, mut hold) = tokio::sync::mpsc::unbounded_channel();
+    let Fixture { router, _dir, .. } = fixture_with(|registry| registry.register(Holding(told)).unwrap()).await;
+    let sockets = flotilla_test_support::TestSocketDir::new();
+    let socket = sockets.socket_path("verbs.sock");
+    let listening = serve_main_socket(router, &socket);
+    let server = Arc::new(Server::new(SocketVerbs::new(socket, BTreeMap::new()), Context::default(), Caller::User));
+    let (client, stdio) = tokio::io::duplex(64 * 1024);
+    let (stdin, stdout) = tokio::io::split(stdio);
+    let session = tokio::spawn(server.serve(BufReader::new(stdin), stdout));
+    let (answers, mut input) = tokio::io::split(client);
+    let mut answers = BufReader::new(answers).lines();
+    let call = |id: Value, tool: &str| {
+        let params = json!({"name": tool, "arguments": {"subject": RUNNING}});
+        format!("{}\n", json!({"jsonrpc": "2.0", "id": id, "method": "tools/call", "params": params}))
+    };
+    let mut answered = async || serde_json::from_str::<Value>(&answers.next_line().await.unwrap().expect("an answer")).unwrap();
+
+    input.write_all(call(json!(1), "convoy_hold").as_bytes()).await.unwrap();
+    assert_eq!(hold.recv().await, Some("started"));
+    input.write_all(call(json!("1"), "convoy_look").as_bytes()).await.unwrap();
+    let looked = answered().await;
+    assert_eq!((&looked["id"], &looked["result"]["isError"]), (&json!("1"), &json!(false)), "{looked}");
+
+    let cancelled = json!({"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 1, "reason": "gave up"}});
+    input.write_all(format!("{cancelled}\n").as_bytes()).await.unwrap();
+    assert_eq!(hold.recv().await, Some("ended"), "the daemon's side of the wait ends too");
+    input.write_all(call(json!(2), "convoy_look").as_bytes()).await.unwrap();
+    assert_eq!(answered().await["id"], 2, "the cancelled wait is not answered");
+
+    input.write_all(call(json!(3), "convoy_hold").as_bytes()).await.unwrap();
+    assert_eq!(hold.recv().await, Some("started"));
+    input.shutdown().await.unwrap();
+    session.await.unwrap().expect("the session ends with its input");
+    assert_eq!(hold.recv().await, Some("ended"));
+    assert_eq!(answers.next_line().await.unwrap(), None, "the wait the input's end cut is not answered");
+    listening.abort();
 }

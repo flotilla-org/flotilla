@@ -37,6 +37,11 @@ daemon checks and records the agent as the caller. A subject that is not done (`
 condition that failed; a refusal of the whole call is `isError` with the daemon's message. The
 answer is the result's `structuredContent`.
 
+Calls run side by side, each answered as it finishes, so a `convoy_wait` holds up no other tool.
+`notifications/cancelled` drops the call it names: nothing answers it, and its wait ends at the
+daemon too. What a verb had already changed stays changed. When the input ends, unanswered calls
+are dropped the same way and the process ends.
+
 ## Context
 
 At startup the adapter resolves its caller's context once (#4272): in a crew's vessel, its role in

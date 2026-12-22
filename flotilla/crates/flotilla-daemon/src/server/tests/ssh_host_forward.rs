@@ -542,7 +542,7 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let caller = Caller::Crew { role: "coder".into(), convoy: launch.clone() };
     let context = resolve_context(&verbs, &caller, None).await.expect("the crew's context");
     assert_eq!(context.address, Some(crew_context(Some("flotilla"), &launch, "coder").unwrap()), "its own crew list names its project");
-    let mut server = Server::new(verbs, context, caller);
+    let server = Server::new(verbs, context, caller);
     let mut id = 0;
     let mut request = async |method: &str, params: serde_json::Value| {
         id += 1;

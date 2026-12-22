@@ -12,7 +12,7 @@ pub mod daemon;
 pub mod server;
 pub mod tools;
 
-use std::path::PathBuf;
+use std::{path::PathBuf, sync::Arc};
 
 use color_eyre::{eyre::eyre, Result};
 use flotilla_address::Address;
@@ -48,7 +48,7 @@ pub async fn run(args: Args) -> Result<()> {
     let claims = flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok());
     let verbs = daemon::SocketVerbs::new(socket, claims);
     let context = daemon::resolve_context(&verbs, &caller, explicit).await.map_err(|error| eyre!(error))?;
-    let mut server = server::Server::new(verbs, context, caller);
+    let server = Arc::new(server::Server::new(verbs, context, caller));
     server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await?;
     Ok(())
 }
