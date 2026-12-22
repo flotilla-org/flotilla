@@ -7456,9 +7456,6 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           if(build_panel)
           {
             Rng2F32 actions_rect = chrome_plan->actions_rect;
-            // A floating ⋯ is at the panel's right edge: its menu ends there.
-            F32 menu_w = ui_top_font_size()*22.f;
-            Vec2F32 menu_at = v2f32(bare_actions ? dim_2f32(actions_rect).x - menu_w : 0, dim_2f32(actions_rect).y);
             B32 has_slot = chrome_plan->presentation != RD_DockPresentation_SectionHeader && actions_rect.x1 > actions_rect.x0;
             UI_Box *actions_box = &ui_nil_box;
             if(has_slot)
@@ -7504,7 +7501,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                 else
                 {
                   ws->panel_menu_view = panel->selected_tab;
-                  ui_ctx_menu_open(panel_menu_key, actions_box->key, menu_at);
+                  ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y));
                 }
               }
               B32 render_is_title_bar_host = (ws->active_workspace_surface_entry == 0 ||
@@ -7519,14 +7516,14 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             {
               ws->panel_menu_requested = 0;
               ws->panel_menu_view = panel->selected_tab;
-              if(!ui_box_is_nil(actions_box)) { ui_ctx_menu_open(panel_menu_key, actions_box->key, menu_at); }
+              if(!ui_box_is_nil(actions_box)) { ui_ctx_menu_open(panel_menu_key, actions_box->key, v2f32(0, dim_2f32(actions_rect).y)); }
               else { ui_ctx_menu_open(panel_menu_key, ui_key_zero(), panel_rect.p0); }
             }
             RD_ViewAddress menu_view = ws->panel_menu_view;
             B32 view_here = 0;
             for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next) { view_here |= rd_view_address_match(n->v, menu_view); }
             if(!view_here) { menu_view = panel->selected_tab; }
-            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_px(menu_w, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
               UIShell_RegsScope(.panel = panel->address, .view = menu_view, .tab = menu_view, .ui_key = ui_box_is_nil(actions_box) ? ui_key_zero() : actions_box->key)
             {
               if(!rd_view_address_is_nil(menu_view))

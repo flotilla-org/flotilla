@@ -270,15 +270,22 @@ uishell_tool_strip_drag_diagnostics(RD_WindowState *ws)
   Temp scratch = scratch_begin(0, 0);
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
   UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
-  UIShell_WorkspaceMount *mount = uishell_controlled_split_selected_mount(&split);
   CFG_Node *workspace = split.inventory.selected ? cfg_node_from_id(split.inventory.selected->id) : &cfg_nil_node;
-  RD_PanelNode *first = mount ? mount->panel_tree.root : &rd_nil_panel_node, *last = first;
-  while(first->first != &rd_nil_panel_node) { first = first->first; }
-  while(last->last != &rd_nil_panel_node) { last = last->last; }
-  B32 ok = first != last && first != &rd_nil_panel_node;
-  CFG_Node *behind = ok ? rd_fixture_view(first->address, str8_lit("text"), str8_zero(), 0) : &cfg_nil_node;
+  B32 ok = workspace != &cfg_nil_node;
+  if(!ok)
+  {
+    fprintf(stderr, "FAIL tool strip: a View dragged from it onto another panel goes there (no workspace)\n");
+    scratch_end(scratch);
+    return 0;
+  }
+  // Two panels, and a View behind another so the strip shows.
+  RD_FixtureSaved saved = rd_fixture_isolate(scratch.arena, rd_fixture_owner(workspace));
+  RD_PanelAddress from = rd_fixture_leaf(rd_fixture_owner(workspace));
+  RD_PanelAddress to = rd_fixture_split(from, Dir2_Right);
+  rd_fixture_view(from, str8_lit("text"), str8_zero(), 1);
+  rd_fixture_view(to, str8_lit("text"), str8_zero(), 1);
+  CFG_Node *behind = rd_fixture_view(from, str8_lit("text"), str8_zero(), 0);
   RD_ViewAddress address = rd_view_address_from_cfg(behind);
-  RD_PanelAddress to = last->address;
   rd_state->frame_replay.suppress_input = 0;
   rd_state->frame_replay.inject_input = 1;
   Vec2F32 away = v2f32(-10000, -10000);
@@ -320,7 +327,7 @@ uishell_tool_strip_drag_diagnostics(RD_WindowState *ws)
   rd_state->frame_replay.inject_input = 0;
   rd_state->frame_replay.events = (UI_EventList){0};
   rd_state->frame_replay.suppress_input = 1;
-  if(behind != &cfg_nil_node && cfg_node_from_id(behind->id) == behind) { cfg_node_release(rd_state->cfg, behind); }
+  rd_fixture_restore(saved);
   scratch_end(scratch);
   return moved;
 }
