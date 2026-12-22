@@ -3873,9 +3873,79 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+rust_binary(
+    name = "flotilla-cli-build-script-build",
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
+    crate = "build_script_build",
+    crate_root = "crates/flotilla-cli/build.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "flotilla-cli",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "-Wunexpected_cfgs",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+        "--check-cfg=cfg(coverage)",
+    ],
+    clippy_configuration = ":clippy-toml",
+    deps = [],
+    named_deps = {},
+)
+
+# Runs the script in its crate's directory, within a tree of its declared
+# inputs only.
+command_alias(
+    name = "flotilla-cli-build-script-in-crate",
+    exe = "//buck2:in-crate",
+    args = ["flotilla/crates/flotilla-cli", "$(exe :flotilla-cli-build-script-build)"],
+    # buildscript_run takes the script as one path: a trampoline.
+    run_using_single_arg = True,
+)
+
+buildscript_run(
+    name = "flotilla-cli-build-script-run",
+    package_name = "flotilla-cli",
+    buildscript_rule = ":flotilla-cli-build-script-in-crate",
+    manifest_files = {"flotilla/crates/flotilla-cli/" + f.removeprefix("crates/flotilla-cli/"): f for f in glob(["crates/flotilla-cli/**"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"])},
+    features = [],
+    env = {
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "flotilla-cli",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "FLOTILLA_BUILD_ID_FILE": "$(location :flotilla-build-id)",
+    },
+    version = "0.1.0",
+    rustc_link_lib = True,
+    rustc_link_search = True,
+)
+
 rust_library(
     name = "flotilla-cli",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
     crate = "flotilla_cli",
     crate_root = "crates/flotilla-cli/src/lib.rs",
     edition = "2021",
@@ -3895,8 +3965,10 @@ rust_library(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -3973,7 +4045,7 @@ rust_library(
 
 rust_test(
     name = "flotilla-cli-unittest",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "flotilla_cli",
     crate_root = "crates/flotilla-cli/src/lib.rs",
     edition = "2021",
@@ -3993,8 +4065,10 @@ rust_test(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -4087,7 +4161,7 @@ rust_test(
 
 rust_binary(
     name = "flotilla-cli-bin-flotilla-vessel",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**", "crates/flotilla-cli/tests/**", "crates/flotilla-cli/benches/**"]),
     crate = "flotilla_vessel",
     crate_root = "crates/flotilla-cli/src/bin/flotilla-vessel.rs",
     edition = "2021",
@@ -4108,8 +4182,10 @@ rust_binary(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -4187,7 +4263,7 @@ rust_binary(
 
 rust_test(
     name = "flotilla-cli-bin-flotilla-vessel-unittest",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "flotilla_vessel",
     crate_root = "crates/flotilla-cli/src/bin/flotilla-vessel.rs",
     edition = "2021",
@@ -4209,8 +4285,10 @@ rust_test(
         "CARGO_PKG_VERSION_MINOR": "1",
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -4304,7 +4382,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-cli-test-attach",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "attach",
     crate_root = "crates/flotilla-cli/tests/attach.rs",
     edition = "2021",
@@ -4326,8 +4404,10 @@ rust_test(
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
         "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -4421,7 +4501,7 @@ rust_test(
 
 rust_test(
     name = "flotilla-cli-test-vessel_cli",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     crate = "vessel_cli",
     crate_root = "crates/flotilla-cli/tests/vessel_cli.rs",
     edition = "2021",
@@ -4443,8 +4523,10 @@ rust_test(
         "CARGO_PKG_VERSION_PATCH": "0",
         "CARGO_PKG_VERSION_PRE": "",
         "CARGO_TARGET_TMPDIR": "/tmp",
+        "OUT_DIR": "$(location :flotilla-cli-build-script-run[out_dir])",
     },
     rustc_flags = [
+        "@$(location :flotilla-cli-build-script-run[rustc_flags])",
         "-Wclippy::absolute_paths",
         "-Wunexpected_cfgs",
         "--check-cfg=cfg(docsrs,test)",
@@ -4538,9 +4620,9 @@ rust_test(
 
 rustfmt_check(
     name = "flotilla-cli-rustfmt",
-    srcs = glob(["crates/flotilla-cli/**", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
+    srcs = glob(["crates/flotilla-cli/**", "crates/build_identity.rs", "crates/flotilla-agent/tests/fixtures/codex-published/rollout-token-count.jsonl", "crates/flotilla-cli/src/cli/snapshots/artifact_put_help.txt"], exclude = ["crates/flotilla-cli/target/**", "crates/flotilla-cli/**/node_modules/**"]),
     roots = {
-        "2021": ["crates/flotilla-cli/src/bin/flotilla-vessel.rs", "crates/flotilla-cli/src/lib.rs", "crates/flotilla-cli/tests/attach.rs", "crates/flotilla-cli/tests/vessel_cli.rs"],
+        "2021": ["crates/flotilla-cli/build.rs", "crates/flotilla-cli/src/bin/flotilla-vessel.rs", "crates/flotilla-cli/src/lib.rs", "crates/flotilla-cli/tests/attach.rs", "crates/flotilla-cli/tests/vessel_cli.rs"],
     },
     config = "rustfmt.toml",
 )

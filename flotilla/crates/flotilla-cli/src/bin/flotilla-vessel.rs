@@ -13,7 +13,8 @@ fn main() -> Result<()> {
 }
 
 async fn run() -> Result<()> {
-    flotilla_daemon_api::build_info::initialize_build_id(option_env!("FLOTILLA_BUILD_ID").unwrap_or(env!("CARGO_PKG_VERSION")));
+    // The siblings `table` and `mcp` hand off to check this is their build (#5116).
+    flotilla_daemon_api::build_info::initialize_build_id(env!("FLOTILLA_BUILD_ID"));
     color_eyre::install()?;
     // Every target/repository helper connects to the vessel's host endpoint.
     // A missing host socket is an error, never a request to spawn flotillad.
