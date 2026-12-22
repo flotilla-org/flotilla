@@ -393,6 +393,39 @@ weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
 row; and `fleet.surface` sets the default surface. Set `reserve_percent` and
 `at_limit` with `flotilla resource apply`, which also creates the first record.
 
+### Accounts on a dummy fleet
+
+A `[dummy_fleet]` host can run all of the above with placeholder credentials and
+no vendor account (#5140). The settings are host-local, in `daemon.toml`, and
+absent by default; without them a dummy crew needs no account. Set them on every
+host that admits or places the fleet's convoys, and restart `flotillad`:
+
+```toml
+[dummy_fleet.agent]
+# The dummy harness declares this account access, as Claude Code does. Its crews
+# are then drawn, bound and delivered an account, and moved, as a real harness's.
+account_access = "claude:subscription"
+
+# By CredentialSpec name. An account not listed has nothing to report.
+[dummy_fleet.agent.accounts.claude-a]
+# Its crews' first turn stops on this notice, as Claude Code's does. The reset is
+# read from the notice, so give a future one. `usage_limit` under
+# [dummy_fleet.agent] is the notice for every account without one of its own.
+usage_limit = "You've hit your weekly limit · resets Jan 5, 2031, 6pm (UTC)"
+
+[dummy_fleet.agent.accounts.claude-b.windows]
+# What its crews' status line reports, by the vendor's name for the window.
+seven_day = { used_percent = 95.0, resets_at = "2031-01-05T18:00:00Z" }
+```
+
+Each account is a `CredentialSpec` and a `CredentialGrant` like a real one's. Its
+token file holds the credential's own name and nothing else (`claude-a`): a
+crew reads the token it was started with, as Claude Code does, and behaves as
+that name's entry says, so after a rebind it behaves as the new account. The host
+needs the skill supply an installed host has (`FLOTILLA_SKILLS_DIR`, which
+`fleet-install` sets). The daemon refuses to start on an `account_access` that
+nothing supplies. Without `account_access`, `accounts` is not read.
+
 ## Convoy placement admission
 
 ### Drydock kinds

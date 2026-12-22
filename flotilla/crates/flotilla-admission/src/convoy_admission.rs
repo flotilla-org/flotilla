@@ -66,6 +66,7 @@ use crate::support::{
     host_generation, is_ssh_host, named_placement_host, placement_host_not_ready_reason, placement_target_host, prepared_snapshot_name,
     resolve_placement_provider, unready_placement_refusal, SSH_HOST_PIN_ONLY,
 };
+use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_store::occupancy::{host_occupancies, host_occupancy};
 
 /// Routing uses replicated observations as hints; only admission may refuse on
@@ -230,6 +231,16 @@ impl ConvoyAdmission {
     /// The kinds admission reads and writes.
     pub fn kinds(&self) -> &AdmissionKinds {
         &self.kinds
+    }
+
+    /// The account access each harness registered here declares.
+    pub(crate) fn account_declarations(&self) -> AccountDeclarations {
+        self.discovery.account_declarations()
+    }
+
+    /// What account access is resolved from, for the harnesses registered here.
+    fn account_access(&self) -> AccountAccessReads {
+        self.kinds.account_access(self.account_declarations())
     }
 
     fn reads(&self, kinds: AdmissionKinds) -> AdmissionReadContext<'_> {
@@ -1537,7 +1548,7 @@ impl ConvoyAdmission {
         let readings = self.usage_readings();
         let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         crate::account_access::choose_bindings(
-            &self.kinds.account_access(),
+            &self.account_access(),
             &*self.accounts,
             namespace,
             Some(&spec.project_ref),
@@ -1639,7 +1650,7 @@ impl ConvoyAdmission {
         let readings = self.usage_readings();
         let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         let (mut changes, unbound) =
-            crate::account_access::reconcile_convoy_bindings(&self.kinds.account_access(), &*self.accounts, namespace, &convoy, usage, now)
+            crate::account_access::reconcile_convoy_bindings(&self.account_access(), &*self.accounts, namespace, &convoy, usage, now)
                 .await?;
         let limited: Vec<(String, String)> = changes
             .iter()
@@ -1695,7 +1706,7 @@ impl ConvoyAdmission {
         } else if at_limit == flotilla_resources::AtLimit::Move {
             let reason = format!("moved at its usage limit (at_limit: move): {notice}");
             match crate::account_access::rebind(
-                &self.kinds.account_access(),
+                &self.account_access(),
                 &*self.kinds.convoys,
                 &*self.accounts,
                 namespace,
@@ -1718,7 +1729,7 @@ impl ConvoyAdmission {
         }
         // Asking: the accounts usable now, judged only here, as a move judged its own.
         let (_, accounts) = crate::account_access::role_accounts(
-            &self.kinds.account_access(),
+            &self.account_access(),
             &*self.kinds.convoys,
             &*self.accounts,
             namespace,
@@ -1769,7 +1780,7 @@ impl ConvoyAdmission {
         let readings = self.usage_readings();
         let usage = crate::account_access::Usage { readings: &*readings, reserve: weights.reserve_percent.map(|reserve| reserve.0) };
         let opened = crate::account_access::rebind(
-            &self.kinds.account_access(),
+            &self.account_access(),
             &*self.kinds.convoys,
             &*self.accounts,
             namespace,
@@ -1976,6 +1987,11 @@ impl AdmissionRuntime<'_> {
 }
 
 impl AdmissionReadContext<'_> {
+    /// What account access is resolved from, for the harnesses registered here.
+    fn account_access(&self) -> AccountAccessReads {
+        self.kinds.account_access(self.runtime.discovery.account_declarations())
+    }
+
     /// The first of `guess`, `guess-2`, `guess-3`, ... that nothing holds (#4840): admission's own
     /// guess is a function of its issue or name, so another convoy may have worked on it already.
     async fn fresh_branch(
@@ -2653,7 +2669,7 @@ impl AdmissionReadContext<'_> {
             reserve: weights.reserve_percent.map(|reserve| reserve.0),
         };
         let accounts = crate::account_access::usable_accounts(
-            &self.kinds.account_access(),
+            &self.account_access(),
             self.runtime.accounts,
             namespace,
             Some(project_ref),
@@ -2870,6 +2886,7 @@ impl AdmissionReadContext<'_> {
         let mut candidates = Vec::new();
         let mut rejected = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
+        let declarations = self.runtime.discovery.account_declarations();
         for mut kind in kinds {
             // A drydock kind places on the host driving its drydockd; one no host drives is unmet.
             let host_ref = match &kind.spec.realisation {
@@ -2902,7 +2919,7 @@ impl AdmissionReadContext<'_> {
             // #3907: a kind where some requester's access has no plan drops out.
             let environment_kind =
                 flotilla_agent::account_access::EnvironmentKind::of_realisation(&kind.spec.realisation, host.is_some_and(is_ssh_host));
-            if let Some(reason) = crate::account_access::plan_refusal(workflow, environment_kind)? {
+            if let Some(reason) = crate::account_access::plan_refusal(&declarations, workflow, environment_kind)? {
                 rejected.push(refusal(reason));
                 continue;
             }
@@ -3270,7 +3287,7 @@ impl AdmissionReadContext<'_> {
                 };
                 if purpose == PlacementPurpose::Admission {
                     resolve_and_validate_workflow_credentials_for_capability_admission(
-                        &self.kinds.account_access(),
+                        &self.account_access(),
                         namespace,
                         Some(project_ref),
                         repositories,
@@ -3317,7 +3334,7 @@ impl AdmissionReadContext<'_> {
             let mut result = self.decide_capability_placement(context, workflow, &needs).await?;
             if purpose == PlacementPurpose::Admission {
                 resolve_and_validate_workflow_credentials_for_capability_admission(
-                    &self.kinds.account_access(),
+                    &self.account_access(),
                     namespace,
                     Some(project_ref),
                     repositories,
@@ -3484,12 +3501,10 @@ impl AdmissionReadContext<'_> {
         self.compose_convoy_needs(namespace, &project.spec, &issues, intent, &mut workflow).await?;
         refresh_allocation_role_crews(&workflow, &mut allocation_roles)?;
         let grant_sets =
-            allocation_credential_grants(&self.kinds.account_access(), namespace, project_ref, &repositories_snapshot, &workflow.vessels)
-                .await?;
+            allocation_credential_grants(&self.account_access(), namespace, project_ref, &repositories_snapshot, &workflow.vessels).await?;
         for ((role, vessel), grant_set) in allocation_roles.iter_mut().zip(&workflow.vessels).zip(grant_sets) {
             let mut one = WorkflowTemplateSpec { vessels: vec![vessel.clone()], ..workflow.clone() };
-            resolve_workflow_credentials(&self.kinds.account_access(), namespace, Some(project_ref), &repositories_snapshot, &mut one)
-                .await?;
+            resolve_workflow_credentials(&self.account_access(), namespace, Some(project_ref), &repositories_snapshot, &mut one).await?;
             let resolved = &one.vessels[0];
             role.credential_signature = serde_json::to_string(&(
                 grant_set,
