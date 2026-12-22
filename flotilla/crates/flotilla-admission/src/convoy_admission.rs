@@ -5135,6 +5135,12 @@ fn require_open_continuation(status: &flotilla_protocol::ChangeRequestStatus, id
 
 #[cfg(test)]
 pub async fn handler_contract_fixture() -> HandlerContractFixture {
+    handler_contract_fixture_with(|path| path).await
+}
+
+/// [`handler_contract_fixture`], admission writing its convoys through `wrap` of the engine's path.
+#[cfg(test)]
+pub async fn handler_contract_fixture_with(wrap: impl FnOnce(EngineConvoyPath) -> EngineConvoyPath) -> HandlerContractFixture {
     use flotilla_discovery_testkit::fake_discovery;
 
     // Discovery stands in for host/subprocess I/O; orchestration and stores are real.
@@ -5160,7 +5166,7 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     let admission = ConvoyAdmission::builder()
         .kinds(crate::test_support::kinds_of(&engine.engine))
         .home(NodeId::new(engine.engine.home()))
-        .convoys(engine.convoys.path())
+        .convoys(wrap(engine.convoys.path()))
         .accounts(Arc::clone(&engine.engine.ports.accounts))
         .discovered_checkouts(DiscoveredCheckouts::default())
         .config(Arc::clone(&config))
