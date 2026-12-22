@@ -274,9 +274,8 @@ uishell_table_empty_message(BinnacleSnapshot *snap, String8 status)
 // A header's label as the View draws it: a sorted item's with its arrow,
 // and its place among several sorts.
 internal String8
-uishell_table_header_label(Arena *arena, WheelhouseTable *table, U32 axis, BinnacleHeader *h)
+uishell_table_header_label(Arena *arena, String8 label, BinnacleHeader *h)
 {
-  String8 label = uishell_table_text(wheelhouse_table_header(table, axis, h->key, h->position));
   if(h->flags & BINNACLE_HEADER_SORTED)
   {
     String8 arrow = h->flags & BINNACLE_HEADER_DESCENDING ? str8_lit(" ▼") : str8_lit(" ▲");
@@ -284,6 +283,27 @@ uishell_table_header_label(Arena *arena, WheelhouseTable *table, U32 axis, Binna
                               : push_str8f(arena, "%S%S", label, arrow);
   }
   return label;
+}
+
+// The text of the cells and headers the Snapshot shows, in one call
+// (flotilla#5059): borrowed from the table until the next call for it, and
+// read anew only when the strips or the table's data changed.
+internal WheelhouseTableWindow
+uishell_table_window(Arena *arena, WheelhouseTable *table, BinnacleSnapshot *snap)
+{
+  WheelhouseTableItem *items[2] = {0};
+  for EachIndex(axis_idx, 2)
+  {
+    BinnacleAxisSnapshot *axis = &snap->axes[axis_idx];
+    items[axis_idx] = push_array_no_zero(arena, WheelhouseTableItem, Max(axis->strip_len, 1));
+    for(size_t i = 0; i < axis->strip_len; i += 1)
+    {
+      BinnacleStripItem *it = &axis->strip[i];
+      items[axis_idx][i] = (WheelhouseTableItem){it->key, it->position, it->has_key};
+    }
+  }
+  return wheelhouse_table_window(table, items[BINNACLE_ROWS], snap->axes[BINNACLE_ROWS].strip_len,
+                                 items[BINNACLE_COLS], snap->axes[BINNACLE_COLS].strip_len);
 }
 
 internal UI_BOX_CUSTOM_DRAW(uishell_table_draw)
@@ -307,6 +327,7 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_draw)
 
   // Which shown cells match the Find Query, row by row over the Strips.
   Temp scratch = scratch_begin(0, 0);
+  WheelhouseTableWindow window = uishell_table_window(scratch.arena, d->table, snap);
   U8 *marks = 0;
   if(d->finding && rows->strip_len != 0 && cols->strip_len != 0)
   {
@@ -347,9 +368,8 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_draw)
         B32 is_current = snap->has_find_match && snap->find_match.row == ri->key && snap->find_match.col == ci->key;
         dr_rect(intersect_2f32(cell, clip), is_current ? current : match, 0, 0, 1.f);
       }
-      U32 align = 0;
-      String8 text = uishell_table_text(wheelhouse_table_cell(d->table, ri->key, ci->key, &align));
-      draw_text(d->text_user, box, cell, clip, text, align == WHEELHOUSE_TABLE_ALIGN_RIGHT, text_color);
+      WheelhouseTableCell *wc = &window.cells[r*window.cols_len + c];
+      draw_text(d->text_user, box, cell, clip, uishell_table_text(wc->text), wc->align == WHEELHOUSE_TABLE_ALIGN_RIGHT, text_color);
       uishell_table_cells_drawn += 1;
     }
   }
@@ -421,7 +441,8 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_draw)
       // A column's caret, a box of its own, sits at its header's end.
       if(axis_idx == BINNACLE_COLS && (h->support & UISHELL_TABLE_MENU_SUPPORT)) { rect.x1 = Max(rect.x0, rect.x1 - d->caret); }
       Temp scratch = scratch_begin(0, 0);
-      String8 label = uishell_table_header_label(scratch.arena, d->table, (U32)axis_idx, h);
+      WheelhouseText base = axis_idx == BINNACLE_COLS ? window.col_headers[i] : window.row_headers[i];
+      String8 label = uishell_table_header_label(scratch.arena, uishell_table_text(base), h);
       B32 pending = !!(h->flags & (BINNACLE_HEADER_PENDING|BINNACLE_HEADER_MOVE_PENDING|BINNACLE_HEADER_FILTER_PENDING));
       draw_text(d->text_user, box, rect, clip, label, axis_idx == BINNACLE_ROWS, pending ? weak : text_color);
       scratch_end(scratch);
@@ -469,26 +490,33 @@ uishell_table_caret_width(void)
 // rows in the Strip whole, as the View draws them; *complete is 0 while the
 // column or any of those rows is still to come.
 internal F32
-uishell_table_fit_width(UIShell_TableState *state, BinnacleSnapshot *snap, size_t c, B32 *complete)
+uishell_table_fit_width(UIShell_TableState *state, BinnacleSnapshot *snap, WheelhouseTableWindow *window, size_t c, B32 *complete)
 {
   BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS], *cols = &snap->axes[BINNACLE_COLS];
   BinnacleStripItem *ci = &cols->strip[c];
   *complete = !!ci->has_key;
   if(!ci->has_key) { return 0; }
   Temp scratch = scratch_begin(0, 0);
-  String8 label = uishell_table_header_label(scratch.arena, state->table, BINNACLE_COLS, &cols->headers[c]);
+  String8 label = uishell_table_header_label(scratch.arena, uishell_table_text(window->col_headers[c]), &cols->headers[c]);
   F32 width = uishell_rt_table_cell_width(state->cell_text, label, 0);
   if(cols->headers[c].support & UISHELL_TABLE_MENU_SUPPORT) { width += uishell_table_caret_width(); }
   for(size_t r = 0; r < rows->strip_len; r += 1)
   {
     BinnacleStripItem *ri = &rows->strip[r];
     if(!ri->has_key) { *complete = 0; continue; }
-    U32 align = 0;
-    String8 text = uishell_table_text(wheelhouse_table_cell(state->table, ri->key, ci->key, &align));
-    width = Max(width, uishell_rt_table_cell_width(state->cell_text, text, align == WHEELHOUSE_TABLE_ALIGN_RIGHT));
+    WheelhouseTableCell *wc = &window->cells[r*window->cols_len + c];
+    width = Max(width, uishell_rt_table_cell_width(state->cell_text, uishell_table_text(wc->text), wc->align == WHEELHOUSE_TABLE_ALIGN_RIGHT));
   }
   scratch_end(scratch);
   return width;
+}
+
+// The Snapshot's window, read the first time a fit asks for it this frame.
+internal WheelhouseTableWindow *
+uishell_table_window_once(Arena *arena, UIShell_TableState *state, BinnacleSnapshot *snap, WheelhouseTableWindow *window, B32 *have)
+{
+  if(!*have) { *window = uishell_table_window(arena, state->table, snap); *have = 1; }
+  return window;
 }
 
 // Answers this frame's autosize requests (a double-click on a border or a
@@ -500,6 +528,10 @@ uishell_table_fit(UIShell_TableState *state, BinnacleGrid *grid, BinnacleSnapsho
 {
   BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS], *cols = &snap->axes[BINNACLE_COLS];
   B32 changed = 0;
+  // Read only when a fit needs the text: a frame with none asks nothing.
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseTableWindow window = {0};
+  B32 have_window = 0;
   for(U64 i = 0; i < asks_count; i += 1)
   {
     BinnacleEffect *ask = &asks[i];
@@ -516,7 +548,7 @@ uishell_table_fit(UIShell_TableState *state, BinnacleGrid *grid, BinnacleSnapsho
       {
         if(!cols->strip[c].has_key || cols->strip[c].key != ask->key) { continue; }
         B32 complete = 0;
-        binnacle_grid_set_size(grid, BINNACLE_COLS, ask->key, uishell_table_fit_width(state, snap, c, &complete));
+        binnacle_grid_set_size(grid, BINNACLE_COLS, ask->key, uishell_table_fit_width(state, snap, uishell_table_window_once(scratch.arena, state, snap, &window, &have_window), c, &complete));
         changed = 1;
         break;
       }
@@ -530,15 +562,14 @@ uishell_table_fit(UIShell_TableState *state, BinnacleGrid *grid, BinnacleSnapsho
     else if(ask->kind == BINNACLE_EFFECT_BAND_AUTO_SIZE_REQUESTED)
     {
       // The row numbers: the labels of the rows shown, whole.
-      Temp scratch = scratch_begin(0, 0);
       F32 width = 0;
+      uishell_table_window_once(scratch.arena, state, snap, &window, &have_window);
       for(size_t r = 0; r < rows->headers_len; r += 1)
       {
         if(!rows->headers[r].has_key) { continue; }
-        String8 label = uishell_table_header_label(scratch.arena, state->table, BINNACLE_ROWS, &rows->headers[r]);
+        String8 label = uishell_table_header_label(scratch.arena, uishell_table_text(window.row_headers[r]), &rows->headers[r]);
         width = Max(width, uishell_rt_table_cell_width(state->cell_text, label, 1));
       }
-      scratch_end(scratch);
       if(width > 0) { binnacle_grid_set_header(grid, BINNACLE_COLS, width); changed = 1; }
     }
   }
@@ -561,13 +592,14 @@ uishell_table_fit(UIShell_TableState *state, BinnacleGrid *grid, BinnacleSnapsho
       }
       if(lo < sized.len && sized.keys[lo] == ci->key) { continue; }
       B32 complete = 0;
-      F32 width = uishell_table_fit_width(state, snap, c, &complete);
+      F32 width = uishell_table_fit_width(state, snap, uishell_table_window_once(scratch.arena, state, snap, &window, &have_window), c, &complete);
       if(!complete) { continue; }
       width = Clamp(UISHELL_TABLE_FIT_MIN_DIGITS*state->digit, width, UISHELL_TABLE_FIT_MAX_DIGITS*state->digit);
       binnacle_grid_set_size(grid, BINNACLE_COLS, ci->key, ceil_f32(width));
       changed = 1;
     }
   }
+  scratch_end(scratch);
   return changed;
 }
 
