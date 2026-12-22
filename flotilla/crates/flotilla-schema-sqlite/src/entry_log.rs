@@ -185,7 +185,7 @@ struct Shared {
     listeners: Mutex<Vec<Weak<AppendListener>>>,
     /// Held while the writer may not start its next commit: see [`SqliteLog::hold_writes`].
     hold: Mutex<()>,
-    /// Jobs sent and not yet answered.
+    /// Jobs sent and not yet finished.
     queued: AtomicU64,
 }
 
