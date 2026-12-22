@@ -12,12 +12,9 @@ use hegel::{generators as gs, TestCase};
 
 use crate::{
     engine_log::{batches, TempLog},
-    engine_state::{apply_all, backends, changes_of, entries_of, held, sqlite_state, written},
-    fixtures::{registry, LOCAL},
+    engine_state::{apply_all, backends, changes_of, entries_of, held, sqlite_state, written, HeldKind},
+    fixtures::{message, origin, registry, store, LOCAL},
 };
-
-/// Every kind's records and deleted records of a log.
-pub(crate) type Held = (flotilla_schema::KindCode, Vec<flotilla_schema::engine::StateRecord>, Vec<(String, u64)>);
 
 pub(crate) type Engine = Durable<Arc<SqliteLog>, Box<dyn EngineState>>;
 
@@ -28,7 +25,7 @@ pub(crate) fn open(log: Arc<SqliteLog>, state: Box<dyn EngineState>, snapshot_ev
 }
 
 /// The state applying every one of `entries` gives, as `held` reads it, and its snapshot.
-pub(crate) fn full_replay(entries: &[Entry]) -> (Vec<Held>, Vec<flotilla_schema::engine::SnapshotPart>) {
+pub(crate) fn full_replay(entries: &[Entry]) -> (Vec<HeldKind>, Vec<flotilla_schema::engine::SnapshotPart>) {
     let mut whole = MemoryState::new(&registry());
     apply_all(&mut whole, entries, &changes_of(entries));
     (held(&mut whole, LOCAL), whole.snapshot(LOCAL).expect("snapshot"))
@@ -180,9 +177,9 @@ fn writers_on_several_logs_apply_in_order(tc: TestCase) {
 // record the state still holds keeps its documents.
 #[test]
 fn documents_named_by_the_state_or_a_snapshot_are_kept() {
-    let mut source = crate::fixtures::store();
+    let mut source = store();
     let mut write = source.write().expect("write");
-    write.insert("m1", &crate::fixtures::message::sample(), &crate::fixtures::origin()).expect("insert");
+    write.insert("m1", &message::sample(), &origin()).expect("insert");
     write.commit().expect("commit");
     let entries = entries_of(&mut source, LOCAL);
     let temp = TempLog::new();

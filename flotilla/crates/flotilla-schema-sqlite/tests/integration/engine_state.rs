@@ -16,8 +16,8 @@ use hegel::{generators as gs, TestCase};
 use rusqlite::Connection;
 
 use crate::fixtures::{
-    origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource, Service,
-    TerminalSession, Ticket, Vessel, LOCAL,
+    message, origin, registry, store, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message, Person, Pick, Referral, Resource,
+    Service, TerminalSession, Ticket, Vessel, LOCAL,
 };
 
 /// The backends, each empty, for `kinds`.
@@ -204,7 +204,10 @@ fn source_kind(source: &mut Store, home: &str, code: KindCode) -> (Vec<StateReco
 }
 
 /// Every kind's records and deleted records of `home`, as `state` holds them.
-pub(crate) fn held(state: &mut dyn EngineState, home: &str) -> Vec<(KindCode, Vec<StateRecord>, Vec<(String, u64)>)> {
+/// One kind's records and deleted records of a log.
+pub(crate) type HeldKind = (KindCode, Vec<StateRecord>, Vec<(String, u64)>);
+
+pub(crate) fn held(state: &mut dyn EngineState, home: &str) -> Vec<HeldKind> {
     codes()
         .into_iter()
         .map(|code| (code, state.records(home, code).expect("records"), state.deleted(home, code).expect("deleted")))
@@ -493,7 +496,7 @@ fn a_missing_column_is_empty_and_a_missing_required_column_refuses_the_snapshot(
 fn an_unreadable_part_refuses_the_snapshot_and_leaves_the_state() {
     let mut source = store();
     let mut write = source.write().expect("write");
-    write.insert("m1", &crate::fixtures::message::sample(), &origin()).expect("insert");
+    write.insert("m1", &message::sample(), &origin()).expect("insert");
     write.commit().expect("commit");
     let entries = entries_of(&mut source, LOCAL);
     let changes = changes_of(&entries);
@@ -519,7 +522,7 @@ fn an_unreadable_part_refuses_the_snapshot_and_leaves_the_state() {
 fn the_snapshot_document_is_canonical_and_read_additively() {
     let mut source = store();
     let mut write = source.write().expect("write");
-    write.insert("m1", &crate::fixtures::message::sample(), &origin()).expect("insert");
+    write.insert("m1", &message::sample(), &origin()).expect("insert");
     write.commit().expect("commit");
     let entries = entries_of(&mut source, LOCAL);
     let mut state = MemoryState::new(&registry());

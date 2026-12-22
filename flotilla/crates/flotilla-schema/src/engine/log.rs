@@ -62,6 +62,8 @@ impl fmt::Display for What {
 
 /// One position of a log: a change, or an event about one record, in the form hosts already send
 /// each other.
+// Most entries are events: boxing them would allocate once more for nearly every entry.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Entry {
     Change(ChangeHeader),

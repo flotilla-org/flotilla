@@ -30,13 +30,16 @@ pub(crate) struct Extras {
     pub kinds: BTreeMap<KindCode, BTreeMap<String, RecordExtras>>,
 }
 
+/// One table's undeclared columns: their names, and each row's values for them by the row's key.
+pub(crate) type TableExtras = (Vec<String>, BTreeMap<Vec<Value>, Vec<Value>>);
+
 /// One record's undeclared columns and tables.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct RecordExtras {
     /// Per declared table (by index): the undeclared columns' names, and each row's values for
     /// them, by the row's key.
     #[serde(rename = "c", default, skip_serializing_if = "BTreeMap::is_empty", with = "listed")]
-    pub columns: BTreeMap<usize, (Vec<String>, BTreeMap<Vec<Value>, Vec<Value>>)>,
+    pub columns: BTreeMap<usize, TableExtras>,
     /// Undeclared tables: each header and its rows, flat as the part held them.
     #[serde(rename = "t", default, skip_serializing_if = "Vec::is_empty")]
     pub tables: Vec<(SnapshotTable, Vec<Vec<Value>>)>,
@@ -86,7 +89,7 @@ mod listed {
     use flotilla_schema::Value;
     use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    type Columns = BTreeMap<usize, (Vec<String>, BTreeMap<Vec<Value>, Vec<Value>>)>;
+    type Columns = BTreeMap<usize, super::TableExtras>;
     type Listed = Vec<(u64, Vec<String>, Vec<(Vec<Value>, Vec<Value>)>)>;
 
     pub fn serialize<S: Serializer>(columns: &Columns, serializer: S) -> Result<S::Ok, S::Error> {
