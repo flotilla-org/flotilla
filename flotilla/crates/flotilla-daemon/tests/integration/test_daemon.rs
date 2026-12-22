@@ -759,6 +759,37 @@ async fn fleet_health_counts_a_capped_hosts_free_slots_from_its_engine_vessels()
     assert_eq!((kind.max_vessels, kind.free_vessel_slots), (Some(4), Some(3)), "{kind:?}");
 }
 
+// #5137: a Project whose board cannot be read leaves the host list whole. The list says whose
+// dispatch readiness is missing and why; the readiness query itself still refuses.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_board_leaves_the_host_list_whole_with_the_reason() {
+    use flotilla_resources::{DispatchPolicy, Project, ProjectSpec};
+    let daemon = TestDaemon::builder().start().await;
+    let source = flotilla_protocol::IssueSource { service: "https://tracker.example".into(), scope: "team/repo".into() };
+    let spec = ProjectSpec::builder()
+        .display_name("Unreadable".into())
+        .issue_source_bindings(vec![flotilla_resources::IssueSourceBindingSpec::builder().source(source).build()])
+        .dispatch_policy(DispatchPolicy::builder().enabled(true).build())
+        .build();
+    daemon.apply::<Project>("unreadable", spec).await;
+    let project = daemon
+        .wait("the board's error", |project: &ResourceObject<Project>| {
+            project.status.as_ref().is_some_and(|status| status.dispatch_queue_error.is_some())
+        })
+        .await;
+    let reason = project.status.and_then(|status| status.dispatch_queue_error).expect("the board's error");
+
+    let health = match daemon.execute(CommandAction::QueryFleetHealth {}).await {
+        CommandValue::FleetHealth(health) => health,
+        other => panic!("fleet health: {other:?}"),
+    };
+    assert!(health.hosts.iter().any(|row| row.is_local), "{health:?}");
+    let gaps = &health.dispatch_queue.unavailable;
+    assert!(gaps.iter().any(|gap| gap.project.as_deref() == Some("unreadable") && gap.reason == reason), "{gaps:?}");
+    let queue = daemon.execute(CommandAction::QueryDispatchQueue { project: None }).await;
+    assert!(matches!(&queue, CommandValue::Error { message } if message.contains(&reason)), "{queue:?}");
+}
+
 // A host's status states the version ranges its daemon speaks, as `--version` prints them, and
 // fleet health carries them for `fleet spread` to group hosts by.
 #[tokio::test(start_paused = true)]

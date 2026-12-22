@@ -507,12 +507,7 @@ async fn semantic_gates(
         frozen_inventory,
         environments,
         &retired,
-        &frozen::CandidateProbes {
-            options: probes,
-            inventory: frozen_inventory,
-            runner: Arc::new(ProcessCommandRunner),
-            images: image_cache.as_ref(),
-        },
+        &frozen::CandidateProbes::new(probes, frozen_inventory, Arc::new(ProcessCommandRunner), image_cache.as_ref()),
     )
     .await?;
     frozen_report.inventory_complete &= !frozen_inventory_failed && !retirement_inventory_failed;
