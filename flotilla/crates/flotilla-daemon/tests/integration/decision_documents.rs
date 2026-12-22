@@ -34,16 +34,12 @@ async fn explain(daemon: &TestDaemon, convoy: &str) -> ConvoyExplanation {
     }
 }
 
-/// The launch's document as `convoy explain` reads it, once its write has landed: waited for in
-/// virtual time.
+/// The launch's document as `convoy explain` reads it.
 async fn explained(daemon: &TestDaemon, convoy: &str) -> DecisionDocument {
-    for _ in 0..120 {
-        if let Some(ExplainedDecisions::Kept { document }) = explain(daemon, convoy).await.decisions {
-            return *document;
-        }
-        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    match explain(daemon, convoy).await.decisions {
+        Some(ExplainedDecisions::Kept { document }) => *document,
+        other => panic!("no decision document for {convoy}: {other:?}"),
     }
-    panic!("no decision document for {convoy}: {:?}", explain(daemon, convoy).await.decisions);
 }
 
 // Behaviour (#5047): after a drawn start, `convoy explain` shows the launch's document from the
@@ -52,9 +48,13 @@ async fn explained(daemon: &TestDaemon, convoy: &str) -> DecisionDocument {
 // launch is still explained.
 #[tokio::test(start_paused = true)]
 async fn a_drawn_launch_is_explained_from_the_blob_store_after_a_restart() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().session_log_store(true).start().await;
     daemon.apply::<DispatchWeights>(FLEET_WEIGHTS, weights()).await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    // The write runs off the start's path: the daemon says when it has kept the document.
+    crate::logged(&logs, &["kept the launch's decision document", &convoy]).await;
     let document = explained(&daemon, &convoy).await;
     assert_eq!(document.launch, convoy);
     assert!(document.weights_version.as_deref().is_some_and(|version| version.starts_with("fleet@")), "{document:?}");

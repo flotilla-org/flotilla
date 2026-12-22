@@ -7,7 +7,8 @@ use flotilla_protocol::decisions::{decision_key, DecisionDocument, DECISION_MEDI
 use flotilla_resources::decision_documents::DecisionDocuments;
 use object_store::{path::Path as ObjectPath, Attribute, Attributes, ObjectStore, PutOptions, PutPayload};
 
-/// The fleet's blob stores, by location, as the session-log shipper writes to them.
+/// The fleet's blob stores, by location, as the session-log shipper writes to them. Installed only
+/// on a host with at least one; a host with none keeps `NoDecisionDocuments`.
 pub(crate) struct FleetDecisions {
     stores: Vec<(String, Arc<dyn ObjectStore>)>,
 }
@@ -26,10 +27,6 @@ fn path(launch: &str) -> ObjectPath {
 
 #[async_trait::async_trait]
 impl DecisionDocuments for FleetDecisions {
-    fn keeps(&self) -> bool {
-        !self.stores.is_empty()
-    }
-
     async fn write(&self, document: &DecisionDocument) -> Result<(), String> {
         let bytes = document.encode()?;
         let key = path(&document.launch);
@@ -50,9 +47,6 @@ impl DecisionDocuments for FleetDecisions {
     }
 
     async fn read(&self, launch: &str) -> Result<Option<DecisionDocument>, String> {
-        if self.stores.is_empty() {
-            return Err(flotilla_resources::decision_documents::NO_DECISION_STORE.to_owned());
-        }
         let key = path(launch);
         let mut failures = Vec::new();
         for (location, store) in &self.stores {

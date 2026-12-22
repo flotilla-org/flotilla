@@ -268,6 +268,10 @@ pub struct AccountWorking {
     /// Why nothing could be chosen.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refusal: Option<String>,
+    /// The AccountBinding this draw opened, by name: the one binding this working is the account
+    /// of. A later binding of the same requester (a roll, a rebind) is not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<String>,
 }
 
 #[cfg(test)]

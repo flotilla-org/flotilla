@@ -215,6 +215,7 @@ mod tests {
             pinned_by: None,
             drawn: Some("claude-a".into()),
             refusal: None,
+            binding: Some("fix-it.coder.claude-subscription.1".into()),
         };
         let role = RoleDecision {
             features: vec![DecidedFeature { name: "rust".into(), source: "issue label".into() }],

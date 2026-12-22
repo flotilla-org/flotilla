@@ -50,7 +50,7 @@ const SESSION: KindCode = <Resource<AgentSession> as Kind>::CODE;
 
 /// The engine's name of a requester's binding opened at `opened_at`.
 pub fn engine_binding_name(requester: &str, opened_at: Timestamp) -> String {
-    format!("{requester}.{}", opened_at.micros())
+    flotilla_resources::account_access::opened_binding_name(requester, opened_at)
 }
 
 type Binding = Found<Resource<AccountBinding>>;

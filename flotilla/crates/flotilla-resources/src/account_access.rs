@@ -256,6 +256,12 @@ pub fn binding_name(convoy: &str, role: &str, access: &AccessName) -> String {
     format!("{convoy}.{role}.{}", access.0.replace(':', "-"))
 }
 
+/// The stored name of the binding of requester `requester` (its [`binding_name`]) opened at
+/// `opened_at`: each opening is a record of its own.
+pub fn opened_binding_name(requester: &str, opened_at: Timestamp) -> String {
+    format!("{requester}.{}", opened_at.micros())
+}
+
 /// The requester's role address (`project:<p>/convoy:<c>/role:<r>`).
 pub fn requester_address(project: Option<&str>, convoy: &str, role: &str) -> Result<Address, String> {
     let convoy = match project {

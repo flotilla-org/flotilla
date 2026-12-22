@@ -915,19 +915,14 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             let _ = writeln!(output, "  Reason: {reason}{until}");
         }
         let _ = writeln!(output, "  Grants: {}; epochs: {}", binding.grants.join(", "), binding.epochs.join(" -> "));
-        // The candidates are the launch's decision document's (#5047): one that could not be read
-        // says so, never that there were no others.
+        // The candidates are the launch's decision document's (#5047), which the Decisions block lists:
+        // one that could not be read says so, never that there were no others.
         match &explanation.decisions {
-            Some(flotilla_protocol::ExplainedDecisions::Kept { .. }) => {
-                let _ = writeln!(output, "  Candidates: {}", binding.candidates.join(", "));
-                for (credential, reason) in &binding.exclusions {
-                    let _ = writeln!(output, "  Excluded {credential}: {reason}");
-                }
-            }
+            Some(flotilla_protocol::ExplainedDecisions::Kept { .. }) => {}
             Some(flotilla_protocol::ExplainedDecisions::Unavailable { .. }) => {
                 let _ = writeln!(output, "  Candidates: not known (the launch's decision document is unavailable; see Decisions)");
             }
-            // A daemon before #5047 sends the binding's own candidates.
+            // A daemon before #5047 sends the binding's own candidates (shim `explained-binding-candidates`).
             None => {
                 let _ = writeln!(output, "  Candidates: {}", binding.candidates.join(", "));
                 for (credential, reason) in &binding.exclusions {

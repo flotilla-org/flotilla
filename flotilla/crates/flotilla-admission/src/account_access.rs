@@ -789,8 +789,11 @@ pub async fn choose_bindings(
         }
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
         let selected = select(alternative, pin, &judged, random)?;
-        workings.push((alternative.requester.role.clone(), selected.working.clone()));
-        pending.push(binding_record(project_ref, convoy, alternative, selected, now)?);
+        let mut working = selected.working.clone();
+        let record = binding_record(project_ref, convoy, alternative, selected, now)?;
+        working.binding = Some(flotilla_resources::account_access::opened_binding_name(&record.name, record.spec.opened_at));
+        workings.push((alternative.requester.role.clone(), working));
+        pending.push(record);
     }
     Ok(ChosenBindings { pending, workings })
 }

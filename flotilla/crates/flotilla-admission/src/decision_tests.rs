@@ -12,16 +12,33 @@ use flotilla_resources::{DispatchWeightsSpec, HarnessWeights, Weight};
 
 use crate::at_limit_tests::{limit_elsewhere, open_binding, project, start};
 
-/// A store that keeps what it is given, or refuses every write.
+/// A store that keeps what it is given, or refuses every write, and records each launch it was
+/// asked to write.
 #[derive(Default)]
 pub(crate) struct Kept {
     documents: Mutex<Vec<DecisionDocument>>,
     refuse: bool,
+    written: tokio::sync::watch::Sender<Vec<String>>,
+}
+
+impl Kept {
+    /// Waits for the start's write of `launch`'s document: the write is spawned, and the start
+    /// never waits for it. Its task reports the outcome before it yields, so once this returns the
+    /// write and its report are done.
+    async fn written(&self, launch: &str) {
+        let mut asked = self.written.subscribe();
+        let asked = asked.wait_for(|launches| launches.iter().any(|written| written == launch));
+        tokio::time::timeout(std::time::Duration::from_secs(60), asked)
+            .await
+            .unwrap_or_else(|_| panic!("{launch}'s decision document was never written"))
+            .expect("the store is kept");
+    }
 }
 
 #[async_trait::async_trait]
 impl DecisionDocuments for Kept {
     async fn write(&self, document: &DecisionDocument) -> Result<(), String> {
+        self.written.send_modify(|launches| launches.push(document.launch.clone()));
         if self.refuse {
             return Err("blob store lab: access denied".to_owned());
         }
@@ -34,13 +51,6 @@ impl DecisionDocuments for Kept {
     }
 }
 
-/// Lets the start's write task run: it is spawned, and the start never waits for it.
-async fn settle() {
-    for _ in 0..8 {
-        tokio::task::yield_now().await;
-    }
-}
-
 /// Keeps `fixture`'s launches' decision documents, as a host's blob store does.
 pub(crate) fn keep(fixture: &crate::convoy_admission::HandlerContractFixture) -> Arc<Kept> {
     let kept = Arc::new(Kept::default());
@@ -50,7 +60,7 @@ pub(crate) fn keep(fixture: &crate::convoy_admission::HandlerContractFixture) ->
 
 /// Why `launch`'s coder account draw ruled out `credential`, as its decision document records.
 pub(crate) async fn exclusion(kept: &Kept, launch: &str, credential: &str) -> Option<String> {
-    settle().await;
+    kept.written(launch).await;
     let document = kept.read(launch).await.expect("read").expect("kept");
     document.roles["coder"].accounts.first().and_then(|working| working.excluded.get(credential).cloned())
 }
@@ -77,7 +87,7 @@ async fn a_drawn_start_keeps_every_options_odds_and_each_exclusions_reason() {
     limit_elsewhere(&fixture, "claude-b").await;
     let kept = keep(&fixture);
     let launch = start(&fixture, 3, "decided").await.expect("started");
-    settle().await;
+    kept.written(&launch).await;
 
     let document = kept.read(&launch).await.expect("read").expect("kept");
     assert_eq!((document.format, document.launch.as_str(), document.seed), (DECISION_FORMAT, launch.as_str(), 3));
@@ -103,6 +113,7 @@ async fn a_drawn_start_keeps_every_options_odds_and_each_exclusions_reason() {
     let chosen = account.drawn.as_deref().expect("drawn");
     let binding = open_binding(&fixture, &launch).await;
     assert_eq!(binding.spec.credential.0.as_ref(), chosen);
+    assert_eq!(account.binding.as_deref(), Some(binding.name.as_str()), "the working names the binding it opened");
     let Selection::Draw { chance_ppm, .. } = binding.spec.selection else { panic!("a drawn account") };
     assert_eq!(chance_ppm, Some(ppm_of(account.odds[chosen])), "the binding's one number is the document's chance");
     let encoded = String::from_utf8(document.encode().expect("encoded")).expect("text");
@@ -114,11 +125,12 @@ async fn a_drawn_start_keeps_every_options_odds_and_each_exclusions_reason() {
 #[tokio::test(start_paused = true)]
 async fn a_refused_write_never_fails_the_start_and_is_reported() {
     let fixture = project(DispatchWeightsSpec::builtin()).await;
-    fixture.owner.set_decision_documents(Arc::new(Kept { refuse: true, ..Kept::default() }));
+    let kept = Arc::new(Kept { refuse: true, ..Kept::default() });
+    fixture.owner.set_decision_documents(Arc::clone(&kept) as Arc<dyn DecisionDocuments>);
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
     let _default = tracing::dispatcher::set_default(&dispatch);
     let launch = start(&fixture, 3, "refused").await.expect("the start succeeds");
-    settle().await;
+    kept.written(&launch).await;
     assert!(open_binding(&fixture, &launch).await.spec.state.value.is_open());
     let logs = logs.text();
     assert!(logs.contains("decision document was not written") && logs.contains("access denied") && logs.contains(&launch), "{logs}");

@@ -56,7 +56,7 @@ use flotilla_store::{
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
-use tracing::{debug, warn};
+use tracing::{debug, info, warn};
 
 use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
@@ -1587,7 +1587,7 @@ impl ConvoyAdmission {
         let launch = launch.to_owned();
         tokio::spawn(async move {
             match tokio::time::timeout(DECISION_WRITE_BOUND, documents.write(&document)).await {
-                Ok(Ok(())) => debug!(convoy = %launch, "kept the launch's decision document"),
+                Ok(Ok(())) => info!(convoy = %launch, "kept the launch's decision document"),
                 Ok(Err(error)) => {
                     warn!(convoy = %launch, %error, "the launch's decision document was not written; its draws' spans carry the working")
                 }
@@ -5014,15 +5014,6 @@ pub fn choose_agents(
         }
     }
     apply_agent_overrides(workflow, overrides)?;
-    // Only an agent role's decisions are kept.
-    let agent_roles: BTreeSet<&str> = workflow
-        .roles
-        .iter()
-        .chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew))
-        .filter(|crew| matches!(crew.source, CrewSource::Agent { .. }))
-        .map(|crew| crew.role.as_str())
-        .collect();
-    decisions.roles.retain(|role, _| agent_roles.contains(role.as_str()));
     for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
         if let CrewSource::Agent { selector, .. } = &crew.source {
             if overrides.iter().any(|choice| choice.capability == selector.capability) {
