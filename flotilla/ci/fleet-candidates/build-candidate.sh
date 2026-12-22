@@ -358,8 +358,11 @@ if [[ "$builder" == buck ]]; then
   fi
   rm -rf "$target_dir"
   mkdir -p "$target_dir/release"
+  # FLEET_BUCK2_EVENT_LOGS (the staging lane's) keeps each build's Buck event log there, for
+  # buck2/timing.py (#5028): Buck keeps only its last dozen, fewer than this loop runs.
   for output in "${outputs[@]}"; do
-    .tools/bin/buck2 build "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}"
+    .tools/bin/buck2 build "${buck_config[@]}" "${output#*=}" --out "$target_dir/release/${output%%=*}" \
+      ${FLEET_BUCK2_EVENT_LOGS:+--event-log "$FLEET_BUCK2_EVENT_LOGS/${output%%=*}.pb.zst"}
   done
   .tools/bin/buck2 kill
   # The TypeScript host comes from the same tree commit.

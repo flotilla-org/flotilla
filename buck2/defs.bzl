@@ -6,7 +6,11 @@ load("@prelude//rust:outputs.bzl", "RustcExtraOutputsInfo")
 def incremental():
     """rustc's own incremental cache for first-party crates, as Cargo's dev
     profile uses. Such actions run locally only and are not cached remotely,
-    so a remote-execution build turns it off: `-c flotilla.incremental=false`."""
+    so a remote-execution build turns it off: `-c flotilla.incremental=false`.
+    buck2/cache.sh's action cache turns it off too (`flotilla.action_cache`),
+    or the first-party crates would never reach the cache."""
+    if read_config("flotilla", "action_cache", "false") == "true":
+        return False
     return read_config("flotilla", "incremental", "true") == "true"
 
 def _compile_fail_configuration(platform: PlatformInfo, refs: struct) -> PlatformInfo:
