@@ -112,7 +112,7 @@ fn a_command_line_is_the_one_the_store_made(tc: TestCase) {
     let words = ["", "a", "a b", "it's", "''", "x/y", "-n", "$HOME", "a\tb", "é", "_-+=@%:,./"];
     let argv: Vec<String> =
         (0..tc.draw(gs::integers::<usize>().max_value(4))).map(|_| tc.draw(gs::sampled_from(&words)).to_string()).collect();
-    assert_eq!(argv.iter().map(|word| posix_word(word)).collect::<Vec<_>>().join(" "), reference::command_line(&argv));
+    assert_eq!(argv.iter().map(|word| posix_word(word)).collect::<Vec<_>>().join(" "), reference::posix_command_line(&argv));
 }
 
 #[test]

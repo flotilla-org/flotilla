@@ -142,10 +142,21 @@ fn core_spec(view: &ViewSpec, was: Option<&ViewSpec>) -> ViewSpec {
     spec
 }
 
-/// `uishell_store_command_line` (600–660), POSIX: an argument of only
+/// `uishell_store_command_line` (600–660): the line this host runs. Its
+/// Windows branch is [`windows_word`]'s rule, which has its own test.
+///
+/// [`windows_word`]: crate::suggested_layout::windows_word
+pub(crate) fn command_line(argv: &[String]) -> String {
+    #[cfg(windows)]
+    return argv.iter().map(|word| crate::suggested_layout::windows_word(word)).collect::<Vec<_>>().join(" ");
+    #[cfg(not(windows))]
+    posix_command_line(argv)
+}
+
+/// `uishell_store_command_line`, POSIX: an argument of only
 /// letters, digits and `_-+=@%:,./` as it is, any other single-quoted with
 /// each `'` as `'\''`, joined by spaces.
-pub(crate) fn command_line(argv: &[String]) -> String {
+pub(crate) fn posix_command_line(argv: &[String]) -> String {
     let mut parts = Vec::new();
     for arg in argv {
         let plain = !arg.is_empty() && arg.bytes().all(|c| c.is_ascii_alphabetic() || c.is_ascii_digit() || b"_-+=@%:,./".contains(&c));
