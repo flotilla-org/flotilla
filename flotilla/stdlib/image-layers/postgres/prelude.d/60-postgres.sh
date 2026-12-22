@@ -25,9 +25,10 @@ mkdir -p "$flotilla_pg_socket"
             initdb -D "$flotilla_pg_root/data" -U postgres -A trust -E UTF8 --no-sync >/dev/null
         fi
         # The server's memory counts against the vessel's, so it stays small.
+        # It must not inherit the lock, or every later launch would wait for it forever.
         if ! pg_ctl -D "$flotilla_pg_root/data" -w -t 30 -l "$flotilla_pg_root/log" \
             -o "-c listen_addresses= -c unix_socket_directories=$flotilla_pg_socket -c shared_buffers=32MB -c max_connections=30 -c fsync=off" \
-            start >/dev/null; then
+            start >/dev/null 9>&-; then
             cat "$flotilla_pg_root/log" >&2
             echo 'flotilla: Postgres did not start within 30s' >&2
             exit 1
