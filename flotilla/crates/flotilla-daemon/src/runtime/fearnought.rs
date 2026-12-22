@@ -24,7 +24,7 @@ use flotilla_agent::{
     account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV,
     adapter::{may_run_unattended, TRUSTED_IMPLICIT_STANCE},
 };
-use flotilla_agent_connector::{LaunchRequest, ShapeId, ThreadId};
+use flotilla_agent_connector::{LaunchRequest, ShapeId};
 use flotilla_capability_contract::SessionCapabilitySource;
 use flotilla_crew::crew_capabilities::{kept_promises, seat_card, CardSeat};
 use flotilla_environment::environment::VesselAgent;
@@ -51,6 +51,7 @@ use super::{
     account_access::AccountLaunch,
     credentials::RuntimeSessionCapabilities,
     primitives::Channel,
+    restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     state::ControllerRuntimeState,
     terminal::placed_harness_version,
 };
@@ -387,20 +388,20 @@ impl FearnoughtServers {
     /// new thread when there is none or the harness cannot continue it: a resume that fails (its
     /// transcript lost, its thread still held) leaves the crew working as before #4742.
     async fn start_continued(&self, record: &FeederRecord) -> Result<FeederLaunched, String> {
-        let resume = super::earlier_thread(&self.state.daemon, &record.harness, &record.shape, &record.name, &record.vessel)
-            .await
-            .map(|resumed| resumed.thread);
-        let Some(thread) = resume else { return self.start_feeder(record, None).await };
-        match self.start_feeder(record, Some(thread.clone())).await {
-            Ok(launched) => Ok(launched),
-            Err(error) => {
-                warn!(feeder = %record.name, thread = thread.as_str(), %error, "the feeder could not continue its crew's thread; it starts a new one");
-                self.start_feeder(record, None).await
-            }
-        }
+        let mut rebuilt = None;
+        let error = match self.start_feeder(record, &mut rebuilt).await {
+            Ok(launched) => return Ok(launched),
+            Err(error) => error,
+        };
+        let Some(home) = &mut rebuilt else { return Err(error) };
+        let Some(resumed) = home.resume.take() else { return Err(error) };
+        let reason = format!("{}:{} could not be resumed: {error}", record.harness, resumed.thread);
+        log_fresh_thread(&record.name, &record.harness, home.conversation.as_ref(), &reason);
+        self.start_feeder(record, &mut rebuilt).await
     }
 
-    async fn start_feeder(&self, record: &FeederRecord, resume: Option<ThreadId>) -> Result<FeederLaunched, String> {
+    /// Starts the feeder in its crew's harness home, `rebuilt` where an earlier try already did.
+    async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, String> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
         let vessel = self.vessel(record).await?;
@@ -411,6 +412,33 @@ impl FearnoughtServers {
         let held = lock.lock().await;
         let (place, local) = self.ensure(record).await?;
         let env = self.environment(record, &convoy, &role, &place).await?;
+        let reads = self.state.daemon.resource_reads();
+        let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
+        let declared: Vec<(String, String)> = env.clone().into_iter().collect();
+        let home = self.state.launched_home(&record.environment, &declared, |environment| {
+            flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
+        });
+        if rebuilt.is_none() {
+            let agent = match &place.at {
+                At::Host { .. } => self.state.vessel_agent(&record.environment, None).await?,
+                At::Vessel(agent) => Arc::clone(agent),
+            };
+            // Its AgentSession is named as the launch, as its earlier launches' were.
+            let launching = Launching {
+                launch: &record.name,
+                vessel: &record.vessel,
+                role: &role,
+                environment: &record.environment,
+                harness: &record.harness,
+                shape: &record.shape,
+                version: version.as_deref(),
+                home: home.as_deref(),
+            };
+            *rebuilt = Some(rebuild_home(&self.state, &launching, agent).await);
+        }
+        let (resume, project) = rebuilt
+            .as_ref()
+            .map_or((None, None), |rebuilt| (rebuilt.resume.as_ref().map(|resumed| resumed.thread.clone()), rebuilt.project()));
         let request = LaunchRequest {
             session: uuid::Uuid::new_v4().to_string(),
             cwd: record.cwd.clone(),
@@ -418,17 +446,11 @@ impl FearnoughtServers {
             autonomous: self.autonomous(record, &convoy).await,
             env,
             args: Vec::new(),
-            // Its AgentSession is named as the launch, as its earlier launches' were.
             resume,
+            project,
             prompt: None,
         };
         let plan = launcher.launch(&ShapeId::new(&record.shape), &request)?;
-        let env: Vec<(String, String)> = plan.env.clone().into_iter().collect();
-        let home = self.state.launched_home(&record.environment, &env, |environment| {
-            flotilla_protocol::agent_choice::harness_home(&record.harness, environment)
-        });
-        let reads = self.state.daemon.resource_reads();
-        let version = placed_harness_version(&reads, &self.state.namespace, &convoy, Some(vessel.work()), &record.harness).await;
         let agent = AgentLaunch {
             adapter: record.harness.clone(),
             model: record.model.clone(),

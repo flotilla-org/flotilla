@@ -114,6 +114,9 @@ pub(super) struct ControllerRuntimeState {
     /// The session logs this host ships, once it ships any: a vessel's teardown waits for its
     /// feeders' logs to close.
     pub(super) session_logs: std::sync::OnceLock<Arc<super::session_logs::Shipments>>,
+    /// The fleet stores session logs and memory files ship to, each named by its location: where a
+    /// launch rebuilds its harness home from. Unset or empty where this host ships none.
+    pub(super) session_log_stores: std::sync::OnceLock<super::session_logs::Stores>,
 }
 
 impl ControllerRuntimeState {
@@ -413,6 +416,7 @@ impl ControllerRuntimeState {
             credential_events: Arc::default(),
             door_changes: Default::default(),
             session_logs: Default::default(),
+            session_log_stores: Default::default(),
         }
     }
 

@@ -40,6 +40,7 @@ use super::account_access::AccountLaunch;
 use super::credentials::RuntimeSessionCapabilities;
 use super::environments::backing_gone_now;
 use super::last_output::last_output;
+use super::restore::{rebuild_home, Launching};
 use super::ssh_host_vessels::{apply_reach_environment, compose_session_environment, vessel_base, VesselAccess};
 use super::state::ControllerRuntimeState;
 use crate::blobs::BlobDigest;
@@ -589,19 +590,31 @@ impl TerminalControllerRuntime {
                 let crew_id = launch.to_owned();
                 credential_env.retain(|(key, _)| key != "FLOTILLA_CREW_ID");
                 credential_env.push(("FLOTILLA_CREW_ID".to_string(), crew_id));
+                let vessel_name = vessel_name_of(&*cards.vessels, context).await;
+                let version =
+                    placed_harness_version(&reads, &context.namespace, &context.convoy, vessel_name.as_deref(), &requirement.adapter).await;
+                let home = self.state.launched_home(&spec.env_ref, &credential_env, |environment| adapter.harness_home(environment));
                 // Its AgentSession is named as the launch, as its earlier launches' were.
-                let resume = super::earlier_thread(&self.state.daemon, &requirement.adapter, TUI_SHAPE, launch, &context.vessel_ref).await;
+                let launching = Launching {
+                    launch,
+                    vessel: &context.vessel_ref,
+                    role: &spec.role,
+                    environment: &spec.env_ref,
+                    harness: &requirement.adapter,
+                    shape: TUI_SHAPE,
+                    version: version.as_deref(),
+                    home: home.as_deref(),
+                };
+                let rebuilt = rebuild_home(&self.state, &launching, self.vessel_agent(spec, vessel.as_deref()).await?).await;
                 let plan = adapter.launch(&AgentLaunchRequest {
                     role: spec.role.clone(),
                     model: requirement.model.clone(),
                     brief: materialized_brief,
                     environment: credential_env.clone(),
                     fulfilment_grants,
-                    resume,
+                    project: rebuilt.project(),
+                    resume: rebuilt.resume,
                 })?;
-                let vessel_name = vessel_name_of(&*cards.vessels, context).await;
-                let version =
-                    placed_harness_version(&reads, &context.namespace, &context.convoy, vessel_name.as_deref(), &requirement.adapter).await;
                 let crew = AgentLaunch { adapter: requirement.adapter, model: requirement.model, stance: plan.stance, home: None, version };
                 let mut env = plan.env;
                 let git_identity = crew_git_identity_environment();
