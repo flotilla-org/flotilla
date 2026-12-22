@@ -46,10 +46,13 @@ this unsigned development build as a finished helper.
 
 ## Development build
 
-Run `./build.ps1` from this directory on Windows with .NET SDK 10 and the pinned
-Rust toolchain. It restores locked dependencies, runs the channel identity
-check, publishes the self-contained WinUI app, builds the Rust worker, and
-records a SHA-256 build inventory. `./check-launch.ps1` checks that the build
+Run `./build.ps1` from this directory on Windows with `buck2` and the pinned
+Rust toolchain. Buck fetches the .NET SDK and NuGet packages at pinned
+checksums (`porthole/native_helpers.bzl`), restores offline in locked mode,
+runs the channel identity check (`//porthole:windows-helper-channel-checks`)
+and publishes the self-contained WinUI app (`//porthole:windows-helper`). The
+script then builds the Rust worker with Cargo and records a SHA-256 build
+inventory. A package change updates `packages.lock.json` and the pins together. `./check-launch.ps1` checks that the build
 starts unelevated with its flyout hidden and closes cleanly. `ChannelChecks --check-desktop`
 additionally checks discovery of a live same-session Porthole daemon and its
 authenticated API pipe; it does not invoke UAC or disconnect RDP.

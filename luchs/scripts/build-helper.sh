@@ -1,35 +1,35 @@
 #!/bin/sh
+# Build the WKWebView helper against a built Jackstay; //luchs:luchs-webview-capture
+# runs this with Buck's libjackstay.dylib and Jackstay's C headers:
+#
+#   build-helper.sh JACKSTAY_DYLIB JACKSTAY_INCLUDE DESTINATION
+#
+# DESTINATION receives luchs-webview-capture and the libjackstay.dylib it loads
+# through its @executable_path rpath.
 set -eu
 if [ "$(uname -s)" != Darwin ]; then
     echo 'The WKWebView helper requires macOS.' >&2
     exit 1
 fi
-for dependency in python3 otool; do
-    if ! command -v "$dependency" >/dev/null 2>&1; then
-        echo "The WKWebView helper build requires $dependency." >&2
-        exit 1
-    fi
-done
+if [ $# -ne 3 ]; then
+    echo 'usage: build-helper.sh JACKSTAY_DYLIB JACKSTAY_INCLUDE DESTINATION' >&2
+    exit 2
+fi
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-# Resolve Cargo's locked dependency, rather than an independently selected
-# Jackstay checkout. Its headers and dylib must match the Rust core's revision.
+dylib=$1
+jackstay_include=$2
+destination=$3
 temporary=$(mktemp -d)
 trap 'rm -rf "$temporary"' EXIT
-destination=${1:-}
-if [ -z "$destination" ]; then
-    target_directory=$("$repo/scripts/pinned-jackstay.sh" target)
-    destination="$target_directory/debug"
-fi
 mkdir -p "$destination"
-jackstay_manifest=$("$repo/scripts/pinned-jackstay.sh" manifest)
-jackstay_include=$(dirname "$jackstay_manifest")/include
-"$repo/scripts/pinned-jackstay.sh" dylib "$temporary"
+cp "$dylib" "$temporary/libjackstay.dylib"
 if ! otool -D "$temporary/libjackstay.dylib" | grep -Fx '@rpath/libjackstay.dylib' >/dev/null; then
     echo 'Jackstay dylib must have install name @rpath/libjackstay.dylib' >&2
     exit 1
 fi
 cc -Wall -Wextra -Werror -c "$repo/native/transport/SocketRights.c" -o "$temporary/SocketRights.o"
-swiftc -import-objc-header "$repo/native/transport/SocketRights.h" "$temporary/SocketRights.o" -O -parse-as-library -framework AppKit -framework WebKit \
+# The swiftc of the selected Xcode, through xcrun (xcrun(1)).
+/usr/bin/xcrun swiftc -import-objc-header "$repo/native/transport/SocketRights.h" "$temporary/SocketRights.o" -O -parse-as-library -framework AppKit -framework WebKit \
     -I "$jackstay_include" -L "$temporary" -ljackstay \
     -Xlinker -rpath -Xlinker @executable_path \
     "$repo/native/macos/CaptureInputWindow.swift" \

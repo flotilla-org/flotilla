@@ -325,8 +325,21 @@ pub trait EntryLog: Send + Sync {
     /// Drops all but the newest `keep` snapshots of `log`.
     fn retain_snapshots(&self, log: &str, keep: usize) -> Result<(), LogError>;
 
-    /// Removes an archived record's entries; returns how many.
+    /// Removes an archived record's entries and raises the floor past them; returns how many.
+    ///
+    /// Removes nothing (0) until `log` keeps a snapshot and every snapshot it keeps is past the
+    /// record's last entry: a start from an older snapshot would apply the entries after it without
+    /// the record's. So the floor never passes the oldest kept snapshot, and a log whose floor is 0
+    /// and whose first entry is at 1 still holds every entry since its beginning. A record held back
+    /// whose last entry is its expunge goes with [`EntryLog::remove_expunged`].
     fn remove_record(&self, log: &str, kind: &str, name: &str) -> Result<usize, LogError>;
+
+    /// Removes the entries of every record expunged at or before `log`'s oldest kept snapshot,
+    /// through its expunge, and raises the floor past them; returns how many. An expunge is the
+    /// archive's last write of a record, after its bundle is shipped (ADR 0064), so it is what
+    /// marks the record's entries removable once no kept snapshot needs them. [`crate::engine::Durable`]
+    /// runs it each time a snapshot drops older ones.
+    fn remove_expunged(&self, log: &str) -> Result<usize, LogError>;
 
     /// Records when `log`'s host was last heard.
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError>;
@@ -381,6 +394,9 @@ impl<L: EntryLog + ?Sized> EntryLog for Arc<L> {
     }
     fn remove_record(&self, log: &str, kind: &str, name: &str) -> Result<usize, LogError> {
         (**self).remove_record(log, kind, name)
+    }
+    fn remove_expunged(&self, log: &str) -> Result<usize, LogError> {
+        (**self).remove_expunged(log)
     }
     fn hear(&self, log: &str, at: Timestamp) -> Result<(), LogError> {
         (**self).hear(log, at)

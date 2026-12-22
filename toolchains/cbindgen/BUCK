@@ -1,0 +1,30 @@
+# cbindgen 0.29.4, the version wheelhouse/scripts/generate-header.sh pins.
+# Its release ships Linux binaries only (github.com/mozilla/cbindgen/releases
+# /tag/0.29.4); the header check runs on Linux.
+CBINDGEN_VERSION = "0.29.4"
+
+CBINDGEN_BINARIES = {
+    "arm64": ("cbindgen-ubuntu22.04-aarch64", "1838dfc7ddfb7e941556505fa6eebc5c28553eb03118980262c760594e240bdb"),
+    "x86_64": ("cbindgen-ubuntu22.04", "27ac237e2ad3ffaffc8ecce0c03e3caa1d1b09e691906c3cb0967367ff6d783d"),
+}
+
+[
+    http_file(
+        name = "cbindgen-" + cpu,
+        urls = ["https://github.com/mozilla/cbindgen/releases/download/{}/{}".format(CBINDGEN_VERSION, asset)],
+        sha256 = sha256,
+        executable = True,
+        out = "cbindgen",
+    )
+    for cpu, (asset, sha256) in CBINDGEN_BINARIES.items()
+]
+
+alias(
+    name = "cbindgen",
+    actual = select({
+        "prelude//cpu:arm64": ":cbindgen-arm64",
+        "prelude//cpu:x86_64": ":cbindgen-x86_64",
+    }),
+    target_compatible_with = ["prelude//os:linux"],
+    visibility = ["PUBLIC"],
+)

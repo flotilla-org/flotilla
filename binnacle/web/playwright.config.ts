@@ -34,9 +34,13 @@ export default defineConfig({
     },
     {
       // Built first, so the per-test fakes (e2e/fixtures/fake-tables.ts) find the binary too.
+      // Under Buck (binnacle/web.bzl), BINNACLE_FAKE_TABLES_BIN is the binary Buck built.
       command:
-        "cargo build -p binnacle-testkit --features fake-tables --bin fake-tables && " +
-        `cargo run -q -p binnacle-testkit --features fake-tables --bin fake-tables -- --listen 127.0.0.1:${fake} ` +
+        (process.env.BINNACLE_FAKE_TABLES_BIN
+          ? `${process.env.BINNACLE_FAKE_TABLES_BIN} `
+          : "cargo build -p binnacle-testkit --features fake-tables --bin fake-tables && " +
+            "cargo run -q -p binnacle-testkit --features fake-tables --bin fake-tables -- ") +
+        `--listen 127.0.0.1:${fake} ` +
         `--fixture ${fixtures}/fixtures/crews.ndjson --fixture ${fixtures}/data/rows-hosts.ndjson --generate big:10050`,
       url: `http://127.0.0.1:${fake}/tables`,
       reuseExistingServer: false,

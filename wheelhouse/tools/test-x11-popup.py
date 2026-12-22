@@ -241,13 +241,17 @@ def check_compositor_changes(driver, compositor):
 def main():
     if not WHEELHOUSE.is_file() or not os.access(WHEELHOUSE, os.X_OK):
         raise SystemExit(f"Wheelhouse binary is missing or not executable: {WHEELHOUSE}. Build it with native/build.sh wheelhouse or set WHEELHOUSE_BINARY.")
-    compiler = shlex.split(os.environ["CC"]) if os.environ.get("CC") else [shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")]
-    if not compiler or not compiler[0]:
-        raise SystemExit("A C compiler is required for the X11 diagnostic. Set CC to its command.")
     with tempfile.TemporaryDirectory(prefix="wheelhouse-x11-driver-") as temp:
-        binary = str(Path(temp) / "driver")
-        subprocess.run([*compiler, "-Wall", "-Wextra", "-Werror",
-                        str(Path(__file__).with_name("x11-popup-driver.c")), "-lX11", "-o", binary], check=True)
+        # Buck's ui-diagnostics test passes its prebuilt driver
+        # (//wheelhouse:x11-popup-driver); run by hand, it is compiled here.
+        binary = os.environ.get("WHEELHOUSE_X11_DRIVER")
+        if not binary:
+            compiler = shlex.split(os.environ["CC"]) if os.environ.get("CC") else [shutil.which("cc") or shutil.which("clang") or shutil.which("gcc")]
+            if not compiler or not compiler[0]:
+                raise SystemExit("A C compiler is required for the X11 diagnostic. Set CC to its command.")
+            binary = str(Path(temp) / "driver")
+            subprocess.run([*compiler, "-Wall", "-Wextra", "-Werror",
+                            str(Path(__file__).with_name("x11-popup-driver.c")), "-lX11", "-o", binary], check=True)
 
         def driver(*args):
             return subprocess.check_output([binary, *map(str, args)], text=True)

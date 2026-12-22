@@ -6,7 +6,9 @@ own user service and installs each generation the channel moves to (see
 installs what a channel names once, and `scripts/fleet-install <generation>`
 installs a named generation by hand, using the configured fleet reader
 credential. `scripts/fleet-install rollback` restores the previous verified
-generation. `status` reports the current generation, what the followed channel
+generation and confirms its daemon's health as an install does; a daemon that
+fails the confirmation leaves the rollback in place and exits non-zero, naming
+the refusal. `status` reports the current generation, what the followed channel
 names, and each host's interface versions.
 
 ## Release channels
@@ -655,8 +657,10 @@ without activation, for an operator. Rollback does not run a canary. The real-Co
 `scripts/test-fleet-install.sh` drives the canary runner through
 `fleet-install follow`, and includes `scripts/test-fleet-canary.sh`, which
 covers the probe's lifecycle scenarios through injected subprocess seams. It
-also builds the CLI and daemon and runs the production setup through convoy
-admission against them, then stops without waiting for Docker. Real
+also runs the production setup through convoy admission against the CLI and
+daemon Buck builds (`FLEET_CANARY_FLOTILLA` and `FLEET_CANARY_FLOTILLAD`), then
+stops without waiting for Docker. `buck2 test //flotilla:fleet-install` builds
+both and runs the suite. Real
 Docker runs on the canary runner are the operator's acceptance after merge. This gate replaces the manual
 post-roll "does a fresh crew launch" check.
 
@@ -698,7 +702,7 @@ post-install Cleat turnover already delegate to the selected generation's CLI.
 The shell retains download, verification, selection, service control and handoff.
 
 Run `ci/fleet-candidates/test-generation-validation.sh` and
-`scripts/test-fleet-install.sh` for local acceptance. The helper unit tests
+`buck2 test //flotilla:fleet-install` (`scripts/test-fleet-install.sh`) for local acceptance. The helper unit tests
 inject filesystem and entropy boundaries; the shell suite exercises bootstrap
 and handoff with fixture commands, and includes the canary contracts. For live
 operator acceptance on the canary runner after merge, run:

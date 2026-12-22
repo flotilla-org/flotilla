@@ -1,0 +1,101 @@
+# Node, pnpm and Playwright's browsers as pinned downloads, for the pnpm
+# projects (toolchains/node/defs.bzl, #5004). Linux x86_64 only for now: the
+# web jobs these serve ran on ubuntu-latest alone.
+
+load(":playwright.bzl", "playwright_browsers")
+
+export_file(
+    name = "node.py",
+    visibility = ["PUBLIC"],
+)
+
+# Node 24.18.0, drydock's pin (drydock-ci.yml), from nodejs.org's release;
+# sha256 from https://nodejs.org/dist/v24.18.0/SHASUMS256.txt.
+http_archive(
+    name = "node-linux-x64",
+    urls = ["https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-x64.tar.xz"],
+    sha256 = "55aa7153f9d88f28d765fcdad5ae6945b5c0f98a36881703817e4c450fa76742",
+    strip_prefix = "node-v24.18.0-linux-x64",
+    type = "tar.xz",
+)
+
+alias(
+    name = "node",
+    actual = ":node-linux-x64",
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)
+
+# pnpm as its npm package (a few MB, run by the pinned Node) rather than the
+# standalone binary, which bundles a second Node: the versions the projects
+# name (wheelhouse/web's packageManager and binnacle-ci.yml: 10.29.3;
+# drydock/hosts/typescript's packageManager: 10.34.9). sha256 of each tarball,
+# whose integrity is the registry's.
+[
+    http_archive(
+        name = "pnpm-" + version,
+        urls = ["https://registry.npmjs.org/pnpm/-/pnpm-{}.tgz".format(version)],
+        sha256 = sha256,
+        strip_prefix = "package",
+        type = "tar.gz",
+        visibility = ["PUBLIC"],
+    )
+    for version, sha256 in [
+        ("10.29.3", "a74f4dbd3f5a7ca874d004135271f0b697b683bf1fd2fc2133961161cd25b29c"),
+        ("10.34.9", "7e8a946108e7baab119e51d27c24d6178b46545422643dbc91e34e2f1ee32e0f"),
+    ]
+]
+
+# Playwright 1.64's browsers (browsers.json in playwright-core 1.64.0 and
+# 1.64.1 name the same revisions). Headless runs need Chrome's headless shell
+# alone, not the full Chromium build `playwright install chromium` also
+# fetches (https://playwright.dev/docs/browsers, "--only-shell"). The
+# shell's shared libraries are those Playwright's ubuntu26.04 table lists
+# for chromium, which GitHub's ubuntu-26.04 image already has with its
+# preinstalled Google Chrome.
+http_archive(
+    name = "chromium-headless-shell-1248",
+    urls = ["https://cdn.playwright.dev/builds/cft/156.0.8078.4/linux64/chrome-headless-shell-linux64.zip"],
+    sha256 = "c3e50596aef52c58f8fda3c6b3411c33d34c88b177b3ed1c2243359fd3b8ba20",
+    type = "zip",
+)
+
+playwright_browsers(
+    name = "playwright-1.64-chromium",
+    browsers = {"chromium_headless_shell-1248": ":chromium-headless-shell-1248"},
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)
+
+# Firefox and WebKit, for binnacle's full end-to-end run only
+# (-c binnacle.all_browsers=true). Playwright 1.64 serves Ubuntu 26.04 the
+# 24.04 Firefox build, and a WebKit build of its own; these are for GitHub's
+# ubuntu-26.04 runners, which need the shared libraries Playwright's
+# ubuntu26.04 table lists for each (buck2.yml installs them).
+http_archive(
+    name = "firefox-1555",
+    urls = ["https://cdn.playwright.dev/dbazure/download/playwright/builds/firefox/1555/firefox-ubuntu-24.04.zip"],
+    sha256 = "564f74fa3c46cb83c6252145cf1569c95236c8c404d6a5a80cc736cf32265f0c",
+    type = "zip",
+)
+
+http_archive(
+    name = "webkit-2370",
+    urls = ["https://cdn.playwright.dev/dbazure/download/playwright/builds/webkit/2370/webkit-ubuntu-26.04.zip"],
+    sha256 = "d0667d52a00058b7fd8b5e338b54520bbb2c835c999f468790bec47df4534f01",
+    type = "zip",
+)
+
+playwright_browsers(
+    name = "playwright-1.64-firefox",
+    browsers = {"firefox-1555": ":firefox-1555"},
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)
+
+playwright_browsers(
+    name = "playwright-1.64-webkit",
+    browsers = {"webkit-2370": ":webkit-2370"},
+    target_compatible_with = ["prelude//os:linux", "prelude//cpu:x86_64"],
+    visibility = ["PUBLIC"],
+)

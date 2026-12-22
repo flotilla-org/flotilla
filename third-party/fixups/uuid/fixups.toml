@@ -1,0 +1,6 @@
+# Cargo unifies uuid's features across the workspace, so v4 (and with it rng)
+# reach wasm32 from crates that never build for it (rigging-process, purser).
+# On wasm32-unknown-unknown rng needs a randomness feature, and no wasm crate
+# draws random uuids: binnacle-wasm, through rigging-verbs, uses only `std`.
+['cfg(target_arch = "wasm32")']
+omit_features = ["rng", "v4"]

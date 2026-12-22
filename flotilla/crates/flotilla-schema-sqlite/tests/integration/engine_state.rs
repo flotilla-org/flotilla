@@ -82,6 +82,23 @@ pub(crate) fn codes() -> Vec<KindCode> {
 
 /// A store written by a generated run of writes over two names of every kind.
 pub(crate) fn written(tc: &TestCase, most: usize) -> Store {
+    write_run(tc, most, None)
+}
+
+/// The entries of a generated run of writes as the engine's log holds them: every entry written,
+/// an expunged record's earlier ones included, which today's store drops with its expunge. Each
+/// write is committed on its own, so each is read before a later expunge drops it.
+pub(crate) fn written_whole(tc: &TestCase, most: usize) -> Vec<Entry> {
+    let mut whole = BTreeMap::new();
+    let mut keep = |source: &mut Store| whole.extend(entries_of(source, LOCAL).into_iter().map(|entry| (entry.position(), entry)));
+    let mut source = write_run(tc, most, Some(&mut keep));
+    keep(&mut source);
+    whole.into_values().collect()
+}
+
+/// [`written`]; with `committed`, every write is committed on its own and `committed` called after
+/// each commit but the last.
+fn write_run(tc: &TestCase, most: usize, mut committed: Option<&mut dyn FnMut(&mut Store)>) -> Store {
     let slots: Vec<(KindCode, String)> = codes().into_iter().flat_map(|code| (0..2).map(move |n| (code, format!("r{n}")))).collect();
     let mut source = store();
     let mut live: Vec<Option<Stamp>> = vec![None; slots.len()];
@@ -105,7 +122,11 @@ pub(crate) fn written(tc: &TestCase, most: usize) -> Store {
             Resource::<Vessel>::CODE => step::<Resource<Vessel>>(tc, &mut write, live, gone, name),
             _ => step::<TerminalSession>(tc, &mut write, live, gone, name),
         }
-        if tc.draw(gs::booleans()) {
+        if let Some(committed) = &mut committed {
+            write.commit().expect("commit");
+            committed(&mut source);
+            write = source.write().expect("write");
+        } else if tc.draw(gs::booleans()) {
             write.commit().expect("commit");
             write = source.write().expect("write");
         }
@@ -365,14 +386,14 @@ mod required {
     }
 }
 
-fn earlier_kinds() -> KindRegistry {
+pub(crate) fn earlier_kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<earlier::Ticket>().expect("earlier ticket");
     kinds.register::<earlier::Pass>().expect("earlier pass");
     kinds
 }
 
-fn later_kinds() -> KindRegistry {
+pub(crate) fn later_kinds() -> KindRegistry {
     let mut kinds = KindRegistry::new();
     kinds.register::<later::Ticket>().expect("later ticket");
     kinds.register::<later::Note>().expect("note");
@@ -388,7 +409,7 @@ fn required_kinds() -> KindRegistry {
 
 /// A later build's log: tickets with an owner and labels, a note and passes with a gate, then a
 /// spec edit to one ticket's title alone, which an earlier build reads whole.
-fn later_log() -> (Vec<Entry>, usize) {
+pub(crate) fn later_log() -> (Vec<Entry>, usize) {
     let mut source = Store::open(Connection::open_in_memory().expect("memory"), LOCAL, later_kinds()).expect("later store");
     let ticket = |title: &str, owner: Option<&str>, labels: &[&str]| later::Ticket {
         title: title.into(),

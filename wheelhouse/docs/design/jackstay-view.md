@@ -255,8 +255,8 @@ Builds on every platform require a sibling Jackstay checkout, or
 Cargo output directory. `native/build.sh` and `native/build.bat` call locked Cargo for the C
 library (`native/build.bat` with `backend-windows`); `native/build.bat` links
 `jackstay.dll.lib` and copies `jackstay.dll` beside `wheelhouse.exe`.
-Runtime admission requires an exact ABI match. CI pins Jackstay
-in `ci/pins.toml`.
+Runtime admission requires an exact ABI match. Buck builds the tree's
+`../jackstay`.
 
 ```sh
 WHEELHOUSE_JACKSTAY_DIR=/path/to/jackstay bash native/build.sh wheelhouse

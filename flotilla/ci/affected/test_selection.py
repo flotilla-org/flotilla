@@ -348,14 +348,14 @@ class TreeGate(unittest.TestCase):
     def test_a_change_runs_its_project_and_its_dependents_through_cargo_and_non_rust_reads(self):
         # Finite table: each source project against the projects it must select, Cargo edges
         # (rigging -> flotilla, binnacle -> wheelhouse) and NON_RUST_READS (cleat, jackstay ->
-        # wheelhouse, katzensteg; cleat -> flotilla, rigging) alike; nothing else.
+        # wheelhouse; cleat -> flotilla, rigging) alike; nothing else.
         for file, expected in (
                 ("rigging/crates/rigging-tls/src/lib.rs", {"rigging", "flotilla"}),
                 ("flotilla/crates/flotilla-core/src/lib.rs", {"flotilla"}),
                 ("flotilla/docs/notes.md", set()),
-                ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
-                ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
-                ("jackstay/crates/jackstay/include/jackstay.h", {"jackstay", "wheelhouse", "katzensteg"}),
+                ("cleat/crates/cleat/src/main.rs", {"cleat", "wheelhouse", "flotilla", "rigging"}),
+                ("cleat/tools/prepare-ghostty-vt.sh", {"cleat", "wheelhouse", "flotilla", "rigging"}),
+                ("jackstay/crates/jackstay/include/jackstay.h", {"jackstay", "wheelhouse"}),
                 ("binnacle/crates/binnacle/src/lib.rs", {"binnacle", "wheelhouse"}),
                 ("katzensteg/src/main.zig", {"katzensteg"}),
                 ("spyglass/README.md", set()),
@@ -367,8 +367,8 @@ class TreeGate(unittest.TestCase):
     def test_documentation_runs_no_project_unless_compiled_in_or_read(self):
         for files, expected in (
                 (["cleat/README.md", "flotilla/docs/guide.md", "AGENTS.md", "wheelhouse/docs/shot.png"], set()),
-                (["cleat/docs/design/evidence.cast"], {"cleat", "wheelhouse", "katzensteg", "flotilla", "rigging"}),
-                (["jackstay/crates/jackstay/src/templates/brief.md"], {"jackstay", "wheelhouse", "katzensteg"}),
+                (["cleat/docs/design/evidence.cast"], {"cleat", "wheelhouse", "flotilla", "rigging"}),
+                (["jackstay/crates/jackstay/src/templates/brief.md"], {"jackstay", "wheelhouse"}),
                 (["wheelhouse/crates/wheelhouse-core/src/fixtures/gfm.md"], {"wheelhouse"}),
                 (["binnacle/crates/binnacle/tests/data/desc-hosts.md"], {"binnacle", "wheelhouse"}),
                 (["flotilla/docs/notes.md", "binnacle/crates/binnacle/src/lib.rs"], {"binnacle", "wheelhouse"})):
@@ -392,7 +392,7 @@ class TreeGate(unittest.TestCase):
                 (["porthole/crates/porthole-adapter-macos/src/lib.rs"], {"porthole"}),
                 (["porthole/crates/xtask/tests/macos_bundle.rs"], {"porthole"}),
                 (["binnacle/crates/binnacle/build.rs"], {"binnacle", "wheelhouse"}),
-                (["jackstay/crates/jackstay/src/native/shim.c"], {"jackstay", "wheelhouse", "katzensteg"}),
+                (["jackstay/crates/jackstay/src/native/shim.c"], {"jackstay", "wheelhouse"}),
                 (["cleat/crates/cleat/src/fd_transfer.rs"], {"cleat"}),
                 (["wheelhouse/native/build.sh"], {"wheelhouse"}),
                 (["rigging/crates/rigging-tls/src/lib.rs", "binnacle/crates/binnacle/src/lib.rs"], set()),

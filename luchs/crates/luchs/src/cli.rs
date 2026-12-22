@@ -34,7 +34,7 @@ pub struct Cli {
     /// Renderer executable; defaults to luchs-webview-capture beside luchs.
     #[arg(long)]
     pub helper: Option<PathBuf>,
-    /// Page engine. CEF is an optional spike build (scripts/build-cef.py).
+    /// Page engine. CEF is an optional spike build (//luchs:LuchsCEF.app).
     #[arg(long, default_value = "native-webview", value_parser = ["native-webview", "cef"])]
     pub renderer: String,
     /// Stop after this many helper frames (0 means unbounded).

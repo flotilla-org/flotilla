@@ -251,3 +251,16 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     assert_eq!(away.there.counts().sessions_launched, 0, "every crew ran on here");
 }
+
+// Behaviour (#5116): a crew on a host away from its convoy's home reads its capability card. The
+// card is its session's delivery, held where the session runs, so the convoy's home, where the
+// verb route takes the call, passes it to the session's home rather than refusing it.
+#[tokio::test(start_paused = true)]
+async fn a_crew_away_from_its_convoys_home_reads_its_capabilities() {
+    let away = away().await;
+    let own = away.start("own", "reporter ask=Hold-on?").await;
+    let crew = away.crew(&own, "worker").await;
+    let card = crew.done("convoy.capabilities", &convoy_address(&own), json!({})).await;
+    let card = card.as_str().map(str::to_owned).unwrap_or_else(|| card.to_string());
+    assert!(card.contains("You act as `worker`"), "{card}");
+}

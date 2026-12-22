@@ -12,19 +12,18 @@ input by default and remains observation-only when the source refuses it cleanly
 
 The dependency revision and C ABI are pinned in
 [`profiles/jackstay-dependency.json`](../profiles/jackstay-dependency.json).
-Prepare the ABI 0.19 headers and shared library, then enable the connectors:
+Buck builds the headers and shared library from the tree's `jackstay/`
+(`//katzensteg:jackstay-prefix`); enable the connectors with that prefix:
 
 ```sh
-ks_jackstay_prefix="${XDG_CACHE_HOME:-$HOME/.cache}/katzensteg/jackstay"
-python3 scripts/katzensteg/prepare_jackstay.py --prefix "$ks_jackstay_prefix"
+ks_jackstay_prefix="$(buck2 build //katzensteg:jackstay-prefix --show-full-output | cut -d' ' -f2)"
 zig build -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
 zig build test -Djackstay=true -Djackstay-prefix="$ks_jackstay_prefix"
 ```
 
-The helper clones the pinned revision and runs a locked Cargo release build.
-`--source /path/to/checkout` instead uses a clean checkout at that exact revision.
-`--in-tree` uses the clean sibling `jackstay/` in the same Git work tree.
-The prepared dependency stays in the local cache for subsequent builds and tests.
+`buck2 build //katzensteg:zig-out-jackstay` and `buck2 test //katzensteg:zig-test-jackstay
+//katzensteg:jackstay //katzensteg:jackstay-input //katzensteg:jackstay-audio
+//katzensteg:jackstay-injected-io` run the same build and CI's tests (see `BUCK`).
 The installed package includes the library in `zig-out/lib` and resolves it through
 package-relative paths; it does not search the preparation directory at runtime.
 Only Zig unit-test executables, which run from the build cache, use that directory
