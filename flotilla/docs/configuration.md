@@ -1100,10 +1100,11 @@ Cloudflare's 100 MB limit on a request. A session-log chunk is one request: a si
 transcript line over 100 MB is refused and its stream stops there, with the error in
 `flotilla table session_logs`.
 
-While the relay is down, nothing is lost: each request is retried for up to three
-minutes, blob sync then backs off and retries as for any store, and session logs stay
-in their vessels until a later flush ships them. Artifacts in this store have no
-`view_url`.
+The relay being down is what any store being down is. Each request is retried up to
+10 times, for at most three minutes. Blobs wait on the host, and blob sync backs off
+and tries again. A running crew's session log ships at its next flush. The log of a
+vessel that ends during the outage is kept only as far as it had shipped, and a launch
+decided during it has no decision document. Artifacts in this store have no `view_url`.
 
 ### Session logs
 

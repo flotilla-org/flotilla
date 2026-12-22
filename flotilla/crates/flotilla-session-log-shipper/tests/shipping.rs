@@ -362,7 +362,11 @@ async fn assert_paged(store: &dyn ObjectStore, whole: &[Generation], page_bytes:
 
 #[test]
 fn the_stream_is_the_transcript_property() {
-    hegel::Hegel::new(the_stream_is_the_transcript).settings(hegel::Settings::new().test_cases(200)).run();
+    let settings = match flotilla_relay_store_testkit::running() {
+        None => hegel::Settings::new().test_cases(200),
+        Some(_) => hegel::Settings::new().test_cases(15).suppress_health_check([hegel::HealthCheck::TooSlow]),
+    };
+    hegel::Hegel::new(the_stream_is_the_transcript).settings(settings).run();
 }
 
 /// A source that notes where each read starts.

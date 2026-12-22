@@ -28,9 +28,14 @@ pub const INSTALL: &str = "rehearsal";
 /// Small, so a listing of a few objects pages.
 const PAGE_KEYS: usize = 3;
 
-/// A fresh store on a relay: a stand-in's, or the running relay's the environment names.
+/// The running relay the environment names, which answers at a network's pace.
+pub fn running() -> Option<String> {
+    env::var("FLOTILLA_TEST_RELAY").ok()
+}
+
+/// A fresh store on a relay: a stand-in's, or the [`running`] one's.
 pub fn store() -> Arc<dyn ObjectStore> {
-    let Ok(endpoint) = env::var("FLOTILLA_TEST_RELAY") else { return Relay::stand_in().store() };
+    let Some(endpoint) = running() else { return Relay::stand_in().store() };
     let var = |name: &str| env::var(name).unwrap_or_else(|_| panic!("FLOTILLA_TEST_RELAY needs {name}"));
     let relay = RelayConfig {
         endpoint,

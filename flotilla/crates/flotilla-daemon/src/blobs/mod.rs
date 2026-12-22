@@ -957,7 +957,11 @@ mod tests {
     async fn fleet_contract() {
         contract(&FleetStore::new(Arc::new(InMemory::new()), &S3StandIn::config())).await;
         contract(&S3StandIn::new().store(s3_stand_in::SECRET_KEY)).await;
-        contract(&FleetStore::on_relay(flotilla_relay_store_testkit::store(), &Relay::stand_in().config())).await;
+        let relay = FleetStore::on_relay(flotilla_relay_store_testkit::store(), &Relay::stand_in().config());
+        contract(&relay).await;
+        let large = vec![7; flotilla_relay_store::PART_BYTES * 2 + 1];
+        let digest = relay.put(&large).await.expect("put in parts");
+        assert!(relay.get(&digest).await.expect("get") == Some(large), "a blob in parts reads back whole");
     }
 
     // A blob over a part's size reaches an install's bucket whole, its media type with it, in
