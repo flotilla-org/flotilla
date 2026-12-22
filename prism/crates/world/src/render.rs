@@ -860,23 +860,6 @@ impl Renderer {
         self.display_changed();
     }
 
-    /// Keep infrequently used effects available, accepting a synchronous
-    /// pipeline build on their first use. Prefer eager setup for live shows.
-    pub fn with_deferred_effects(
-        device: &Device,
-        format: TextureFormat,
-        options: RendererOptions,
-    ) -> Self {
-        Self::with_options(
-            device,
-            format,
-            RendererOptions {
-                defer_effects: true,
-                ..options
-            },
-        )
-    }
-
     fn build_with_display(
         device: &Device,
         format: TextureFormat,

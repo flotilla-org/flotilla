@@ -1,8 +1,8 @@
 //! Same-tick camera sharing on the live race pipeline. No app or asset loader.
 use crate::block_on as wait;
 use crate::{
-    Aperture, Composition, Grade, Ground, Input, Livery, Renderer, Sun, World, COUPES, RACE,
-    TRACKSIDE,
+    Aperture, Composition, Grade, Ground, Input, Livery, Renderer, RendererOptions, Sun, World,
+    COUPES, RACE, TRACKSIDE,
 };
 use std::time::Instant;
 use wgpu::*;
@@ -52,7 +52,14 @@ fn compare(two_cameras: bool) -> Result<(), Box<dyn std::error::Error>> {
     ];
     let mut observed = Vec::new();
     for prepare in [false, true] {
-        let mut deferred = Renderer::with_deferred_effects(&d, format, Default::default());
+        let mut deferred = Renderer::with_options(
+            &d,
+            format,
+            RendererOptions {
+                defer_effects: true,
+                ..Default::default()
+            },
+        );
         let pending = |r: &Renderer| effects.map(|effect| r.pending_pipelines(effect).count());
         let initial = pending(&deferred);
         if prepare {

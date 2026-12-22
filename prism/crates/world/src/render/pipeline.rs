@@ -325,8 +325,14 @@ impl Factory<'_> {
 fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer =
-        Renderer::with_deferred_effects(&device, TextureFormat::Rgba8UnormSrgb, Default::default());
+    let mut renderer = Renderer::with_options(
+        &device,
+        TextureFormat::Rgba8UnormSrgb,
+        RendererOptions {
+            defer_effects: true,
+            ..Default::default()
+        },
+    );
     renderer.refresh_sampling(&device);
     for pass in [
         &renderer.guide,
@@ -355,8 +361,14 @@ fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
 fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let mut renderer =
-        Renderer::with_deferred_effects(&device, TextureFormat::Rgba8UnormSrgb, Default::default());
+    let mut renderer = Renderer::with_options(
+        &device,
+        TextureFormat::Rgba8UnormSrgb,
+        RendererOptions {
+            defer_effects: true,
+            ..Default::default()
+        },
+    );
     let tickets: Vec<_> = renderer.pending_pipelines(Effect::Glass).collect();
     assert_eq!(tickets.len(), 2);
     let duplicate = renderer.pending_pipelines(Effect::Glass).next().unwrap();

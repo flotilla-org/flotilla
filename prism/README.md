@@ -79,12 +79,11 @@ view. It still owns authorisation, producer completion and texture reuse.
 
 `Renderer::new` and `Renderer::with_options` build their standard passes
 up front with default options. Keep this policy for a live performance that can switch scenes
-abruptly. A host with predominantly dry scenes can choose
-`Renderer::with_deferred_effects(device, format, options)`. It creates
-lighting layouts and groups immediately, including for passes whose
-pipeline hasn't been used. A live display host can select the same
-policy by setting `RendererOptions.defer_effects` before calling
-`Renderer::with_display_options`. Replacing a surface or updating a light before
+abruptly. For predominantly dry scenes, set
+`RendererOptions.defer_effects` before calling `Renderer::with_options`
+or `Renderer::with_display_options`. Both create lighting layouts and
+groups immediately, including for passes whose pipeline hasn't been used.
+Replacing a surface or updating a light before
 first use therefore takes the normal binding path.
 
 The same pass recipe builds both variants. Only selected single-group
