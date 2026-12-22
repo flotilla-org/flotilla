@@ -10,6 +10,13 @@ use wheelhouse_core::PlacementLoopKey;
 pub unsafe extern "C" fn wheelhouse_record_names(h: *mut WheelhouseCore, out: *mut Bytes, error_out: *mut *mut c_char) -> u32 {
     run(h, error_out, |h| write_bytes(out, h.sidebar.record_names().join("\n").into_bytes())).is_some() as u32
 }
+/// Changes whenever wheelhouse_record_names' list does (a workspace
+/// registered or forgotten): read the names again only then. Allocates
+/// nothing. 0 on error.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_record_names_generation(h: *mut WheelhouseCore, error_out: *mut *mut c_char) -> u64 {
+    run(h, error_out, |h| Ok(h.sidebar.record_names_generation())).unwrap_or(0)
+}
 /// A record's generation, nonzero: it changes whenever the record does and
 /// is never reused. 0 with an error for an unknown record. Store a record
 /// when its generation differs from the one last stored.

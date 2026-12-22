@@ -16,6 +16,7 @@ use crate::sidebar::{HostEffect, Intent, IntentReceipt, Sidebar, Workspace};
 use crate::slots::{ArrangementDoc, Panel, PanelNode};
 use crate::suggested_layout::{Axis, CommandLine, Content, LocalRecipe, RebindPolicy, ViewSpec};
 use crate::versioned::Clock;
+use crate::MetadataValue;
 
 const SUBJECTS: usize = 3;
 const PROJECTS: [&str; 2] = ["p", "q"];
