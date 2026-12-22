@@ -290,6 +290,7 @@ impl Runtime {
             id: v.id.to_string(),
             provider: self.name.clone(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            caller: Caller::tagged(v.labels.as_ref()),
             state: kit::observe(STATES, &v.state),
             granted_size: kit::granted(RUNTIME, v.vcpu, v.memory, MIB, v.disk, MIB)?,
             egress: Enforcement::Advisory,
@@ -508,12 +509,14 @@ impl Provider for Runtime {
         }
         SIZES.check(RUNTIME, &r.size)?;
         let policy = Policy::request(&r.egress)?;
+        let caller = r.caller.as_ref().map(Caller::to_string);
         let mut labels = BTreeMap::from([(LABEL_TAG, r.label.as_str())]);
+        labels.extend(caller.as_deref().map(|caller| (CALLER_TAG, caller)));
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }
         let body = json!({
-            "name": sandbox_name(&self.name, &r.label),
+            "name": sandbox_name(&self.name, &r.holder()),
             "labels": labels,
             "image": r.prepared.id,
             "vcpu": r.size.cpus as u64,
@@ -672,6 +675,7 @@ impl QuotaOperation for Runtime {
             credit_unit: Some("USD".into()),
             concurrency_in_use: in_use,
             concurrency_limit: limit,
+            machine_memory: None,
         })
     }
 }
@@ -743,6 +747,7 @@ mod tests {
             };
             let size = Size { cpus: 1.0, memory_bytes: GIB, disk_bytes: Some(4 * GIB) };
             let request = ProvisionRequest {
+                caller: None,
                 label: "crew-1".into(),
                 prepared,
                 size,

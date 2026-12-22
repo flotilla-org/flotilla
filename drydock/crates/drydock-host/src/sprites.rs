@@ -461,6 +461,8 @@ impl Sprites {
             [one] => kit::labels::decode(one).map_or((None, false), |label| (Some(label), true)),
             _ => (None, false),
         };
+        let caller = format!("{CALLER_TAG}:");
+        let caller = v.labels.iter().find_map(|l| l.strip_prefix(&caller)).and_then(|c| kit::labels::decode(c)?.parse().ok());
         let owner = self.owner_label();
         let tags = owner.filter(|owner| ours && v.labels.contains(owner)).map(|_| {
             let label = label.iter().map(|label| (LABEL_TAG.to_owned(), label.clone()));
@@ -477,6 +479,7 @@ impl Sprites {
         Ok(Environment {
             id: v.name.into(),
             label,
+            caller,
             provider: self.name.clone(),
             state,
             granted_size: granted,
@@ -667,7 +670,7 @@ impl Provider for Sprites {
         check_prepared(SPRITES, &self.name, &r.prepared, &r.prepared.image_digest)?;
         let mut config = limits(&r.size)?;
         let rules = rules(&r.egress)?;
-        let name = sprite_name(&self.name, &r.label);
+        let name = sprite_name(&self.name, &r.holder());
         config["image_url"] = json!(r.prepared.image_digest);
         // Idle, a Sprite suspends with its processes rather than warm-stopping
         // without them.
@@ -678,7 +681,8 @@ impl Provider for Sprites {
         if let Some(init) = &self.settings.init {
             config["init"] = json!(init);
         }
-        let labels: Vec<String> = [label(LABEL_TAG, &r.label)?].into_iter().chain(self.owner_label()).collect();
+        let caller = r.caller.as_ref().map(|caller| label(CALLER_TAG, &caller.to_string())).transpose()?;
+        let labels: Vec<String> = [label(LABEL_TAG, &r.label)?].into_iter().chain(caller).chain(self.owner_label()).collect();
         let body = json!({"name": name, "labels": labels, "start": false, "config": config});
         let url = self.api.url(&["sprites"])?;
         let operation = operation(&Method::POST, &url);

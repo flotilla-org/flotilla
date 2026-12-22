@@ -131,7 +131,9 @@ class Memory implements Provider {
   ): Promise<{ created: boolean; environment: Types["Environment"] }> {
     signal.throwIfAborted();
     const existing = [...this.rows.values()].find(
-      (row) => row.label === request.label,
+      (row) =>
+        row.label === request.label &&
+        (row.caller ?? "local") === (request.caller ?? "local"),
     );
     // Label idempotency wins over a new/stale prepared form, as in the Rust reference.
     if (existing)
@@ -149,6 +151,7 @@ class Memory implements Provider {
       provider: this.name,
       id: `${this.name}-${++this.next}`,
       label: request.label,
+      ...(request.caller !== undefined && { caller: request.caller }),
       granted_size: structuredClone(request.size),
       platform: request.prepared.platform,
       state: { state: "running" },

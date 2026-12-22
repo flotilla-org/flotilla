@@ -14,7 +14,7 @@
 use crate::{
     kit::{
         self,
-        vessels::{self, AGENT, Found, Grant, LOG, Machine, RECORD, Record, SOCKET, SUSPENDED, Vessels, unavailable},
+        vessels::{self, AGENT, Capacity, Found, Grant, LOG, Machine, RECORD, Record, SOCKET, SUSPENDED, Vessels, unavailable},
     },
     module::*,
 };
@@ -96,6 +96,10 @@ struct Facts {
     root: Option<PathBuf>,
     cpus: f64,
     memory_bytes: u64,
+    /// The most memory the user's processes may hold: the least of the
+    /// machine's own and what the cgroups above the user manager allow, the
+    /// user slice's `MemoryMax` among them. Zero when the machine did not say.
+    memory_limit: u64,
     /// The size of the filesystem that holds the vessels' directories.
     disk_bytes: Option<u64>,
     /// The user's systemd manager answers, and keeps running without a login.
@@ -186,6 +190,11 @@ while [ ! -d "$d" ]; do d=$(dirname "$d"); done
 df -Pk "$d" | awk 'NR == 2 { print "disk_kib=" $2 }'
 cg=$(systemctl --user show --value -p ControlGroup 2>/dev/null) || cg=
 printf 'manager=%s\n' "$cg"
+u=$cg
+while [ -n "$u" ]; do
+  if [ -r "/sys/fs/cgroup$u/memory.max" ]; then printf 'memory_max=%s\n' "$(cat "/sys/fs/cgroup$u/memory.max")"; fi
+  u=${u%/*}
+done
 if [ -n "$cg" ] && [ -r "/sys/fs/cgroup$cg/cgroup.controllers" ]; then
   printf 'controllers=%s\n' "$(cat "/sys/fs/cgroup$cg/cgroup.controllers")"
 fi
@@ -206,11 +215,15 @@ printf 'linger=%s\n' "$(loginctl show-user "$(id -u)" --value -p Linger 2>/dev/n
             None => Some(value("runtime")).filter(|r| check_directory(r).is_ok()).map(|r| Path::new(r).join("drydock")),
         };
         let controllers: Vec<&str> = value("controllers").split_whitespace().collect();
+        let memory_bytes = value("memory_kib").parse::<u64>().unwrap_or(0).saturating_mul(1024);
+        // `max` where a slice sets no limit.
+        let limits = text.lines().filter_map(|line| line.strip_prefix("memory_max=")?.trim().parse::<u64>().ok());
         let facts = Facts {
             platform,
             root,
             cpus: value("cpus").parse().unwrap_or(0.0),
-            memory_bytes: value("memory_kib").parse::<u64>().unwrap_or(0).saturating_mul(1024),
+            memory_bytes,
+            memory_limit: limits.chain([memory_bytes]).min().unwrap_or(0),
             disk_bytes: value("disk_kib").parse::<u64>().ok().map(|kib| kib.saturating_mul(1024)),
             manager: !value("manager").is_empty(),
             lingering: value("linger") == "yes",
@@ -234,9 +247,8 @@ printf 'linger=%s\n' "$(loginctl show-user "$(id -u)" --value -p Linger 2>/dev/n
     async fn dir(&self, id: &str) -> Result<String> {
         Ok(self.root().await?.join(id).to_string_lossy().into_owned())
     }
-    /// Each vessel under the root (or only `id`), with the CPU and memory limits
-    /// its unit's cgroup holds it to while it runs.
-    async fn survey(&self, only: Option<&str>) -> Result<Vec<(Found, Option<(f64, u64)>)>> {
+    /// Each vessel under the root, or only `id`.
+    async fn survey(&self, only: Option<&str>) -> Result<Vec<Found>> {
         const SCRIPT: &str = r#"
 cd "$1" 2>/dev/null || exit 0
 # $2 is a glob: one checked id, or every id the prefix allows.
@@ -244,25 +256,18 @@ for d in $2; do
   [ -f "$d/environment.json" ] || continue
   u="drydock-$d.service"
   state=$(systemctl --user show --value -p ActiveState "$u" 2>/dev/null)
-  cg=$(systemctl --user show --value -p ControlGroup "$u" 2>/dev/null)
-  cpu=-; memory=-
-  if [ "$state" = active ] && [ -n "$cg" ]; then
-    cpu=$(tr ' ' / < "/sys/fs/cgroup$cg/cpu.max" 2>/dev/null) || cpu=-
-    memory=$(cat "/sys/fs/cgroup$cg/memory.max" 2>/dev/null) || memory=-
-  fi
   if [ -e "$d/suspended" ]; then mark=suspended; else mark=kept; fi
   record=$(tr -d '\n' < "$d/environment.json") || continue
-  printf '%s %s %s %s %s %s\n' "$d" "${state:-unknown}" "$mark" "${cpu:--}" "${memory:--}" "$record"
+  printf '%s %s %s %s\n' "$d" "${state:-unknown}" "$mark" "$record"
 done
 "#;
         let root = self.root().await?;
         let pattern = only.map_or_else(|| format!("{PREFIX}-*"), str::to_owned);
         let text = self.ok("listing vessels", SCRIPT, &[&root.to_string_lossy(), &pattern]).await?;
-        let machine = self.facts();
         let mut found = vec![];
         for line in text.lines() {
-            let fields: Vec<&str> = line.splitn(6, ' ').collect();
-            let [id, state, mark, cpu, memory, record] = fields[..] else { continue };
+            let fields: Vec<&str> = line.splitn(4, ' ').collect();
+            let [id, state, mark, record] = fields[..] else { continue };
             if !vessels::valid_id(PREFIX, id) {
                 continue;
             }
@@ -274,19 +279,10 @@ done
                     continue;
                 }
             };
-            // An unlimited cgroup has the whole machine.
-            let limits = (state == "active").then(|| {
-                let cpus = match cpu.split_once('/') {
-                    Some((quota, period)) => quota.parse::<f64>().ok().zip(period.parse::<f64>().ok()).map(|(q, p)| q / p),
-                    None => None,
-                };
-                let whole = machine.as_ref().map_or((0.0, 0), |m| (m.cpus, m.memory_bytes));
-                (cpus.unwrap_or(whole.0), memory.parse().unwrap_or(whole.1))
-            });
             let reason = (record.grant == Some(Grant::WholeMachine))
                 .then(|| "granted the whole machine, shared with whatever runs on it outside drydock".to_owned());
             let vendor = Some(VendorState { state: state.to_owned(), reason, tags: None });
-            found.push((Found { id: id.to_owned(), record, running: state == "active", suspended: mark == "suspended", vendor }, limits));
+            found.push(Found { id: id.to_owned(), record, running: state == "active", suspended: mark == "suspended", vendor });
         }
         Ok(found)
     }
@@ -301,7 +297,7 @@ impl Machine for SshHost {
         let facts = self.facts();
         let platforms = facts.as_ref().and_then(|f| f.platform.clone()).into_iter().collect();
         let root = facts.and_then(|f| f.root).map(|r| r.to_string_lossy().into_owned()).unwrap_or_default();
-        Capabilities { quota: true, ..vessels::capabilities(platforms, root) }
+        Capabilities { quota: true, machine_memory: true, ..vessels::capabilities(platforms, root) }
     }
     fn ways_in(&self) -> Vec<WayIn> {
         vec![WayIn::Poll { interval_ms: POLL.as_millis() as u64 }]
@@ -354,19 +350,18 @@ impl Machine for SshHost {
             }
             return Ok((Size { disk_bytes: facts.disk_bytes, ..size.clone() }, Some(Grant::Limits)));
         }
-        if let Some((held, _)) = self.survey(None).await?.first() {
+        if !self.survey(None).await?.is_empty() {
             return Err(ProtocolError::QuotaExhausted {
                 reason: format!(
-                    "{} cannot enforce per-vessel limits (its systemd user manager has no memory and cpu controllers delegated), so it takes one vessel at a time, and holds {}: destroy that vessel, suspended or not, to free the machine",
-                    self.machine(),
-                    held.id
+                    "{} cannot enforce per-vessel limits (its systemd user manager has no memory and cpu controllers delegated), so it takes one vessel at a time, and holds one already: destroying that vessel, suspended or not, frees the machine",
+                    self.machine()
                 ),
             });
         }
         Ok((Size { cpus: facts.cpus, memory_bytes: facts.memory_bytes, disk_bytes: facts.disk_bytes }, Some(Grant::WholeMachine)))
     }
     async fn vessels(&self, only: Option<&str>, _: &Credentials) -> Result<Vec<Found>> {
-        Ok(self.survey(only).await?.into_iter().map(|(found, _)| found).collect())
+        self.survey(only).await
     }
     async fn create(&self, id: &str, record: &Record, c: &Credentials) -> Result<()> {
         let dir = self.dir(id).await?;
@@ -454,28 +449,11 @@ systemctl --user reset-failed "$u" 2>/dev/null
     fn states_capacity(&self) -> bool {
         true
     }
-    /// The machine's CPUs and memory, with the limits its running vessels are
-    /// held to summed as in use. A vessel with the whole machine holds it all.
-    async fn quota(&self, _: &Credentials) -> Option<Result<Quota>> {
-        let quota = async {
-            let facts = self.probe().await?;
-            let held: Vec<(f64, u64)> = self.survey(None).await?.into_iter().filter_map(|(_, limits)| limits).collect();
-            let row = |resource, unit: &str, in_use: f64, limit: f64| ResourceQuota {
-                key: QuotaKey { region: None, class: None, resource },
-                unit: unit.into(),
-                in_use: Some(in_use),
-                limit: Some(limit),
-            };
-            Ok(Quota {
-                resources: vec![
-                    row(ResourceKind::Cpu, "{vCPU}", held.iter().map(|(cpus, _)| cpus).sum(), facts.cpus),
-                    row(ResourceKind::Memory, "By", held.iter().map(|(_, memory)| *memory as f64).sum(), facts.memory_bytes as f64),
-                ],
-                concurrency_in_use: Some(held.len() as u64),
-                concurrency_limit: (!facts.enforced).then_some(1),
-                ..Quota::default()
-            })
-        };
-        Some(quota.await)
+    async fn capacity(&self, _: &Credentials) -> Result<Capacity> {
+        let facts = self.probe().await?;
+        if facts.memory_limit == 0 || facts.cpus <= 0.0 {
+            return Err(unavailable(format!("{} did not state its CPUs and memory", self.machine())));
+        }
+        Ok(Capacity { cpus: facts.cpus, memory: MachineMemory { limit_bytes: facts.memory_limit, whole: !facts.enforced } })
     }
 }

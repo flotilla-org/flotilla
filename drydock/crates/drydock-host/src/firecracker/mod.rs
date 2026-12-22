@@ -178,6 +178,9 @@ impl Module for FirecrackerModule {
 #[derive(Clone, Serialize, Deserialize)]
 struct Record {
     label: String,
+    /// Absent for a VM made before callers were recorded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    caller: Option<Caller>,
     size: Size,
     platform: Platform,
     prepared: String,
@@ -214,6 +217,7 @@ fn unknown(provider: &str, id: &str, record: Record, error: ProtocolError) -> En
         id: id.to_owned(),
         provider: provider.to_owned(),
         label: Some(record.label),
+        caller: record.caller,
         state: Observation::Unknown { reason: UnknownReason::ProviderApiError },
         granted_size: Some(record.size),
         egress: Enforcement::Advisory,
@@ -364,6 +368,7 @@ impl Firecracker {
             id: id.to_owned(),
             provider: self.name.clone(),
             label: Some(record.label),
+            caller: record.caller,
             state,
             granted_size: Some(record.size),
             egress: egress.0,
@@ -600,10 +605,12 @@ impl Provider for Firecracker {
         let base = self.vms.cache.join("bases").join(format!("{}.ext4", prepared.id));
         let disk = self.vms.preflight(&self.name, &r, &base, &SIZES, "network device")?;
         let size = &r.size;
-        let id = self.vms.environment_id(&r.label);
+        let id = self.vms.environment_id(&r.holder());
         let _changing = self.vms.hold(&id).await;
         match self.vms.record::<Record>(&id).await {
-            Ok(record) if record.label == r.label => return Ok(Provisioned::Existing(self.find(&id).await?)),
+            Ok(record) if record.label == r.label && r.owns(record.caller.as_ref()) => {
+                return Ok(Provisioned::Existing(self.find(&id).await?));
+            }
             Ok(_) => return Err(refused(format!("label {:?} collides with the id of another VM; use a different label", r.label)).into()),
             Err(ProtocolError::NotFound { .. }) => {}
             Err(error) => return Err(error.into()),
@@ -612,6 +619,7 @@ impl Provider for Firecracker {
         let dir = self.vms.dir(&id);
         let record = Record {
             label: r.label.clone(),
+            caller: r.caller.clone(),
             size: size.clone(),
             platform: platform(),
             prepared: prepared.id.clone(),

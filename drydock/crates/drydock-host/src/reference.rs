@@ -124,6 +124,17 @@ struct ReferenceSettings {
     /// the module leaves settling to drydockd. Zero switches within the call.
     #[serde(default)]
     switch_ms: u64,
+    /// Declare that environments share the memory of the machine this
+    /// describes, as those on an engine or a host of the user's own do.
+    #[serde(default)]
+    machine_memory: Option<MachineMemory>,
+    /// Declare the endpoints carried from the modelled machine, for tests of
+    /// instances on one machine. No stream opens.
+    #[serde(default)]
+    carries: Vec<CarriedKind>,
+    /// The modelled vendor states no environment's size.
+    #[serde(default)]
+    unsized_environments: bool,
 }
 fn default_exclusive_label() -> bool {
     true
@@ -260,7 +271,7 @@ impl Provider for Reference {
             push_access: None,
             feed: self.settings.feed.then_some(self),
             events: self.settings.feed.then_some(self),
-            streams: None,
+            streams: (!self.settings.carries.is_empty()).then_some(self),
             mounts: self.capabilities().attaches_running().then_some(self),
         }
     }
@@ -299,6 +310,7 @@ impl Provider for Reference {
             }],
             usage: true,
             quota: true,
+            machine_memory: self.settings.machine_memory.is_some(),
             host_filesystem: self.settings.host_filesystem,
             host_processes: false,
             exclusive_label: self.settings.exclusive_label,
@@ -310,7 +322,7 @@ impl Provider for Reference {
                 owner_scoped: !self.settings.owned,
                 token_is_id: false,
             },
-            carries: vec![],
+            carries: self.settings.carries.clone(),
             storage: self.settings.storage.clone(),
             remaps_users: self.settings.remaps_users,
             destroys_stopped_only: false,
@@ -333,7 +345,7 @@ impl Provider for Reference {
     async fn provision(&self, r: ProvisionRequest, _: &Credentials) -> ProvisionResult {
         self.check()?;
         let mut state = self.state.recover();
-        if let Some(s) = state.environments.values().find(|s| self.settings.exclusive_label && s.label.as_deref() == Some(&r.label)) {
+        if let Some(s) = state.environments.values().find(|s| self.settings.exclusive_label && r.names(s)) {
             return Ok(Provisioned::Existing(Environment {
                 egress_measured: true,
                 timestamp: state.provider_timestamp.map(Into::into),
@@ -354,9 +366,10 @@ impl Provider for Reference {
         let s = Environment {
             id,
             label: Some(r.label),
+            caller: r.caller,
             provider: self.name.clone(),
             state: Observation::Running,
-            granted_size: Some(r.size.clone()),
+            granted_size: (!self.settings.unsized_environments).then(|| r.size.clone()),
             egress: Enforcement::Advisory,
             platform: Some(r.prepared.platform.clone()),
             egress_measured: false,
@@ -563,6 +576,13 @@ impl Exec for Reference {
 }
 
 #[async_trait::async_trait]
+impl Streams for Reference {
+    async fn open(&self, endpoint: &Carried, _: &Credentials) -> Result<ByteStream> {
+        Err(refused(format!("the modelled machine has nothing at {endpoint:?}")))
+    }
+}
+
+#[async_trait::async_trait]
 impl Mounts for Reference {
     async fn attach(&self, id: &str, mount: Mount, _: &Credentials) -> Result<bool> {
         self.check()?;
@@ -684,14 +704,15 @@ impl UsageOperation for Reference {
 impl QuotaOperation for Reference {
     async fn quota(&self, _: &Credentials) -> Result<Quota> {
         self.check()?;
+        let state = self.state.recover();
+        let running = state.environments.values().filter(|s| matches!(s.state, Observation::Running)).count();
         Ok(Quota {
-            resources: vec![],
-            credits_remaining: None,
-            credit_unit: None,
-            concurrency_in_use: Some(
-                self.state.recover().environments.values().filter(|s| matches!(s.state, Observation::Running)).count() as u64,
-            ),
-            concurrency_limit: None,
+            concurrency_in_use: Some(running as u64),
+            machine_memory: self.settings.machine_memory,
+            ..match self.settings.machine_memory {
+                Some(memory) => Quota::granted(state.environments.values(), None, Some(memory.limit_bytes)),
+                None => Quota::default(),
+            }
         })
     }
 }

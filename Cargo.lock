@@ -1830,6 +1830,9 @@ dependencies = [
  "serde_json",
  "sha2",
  "tempfile",
+ "tender",
+ "tender-client",
+ "tender-types",
  "thiserror 2.0.21",
  "tokio",
  "toml 1.2.3+spec-1.1.0",
@@ -3556,6 +3559,7 @@ dependencies = [
  "tar",
  "tempfile",
  "tender",
+ "tender-client",
  "tender-types",
  "tokio",
  "tokio-tungstenite 0.29.0",
@@ -9892,6 +9896,19 @@ dependencies = [
  "toml 1.2.3+spec-1.1.0",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "tender-client"
+version = "0.1.0"
+dependencies = [
+ "reqwest 0.13.5",
+ "rigging-http-client",
+ "rigging-http-wire",
+ "rigging-process",
+ "serde",
+ "serde_json",
+ "tender-types",
 ]
 
 [[package]]

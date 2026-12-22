@@ -291,16 +291,16 @@ impl Added {
     }
 }
 
-/// One provision of a label at a time, within this drydockd.
+/// One provision of a request's [`holder`](ProvisionRequest::holder) at a time, within this drydockd.
 #[derive(Default)]
 pub(super) struct Labels(Mutex<BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
 impl Labels {
-    pub(super) async fn hold(&self, label: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(super) async fn hold(&self, holder: String) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self.0.recover();
             locks.retain(|_, lock| lock.strong_count() > 0);
-            let lock = locks.get(label).and_then(std::sync::Weak::upgrade).unwrap_or_default();
-            locks.insert(label.to_owned(), Arc::downgrade(&lock));
+            let lock = locks.get(&holder).and_then(std::sync::Weak::upgrade).unwrap_or_default();
+            locks.insert(holder, Arc::downgrade(&lock));
             lock
         };
         lock.lock_owned().await
@@ -363,7 +363,7 @@ impl Provider for Added {
         let label = r.label.clone();
         let named = match self.exclusive {
             true => None,
-            false => self.list(c).await?.into_iter().find(|e| e.label.as_deref() == Some(r.label.as_str()) && e.live()),
+            false => self.list(c).await?.into_iter().find(|e| r.names(e) && e.live()),
         };
         let (e, created) = match named {
             Some(e) => (e, false),

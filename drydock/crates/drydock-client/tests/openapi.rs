@@ -21,6 +21,7 @@ fn serialized_values_match_the_document() {
     };
     let hello = Hello { protocol_version: PROTOCOL_VERSION.into(), host_version: "test".into(), loadable_modules: vec![] };
     let environment = Environment {
+        caller: None,
         id: "opaque /%".into(),
         label: None,
         provider: "opaque /%".into(),
@@ -60,6 +61,7 @@ fn serialized_values_match_the_document() {
         (
             "ProvisionRequest",
             serde_json::to_value(ProvisionRequest {
+                caller: None,
                 label: "opaque".into(),
                 prepared,
                 size,

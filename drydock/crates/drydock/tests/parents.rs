@@ -152,6 +152,7 @@ async fn a_docker_engine_provision_stating_a_disk_is_refused() {
         tools_digest: "tools".into(),
     };
     let request = ProvisionRequest {
+        caller: None,
         label: "disk".into(),
         prepared,
         size: Size { cpus: 1., memory_bytes: 1 << 30, disk_bytes: Some(0) },
