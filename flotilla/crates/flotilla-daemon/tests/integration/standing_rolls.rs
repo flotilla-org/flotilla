@@ -13,18 +13,19 @@ use flotilla_resources::{
 use crate::host_direct_kind;
 
 const ENSURE: &str = "standing-coder";
-const FEEDER: &str = "coding=dummy:feeder";
+pub(crate) const FEEDER: &str = "coding=dummy:feeder";
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
 
 /// A standing role of the fleet project, its crew the coder mix's.
-struct Standing {
-    fleet: TestDaemon,
-    kind: String,
-    forge: flotilla_resources::ForgeSpec,
-    repository: RepositorySpec,
+pub(crate) struct Standing {
+    pub(crate) fleet: TestDaemon,
+    /// The kind its crew's vessels are placed on when it is declared.
+    pub(crate) kind: String,
+    pub(crate) forge: flotilla_resources::ForgeSpec,
+    pub(crate) repository: RepositorySpec,
 }
 
 impl Standing {
@@ -36,6 +37,11 @@ impl Standing {
     async fn start_with(agent: &str) -> Self {
         let fleet = TestDaemon::builder().agent(agent).host_direct(true).fearnought(true).tender(true).start().await;
         let kind = host_direct_kind(&fleet).await;
+        Self::over(fleet, kind).await
+    }
+
+    /// The role over `fleet`, its crew's vessels placed on `kind`.
+    pub(crate) async fn over(fleet: TestDaemon, kind: String) -> Self {
         let mut standing = CrewMix::Coder.workflow(2);
         standing.exit = None;
         fleet.apply::<WorkflowTemplate>("standing-workflow", standing).await;
@@ -47,7 +53,7 @@ impl Standing {
 
     /// Declares the role on `repositories`, its coder chosen as `choice`, as project operations
     /// materialise it.
-    async fn declare(&self, repositories: Vec<RepositoryKey>, choice: &str) {
+    pub(crate) async fn declare(&self, repositories: Vec<RepositoryKey>, choice: &str) {
         let mut project = self.fleet.get::<Project>("fleet").await.expect("project").spec;
         project.repositories = repositories.iter().map(|key| ProjectRepositorySpec::builder().repo(key.clone()).build()).collect();
         self.fleet.apply::<Project>("fleet", project).await;
@@ -88,7 +94,7 @@ impl Standing {
     }
 
     /// The role's one convoy, once Active.
-    async fn active_convoy(&self) -> String {
+    pub(crate) async fn active_convoy(&self) -> String {
         let active = self
             .fleet
             .wait("the role's convoy Active", |convoy: &ResourceObject<Convoy>| {
@@ -101,7 +107,7 @@ impl Standing {
 
     /// A launch of the crew other than `earlier`, once its AgentSession is identified with a
     /// thread: its name and its thread.
-    async fn identified_launch(&self, earlier: &[String]) -> (String, String) {
+    pub(crate) async fn identified_launch(&self, earlier: &[String]) -> (String, String) {
         let running = self
             .fleet
             .wait_row("the coder's feeder running", "process", "", |row| {
@@ -120,7 +126,7 @@ impl Standing {
         (launch, text(&identified, "thread_id").to_owned())
     }
 
-    async fn roll(&self) -> String {
+    pub(crate) async fn roll(&self) -> String {
         let rolled = self.fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: ENSURE.into() }).await;
         let CommandValue::ResourceReconciled { message, .. } = rolled else { panic!("a roll: {rolled:?}") };
         message

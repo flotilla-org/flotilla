@@ -3,6 +3,7 @@
 //!
 //! fearnought-test-feeder [--thread ID]... [--history TURNS] [--watch-only]
 //!   [--title-env VAR] [--ignore-term] [--start-after MS] [--no-withdraw]
+//!   [--resume]
 //!
 //! A prompt is echoed back, except `ask`, which waits on an approval;
 //! `task`, which starts task `k1`; `hang`, which leaves its run open until
@@ -224,6 +225,8 @@ fn main() {
             "--title-env" => title_env = args.next(),
             "--ignore-term" => ignore_term = true,
             "--no-withdraw" => withdraw = false,
+            // It keeps no transcript, so continuing its threads is declaring them again.
+            "--resume" => {}
             // Writes nothing for this long, as a feeder loading its harness's SDK.
             "--start-after" => match args.next().and_then(|ms| ms.parse().ok()) {
                 Some(ms) => start_after = ms,

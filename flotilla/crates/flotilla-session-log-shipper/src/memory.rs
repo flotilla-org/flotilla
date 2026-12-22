@@ -32,7 +32,7 @@ const MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Header {
     format: u32,
-    /// The launch (AgentSession) that wrote this version.
+    /// The launch (AgentSession) that wrote this version, for a person tracing it.
     launch: String,
     /// The SHA-256 of the file's bytes, hex.
     sha256: String,
@@ -45,8 +45,6 @@ struct Header {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryFile {
     pub version: u64,
-    /// The launch (AgentSession) that wrote it.
-    pub launch: String,
     /// The file whole; none where its harness deleted it.
     pub bytes: Option<Vec<u8>>,
     /// When the store took it.
@@ -94,7 +92,7 @@ async fn fetch(store: &dyn ObjectStore, key: &MemoryKey, path: &str, version: u6
     if header.sha256 != sha256(bytes) {
         return Err(malformed(&location, "the file does not match its hash".into()));
     }
-    Ok(MemoryFile { version, launch: header.launch, bytes: (!header.deleted).then(|| bytes.to_vec()), written })
+    Ok(MemoryFile { version, bytes: (!header.deleted).then(|| bytes.to_vec()), written })
 }
 
 fn sha256(bytes: &[u8]) -> String {
