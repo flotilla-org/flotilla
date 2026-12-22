@@ -9,6 +9,7 @@ mod cleat_publications;
 mod convoy_controller;
 mod credential_delivery;
 mod credentials;
+mod decisions;
 mod discovery;
 mod docker;
 mod environments;

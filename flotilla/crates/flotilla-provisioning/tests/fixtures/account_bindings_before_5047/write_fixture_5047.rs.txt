@@ -1,0 +1,189 @@
+//! Writes the fixture of flotilla-org/flotilla#5047: a decided store as the build before #5047
+//! leaves it, by that build's own AccountBinding path, with its bindings' archive bundles and what
+//! it read back. Run on that build: `FIXTURE_OUT=<dir> cargo test -p flotilla-provisioning --test
+//! write_fixture_5047 -- --ignored`.
+
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
+
+use flotilla_engine_store::archive::{Bundle, BUNDLE_FORMAT};
+use flotilla_provisioning::engine::account::EngineAccounts;
+use flotilla_resources::account_access::{
+    binding_name, requester_address, AccessName, AccountBindingSpec, AccountProvisionSpec, AccountRecords, BindingState, CredentialName,
+    EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionPlan, Selection, UpdateMode, UsageLimitEntry,
+};
+use flotilla_schema::{Records, Ref, State, Timestamp};
+use flotilla_schema_sqlite::{stream::Service, MAX_PAGE};
+use flotilla_store_testkit::PausedClock;
+
+const NS: &str = "flotilla";
+const HOME: &str = "alpha";
+/// 2026-12-20T12:00:00Z.
+const T0: i64 = 1_798_200_000_000_000;
+
+fn at(seconds: i64) -> Timestamp {
+    Timestamp::from_micros(T0 + seconds * 1_000_000)
+}
+
+fn access() -> AccessName {
+    AccessName("claude:subscription".into())
+}
+
+fn credentials(names: &[&str]) -> std::collections::BTreeSet<CredentialName> {
+    names.iter().map(|name| CredentialName((*name).into())).collect()
+}
+
+fn grants(names: &[&str]) -> BTreeMap<GrantName, GrantScope> {
+    names.iter().map(|name| (GrantName((*name).into()), GrantScope { scope: "account".into() })).collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pending(
+    convoy: &str,
+    role: &str,
+    credential: &str,
+    candidates: &[&str],
+    exclusions: &[(&str, &str)],
+    selection: Selection,
+    opened: i64,
+) -> PendingBinding {
+    let mut epochs = Records::new();
+    epochs.append(1, EpochEntry { epoch: "1".into(), observed_at: at(opened) }).expect("epoch");
+    PendingBinding {
+        name: binding_name(convoy, role, &access()),
+        spec: AccountBindingSpec {
+            requester: requester_address(Some("fleet"), convoy, role).expect("requester"),
+            item: "claude-code".into(),
+            requirement: access(),
+            credential: CredentialName(credential.into()),
+            account: Some(format!("{credential}@example.com")),
+            grants: grants(&["lab"]),
+            candidates: credentials(candidates),
+            exclusions: exclusions.iter().map(|(name, reason)| (CredentialName((*name).into()), (*reason).to_owned())).collect(),
+            selection,
+            epochs,
+            opened_at: at(opened),
+            state: State::new(BindingState::Open, at(opened)),
+        },
+    }
+}
+
+const SEVEN: &[&str] = &["cred-1", "cred-2", "cred-3", "cred-4", "cred-5", "cred-6", "cred-7"];
+
+#[tokio::test(start_paused = true)]
+#[ignore = "writes the #5047 fixture; run by hand on the build before #5047"]
+async fn write_the_fixture() {
+    let out = PathBuf::from(std::env::var("FIXTURE_OUT").expect("FIXTURE_OUT"));
+    std::fs::create_dir_all(out.join("bundles")).expect("out");
+    let directory = tempfile::tempdir().expect("temp dir");
+    let path = directory.path().join("decided.sqlite");
+    let service = Arc::new(Service::open(&path, HOME, flotilla_provisioning::stored::decided_registry().expect("registry")).expect("store"));
+    let accounts = EngineAccounts::open(Arc::clone(&service), Arc::new(PausedClock::start())).expect("accounts");
+
+    // A drawn binding among seven candidates, two excluded; regranted, a second epoch, a limit.
+    let limited = "at its usage limit until 2026-12-20T18:00:00Z, as claude-code reported";
+    accounts
+        .open(NS, vec![pending("convoy-a", "coder", "cred-3", SEVEN, &[("cred-6", limited), ("cred-7", "host `b5` does not hold it")], Selection::Draw { index: 2 }, 0)])
+        .await
+        .expect("open coder");
+    let coder = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    accounts.regrant(NS, &coder, grants(&["lab", "fleet"])).await.expect("regrant");
+    let coder = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    accounts.observe_epoch(NS, &coder, EpochEntry { epoch: "2".into(), observed_at: at(60) }).await.expect("epoch");
+    let coder = accounts.requester_binding(NS, "convoy-a", "coder", &access()).await.expect("read").expect("bound");
+    let limit = UsageLimitEntry { notice: "You've hit your weekly limit · resets Dec 21, 6pm (UTC)".into(), resets_at: at(86_400), observed_at: at(120) };
+    assert!(accounts.observe_limit(NS, &coder, limit).await.expect("limit"));
+    // A pinned binding beside it.
+    accounts
+        .open(NS, vec![pending("convoy-a", "reviewer", "cred-1", &SEVEN[..3], &[], Selection::Pin { pinned_by: "convoy start --account".into() }, 1)])
+        .await
+        .expect("open reviewer");
+    // A drawn binding rebound: the first closes, under its retired name, and the next opens.
+    accounts
+        .open(NS, vec![pending("convoy-b", "coder", "cred-1", &["cred-1", "cred-2"], &[("cred-2", limited)], Selection::Draw { index: 0 }, 2)])
+        .await
+        .expect("open convoy-b");
+    accounts
+        .rebind(NS, pending("convoy-b", "coder", "cred-4", &["cred-3", "cred-4"], &[], Selection::Draw { index: 1 }, 300), None, at(300))
+        .await
+        .expect("rebind");
+    // A binding revoked: no grant authorizes it any more.
+    accounts
+        .open(NS, vec![pending("convoy-c", "coder", "cred-5", &["cred-5"], &[], Selection::Draw { index: 0 }, 3)])
+        .await
+        .expect("open convoy-c");
+    let revoked = accounts.requester_binding(NS, "convoy-c", "coder", &access()).await.expect("read").expect("bound");
+    let reason = "binding revoked: no authorizing grant".to_owned();
+    accounts.end(NS, &revoked, BindingState::Revoked { reason, delivered_until: Some(at(400)) }, at(400)).await.expect("revoke");
+    // The open coder's provision.
+    let provision = AccountProvisionSpec {
+        binding: Ref::new(&coder.name, &coder.home),
+        place: "env-1".into(),
+        environment_kind: "docker".into(),
+        plan: ProvisionPlan {
+            implementation: "claude-direct".into(),
+            effective_access: "account".into(),
+            mechanism: "oauth token".into(),
+            update_mode: UpdateMode::Push,
+        },
+        home: "/homes/coder".into(),
+        delivered: None,
+    };
+    accounts.record_provision(NS, "prov-1", "convoy-a", &provision, false).await.expect("provision");
+
+    // What this build reads back: every binding of each convoy, with the credentials' limits.
+    let mut expected = BTreeMap::new();
+    for convoy in ["convoy-a", "convoy-b", "convoy-c"] {
+        for binding in accounts.convoy_bindings(NS, convoy, false).await.expect("bindings") {
+            expected.insert(binding.name.clone(), serde_json::to_value(&binding.spec).expect("json"));
+        }
+    }
+    let limits = accounts.credential_limits(NS).await.expect("limits");
+    let document = serde_json::json!({ "bindings": expected, "limits": serde_json::to_value(&limits).expect("limits json") });
+    std::fs::write(out.join("expected.json"), serde_json::to_vec_pretty(&document).expect("json")).expect("expected");
+
+    // Every binding's and provision's bundle, as the archive ships one: its entries, their
+    // changes and its snapshot with its tables named.
+    {
+        let store = service.store();
+        let mut store = store.lock().expect("store");
+        let mut read = store.read().expect("read");
+        let mut identities = Vec::new();
+        let mut after = 0;
+        loop {
+            let page = read.changes_since(HOME, after, MAX_PAGE).expect("log");
+            let Some(last) = page.last() else { break };
+            after = last.home_seq;
+            for event in page {
+                let identity = event.identity();
+                if ["ab", "ap"].contains(&identity.kind.as_str()) && !identities.contains(&identity) {
+                    identities.push(identity);
+                }
+            }
+        }
+        for (n, identity) in identities.iter().enumerate() {
+            let id = read.resolve(identity.kind, &identity.name, &identity.home).expect("resolve").expect("held");
+            let snapshot = read.load_snapshot(id).expect("snapshot").expect("held");
+            let mut entries: Vec<flotilla_schema::Event> = Vec::new();
+            loop {
+                let page = read.changes(id, entries.last().map_or(0, |entry| entry.home_seq), MAX_PAGE).expect("entries");
+                if page.is_empty() {
+                    break;
+                }
+                entries.extend(page);
+            }
+            let mut changes = Vec::new();
+            for seq in entries.iter().map(|entry| entry.change).collect::<std::collections::BTreeSet<_>>() {
+                changes.push(read.change(&identity.home, seq).expect("change").expect("held"));
+            }
+            let bundle = Bundle { format: BUNDLE_FORMAT, snapshot, entries, changes };
+            let file = out.join("bundles").join(format!("{n:02}-{}.cbor", identity.kind.as_str()));
+            std::fs::write(file, bundle.encode().expect("encode")).expect("bundle");
+        }
+    }
+    drop(accounts);
+    drop(service);
+    let connection = rusqlite::Connection::open(&path).expect("reopen");
+    let target = out.join("decided.sqlite");
+    let _ = std::fs::remove_file(&target);
+    connection.execute("VACUUM INTO ?1", [target.to_str().expect("utf-8")]).expect("vacuum into the fixture");
+}

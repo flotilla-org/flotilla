@@ -4,6 +4,7 @@ pub mod agent_choice;
 pub mod arg;
 pub mod call;
 pub mod commands;
+pub mod decisions;
 pub mod delta;
 pub mod environment;
 pub mod framing;
@@ -223,11 +224,11 @@ pub use commands::{
     CommandAction, CommandValue, ConvoyAutoAttach, ConvoyContinuation, ConvoyExplanation, ConvoyNaming, ConvoyStartIntent,
     CrewSupervisionAction, DispatchPromiseRequest, EvidenceFreshness, ExplainedAccessDelivery, ExplainedAccountBinding,
     ExplainedAccountProvision, ExplainedArtifact, ExplainedChangeRequest, ExplainedCheckout, ExplainedClone, ExplainedCondition,
-    ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature, ExplainedHold,
-    ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition, ExplainedUnclaimedWork,
-    ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor, ResourceJsonResponse,
-    ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing, SessionLogPage,
-    SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
+    ExplainedCrewDelivery, ExplainedDecisionLedger, ExplainedDecisions, ExplainedDeliveredNeed, ExplainedDeliveryRetry, ExplainedFeature,
+    ExplainedHold, ExplainedLaunch, ExplainedLeafFiring, ExplainedSettlement, ExplainedSubscription, ExplainedTerminalCondition,
+    ExplainedUnclaimedWork, ExplainedUnmetExpectation, IssueSelector, ManifestResolution, PromiseOwner, RepoSelector, ResourceCursor,
+    ResourceJsonResponse, ResourceReadEnvelope, ResourceReadRecord, ResourceRecordProvenance, ResourceRecordType, SessionLogListing,
+    SessionLogPage, SessionLogPart, StallProposedDisposition, StallReason, StepStatus, TurnDeliveryRung,
 };
 pub use delta::{Branch, BranchStatus, Change, DeltaEntry, EntryOp};
 pub use provider_data::{

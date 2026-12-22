@@ -8,6 +8,7 @@ pub mod account_usage;
 pub mod agent_activity;
 pub use agent_activity::crew_attention;
 pub mod account_access;
+pub mod decision_documents;
 pub use access_delivery::{AccessDelivery, AccessDeliverySpec};
 pub use account_access::{AccountBinding, AccountBindingSpec, AccountProvision, AccountProvisionSpec};
 #[doc(hidden)]
