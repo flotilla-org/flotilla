@@ -48,7 +48,7 @@ flotilla convoy start --project PROJECT --issue NUMBER --name NAME --agent ADAPT
   address on every surface.
 - **Model**: name the model on every dispatch, as `--agent
   [capability=]adapter:model`; the bare form applies to the `code` capability.
-  A shape the harness declares may follow (`claude-code:claude-opus-5-5:sdk`,
+  A shape the harness declares may follow (`claude-code:opus:sdk`,
   `codex:app-server`): it runs the session as a conversation through the
   vessel's Fearnought server instead of in a terminal, and a placement without
   `fearnought` refuses it. Segments are recognised by their values, in any
@@ -59,8 +59,8 @@ flotilla convoy start --project PROJECT --issue NUMBER --name NAME --agent ADAPT
   Repeat the flag per capability, for example `--agent review=codex:gpt-6.1-sol`.
   `flotilla fulfilment list` shows the harnesses and models each kind offers;
   check it before dispatching, because the model names below go stale.
-  - Ordinary code: `claude-code:claude-sonnet-5-5` or `codex:gpt-6.1-sol`.
-  - Substrate, design-heavy or concurrency-sensitive code: `claude-code:claude-opus-5-5`.
+  - Ordinary code: `claude-code:sonnet` or `codex:gpt-6.1-sol`.
+  - Substrate, design-heavy or concurrency-sensitive code: `claude-code:opus`.
   - Spec and design-judgement work: Opus or Fable.
 
   This is also the budget lever: when one subscription's window is spent,

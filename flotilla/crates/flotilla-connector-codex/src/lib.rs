@@ -16,7 +16,7 @@ pub const APP_SERVER_FEEDER: &str = "fearnought-codex-feeder";
 pub const PROGRAM: &str = "codex";
 
 /// Keep the launch environment, `PATH` included, in the TUI's tool commands (#4173).
-/// At Codex 0.174.0, `allow_login_shell` (default true, codex-rs/config/src/config_toml.rs) runs
+/// At Codex 0.179.0, `allow_login_shell` (default true, codex-rs/config/src/config_toml.rs) runs
 /// model commands as `$shell -lc`, and the stable `shell_snapshot` feature
 /// (codex-rs/features/src/lib.rs) replays the exports of a login shell taken from passwd, `PATH`
 /// included, over every command. Both are needed: the snapshot is taken with a login shell
@@ -104,6 +104,8 @@ impl SessionLogs for Codex {
 
     fn session_log(&self, version: &str) -> Option<&'static dyn SessionLog> {
         match version {
+            "0.179.0" => Some(&Rollouts),
+            // Shim `codex-0-174-session-log`: retires when no host runs a 0.174.0 image.
             "0.174.0" => Some(&Rollouts),
             // Shim `codex-0-160-session-log`: retires when no host runs a 0.160.0 image.
             "0.160.0" => Some(&Rollouts),
@@ -116,8 +118,9 @@ impl SessionLogs for Codex {
     }
 }
 
-/// Codex 0.174.0, recorded in `tests/fixtures/codex-0.174.0.json`, and 0.160.0 before it, recorded
-/// in `tests/fixtures/codex-0.160.0.json`, which wrote the same layout. A thread's rollout is created
+/// Codex 0.179.0, recorded in `tests/fixtures/codex-0.179.0.json`, and 0.174.0 and 0.160.0 before it,
+/// recorded in `tests/fixtures/codex-0.174.0.json` and `tests/fixtures/codex-0.160.0.json`, which
+/// wrote the same layout. A thread's rollout is created
 /// at its first write, `session_meta` first, under the local date. A fork and a revert write a
 /// new rollout whose `session_meta.history_base` names the rollout holding its earlier history;
 /// that one is never written again. The SQLite databases beside the rollouts are rebuilt from
