@@ -106,19 +106,7 @@ pub trait QuestionMessages: Send + Sync {
 
     /// A signal when such a message may have come or gone without its convoy changing; none when
     /// the convoy's own changes say so.
-    fn changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>> {
-        None
-    }
-}
-
-/// No question's message is read: a home without the message path.
-pub struct NoQuestionMessages;
-
-#[async_trait]
-impl QuestionMessages for NoQuestionMessages {
-    async fn address(&self, _: &str, _: &ResourceObject<Convoy>, _: &ChildQuestion) -> Result<Option<flotilla_address::Address>, String> {
-        Ok(None)
-    }
+    fn changes(&self) -> Option<tokio::sync::broadcast::Receiver<()>>;
 }
 
 /// A kept `report` promise: the artifact the seat put.

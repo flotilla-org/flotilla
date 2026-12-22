@@ -247,18 +247,11 @@ async fn a_person_at_another_home_answers_a_waited_question() {
     }
     let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message, there: {asked}")).to_owned();
 
-    // Until the message replicates here, here knows no message at its address.
-    let until = tokio::time::Instant::now() + Duration::from_secs(5 * 60);
-    let answered = loop {
-        let (status, answered) = invoke_verb(&socket_here, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
-        assert_eq!(status, 200, "message.answer here: {answered}");
-        if answered["outcomes"][0]["status"] == json!("done") {
-            break answered;
-        }
-        let unknown = answered["outcomes"][0]["error"].as_str().is_some_and(|error| error.starts_with("no message at"));
-        assert!(unknown && tokio::time::Instant::now() < until, "message.answer here: {answered}");
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    };
+    // The person answers once the message has replicated here.
+    let named = message.rsplit_once("/message:").expect("a message address").1.to_owned();
+    here.wait("the question's message here", |held: &ResourceObject<flotilla_resources::Message>| held.metadata.name == named).await;
+    let (status, answered) = invoke_verb(&socket_here, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
+    assert_eq!((status, &answered["outcomes"][0]["status"]), (200, &json!("done")), "message.answer here: {answered}");
     let reply = answered["outcomes"][0]["result"]["reply"].as_str().expect("the reply's address");
     assert!(reply.contains("/role:worker/message:"), "to the stalled seat: {reply}");
 
