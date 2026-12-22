@@ -164,13 +164,15 @@ def targets():
     native.test_suite(name = "fleet-install", tests = fleet_install_tests)
 
     # The staging lane's scenario and setup-drydock, against stand-in
-    # daemons and engines.
+    # daemons and engines, and its driver's stacks, against a stand-in GitHub.
     script_test(
         name = "staging-lane",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_staging_setup_drydock"],
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_staging_setup_drydock", "scripts.tests.test_staging_stacks"],
         srcs = native.glob(["scripts/staging-lane/**"]) + [
+            "scripts/tests/github_stand_in.py",
             "scripts/tests/test_staging_scenario.py",
             "scripts/tests/test_staging_setup_drydock.py",
+            "scripts/tests/test_staging_stacks.py",
         ],
         target_compatible_with = ["prelude//os:linux"],
     )
