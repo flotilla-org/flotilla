@@ -175,6 +175,17 @@ impl CheckoutControllerRuntime {
     }
 
     pub async fn remove_checkout(&self, removal: &CheckoutRemoval, owner: &RemovalOwner) -> Result<CheckoutRemovalOutcome, String> {
+        self.remove_checkout_keeping(removal, owner, None).await
+    }
+
+    /// [`Self::remove_checkout`], with `keeper` holding the work of a removed clone when this
+    /// runtime cannot write to a clone that outlives it (an environment's read-only reference).
+    pub async fn remove_checkout_keeping(
+        &self,
+        removal: &CheckoutRemoval,
+        owner: &RemovalOwner,
+        keeper: Option<core_vcs::SavedWorkKeeper<'_>>,
+    ) -> Result<CheckoutRemovalOutcome, String> {
         // The head the forge merged, as flotilla observed it: commits after it are still unsaved.
         let observed = match (&owner.repository_url, &owner.change_request) {
             (Some(url), Some(id)) => self.observed_change_request_of(url, id).await.unwrap_or_else(|error| {
@@ -190,6 +201,7 @@ impl CheckoutControllerRuntime {
             owner: owner.owner.as_deref().unwrap_or("standalone"),
             checkout: &owner.checkout,
             merged_head: merged_head.as_deref(),
+            keeper,
         };
         self.remove_checkout_impl(removal, &context).await
     }

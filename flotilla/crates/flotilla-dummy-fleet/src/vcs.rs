@@ -456,7 +456,7 @@ mod host_tests {
         assert_eq!(vcs.clone_origin(Path::new("/repos/fleet")).await, Ok("https://forge.dummy.invalid/dummy/fleet".into()));
         vcs.materialise_checkout("dummy/convoy/work", Some("main"), "/repos/convoy/work", "test").await.expect("materialised");
         assert!(runner.path_exists(Path::new("/repos/convoy/work")).await.expect("exists"));
-        let context = RemovalContext { owner: "convoy", checkout: "work", merged_head: None };
+        let context = RemovalContext { owner: "convoy", checkout: "work", merged_head: None, keeper: None };
         vcs.remove_materialised_checkout("dummy/convoy/work", "/repos/convoy/work", &context).await.expect("removed");
         assert!(!runner.path_exists(Path::new("/repos/convoy/work")).await.expect("exists"));
     }
@@ -547,7 +547,7 @@ mod host_tests {
 
             let (branch, target) = ("dummy/convoy/aide", "/workspace/aide");
             vcs.materialise_checkout(branch, Some("main"), target, "test").await.expect("worktree");
-            let context = RemovalContext { owner: "convoy-aide", checkout: "aide", merged_head: None };
+            let context = RemovalContext { owner: "convoy-aide", checkout: "aide", merged_head: None, keeper: None };
             let removed = vcs.remove_materialised_checkout(branch, target, &context).await.expect("removal");
             let published = dirty_rate == 0.0 && unpushed_rate == 0.0;
             assert_eq!(matches!(removed, CheckoutRemoval::SavedAndRemoved { .. }), !published, "{removed:?}");
