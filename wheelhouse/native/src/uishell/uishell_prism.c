@@ -58,8 +58,7 @@ wh_ensure_prism(UIShell_SidebarState *s)
       return;
     }
     s->prism_retry_at = 0;
-    char *flag = getenv("WHEELHOUSE_PRISM");
-    if(flag && flag[0] == '1')
+    if(s->prism_requested)
     {
       s->prism_trace = getenv("WHEELHOUSE_PRISM_TRACE") != 0;
       s->prism_pending_since = 0;

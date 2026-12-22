@@ -176,7 +176,7 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   WheelhouseWorkspaceId id = {0};
   if(current != &cfg_nil_node) { id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(current)); }
 #if WH_PRISM
-  if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && getenv("WHEELHOUSE_PRISM") && getenv("WHEELHOUSE_PRISM")[0]=='1')
+  if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && state->prism_requested)
   {
     state->adjust_init=1;
     state->adjust_open=getenv("WH_OVERVIEW_ADJUST")!=0;

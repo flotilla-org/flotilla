@@ -259,7 +259,7 @@ wh_lens_switch(UIShell_Overview *o, F32 right)
   if(!s->lens_init)
   {
     char *mode=getenv("WHEELHOUSE_PRISM_SURFACE");
-    s->lens_enabled=mode && getenv("WHEELHOUSE_PRISM") && getenv("WHEELHOUSE_PRISM")[0]=='1';
+    s->lens_enabled=mode && s->prism_requested;
     wh_lens_reset(s,mode && !strcmp(mode,"globe") ? 2 : mode && !strcmp(mode,"wall") ? 1 : 0);
     s->lens_init=1;
   }

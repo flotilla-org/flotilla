@@ -641,6 +641,32 @@ median CPU pack cost was 4.061, 5.430 and 5.979 microseconds respectively.
 The dense upload remained 196,800 bytes for each. This experiment has no
 production renderer or Orbit pin changes on the combined branch.
 
+### Mixed window capabilities
+
+Run `python3 -B tools/prism-overview/verify-window-capabilities.py "$out"`
+from Wheelhouse with the optional signed fleet build. Use a fresh directory
+or add `--audit` to repeat checks on the existing evidence.
+
+Each window records its renderer request at startup. Its worker, profile
+reader and lens controls share that choice. Worker health stays separate so
+a retry need not reset an edit. Only the two-window scripted benchmark can
+override the process default per window using `WH_BENCH_PLAIN_WINDOW`.
+The ordinary UI has no additional switch.
+
+Signed build `36814b6d055b` used 111 generated subjects at 1540 × 980.
+The initial save and the all-Prism and all-plain controls matched all 40
+phase images from `3bf33a5`. The two renderers differed in five phases.
+In both mixed orders only one worker started and each window matched
+its own control across all eight phases, 32 comparisons in total. The
+Prism peer then added and saved a fourth grouping level. The plain
+window kept the same eight images. The other five profiles and shared
+catalogue were unchanged. Both windows reopened the saved four-level
+profile with Prism and agreed on all eight phases.
+
+This covers deliberate startup availability in the same process. It does
+not test a live device loss, a change in permission while editing, or
+delivery of another window's save to an already open idle inspector.
+
 ### Interrupted access to Prism
 
 The [capability check](../../tools/prism-overview/verify-capability.py)
@@ -656,8 +682,8 @@ eight plain captures matched their clean controls byte for byte. All eight
 restored captures matched the first Prism launch and the saved document
 was unchanged. Disabling Prism leaves the document dormant. The ordinary
 overview uses its own layout. This models availability across launches with
-a runtime flag. Simultaneous windows with different capabilities, live
-renderer loss and device recovery still need separate tests.
+a runtime flag. See [mixed window capabilities](#mixed-window-capabilities) for the
+simultaneous case. Device recovery still needs separate tests.
 
 A second signed fleet host with the Tide test overlay (`13f75b3bd61d`)
 missed phase 1 on the first attempt during a concurrent build. The first

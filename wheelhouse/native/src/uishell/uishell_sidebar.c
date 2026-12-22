@@ -398,7 +398,7 @@ struct UIShell_SidebarState
   B32 adjust_pinned;
   F32 lens_yaw, lens_pitch, lens_zoom;
   Vec2F32 lens_drag;
-  B32 prism_disabled, prism_trace, prism_pool, prism_stalled;
+  B32 prism_requested, prism_disabled, prism_trace, prism_pool, prism_stalled;
   U64 prism_pending_since, prism_retry_at, prism_ready_since;
   U32 prism_failures;
   // Three decimal u64 IDs with two separators. Borrowed AccessKit text
@@ -2141,6 +2141,21 @@ uishell_sidebar_init(RD_WindowState *ws)
     if(uishell_sidebar_result(state, state->core != 0, error))
     {
 #if WH_PRISM
+      // Presentation availability belongs to this window. Worker loss
+      // changes its delivery state without discarding the user's draft.
+      char *flag = getenv("WHEELHOUSE_PRISM");
+      state->prism_requested = flag && flag[0]=='1';
+      UIShell_OverviewBenchmark *replay = &uishell_overview_benchmark;
+      if(replay->enabled && !replay->live && !replay->interactive && getenv("WH_PEER_INPUT"))
+      {
+        char *plain = getenv("WH_BENCH_PLAIN_WINDOW");
+        if(plain)
+        {
+          char *role = ws->cfg_id==replay->peer_window ? "peer" : "primary";
+          if(!strcmp(plain, role)) { state->prism_requested = 0; }
+          fprintf(stderr, "Overview renderer window=%s prism=%u\n", role, (U32)state->prism_requested);
+        }
+      }
       char *prepare = getenv("WH_PRISM_PREPARE");
       if(prepare && prepare[0]=='1') { wh_ensure_prism(state); }
 #endif
