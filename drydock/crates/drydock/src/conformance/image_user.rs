@@ -5,11 +5,20 @@ use super::*;
 
 const NAME: &str = "image_user";
 
-/// `uid:gid` of the declared user `$1`, as the vessel's own accounts say.
-const RESOLVE: &str = "set -e; user=${1%%:*}; case $1 in *:*) group=${1#*:};; *) group=;; esac
-uid=$(id -u \"$user\"); gid=$(id -g \"$user\")
-case $group in '') ;; *[!0-9]*) gid=$(getent group \"$group\" | cut -d: -f3);; *) gid=$group;; esac
-printf %s:%s \"$uid\" \"$gid\"";
+/// `uid:gid` of the declared user `$1` in the vessel's own accounts, as a container engine
+/// resolves an image's `User`: the group is by default the user's own, and 0 for a uid without an
+/// account. Fails where the vessel has no such user or group.
+const RESOLVE: &str = r#"user=${1%%:*}; uid=; gid=0; case $1 in *:*) group=${1#*:};; *) group=;; esac
+case $user in *[!0-9]*) ;; *) uid=$user;; esac
+if [ -r /etc/passwd ]; then while IFS=: read -r name _ id primary _; do
+if [ "$name" = "$user" ] || [ "$id" = "$user" ]; then uid=$id; gid=$primary; break; fi; done < /etc/passwd; fi
+[ -n "$uid" ] || exit 1
+if [ -n "$group" ]; then
+gid=; case $group in *[!0-9]*) ;; *) gid=$group;; esac
+if [ -r /etc/group ]; then while IFS=: read -r name _ id _; do
+if [ "$name" = "$group" ]; then gid=$id; break; fi; done < /etc/group; fi
+[ -n "$gid" ] || exit 1; fi
+printf %s:%s "$uid" "$gid""#;
 
 /// What the process sees of itself, a line each: its ids, its effective and
 /// permitted capabilities, and whether it can write its home.
@@ -55,9 +64,38 @@ async fn runs_as(client: &Client, provider: &str, id: &str, declared: &str) -> R
     let user = User::try_from(ids).ok().filter(|_| resolved).ok_or("the image declares a user it does not have")?;
     require(user.uid != 0, "the image declares root")?;
     let (seen, _) = run(PROBE, Some(user)).await?;
+    unprivileged(&seen, user)
+}
+
+/// Whether what [`PROBE`] saw is an unprivileged process of `user`'s.
+fn unprivileged(seen: &str, user: User) -> Result<()> {
     let mut lines = seen.lines();
     require(lines.next() == Some(&String::from(user)), "the process does not run as the declared user")?;
     let capabilities: Vec<_> = lines.next().unwrap_or_default().split_whitespace().collect();
     require(capabilities.len() == 2 && capabilities.iter().all(|set| set.bytes().all(|b| b == b'0')), "the process holds capabilities")?;
     require(lines.next() == Some("home"), "the declared user has no home it can write")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Only a root agent could start such processes, so what they would print is given here.
+    #[test]
+    fn a_process_of_another_user_or_with_privileges_fails() {
+        let user = User { uid: 1001, gid: 1002 };
+        let none = "0000000000000000 0000000000000000";
+        assert!(unprivileged(&format!("1001:1002\n{none}\nhome\n"), user).is_ok());
+        for seen in [
+            String::new(),
+            format!("0:0\n{none}\nhome\n"),
+            format!("1001:0\n{none}\nhome\n"),
+            "1001:1002\n0000000000001000 0000000000001000\nhome\n".into(),
+            "1001:1002\n0000000000000000 0000000000001000\nhome\n".into(),
+            "1001:1002\n\nhome\n".into(),
+            format!("1001:1002\n{none}\nno-home\n"),
+        ] {
+            assert!(unprivileged(&seen, user).is_err(), "{seen}");
+        }
+    }
 }

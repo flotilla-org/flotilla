@@ -85,7 +85,11 @@ pub(super) async fn unprivileged_agent(agent: &AgentRunner, instance: &str) -> R
         .run("id", &["-u"], Path::new("/"), &ChannelLabel::Default)
         .await
         .map_err(|error| format!("read the vessel's user: {error}"))?;
-    match uid.trim() {
+    refuse_root(uid.trim(), instance)
+}
+
+fn refuse_root(uid: &str, instance: &str) -> Result<(), String> {
+    match uid {
         "0" => Err(format!("no user for the crew: `{instance}` runs its vessels on its host as root, and a crew never runs as root")),
         _ => Ok(()),
     }
@@ -94,4 +98,14 @@ pub(super) async fn unprivileged_agent(agent: &AgentRunner, instance: &str) -> R
 fn parse(ids: &str) -> Option<EnvironmentUser> {
     let (uid, gid) = ids.split_once(':')?;
     Some(EnvironmentUser { uid: uid.parse().ok()?, gid: gid.parse().ok()? })
+}
+
+#[cfg(test)]
+mod tests {
+    // The stand-in vessel's agent is this test, which is rarely root.
+    #[test]
+    fn a_host_filesystem_vessel_whose_agent_is_root_is_refused() {
+        assert!(super::refuse_root("0", "desk").unwrap_err().contains("`desk` runs its vessels on its host as root"));
+        assert_eq!(super::refuse_root("1000", "desk"), Ok(()));
+    }
 }
