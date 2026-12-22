@@ -6,11 +6,16 @@ Uses temporary workspaces and explicit subject routes. No fleet injection.
 import json
 import os
 from pathlib import Path
+import re
 import runpy
+import struct
+import sys
 import subprocess
 import time
 import unittest
 
+held = "--held" in sys.argv
+os.environ.pop("WH_TRIAL_POINTER", None)
 here = Path(__file__).resolve().parent
 binary = Path('build/wheelhouse').resolve()
 subprocess.run(['codesign', '--verify', binary], check=True)
@@ -56,11 +61,16 @@ template "vessel/line" {{
 }}
 ''')
         path = self.endpoint(field)
+        extra = {}
+        if held:
+            pointer = Path(self.dir.name) / 'pointer'
+            os.mkfifo(pointer, 0o600)
+            extra['WH_TRIAL_POINTER'] = str(pointer)
         process, _, workspace, failure = self.launch(
             field, '--andamento_config:' + str(config), '--andamento_socket:' + path,
             user='overview_view_mode: grid\n', specs=[ingress['workspace_seed'].terminal(ingress['WAIT'])],
             env=dict(WHEELHOUSE_PRISM='1', WHEELHOUSE_PRISM_SURFACE='flat',
-                     WHEELHOUSE_PRISM_TRACE='1', WH_PRESENTATIONS=json.dumps(book)))
+                     WHEELHOUSE_PRISM_TRACE='1', WH_PRESENTATIONS=json.dumps(book), **extra))
         self.serve(path, process, failure)
         for name in ('alpha', 'beta'):
             publish(path, patch(field, name, {'display.label': name, relation: name}))
@@ -92,6 +102,8 @@ template "vessel/line" {{
         status, receipt = self.post(path, '/v1/commands/invoke', dict(command='command/toggle_overview', target=window))
         self.assertEqual(status, 200, receipt)
 
+        bounds = {}
+
         def observed(expected):
             deadline = time.monotonic() + 8
             while True:
@@ -100,6 +112,7 @@ template "vessel/line" {{
                 ids = {}
                 for mark in marks:
                     name, count = map(str.strip, mark['name'].rsplit('·', 1))
+                    bounds[name] = mark['bounds']
                     counts[name] = int(count)
                     ids[name] = mark['id']
                 if len(marks) == len(expected) and counts == expected:
@@ -112,6 +125,20 @@ template "vessel/line" {{
             return subjects[0], ids
 
         owner, original = observed({'alpha': 1, 'N/A': 1})
+        def edge(down):
+            os.write(fd, struct.pack('=Iff', down, *point))
+            for _ in range(5):
+                tree('placement')
+                time.sleep(.03)
+
+        if held:
+            fd = os.open(pointer, os.O_WRONLY | os.O_NONBLOCK)
+            self.addCleanup(os.close, fd)
+            time.sleep(.5)
+            observed({'alpha': 1, 'N/A': 1})
+            b = bounds['alpha']
+            point = b['x'] + b['width']/2, b['y'] + b['height']/2
+            edge(True)
         move('beta')
         changed, second = observed({'beta': 1, 'N/A': 1})
         self.assertNotEqual(original['alpha'], second['beta'])
@@ -123,9 +150,27 @@ template "vessel/line" {{
         restored, final = observed({'alpha': 1, 'N/A': 1})
         self.assertEqual(final, original)
         self.assertEqual({owner, changed, missing, restored}, {owner})
+        if held:
+            time.sleep(.5)
+            edge(False)
+            self.assertEqual(observed({'alpha': 1, 'N/A': 1}), (owner, original))
+            edge(True)
+            edge(False)
         process.terminate()
         process.wait(timeout=10)
         log = failure('renderer')
+        if held:
+            # Same ID and point after a round trip. Only the fresh press may activate.
+            group = original['alpha'].rsplit('/', 1)[1].split('.')[0]
+            trace = re.findall(
+                r'^(Trial pointer down=[01]|Spatial (?:press|release) generation=\d+ group=\d+|World label group=\d+)',
+                log, re.M)
+            trace = [re.sub(r' generation=\d+', '', line) for line in trace]
+            press = f'Spatial press group={group}'
+            self.assertEqual(trace, [
+                'Trial pointer down=1', press, 'Trial pointer down=0',
+                'Trial pointer down=1', press, 'Trial pointer down=0',
+                f'Spatial release group={group}', f'World label group={group}'])
         mode = 1 if profile == '3D Scatter' else 2
         self.assertIn(f'World mode={mode} placements=2 ', log)
         for problem in ('panicked', 'Prism lost', 'Prism unavailable', 'Invalid Wheelhouse'):

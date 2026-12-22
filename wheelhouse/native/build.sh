@@ -238,6 +238,9 @@ then
   fi
   if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
     compile="$compile -DWH_PRISM=1"
+    if [[ -n "${ingress_replay+x}" ]]; then
+      compile="$compile -DWH_INGRESS_REPLAY=1"
+    fi
   fi
   $compile -c ../native/src/uishell/uishell_main.c $out uishell_main.o
   $compile -x none uishell_main.o shell_embed.o $compile_link $link_os_gfx $link_render $link_font_provider $cleat_link $core_link $jackstay_link $out wheelhouse

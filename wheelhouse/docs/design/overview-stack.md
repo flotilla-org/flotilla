@@ -1855,8 +1855,24 @@ does not establish a workspace owner. The [native sidebar](../../native/src/uish
 currently calls `wheelhouse_observe` with no pane observations. A real
 pane adapter needs a trustworthy identity join, support for multiple
 hosts in one workspace and withdrawal on detach. Do not guess the host
-from a display name or parse an attach command. The next interaction
-check is to hold an input through this socket-driven change.
+from a display name or parse an attach command.
+
+To test a press spanning the entire round trip, build a disposable signed
+client from wheelhouse and run the same script with the extra flag.
+
+```sh
+WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhouse release ingress_replay
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release/deps --held
+```
+
+Build `d8b6db383513` passed both cases. A private FIFO feeds the test
+window's local event list. No desktop pointer injection or benchmark
+clock is involved. The press hit alpha before the metadata changed.
+Releasing on the restored alpha opened nothing, even though the mark ID
+matched again. A fresh click at the same location activated it exactly
+once. This checks the application input path from UI events onwards.
+Physical touch and operating system dispatch remain untested. Omit
+`ingress_replay` when rebuilding for ordinary use.
 
 ## Held clicks during independent membership delivery
 
