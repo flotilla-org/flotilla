@@ -65,12 +65,6 @@ impl<const N: usize> fmt::Write for Text<N> {
     }
 }
 
-impl<const N: usize> fmt::Debug for Text<N> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
 /// How frames arrive.
 #[repr(u32)]
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -85,7 +79,7 @@ pub enum Path {
     Readback = 3,
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Default)]
 pub struct State {
     pub connected: bool,
     pub connecting: bool,
@@ -122,15 +116,6 @@ pub struct State {
     pub page_title: Text<256>,
     pub url: Text<2048>,
     pub affordance_version: u64,
-}
-
-impl fmt::Debug for FtInputConfig {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("FtInputConfig")
-            .field("modes", &self.modes)
-            .field("capabilities", &self.capabilities)
-            .finish_non_exhaustive()
-    }
 }
 
 #[cfg(test)]
