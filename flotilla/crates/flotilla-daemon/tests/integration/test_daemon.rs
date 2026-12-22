@@ -806,7 +806,11 @@ async fn a_crew_whose_harness_exits_at_every_launch_stops_and_explains_with_its_
     let agent = "exits_at_launch = 'cannot be used with root privileges (token fake0secret1fake2secret3)'";
     let daemon = TestDaemon::builder().agent(agent).start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    daemon.wait("Failed", in_phase(&convoy, ConvoyPhase::Failed)).await;
+    daemon
+        .wait("Failed, with its reason", |found: &ResourceObject<Convoy>| {
+            in_phase(&convoy, ConvoyPhase::Failed)(found) && found.status.as_ref().is_some_and(|status| status.message.is_some())
+        })
+        .await;
     let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy };
     let CommandValue::ConvoyExplanation(explanation) = daemon.execute(explain).await else { panic!("an explanation") };
     let message = explanation.message.expect("why it failed");
