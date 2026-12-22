@@ -350,8 +350,9 @@ fn format_dispatch_score(score: &flotilla_protocol::DispatchScore) -> String {
 }
 
 fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueResponse) -> String {
+    let gaps = response.unavailable.iter().map(|gap| format!("⚠ {gap}\n")).collect::<String>();
     if response.entries.is_empty() {
-        return "No dispatchable issues.\n".to_string();
+        return if gaps.is_empty() { "No dispatchable issues.\n".to_string() } else { gaps };
     }
     let mut table = Table::new();
     table.load_preset(UTF8_FULL_CONDENSED);
@@ -367,7 +368,7 @@ fn format_dispatch_queue_human(response: &flotilla_protocol::DispatchQueueRespon
             Cell::new(&entry.title),
         ]);
     }
-    format!("{table}\n")
+    format!("{table}\n{gaps}")
 }
 
 fn format_project_list_human(response: &ProjectListResponse) -> String {
