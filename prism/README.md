@@ -60,3 +60,27 @@ model stays on one device. This lets multiple passes reuse the same
 model buffer, including a separate Studio pass using Geometry::buffer.
 A second device must leave the option off or use fresh model data.
 Device IDs can repeat across independent wgpu instances.
+
+### First-use compilation
+
+`Renderer::new` and `Renderer::with_options` build their standard passes
+up front. Keep this policy for a live performance that can switch scenes
+abruptly. A host with predominantly dry scenes can choose
+`Renderer::with_deferred_effects(device, format, options)`. It creates
+lighting layouts and groups immediately, including for passes whose
+pipeline hasn't been used. Replacing a surface or updating a light before
+first use therefore takes the normal binding path.
+
+The same pass recipe builds both variants. Only selected single-group
+passes defer compilation, and paired depth variants remain eager.
+A deferred pass keeps its device, shader handles, layout and recipe
+for the renderer's lifetime. The first pipeline access compiles it
+synchronously and subsequent accesses reuse it. Plan for this cost when
+choosing the policy. This doesn't change shader fidelity, resolution,
+or the passes a scene may use.
+
+On Metal, run the first-use and race image comparisons with
+
+```sh
+cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
+```

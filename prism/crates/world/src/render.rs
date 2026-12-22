@@ -93,6 +93,7 @@ use plan::{Step, WaterTargets};
 mod adaptive;
 mod composite;
 mod depth;
+mod pipeline;
 use crate::RendererOptions;
 pub use depth::Policy as DepthPolicy;
 use shadows::bindings;
@@ -116,7 +117,7 @@ impl Pass {
 struct Pass {
     reverse: Option<RenderPipeline>,
     shadow_group: Option<usize>,
-    pipeline: RenderPipeline,
+    pipeline: pipeline::Pipeline,
     group: BindGroup,
 }
 #[derive(Clone, Copy)]
@@ -820,7 +821,7 @@ impl Renderer {
     }
 
     pub fn with_options(device: &Device, format: TextureFormat, options: RendererOptions) -> Self {
-        Self::build_with_display(device, format, options, None)
+        Self::build_with_display(device, format, options, None, false)
     }
 
     /// Bind a filterable 2D colour texture to all display vertices. The host owns
@@ -837,7 +838,7 @@ impl Renderer {
         view: TextureView,
         options: RendererOptions,
     ) -> Self {
-        Self::build_with_display(device, format, options, Some(view))
+        Self::build_with_display(device, format, options, Some(view), false)
     }
 
     /// Call once after a surface upload (including revocation), before the
@@ -858,11 +859,22 @@ impl Renderer {
         self.display_changed();
     }
 
+    /// Keep infrequently used effects available, accepting a synchronous
+    /// pipeline build on their first use. Prefer eager setup for live shows.
+    pub fn with_deferred_effects(
+        device: &Device,
+        format: TextureFormat,
+        options: RendererOptions,
+    ) -> Self {
+        Self::build_with_display(device, format, options, None, true)
+    }
+
     fn build_with_display(
         device: &Device,
         format: TextureFormat,
         options: RendererOptions,
         display: Option<TextureView>,
+        defer: bool,
     ) -> Self {
         let depth = options.depth;
         let module = device.create_shader_module(ShaderModuleDescriptor {
@@ -934,153 +946,19 @@ impl Renderer {
             &receivers,
         );
         let mut shadow_layouts = Vec::new();
-        let sheets = [Some(VertexBufferLayout {
-            array_stride: size_of::<crate::Sheet>() as u64,
-            step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4],
-        })];
-        let parcels = [Some(VertexBufferLayout {
-            array_stride: size_of::<crate::Spray>() as u64,
-            step_mode: VertexStepMode::Instance,
-            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4],
-        })];
-        let layouts = [
-            Some(VertexBufferLayout {
-                array_stride: size_of::<Vertex>() as u64,
-                step_mode: VertexStepMode::Vertex,
-                attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
-            }),
-            Some(VertexBufferLayout {
-                array_stride: parts::STRIDE,
-                step_mode: VertexStepMode::Instance,
-                attributes: &vertex_attr_array![3=>Float32x4,4=>Float32x3,5=>Float32x3,6=>Float32x3],
-            }),
-        ];
-        let mut pass = |vs: &str,
-                        fs: Option<&str>,
-                        geometry: bool,
-                        entries: &[BindGroupEntry],
-                        samples: u32,
-                        output: TextureFormat| {
-            let mut target: ColorTargetState = output.into();
-            if matches!(fs, Some("reveal" | "revealCel")) {
-                target.blend = Some(BlendState::ALPHA_BLENDING);
-            }
-            // Mirror alpha is coverage. The water shader fills the
-            // unoccluded fraction with its own ripple-dependent sky.
-            if matches!(fs, Some("innerReflection" | "outerReflection")) {
-                target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
-            }
-            if matches!(fs, Some("innerPane" | "outerPane")) {
-                // Alpha stores scenery motion in the HDR image. Keep the
-                // glass sharp and blend only the transmitted RGB.
-                target.blend = Some(BlendState {
-                    color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
-                    alpha: BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::Zero,
-                        operation: BlendOperation::Add,
-                    },
-                });
-            }
-            let sheet = fs == Some("scatterSheet");
-            let spray = sheet || fs == Some("scatterSpray");
-            if spray {
-                let mut blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
-                if matches!(vs, "sheetView" | "sprayView") {
-                    // Keep the underlying road shutter metadata.
-                    blend.alpha = BlendComponent {
-                        src_factor: BlendFactor::Zero,
-                        dst_factor: BlendFactor::One,
-                        operation: BlendOperation::Add,
-                    };
-                }
-                target.blend = Some(blend);
-            }
-            let shader = &module;
+        let mut factory = pipeline::Factory {
+            shadow_layouts: &mut shadow_layouts,
+            device,
+            world: &module,
+            guide: &guide_module,
             #[cfg(feature = "water")]
-            let shader = if spray { &spray_module } else { shader };
-            let targets = [Some(target)];
-            let (pipeline, reverse) = depth::pipelines(
-                device,
-                &RenderPipelineDescriptor {
-                    label: Some(vs),
-                    layout: None,
-                    vertex: VertexState {
-                        module: shader,
-                        entry_point: Some(vs),
-                        buffers: if sheet {
-                            &sheets
-                        } else if spray {
-                            &parcels
-                        } else if geometry {
-                            &layouts
-                        } else {
-                            &[]
-                        },
-                        compilation_options: Default::default(),
-                    },
-                    primitive: Default::default(),
-                    depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(
-                        DepthStencilState {
-                            format: DEPTH,
-                            depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
-                            depth_compare: Some(CompareFunction::LessEqual),
-                            stencil: Default::default(),
-                            bias: if fs.is_none() {
-                                DepthBiasState {
-                                    constant: 2,
-                                    slope_scale: 1.4,
-                                    clamp: 0.,
-                                }
-                            } else {
-                                Default::default()
-                            },
-                        },
-                    ),
-                    multisample: MultisampleState {
-                        count: samples,
-                        ..Default::default()
-                    },
-                    fragment: fs.map(|name| FragmentState {
-                        module: if name == "guide" {
-                            &guide_module
-                        } else {
-                            shader
-                        },
-                        entry_point: Some(name),
-                        targets: &targets,
-                        compilation_options: Default::default(),
-                    }),
-                    multiview_mask: None,
-                    cache: None,
-                },
-                entries,
-                depth != depth::Policy::Forward
-                    && fs.is_some()
-                    && vs != "projectFacing"
-                    && (geometry || fs == Some("sky")),
-            );
-            let group = device.create_bind_group(&BindGroupDescriptor {
-                label: Some(vs),
-                layout: &pipeline.get_bind_group_layout(0),
-                entries,
-            });
-            // Every pass uses a prefix of bindings(), where slot 1 is the sun map.
-            let shadow_group = (entries.len() > 1).then(|| {
-                shadow_layouts.push((pipeline.get_bind_group_layout(0), entries.len()));
-                shadow_layouts.len() - 1
-            });
-            Pass {
-                reverse,
-                pipeline,
-                group,
-                shadow_group,
-            }
+            spray: &spray_module,
+            depth,
+            defer,
         };
-        let surface = pass("projectWorld", Some("shade"), true, &bindings, AA, HDR);
+        let surface = factory.make("projectWorld", Some("shade"), true, &bindings, AA, HDR);
         let cel = options.cel;
-        let reveal = pass(
+        let reveal = factory.make(
             "screen",
             Some(if cel { "revealCel" } else { "reveal" }),
             false,
@@ -1088,7 +966,7 @@ impl Renderer {
             1,
             format,
         );
-        let finish = pass(
+        let finish = factory.make(
             "screen",
             Some(if cel { "finishCel" } else { "finish" }),
             false,
@@ -1134,8 +1012,8 @@ impl Renderer {
             audience: None,
             views: Views::new(device, 1, 1, &finish, &reveal),
             dry_inputs: WaterTargets::dry(device, &surface),
-            guide: pass("projectWorld", Some("guide"), true, &bindings[..1], AA, HDR),
-            facing: pass(
+            guide: factory.make("projectWorld", Some("guide"), true, &bindings[..1], AA, HDR),
+            facing: factory.make(
                 "projectFacing",
                 Some("captureFacing"),
                 true,
@@ -1143,21 +1021,21 @@ impl Renderer {
                 1,
                 HDR,
             ),
-            shadow: pass("sunlight", None, true, &bindings[..1], 1, HDR),
-            mirror: pass("projectMirror", Some("mirrored"), true, &bindings, 1, HDR),
-            bed: pass("projectSolid", Some("submerged"), true, &bindings, 1, HDR),
+            shadow: factory.make("sunlight", None, true, &bindings[..1], 1, HDR),
+            mirror: factory.make("projectMirror", Some("mirrored"), true, &bindings, 1, HDR),
+            bed: factory.make("projectSolid", Some("submerged"), true, &bindings, 1, HDR),
             surface,
             #[cfg(feature = "lakeside-shaders")]
-            dry: pass("projectWorld", Some("shadeDry"), true, &bindings, AA, HDR),
+            dry: factory.make("projectWorld", Some("shadeDry"), true, &bindings, AA, HDR),
             #[cfg(feature = "lakeside-shaders")]
-            lake_surface: pass("projectWorld", Some("shadeLake"), true, &bindings[..3], AA, HDR),
+            lake_surface: factory.make("projectWorld", Some("shadeLake"), true, &bindings[..3], AA, HDR),
             #[cfg(feature = "opaque-terrain")]
             // Mineral surfaces never sample the vehicle reflection atlas.
-            terrain: pass("projectWorld", Some("shadeTerrain"), true, &bindings[..5 + cfg!(feature = "equipment") as usize], AA, HDR),
+            terrain: factory.make("projectWorld", Some("shadeTerrain"), true, &bindings[..5 + cfg!(feature = "equipment") as usize], AA, HDR),
             panes: ["innerPane", "outerPane"]
-                .map(|name| pass("projectWorld", Some(name), true, &bindings, AA, HDR)),
+                .map(|name| factory.make("projectWorld", Some(name), true, &bindings, AA, HDR)),
             reflected_panes: ["innerReflection", "outerReflection"]
-                .map(|name| pass("projectMirror", Some(name), true, &bindings, 1, HDR)),
+                .map(|name| factory.make("projectMirror", Some(name), true, &bindings, 1, HDR)),
             glazing: buffer(device, 4, BufferUsages::INDEX),
             pane_count: 0,
             #[cfg(feature = "water")]
@@ -1165,7 +1043,7 @@ impl Renderer {
                 sheets: buffer(device, 4, BufferUsages::VERTEX),
                 sheet_count: 0,
                 sheet_passes: [
-                    pass(
+                    factory.make(
                         "sheetView",
                         Some("scatterSheet"),
                         true,
@@ -1173,7 +1051,7 @@ impl Renderer {
                         AA,
                         HDR,
                     ),
-                    pass(
+                    factory.make(
                         "sheetMirror",
                         Some("scatterSheet"),
                         true,
@@ -1185,7 +1063,7 @@ impl Renderer {
                 spray: buffer(device, 4, BufferUsages::VERTEX),
                 spray_count: 0,
                 mist: [
-                    pass(
+                    factory.make(
                         "sprayView",
                         Some("scatterSpray"),
                         true,
@@ -1193,7 +1071,7 @@ impl Renderer {
                         AA,
                         HDR,
                     ),
-                    pass(
+                    factory.make(
                         "sprayMirror",
                         Some("scatterSpray"),
                         true,
@@ -1205,8 +1083,8 @@ impl Renderer {
             },
             finish,
             reveal,
-            study: pass("screen", Some("study"), false, &bindings[..1], AA, HDR),
-            sky: pass("screen", Some("sky"), false, &bindings[..3], AA, HDR),
+            study: factory.make("screen", Some("study"), false, &bindings[..1], AA, HDR),
+            sky: factory.make("screen", Some("sky"), false, &bindings[..3], AA, HDR),
             frame,
             map,
             composite: None,

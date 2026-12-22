@@ -39,6 +39,12 @@ fn compare(two_cameras: bool) -> Result<(), Box<dyn std::error::Error>> {
             assert_eq!(frames.len(), reference.len());
         }
     }
+    let mut deferred = Renderer::with_deferred_effects(&d, format, Default::default());
+    let frames = run(&mut deferred, &d, &q, format, two_cameras)?;
+    assert_eq!(frames.len(), reference.len());
+    for (index, (actual, expected)) in frames.iter().zip(&reference).enumerate() {
+        assert!(actual == expected, "deferred race image {index} changed");
+    }
     Ok(())
 }
 
