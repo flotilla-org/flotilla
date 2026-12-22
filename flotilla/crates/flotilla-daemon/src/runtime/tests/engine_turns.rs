@@ -389,7 +389,8 @@ async fn typing_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCou
     delivery.state.daemon.views().caught_up().await;
     let (pass, reads) = flotilla_store::load_metrics::measure(async {
         let pass = delivery.pass().await;
-        pool.submission_attempted.notified().await;
+        // On the paused clock this runs out as soon as nothing is left to type the turn.
+        tokio::time::timeout(Duration::from_secs(60), pool.submission_attempted.notified()).await.expect("the pass types the turn");
         pass
     })
     .await;
