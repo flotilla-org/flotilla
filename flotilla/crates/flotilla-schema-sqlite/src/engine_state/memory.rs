@@ -103,6 +103,10 @@ impl EngineState for MemoryState {
         false
     }
 
+    fn knows(&self, kind: &str) -> bool {
+        self.codec.knows(kind).is_some()
+    }
+
     fn apply(&mut self, entry: &Entry, change: Option<&ChangeHeader>) -> Result<(), StateError> {
         let position = entry.position();
         let current = self.logs.get(entry.log()).map_or(0, |log| log.position);
