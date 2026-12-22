@@ -8,9 +8,7 @@ use std::sync::Arc;
 #[cfg(test)]
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use flotilla_agent::adapter::{
-    minimum_harness_version, required_agent_adapters, AgentRequirement, CrewAssignment, CrewBriefTemplateResolver,
-};
+use flotilla_agent::adapter::{minimum_harness_version, required_agent_adapters, AgentRequirement, CrewBriefTemplateResolver};
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_agent_connector::{valid_token, ChosenSegments};
 use flotilla_ai_utility::{AiUtility, ConvoyNames};
@@ -1147,26 +1145,11 @@ impl ConvoyAdmission {
             }
             roots.sort();
             roots.dedup();
-            let members = requirement
-                .crew
-                .iter()
-                .enumerate()
-                .map(|(index, member)| flotilla_agent::adapter::CrewBriefMember {
-                    role: member.role.clone(),
-                    state: if requirement.starts_eagerly(index) { "active" } else { "latent" }.to_string(),
-                    is_agent: matches!(member.source, CrewSource::Agent { .. }),
-                    vessel: None,
-                })
-                .chain(flotilla_agent::adapter::other_vessel_members(&workflow.vessels, &requirement.name))
-                .collect::<Vec<_>>();
+            let members = flotilla_agent::adapter::seat_members(Some(requirement), &requirement.name, &workflow.vessels, &|index, _| {
+                requirement.starts_eagerly(index)
+            });
             for process in &requirement.crew {
                 let CrewSource::Agent { prompt, brief_template, .. } = &process.source else { continue };
-                let assignment = match prompt.as_deref() {
-                    Some(prompt) => CrewAssignment::Prompt(prompt),
-                    None if !spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-                    None if spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
-                    None => CrewAssignment::Unassigned,
-                };
                 let mut options = templates.render_options_with_fork_stance(
                     brief_template.as_deref(),
                     Some(&spec.project_ref),
@@ -1180,22 +1163,6 @@ impl ConvoyAdmission {
                     convoy: name.to_string(),
                     vessel_ref: format!("{name}-{}", requirement.name),
                 };
-                let mut brief = flotilla_agent::adapter::build_convoy_crew_brief_with_options(
-                    &convoy,
-                    &context,
-                    &requirement.name,
-                    &process.role,
-                    assignment,
-                    &members,
-                    &options,
-                )?;
-                flotilla_agent::adapter::append_convoy_work_context(
-                    &mut brief.content,
-                    &convoy,
-                    &repository_refs,
-                    &requirement.credential_scopes,
-                    None,
-                );
                 let project = spec.project_ref.as_str();
                 let address = flotilla_resources::crew_role_address(project, name, &requirement.name, &process.role);
                 let mut book =
@@ -1217,8 +1184,19 @@ impl ConvoyAdmission {
                 }
                 book.contacts.sort_by(|a, b| a.address.cmp(&b.address));
                 book.contacts.dedup_by(|a, b| a.address == b.address);
-                brief.content.push('\n');
-                brief.content.push_str(&book.render());
+                let brief = flotilla_agent::adapter::SeatBrief {
+                    convoy: &convoy,
+                    context: &context,
+                    vessel: &requirement.name,
+                    role: &process.role,
+                    prompt: prompt.as_deref(),
+                    members: &members,
+                    options: &options,
+                    repository_refs: &repository_refs,
+                    credential_scopes: &requirement.credential_scopes,
+                    work_dir: None,
+                }
+                .render(&book)?;
                 writer.put_brief(namespace, name, &process.role, name, brief.content.as_bytes(), options.charter_commit.as_deref()).await?;
             }
         }

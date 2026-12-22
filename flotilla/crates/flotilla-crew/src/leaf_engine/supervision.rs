@@ -357,7 +357,7 @@ impl super::LeafSubscriptionTable {
                 .source(super::stalls::supervision_message_source(&convoy.metadata.name, stalled.seat(), index))
                 .vessel(vessel.clone())
                 .role(role.clone())
-                .brief(format!("Escalated by {sender}: {message}\n\n{}", super::stalls::stall_supervision_brief(convoy, stalled)))
+                .brief(super::stalls::stall_escalation_brief(convoy, stalled, sender, Some(message)))
                 .subject_revision(stalled.began_at.timestamp_micros().to_string())
                 .sender(party.clone())
                 .relation(flotilla_resources::MessageRelation::Supervisor)

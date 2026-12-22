@@ -9,9 +9,7 @@
 
 use std::path::PathBuf;
 
-use flotilla_agent::adapter::{
-    append_convoy_work_context, build_convoy_crew_brief_with_options, AgentRequirement, CrewAssignment, CrewBriefMember,
-};
+use flotilla_agent::adapter::{seat_members, AgentRequirement, CrewBriefMember, SeatBrief};
 use flotilla_protocol::{agent_choice::fed_shape, LifecycleReading};
 use flotilla_resources::{
     address::artifact_slot_record_name,
@@ -285,12 +283,6 @@ impl VesselPlanning {
             convoy: obj.spec.convoy_ref.clone(),
             vessel_ref: obj.metadata.name.clone(),
         };
-        let assignment = match prompt {
-            Some(prompt) => CrewAssignment::Prompt(prompt),
-            None if !convoy.spec.issues.is_empty() => CrewAssignment::CarriedIssue,
-            None if convoy.spec.change_request.is_some() => CrewAssignment::CarriedChangeRequest,
-            None => CrewAssignment::Unassigned,
-        };
         let mut render_options = self.brief_templates.render_options_with_fork_stance(
             brief_template,
             Some(&convoy.spec.project_ref),
@@ -318,31 +310,26 @@ impl VesselPlanning {
                 copies: Vec::new(),
             }
         } else {
-            let mut brief = match build_convoy_crew_brief_with_options(
-                convoy,
-                &context,
-                &obj.spec.vessel_name,
-                role,
-                assignment,
-                members,
-                &render_options,
-            ) {
-                Ok(brief) => brief,
-                Err(message) => return Ok(Err(Seated::Failed(message))),
-            };
-            append_convoy_work_context(
-                &mut brief.content,
-                convoy,
-                &seating.repository_refs,
-                &requirement.credential_scopes,
-                Some(&seating.terminal_cwd),
-            );
             let address =
                 flotilla_resources::crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, &obj.spec.vessel_name, role);
             let book = flotilla_messaging::crew_address_book(&self.reads.receivers, &self.reads.cascade, &self.namespace, &address).await?;
-            brief.content.push('\n');
-            brief.content.push_str(&book.render());
-            brief
+            let brief = SeatBrief {
+                convoy,
+                context: &context,
+                vessel: &obj.spec.vessel_name,
+                role,
+                prompt,
+                members,
+                options: &render_options,
+                repository_refs: &seating.repository_refs,
+                credential_scopes: &requirement.credential_scopes,
+                work_dir: Some(&seating.terminal_cwd),
+            }
+            .render(&book);
+            match brief {
+                Ok(brief) => brief,
+                Err(message) => return Ok(Err(Seated::Failed(message))),
+            }
         };
         Ok(Ok(brief))
     }
@@ -354,27 +341,9 @@ fn crew_members(
     vessel_name: &str,
     starts_active: &(dyn Fn(usize, &flotilla_resources::CrewSpec) -> bool + Sync),
 ) -> Vec<CrewBriefMember> {
-    seating
-        .requirement
-        .crew
-        .iter()
-        .enumerate()
-        .map(|(index, member)| CrewBriefMember {
-            role: member.role.clone(),
-            state: if starts_active(index, member) { "active" } else { "latent" }.to_string(),
-            is_agent: matches!(member.source, CrewSource::Agent { .. }),
-            vessel: None,
-        })
-        .chain(flotilla_agent::adapter::other_vessel_members(
-            seating
-                .convoy
-                .status
-                .as_ref()
-                .and_then(|status| status.workflow_snapshot.as_ref())
-                .map_or(&[][..], |workflow| &workflow.vessels),
-            vessel_name,
-        ))
-        .collect::<Vec<_>>()
+    let vessels =
+        seating.convoy.status.as_ref().and_then(|status| status.workflow_snapshot.as_ref()).map_or(&[][..], |workflow| &workflow.vessels);
+    seat_members(Some(&seating.requirement), vessel_name, vessels, starts_active)
 }
 
 /// The choice a crew agent runs as a feeder by: its harness, model and shape, every segment its

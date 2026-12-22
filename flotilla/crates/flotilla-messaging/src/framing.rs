@@ -83,23 +83,19 @@ pub fn frame_message(spec: &MessageSpec) -> String {
 /// One Message as its turn text: a header naming sender, relation, subject
 /// and expectation, then the body. A crew turn joins its messages this way.
 pub fn frame_turn(spec: &TurnHeader) -> String {
-    let relation = match spec.relation {
-        MessageRelation::Supervisor => "supervisor",
-        MessageRelation::Peer => "peer",
-        MessageRelation::Dependency => "dependency",
-        MessageRelation::Dependee => "dependee",
-        MessageRelation::System => "system",
+    use flotilla_resources::turn_header::{
+        FACT_SEPARATOR, NAMED_OPERATOR_PREFIX, OPEN, OPERATOR_SENDER, OUTCOME_EXPECTED, REPLY_EXPECTED, SUBJECT_PREFIX, SYSTEM_SENDER,
     };
     let mut facts = Vec::new();
     let sender = if let Some(name) = spec.sender.strip_prefix("principal:") {
         if name == flotilla_protocol::PrincipalRef::IMPLICIT_NAME || name == flotilla_protocol::PrincipalRef::OPERATOR_ROLE {
-            "the operator".into()
+            OPERATOR_SENDER.into()
         } else {
-            format!("operator {}", header_value(name))
+            format!("{NAMED_OPERATOR_PREFIX}{}", header_value(name))
         }
     } else if let Some(source) = spec.sender.strip_prefix("system:") {
         facts.push(header_value(&source.replace('-', " ")));
-        "flotilla".into()
+        SYSTEM_SENDER.into()
     } else {
         // Shorten local crew addresses without losing attribution to remote convoys.
         let context = spec.receiver.rsplit_once('/').and_then(|(vessel, _)| vessel.rsplit_once('/')).map(|(convoy, _)| convoy);
@@ -107,15 +103,15 @@ pub fn frame_turn(spec: &TurnHeader) -> String {
         header_value(sender)
     };
     if let Some(subject) = &spec.subject {
-        facts.push(format!("re {}", header_value(subject)));
+        facts.push(format!("{SUBJECT_PREFIX}{}", header_value(subject)));
     }
     match spec.expects {
         Expects::Nothing => {}
-        Expects::Reply => facts.push("reply expected".into()),
-        Expects::Outcome => facts.push("outcome expected".into()),
+        Expects::Reply => facts.push(REPLY_EXPECTED.into()),
+        Expects::Outcome => facts.push(OUTCOME_EXPECTED.into()),
     }
-    let suffix = if facts.is_empty() { String::new() } else { format!(" · {}", facts.join(" · ")) };
-    format!("[from {sender} ({relation}){suffix}]\n\n{}", spec.body)
+    let suffix = facts.iter().map(|fact| format!("{FACT_SEPARATOR}{fact}")).collect::<String>();
+    format!("{OPEN}{sender} ({}){suffix}]\n\n{}", spec.relation.header_word(), spec.body)
 }
 
 #[cfg(test)]

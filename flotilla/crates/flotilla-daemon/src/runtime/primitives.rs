@@ -1170,7 +1170,7 @@ impl MessageDelivery {
                 }
                 Err(error) => {
                     debug!(message_id = %message, %error, "framing an engine turn without its old spelling");
-                    texts.push(format!("[from {}]\n\n{:?}", resource.spec().sender, resource.spec().body.value()));
+                    texts.push(flotilla_messaging::frame_turn(&flotilla_engine_messages::view::unspelled_turn_header(&resource)));
                 }
             }
             members.push(message);
