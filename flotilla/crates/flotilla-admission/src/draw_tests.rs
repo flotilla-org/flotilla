@@ -463,8 +463,8 @@ async fn with_every_claude_account_at_a_limit_the_start_runs_on_another_harness(
 }
 
 // Behaviour (#5044): with nothing usable left the start is refused, giving each reason and the
-// earliest reset; a role pinned to an account (`--account`) keeps that meaning, so a harness that
-// uses no account is no way round it.
+// earliest reset; a role pinned to an account (`--account`) keeps that meaning, so neither another
+// usable account nor a harness that uses no account is a way round it.
 #[tokio::test(start_paused = true)]
 async fn with_nothing_usable_left_the_refusal_names_the_earliest_reset() {
     let mut weights = claude_or_dummy();
@@ -479,8 +479,11 @@ async fn with_nothing_usable_left_the_refusal_names_the_earliest_reset() {
     assert!(refused.contains(&format!("the earliest account reset is {early}")), "{refused}");
     assert!(refused.contains(&late), "each reason is given: {refused}");
 
+    // The pinned account is at its limit while another granted account is usable: the pin is not
+    // traded for it.
     let fixture = fixture_with(Some(claude_or_dummy()), Selector::for_capability("code"), None).await;
     claude_account(&fixture, "claude-a").await;
+    claude_account(&fixture, "claude-b").await;
     let reset = at_limit(&fixture, "claude-a", 3).await;
     let mut pinned = intent(&[], None);
     pinned.account_pins = vec![("coder".into(), "claude-a".into())];
