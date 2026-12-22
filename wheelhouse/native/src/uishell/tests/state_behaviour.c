@@ -1420,18 +1420,27 @@ entry_point(CmdLine *cmdline)
     UIShell_SidebarNode project = {0};
     StateCheck(state_find(state, str8_lit("project"), str8_lit("project:p"), &project) && !project.collapsed);
     state_click(ws, uishell_sidebar_toggle_intent(project));
-    // A row drop commits the run's whole order once the render ends.
+    // Row drops commit once the render ends: each row dropped first, in
+    // turn, reverses the run, and the run's order is saved.
     U64 row = state_find_local(state, str8_lit("Notes"));
     StateCheck(row != WHEELHOUSE_NONE);
     String8 loop = push_str8_copy(scratch.arena, uishell_sidebar_loop_key(state, row));
     WheelhouseEntity *siblings = 0;
     U64 count = uishell_sidebar_siblings(scratch.arena, state, loop, &siblings);
     StateCheck(count >= 2);
-    WheelhouseEntity *order = push_array(scratch.arena, WheelhouseEntity, count);
-    for(U64 i = 0; i < count; i++) { order[i] = siblings[count-1-i]; }
+    // Copied: each commit refreshes the model the run was read from.
+    for(U64 i = 0; i < count; i++) { siblings[i] = uishell_sidebar_card_entity_copy(scratch.arena, siblings[i]); }
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     uishell_sidebar_publish(state, &split);
-    uishell_sidebar_set_order(state, loop, order, count);
+    for(U64 i = 0; i < count; i++)
+    {
+      state->order_pending = 1;
+      state->order_loop = loop;
+      state->order_row = siblings[i];
+      state->order_at = 1;
+      state->order_index = 0;
+      uishell_sidebar_order_commit(state);
+    }
     state_frame(ws);
   }
 
