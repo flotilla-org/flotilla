@@ -1825,6 +1825,39 @@ From Wheelhouse run `python3 -B tools/prism-overview/verify-preview-demand.py NE
 
 Signed host `352f26926c45` replayed both lenses with all previews, filtered previews and the removal control. At frame 179 each lens kept all three partially covered rear tiles and dropped eight fully covered requests (19 → 11). At frame 449 all five rear requests dropped (19 → 14). Per lens the picker recorded 270 partly covered tile frames and 1,020 fully sampled as covered and culled. The 16 reference and filtered capture pairs matched byte for byte, as did both fully covered versus absent captures. With the fixture off, all 32 ordinary phase captures matched host `9d754c2aec67`. The checker rejected an ordinary trace lacking overlap. These results cover a single opaque occluder. Keep joint occlusion, depth ties and uncertain edges conservative. Do not infer a timing gain from instrumented picks.
 
+## Live membership over the native socket
+
+From wheelhouse on the Mac after building the signed Prism client, run
+
+```sh
+python3 -B tools/prism-overview/verify-ingress-groups.py ../target/aarch64-apple-darwin/release/deps
+```
+
+Pass the actual linked library directory if different. The test uses the
+normal ingress suite's isolated Dashboard, one seeded workspace and a
+new vessel workspace opened by intent. No fleet, benchmark mode or user
+daemon is required. An independent HTTP client posts metadata changes to
+the running app over its Unix socket and reads semantic and placement
+trees. A successful POST alone does not certify a visible placement.
+
+Three pairs of launches on signed build `557632be9fe9` passed. A project
+in 3D Scatter and a host in Islands moved from alpha to beta. Withdrawing
+the relation moved the vessel to N/A with the other workspace. Restoring
+alpha restored its original mark ID. The vessel workspace retained its ID
+through all four observations in each run. The native trace reported two
+placements through the expected world renderer. These observations measure
+drawn placement records, not Metal presentation times.
+
+The producer and sidebar relation are scripted. The host case uses an
+explicit host subject in the sidebar path. A Flotilla `flotilla.host`
+[pane fact](../../../flotilla/crates/flotilla-manifest/src/wire.rs)
+does not establish a workspace owner. The [native sidebar](../../native/src/uishell/uishell_sidebar.c)
+currently calls `wheelhouse_observe` with no pane observations. A real
+pane adapter needs a trustworthy identity join, support for multiple
+hosts in one workspace and withdrawal on detach. Do not guess the host
+from a display name or parse an attach command. The next interaction
+check is to hold an input through this socket-driven change.
+
 ## Held clicks during independent membership delivery
 
 From wheelhouse, build with `WHEELHOUSE_PRISM_BUILD=1 WHEELHOUSE_FLEET_BUILD=1 bash native/build.sh wheelhouse release`, then run `python3 -B tools/prism-overview/verify-held-pick.py NEW_DIRECTORY`. The signed binary 266f4cc4fdd0 linked de896bbfb983. The test uses 111 generated workspaces in Expedition. An external process watches the pointer trace and releases a queued batch on its own clock. Only this opt-in fleet fixture checks for the file.
