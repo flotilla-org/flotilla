@@ -2,8 +2,9 @@
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
 //- Managing local sections and groups (drag-model.md, "Closing and deleting"
-// and "Titles"). These read the core's Dashboard (uishell_sidebar_locals)
-// and change its local entities at once (wheelhouse_local_set/remove).
+// and "Titles"). These read the core's locals (uishell_sidebar_locals) and
+// change them by one intent each (uishell_sidebar_local_apply); the rules
+// are the core's (wheelhouse-core's locals.rs).
 
 typedef enum UIShell_MakeKind
 {
@@ -40,53 +41,38 @@ uishell_sidebar_local_section_is_default(UIShell_LocalSection *section)
   return 0;
 }
 
-// Renames a group; an empty name changes nothing. A section showing its
-// groups' names shows the new one.
+// Renames a group (the core's RENAME_GROUP: an empty name changes nothing).
 internal void
 uishell_sidebar_local_rename_group(CFG_Node *window, String8 id, String8 label)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  UIShell_LocalGroup *group = uishell_sidebar_local_group(window, id);
-  label = str8_skip_chop_whitespace(label);
-  if(!group || !label.size) { return; }
-  uishell_sidebar_local_put_group(state, group->id, label, group->position, group->section->id, group->is_default);
-  uishell_sidebar_local_settle(state, before);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_RENAME_GROUP);
+  intent.group = uishell_sidebar_text(id);
+  intent.label = uishell_sidebar_text(label);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
-// Renames a section. One without a name of its own showing one group
-// renames that group; an empty name makes a section show its groups' names
-// again.
+// Renames a section (the core's RENAME_SECTION).
 internal void
 uishell_sidebar_local_rename_section(CFG_Node *window, String8 id, String8 label)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, id);
-  label = str8_skip_chop_whitespace(label);
-  if(!section) { return; }
-  UIShell_LocalGroup *only = uishell_sidebar_local_only_group(section);
-  if(!section->named && only) { uishell_sidebar_local_rename_group(window, only->id, label); return; }
-  Temp scratch = scratch_begin(0, 0);
-  // Its groups' names, when it is given none: no name of its own.
-  if(!label.size) { label = uishell_sidebar_local_group_names(scratch.arena, section); }
-  uishell_sidebar_local_put_section(state, section->id, label, section->position);
-  scratch_end(scratch);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_RENAME_SECTION);
+  intent.section = uishell_sidebar_text(id);
+  intent.label = uishell_sidebar_text(label);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
 // Adds a group named `label` at the end of the section with id `section`.
 internal UIShell_LocalGroup *
 uishell_sidebar_local_add_group(CFG_Node *window, String8 section_id, String8 label)
 {
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, section_id);
-  if(!section) { return 0; }
   Temp scratch = scratch_begin(0, 0);
   String8 id = string_from_guid(scratch.arena, make_guid());
-  U64 position = section->group_count ? section->groups[section->group_count-1].position+1 : 0;
-  uishell_sidebar_local_put_group(state, id, label, position, section->id, 0);
-  uishell_sidebar_local_settle(state, before);
-  UIShell_LocalGroup *group = uishell_sidebar_local_group(window, id);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_ADD_GROUP);
+  intent.section = uishell_sidebar_text(section_id);
+  intent.group = uishell_sidebar_text(id);
+  intent.label = uishell_sidebar_text(label);
+  B32 added = uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
+  UIShell_LocalGroup *group = added ? uishell_sidebar_local_group(window, id) : 0;
   scratch_end(scratch);
   return group;
 }
@@ -126,148 +112,79 @@ uishell_sidebar_local_close_views(CFG_Node *window, String8 id)
   scratch_end(scratch);
 }
 
-// Removes a group and its pins, and its section with its Views when that
-// is left without groups. Workspaces living in it are left to the caller.
-internal void
-uishell_sidebar_local_drop_group(CFG_Node *window, UIShell_LocalGroup *group)
-{
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  for(U64 p = 0; p < group->pin_count; p++) { uishell_sidebar_local_remove(state, str8_lit(".ref"), group->pins[p].ghost); }
-  uishell_sidebar_local_remove(state, str8_lit(".group"), group->id);
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, group->section->id);
-  if(section && section->group_count == 0)
-  {
-    uishell_sidebar_local_close_views(window, section->id);
-    uishell_sidebar_local_remove(state, str8_lit(".section"), section->id);
-  }
-}
-
-// Removes local section `id` with its groups and their pins, and nothing
-// else: its Views and the workspaces living in it are left as they are (what
-// diagnostics clean up with).
+// Removes local section `id` with its groups and their pins as stored, and
+// nothing else: no edit, so its Views and the workspaces living in it are
+// left as they are (what diagnostics clean up with).
 internal void
 uishell_sidebar_local_forget_section(CFG_Node *window, String8 id)
 {
   UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
   UIShell_LocalSection *section = uishell_sidebar_local_section(window, id);
-  if(!section) { return; }
-  for(U64 g = 0; g < section->group_count; g++)
-  {
-    for(U64 p = 0; p < section->groups[g].pin_count; p++) { uishell_sidebar_local_remove(state, str8_lit(".ref"), section->groups[g].pins[p].ghost); }
-    uishell_sidebar_local_remove(state, str8_lit(".group"), section->groups[g].id);
-  }
-  uishell_sidebar_local_remove(state, str8_lit(".section"), section->id);
-  uishell_sidebar_local_settle(state, before);
-}
-
-// Deletes a group: its workspaces move to the default group (the core
-// moves them as it removes the group) and its ghosts go with it. A section
-// left without groups goes too. The default group can't be deleted.
-internal void
-uishell_sidebar_local_delete_group(CFG_Node *window, String8 id)
-{
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  UIShell_LocalGroup *group = uishell_sidebar_local_group(window, id);
-  if(!group || group->is_default) { return; }
-  uishell_sidebar_local_drop_group(window, group);
-  uishell_sidebar_local_settle(state, before);
-}
-
-// Deletes a section and its groups (uishell_sidebar_local_delete_group),
-// unless it holds the default group.
-internal void
-uishell_sidebar_local_delete_section(CFG_Node *window, String8 id)
-{
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, id);
-  if(!section || uishell_sidebar_local_section_is_default(section)) { return; }
-  // Deleting the last group deletes the section too.
-  for(U64 g = 0; g < section->group_count; g++) { uishell_sidebar_local_delete_group(window, section->groups[g].id); }
-}
-
-// Moves the groups `ids` names into section `section_id`, in order, at
-// `index` among its other groups (max_U64: at the end), with their
-// workspaces and ghosts. The default group stays in the Workspaces section,
-// which hosts New workspace; the section itself moves by docking. A section
-// they leave without groups goes, with its Views.
-internal void
-uishell_sidebar_local_place_groups(CFG_Node *window, String8 *ids, U64 count, String8 section_id, U64 index)
-{
-  UIShell_SidebarState *state = uishell_sidebar_window_state(window);
-  UIShell_Locals *before = uishell_sidebar_locals(state);
-  UIShell_LocalSection *section = uishell_sidebar_local_section(window, section_id);
-  if(!section) { return; }
+  if(!section || !state->core) { return; }
   Temp scratch = scratch_begin(0, 0);
-  String8 *moving = push_array(scratch.arena, String8, count);
-  U64 moving_count = 0;
-  for(U64 i = 0; i < count; i++)
+  UIShell_LocalSection copy = *section;
+  for(U64 g = 0; g < copy.group_count; g++)
   {
-    UIShell_LocalGroup *group = uishell_sidebar_local_group(window, ids[i]);
-    if(group && !group->is_default) { moving[moving_count++] = group->id; }
+    for(U64 p = 0; p < copy.groups[g].pin_count; p++)
+    { wheelhouse_local_remove(state->core, uishell_sidebar_text(str8_lit(".ref")), uishell_sidebar_text(copy.groups[g].pins[p].ghost), 0); }
+    wheelhouse_local_remove(state->core, uishell_sidebar_text(str8_lit(".group")), uishell_sidebar_text(copy.groups[g].id), 0);
   }
-  // The section's order: its other groups, the moving ones at `index`.
-  String8 *order = push_array(scratch.arena, String8, section->group_count+moving_count);
-  U64 order_count = 0, at = 0;
-  for(U64 g = 0; g < section->group_count; g++)
-  {
-    B32 carried = 0;
-    for(U64 m = 0; m < moving_count; m++) { carried |= str8_match(moving[m], section->groups[g].id, 0); }
-    if(!carried) { order[order_count++] = section->groups[g].id; }
-  }
-  at = Min(index, order_count);
-  for(U64 k = order_count; k > at; k--) { order[k+moving_count-1] = order[k-1]; }
-  for(U64 m = 0; m < moving_count; m++) { order[at+m] = moving[m]; }
-  order_count += moving_count;
-  uishell_sidebar_local_order_groups(state, section->id, order, order_count);
-  // Sections left without groups go.
-  UIShell_Locals *after = uishell_sidebar_locals(state);
-  for(U64 s = 0; s < before->section_count; s++)
-  {
-    String8 id = before->sections[s].id;
-    B32 left = 0, empty = 0;
-    for(U64 g = 0; g < before->sections[s].group_count; g++)
-    for(U64 m = 0; m < moving_count; m++) { left |= str8_match(before->sections[s].groups[g].id, moving[m], 0); }
-    for(U64 k = 0; k < after->section_count; k++)
-    { if(str8_match(after->sections[k].id, id, 0)) { empty = after->sections[k].group_count == 0; } }
-    if(left && empty && !str8_match(id, section->id, 0))
-    {
-      uishell_sidebar_local_close_views(window, id);
-      uishell_sidebar_local_remove(state, str8_lit(".section"), id);
-    }
-  }
-  uishell_sidebar_local_settle(state, before);
+  wheelhouse_local_remove(state->core, uishell_sidebar_text(str8_lit(".section")), uishell_sidebar_text(copy.id), 0);
+  state->locals_sent = 1;
+  rd_request_frame();
   scratch_end(scratch);
 }
 
-// The index of group `id` among its section's groups, max_U64 for none.
-internal U64
-uishell_sidebar_local_group_index(CFG_Node *window, String8 id)
+// Deletes a group (the core's DELETE_GROUP: its workspaces move to the
+// default group, its pins go, and a section left without groups goes).
+internal void
+uishell_sidebar_local_delete_group(CFG_Node *window, String8 id)
 {
-  UIShell_LocalGroup *group = uishell_sidebar_local_group(window, id);
-  return group ? (U64)(group - group->section->groups) : max_U64;
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_DELETE_GROUP);
+  intent.group = uishell_sidebar_text(id);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
 }
 
-// Moves `group` into `section`, after group `after` (empty: at the end).
+// Deletes a section and its groups (the core's DELETE_SECTION), unless it
+// holds the default group.
+internal void
+uishell_sidebar_local_delete_section(CFG_Node *window, String8 id)
+{
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_DELETE_SECTION);
+  intent.section = uishell_sidebar_text(id);
+  uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
+}
+
+// Moves the groups `ids` names, in order, into section `section_id` after
+// group `after` (empty: before its first), or with `new_section` into a new
+// section of that id (the core's MOVE_GROUPS).
+internal B32
+uishell_sidebar_local_move_groups(CFG_Node *window, String8 *ids, U64 count, String8 section_id, String8 after, B32 new_section)
+{
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseText *groups = push_array(scratch.arena, WheelhouseText, count);
+  for(U64 i = 0; i < count; i++) { groups[i] = uishell_sidebar_text(ids[i]); }
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_MOVE_GROUPS);
+  intent.groups = groups;
+  intent.group_count = count;
+  intent.section = uishell_sidebar_text(section_id);
+  intent.after = uishell_sidebar_text(after);
+  intent.new_section = new_section != 0;
+  B32 moved = uishell_sidebar_local_apply(uishell_sidebar_window_state(window), &intent);
+  scratch_end(scratch);
+  return moved;
+}
+
+// Moves `group` into `section`, after group `after` (empty: first).
 internal void
 uishell_sidebar_local_move_group(CFG_Node *window, String8 group, String8 section, String8 after)
 {
-  U64 index = after.size ? uishell_sidebar_local_group_index(window, after) : max_U64;
-  if(index != max_U64)
-  {
-    // Counted among the section's groups without the one moving.
-    UIShell_LocalGroup *moving = uishell_sidebar_local_group(window, group);
-    U64 own = moving && str8_match(moving->section->id, section, 0) ? uishell_sidebar_local_group_index(window, group) : max_U64;
-    index = own < index ? index : index+1;
-    if(str8_match(group, after, 0)) { return; }
-  }
-  uishell_sidebar_local_place_groups(window, &group, 1, section, index);
+  uishell_sidebar_local_move_groups(window, &group, 1, section, after, 0);
 }
 
 // Moves the groups a drag carries (all of section `from_section`'s, or
 // group `group`) into `section`, in order, after group `after` (empty:
-// before its first group) (#282). A section left without groups goes with
-// its Views.
+// before its first group) (#282).
 internal void
 uishell_sidebar_local_drop_groups(CFG_Node *window, String8 from_section, String8 group, String8 section, String8 after)
 {
@@ -277,8 +194,7 @@ uishell_sidebar_local_drop_groups(CFG_Node *window, String8 from_section, String
   for(U64 g = 0; from && g < from->group_count; g++) { str8_list_push(scratch.arena, &moving, from->groups[g].id); }
   if(!from && group.size) { str8_list_push(scratch.arena, &moving, group); }
   String8Array ids = str8_array_from_list(scratch.arena, &moving);
-  U64 index = after.size ? uishell_sidebar_local_group_index(window, after)+1 : 0;
-  uishell_sidebar_local_place_groups(window, ids.v, ids.count, section, index);
+  uishell_sidebar_local_move_groups(window, ids.v, ids.count, section, after, 0);
   scratch_end(scratch);
 }
 
@@ -401,25 +317,21 @@ uishell_sidebar_local_rename_field(UIShell_SidebarState *state, String8 key)
   if(outcome == 2) { state->rename_node = 0; }
   if(outcome == 1)
   {
-    // The section or group being renamed, by its handle.
+    // The section or group being renamed, by its handle. The core reads an
+    // unchanged title as no name of the section's own.
     CFG_Node *window = cfg_node_from_id(state->window ? state->window : uishell_regs()->window);
     UIShell_Locals *locals = uishell_sidebar_locals(state);
-    Temp scratch = scratch_begin(0, 0);
     String8 typed = str8_skip_chop_whitespace(str8(state->rename_text, state->rename_size));
-    for(U64 s = 0; s < locals->section_count; s++)
+    UIShell_LocalSection *section = 0;
+    UIShell_LocalGroup *group = 0;
+    for(U64 s = 0; s < locals->section_count && !section && !group; s++)
     {
-      UIShell_LocalSection *section = &locals->sections[s];
-      // An unchanged title is no name of the section's own.
-      if(uishell_sidebar_section_handle(section) == state->rename_node &&
-         !(!section->named && str8_match(typed, uishell_sidebar_local_title(scratch.arena, section), 0)))
-      { uishell_sidebar_local_rename_section(window, section->id, typed); break; }
-      for(U64 g = 0; g < section->group_count; g++)
-      {
-        if(uishell_sidebar_group_handle(&section->groups[g]) == state->rename_node)
-        { uishell_sidebar_local_rename_group(window, section->groups[g].id, typed); }
-      }
+      if(uishell_sidebar_section_handle(&locals->sections[s]) == state->rename_node) { section = &locals->sections[s]; }
+      for(U64 g = 0; g < locals->sections[s].group_count && !section && !group; g++)
+      { if(uishell_sidebar_group_handle(&locals->sections[s].groups[g]) == state->rename_node) { group = &locals->sections[s].groups[g]; } }
     }
-    scratch_end(scratch);
+    if(section) { uishell_sidebar_local_rename_section(window, section->id, typed); }
+    if(group) { uishell_sidebar_local_rename_group(window, group->id, typed); }
     state->rename_node = 0;
   }
   return sig;
@@ -601,9 +513,7 @@ uishell_sidebar_local_section_menu(UIShell_SidebarState *state, CFG_Node *window
     {
       if(ui_clicked(ui_button(str8_lit("Rename…"))))
       {
-        Temp scratch = scratch_begin(0, 0);
-        uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(section), uishell_sidebar_local_title(scratch.arena, section));
-        scratch_end(scratch);
+        uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(section), section->label);
       }
       if(ui_clicked(ui_button(str8_lit("New group"))))
       {
