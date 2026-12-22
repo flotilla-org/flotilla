@@ -134,8 +134,8 @@ struct UIShell_SidebarSection
   U64 nav_row;
 };
 
-// The local sections, groups and pins the core keeps, as its Dashboard
-// says (uishell_sidebar_locals): sections in order, each with its groups in
+// The local sections, groups and pins the core keeps, as it reads them
+// (uishell_sidebar_locals): sections in order, each with its groups in
 // order, each with its pins (`.ref`s, known by their ID, the ghost id).
 typedef struct UIShell_LocalSection UIShell_LocalSection;
 typedef struct UIShell_LocalGroup UIShell_LocalGroup;
@@ -147,14 +147,12 @@ struct UIShell_LocalPin
   WheelhouseEntity target;       // empty when the pin names none
   String8 label, source;
   B32 compact;
-  U64 position;
 };
 struct UIShell_LocalGroup
 {
   UIShell_LocalSection *section;
   String8 id, label;
   B32 is_default;
-  U64 position;
   UIShell_LocalPin *pins;
   U64 pin_count;
 };
@@ -163,14 +161,13 @@ struct UIShell_LocalSection
   String8 id;
   String8 label;                // its title, as the core shows it
   B32 named;                    // a name of its own, not its groups' names
-  U64 position;
   UIShell_LocalGroup *groups;
   U64 group_count;
 };
 typedef struct UIShell_Locals UIShell_Locals;
 struct UIShell_Locals
 {
-  U64 generation;               // the dashboard record's, when read
+  U64 generation;               // the core's, when read
   UIShell_LocalSection *sections;
   U64 section_count;
 };
@@ -269,11 +266,17 @@ struct UIShell_SidebarState
   Arena *records_arena;
   String8 records_dir;
   UIShell_SidebarRecord *records;
+  // The core's record names, read again only when their generation moves
+  // (uishell_sidebar_records_names).
+  Arena *record_names_arena;
+  String8List record_names;
+  U64 record_names_generation;
+  B32 record_names_read;
   U64 records_due;
   // The revision count (below) when records were last compared with the core's.
   U64 records_revision_count;
   WheelhouseDashboard *dashboard;
-  // The Dashboard's local sections, groups and pins, made from `dashboard`
+  // The core's local sections, groups and pins, copied
   // (uishell_sidebar_locals). Each read leaves the ones before it valid
   // until the next frame, so an edit can read, change and read again.
   // Edits sent since the view last changed set `locals_sent`.
@@ -281,6 +284,8 @@ struct UIShell_SidebarState
   UIShell_Locals *locals;
   U64 locals_frame;
   B32 locals_sent;
+  // The core told to keep the default group (uishell_sidebar_keep_default_group).
+  WheelhouseCore *default_group_core;
   Arena *labels_arena;
   UIShell_SidebarLabel *labels;
   U64 labels_capacity;
@@ -727,6 +732,8 @@ uishell_sidebar_release(UIShell_SidebarState *state)
       MemoryZeroStruct(&state->cards[i]);
     }
     if(state->records_arena) { arena_release(state->records_arena); state->records_arena = 0; }
+    if(state->record_names_arena) { arena_release(state->record_names_arena); state->record_names_arena = 0; }
+    state->record_names_read = 0;
     state->records_dir = str8_zero(); state->records = 0; state->records_due = 0;
     wheelhouse_dashboard_free(state->dashboard);
     state->dashboard = 0;
@@ -770,6 +777,7 @@ uishell_sidebar_release(UIShell_SidebarState *state)
     state->subscribed = 0;
     wheelhouse_destroy(state->core);
     state->core = 0;
+    state->default_group_core = 0;
   }
 }
 
@@ -1256,21 +1264,15 @@ uishell_sidebar_shown_nodes(UIShell_SidebarState *state, U64 count)
 
 //- Sections and groups people make (drag-model.md, "Sections and groups as
 // data"). The core owns them, as local entities that the shipped KDL
-// places (each section is then a sidebar section of its own), and keeps
-// them in its dashboard record:
-//
-//   .section  display.label (its title), .position
-//   .group    display.label, .position, .section, .default
-//   .ref      a pin (ghost): .position (after the group's workspaces),
-//             .group, .target, and the pin's own: .label (shown when its
-//             target is gone), .source, .compact (shown as a row)
-//
-// Edits set and remove them at once (wheelhouse_local_set/remove), and
-// everything else reads them from the core's Dashboard
-// (uishell_sidebar_locals). A pin is known by its ref's ID, its ghost id.
-// A local workspace lives in a group or with a project, its Workspace Home,
-// which the core keeps (uishell_workspace_lifecycle.c); with neither it
-// lives in the default group.
+// places (each section is then a sidebar section of its own), reads them
+// as sections, groups and pins, and edits them, renumbering, retitling and
+// keeping the default group itself (wheelhouse-core's locals.rs). Each
+// gesture here is one intent (uishell_sidebar_local_apply), and everything
+// reads them from wheelhouse_locals_get (uishell_sidebar_locals). A pin is
+// known by its ref's ID, its ghost id. A local workspace lives in a group
+// or with a project, its Workspace Home, which the core keeps
+// (uishell_workspace_lifecycle.c); with neither it lives in the default
+// group.
 
 read_only global String8 uishell_sidebar_default_local_id = str8_lit_comp("workspaces");
 
@@ -1308,165 +1310,63 @@ internal String8 uishell_sidebar_section_key(CFG_Node *view);
 internal UIShell_SidebarDocks uishell_sidebar_docks(Arena *arena, CFG_Node *owner);
 internal void uishell_sidebar_docks_remove(UIShell_SidebarDocks *docks, UIShell_SidebarDockView *view);
 internal void uishell_sidebar_docks_set(UIShell_SidebarDocks *docks);
+internal void uishell_sidebar_local_close_views(CFG_Node *window, String8 id);
 
 //- Reading them
 
-internal WheelhouseLocalFact *
-uishell_sidebar_dashboard_fact(WheelhouseLocalEntity *local, String8 key)
-{
-  for(U64 i = 0; i < local->fact_count; i++)
-  { if(str8_match(uishell_sidebar_string(local->facts[i].key), key, 0)) { return (WheelhouseLocalFact *)&local->facts[i]; } }
-  return 0;
-}
-
-internal String8
-uishell_sidebar_dashboard_text(WheelhouseLocalEntity *local, String8 key)
-{
-  WheelhouseLocalFact *fact = uishell_sidebar_dashboard_fact(local, key);
-  return fact && fact->kind == WHEELHOUSE_FACT_TEXT ? uishell_sidebar_string(fact->text) : str8_zero();
-}
-
-internal B32
-uishell_sidebar_dashboard_true(WheelhouseLocalEntity *local, String8 key)
-{
-  WheelhouseLocalFact *fact = uishell_sidebar_dashboard_fact(local, key);
-  return fact && fact->kind == WHEELHOUSE_FACT_BOOL && fact->integer != 0;
-}
-
-// An entity-reference fact's entity; an empty one without it.
-internal WheelhouseEntity
-uishell_sidebar_dashboard_entity(WheelhouseLocalEntity *local, String8 key)
-{
-  WheelhouseLocalFact *fact = uishell_sidebar_dashboard_fact(local, key);
-  return fact && fact->kind == WHEELHOUSE_FACT_ENTITY ? fact->entity : (WheelhouseEntity){0};
-}
-
-internal U64
-uishell_sidebar_dashboard_position(WheelhouseLocalEntity *local)
-{
-  U64 position = max_U64;
-  try_u64_from_str8_c_rules(uishell_sidebar_dashboard_text(local, str8_lit(".position")), &position);
-  return position;
-}
-
 internal WheelhouseEntity uishell_sidebar_card_entity_copy(Arena *arena, WheelhouseEntity entity);
 
-// A section's title made of its groups' names, joined; "Section" without any.
-internal String8
-uishell_sidebar_local_group_names(Arena *arena, UIShell_LocalSection *section)
-{
-  String8List names = {0};
-  for(U64 i = 0; i < section->group_count; i++) { str8_list_push(arena, &names, section->groups[i].label); }
-  StringJoin join = {.sep = str8_lit(", ")};
-  return names.node_count ? str8_list_join(arena, &names, &join) : str8_lit("Section");
-}
-
-// The Dashboard's local sections, groups and pins, made again when the
-// dashboard record's generation moves: each run in position order (ties in
-// the core's key order), entities whose section or group is gone left out.
-// A section's title is a name of its own when it isn't its groups' names.
+// The core's local sections, groups and pins, copied when their generation
+// moves.
 internal UIShell_Locals *
 uishell_sidebar_locals(UIShell_SidebarState *state)
 {
   local_persist UIShell_Locals nil_locals = {0};
   // Without a core (one being set aside), the last read stands.
   if(state && !state->core && state->locals) { return state->locals; }
-  WheelhouseDashboard *dashboard = state && state->core ? uishell_sidebar_dashboard(state) : 0;
-  if(!dashboard) { return &nil_locals; }
-  if(state->locals && state->locals->generation == dashboard->generation) { return state->locals; }
+  const WheelhouseLocals *read = state && state->core ? wheelhouse_locals_get(state->core, 0) : 0;
+  if(!read) { return state && state->locals ? state->locals : &nil_locals; }
+  if(state->locals && state->locals->generation == read->generation) { return state->locals; }
   if(!state->locals_arena) { state->locals_arena = arena_alloc(); }
   if(state->locals_frame != rd_state->frame_index) { arena_clear(state->locals_arena); state->locals_frame = rd_state->frame_index; }
   Arena *arena = state->locals_arena;
-  Temp scratch = scratch_begin(&arena, 1);
   UIShell_Locals *locals = push_array(arena, UIShell_Locals, 1);
-  locals->generation = dashboard->generation;
-  // Each kind's entities, sorted by position; insertion keeps ties in order.
-  String8 kinds[] = {str8_lit(".section"), str8_lit(".group"), str8_lit(".ref")};
-  WheelhouseLocalEntity **sorted[3] = {0};
-  U64 counts[3] = {0};
-  for(U64 k = 0; k < 3; k++)
+  locals->generation = read->generation;
+  locals->section_count = read->section_count;
+  locals->sections = push_array(arena, UIShell_LocalSection, read->section_count);
+  for(U64 s = 0; s < read->section_count; s++)
   {
-    sorted[k] = push_array(scratch.arena, WheelhouseLocalEntity *, dashboard->local_count+1);
-    for(U64 i = 0; i < dashboard->local_count; i++)
+    const WheelhouseLocalSection *rs = &read->sections[s];
+    UIShell_LocalSection *section = &locals->sections[s];
+    section->id = push_str8_copy(arena, uishell_sidebar_string(rs->id));
+    section->label = push_str8_copy(arena, uishell_sidebar_string(rs->label));
+    section->named = rs->named != 0;
+    section->group_count = rs->group_count;
+    section->groups = push_array(arena, UIShell_LocalGroup, rs->group_count);
+    for(U64 g = 0; g < rs->group_count; g++)
     {
-      WheelhouseLocalEntity *e = (WheelhouseLocalEntity *)&dashboard->locals[i];
-      if(!str8_match(uishell_sidebar_string(e->entity.kind), kinds[k], 0)) { continue; }
-      U64 at = counts[k]++;
-      for(; at > 0 && uishell_sidebar_dashboard_position(sorted[k][at-1]) > uishell_sidebar_dashboard_position(e); at--) { sorted[k][at] = sorted[k][at-1]; }
-      sorted[k][at] = e;
+      const WheelhouseLocalGroup *rg = &rs->groups[g];
+      UIShell_LocalGroup *group = &section->groups[g];
+      group->section = section;
+      group->id = push_str8_copy(arena, uishell_sidebar_string(rg->id));
+      group->label = push_str8_copy(arena, uishell_sidebar_string(rg->label));
+      group->is_default = rg->is_default != 0;
+      group->pin_count = rg->pin_count;
+      group->pins = push_array(arena, UIShell_LocalPin, rg->pin_count);
+      for(U64 p = 0; p < rg->pin_count; p++)
+      {
+        const WheelhouseLocalPin *rp = &rg->pins[p];
+        UIShell_LocalPin *pin = &group->pins[p];
+        pin->group = group;
+        pin->ghost = push_str8_copy(arena, uishell_sidebar_string(rp->ghost));
+        pin->target = uishell_sidebar_card_entity_copy(arena, rp->target);
+        pin->label = push_str8_copy(arena, uishell_sidebar_string(rp->label));
+        pin->source = push_str8_copy(arena, uishell_sidebar_string(rp->source));
+        pin->compact = rp->compact != 0;
+      }
     }
   }
-  // Sections.
-  locals->sections = push_array(arena, UIShell_LocalSection, counts[0]);
-  for(U64 i = 0; i < counts[0]; i++)
-  {
-    UIShell_LocalSection *s = &locals->sections[locals->section_count++];
-    s->id = push_str8_copy(arena, uishell_sidebar_string(sorted[0][i]->entity.id));
-    s->label = push_str8_copy(arena, uishell_sidebar_dashboard_text(sorted[0][i], str8_lit("display.label")));
-    s->position = uishell_sidebar_dashboard_position(sorted[0][i]);
-  }
-  // Groups, under their sections.
-  UIShell_LocalSection **group_section = push_array(scratch.arena, UIShell_LocalSection *, counts[1]+1);
-  for(U64 i = 0; i < counts[1]; i++)
-  {
-    String8 owner = uishell_sidebar_string(uishell_sidebar_dashboard_entity(sorted[1][i], str8_lit(".section")).id);
-    for(U64 s = 0; s < locals->section_count && !group_section[i]; s++)
-    { if(str8_match(locals->sections[s].id, owner, 0)) { group_section[i] = &locals->sections[s]; } }
-    if(group_section[i]) { group_section[i]->group_count++; }
-  }
-  for(U64 s = 0; s < locals->section_count; s++)
-  {
-    locals->sections[s].groups = push_array(arena, UIShell_LocalGroup, locals->sections[s].group_count);
-    locals->sections[s].group_count = 0;
-  }
-  for(U64 i = 0; i < counts[1]; i++)
-  {
-    UIShell_LocalSection *s = group_section[i];
-    if(!s) { continue; }
-    UIShell_LocalGroup *g = &s->groups[s->group_count++];
-    g->section = s;
-    g->id = push_str8_copy(arena, uishell_sidebar_string(sorted[1][i]->entity.id));
-    g->label = push_str8_copy(arena, uishell_sidebar_dashboard_text(sorted[1][i], str8_lit("display.label")));
-    g->is_default = uishell_sidebar_dashboard_true(sorted[1][i], str8_lit(".default"));
-    g->position = uishell_sidebar_dashboard_position(sorted[1][i]);
-  }
-  // Pins, under their groups.
-  UIShell_LocalGroup **pin_group = push_array(scratch.arena, UIShell_LocalGroup *, counts[2]+1);
-  for(U64 i = 0; i < counts[2]; i++)
-  {
-    String8 owner = uishell_sidebar_string(uishell_sidebar_dashboard_entity(sorted[2][i], str8_lit(".group")).id);
-    for(U64 s = 0; s < locals->section_count && !pin_group[i]; s++)
-    for(U64 g = 0; g < locals->sections[s].group_count && !pin_group[i]; g++)
-    { if(str8_match(locals->sections[s].groups[g].id, owner, 0)) { pin_group[i] = &locals->sections[s].groups[g]; } }
-    if(pin_group[i]) { pin_group[i]->pin_count++; }
-  }
-  for(U64 s = 0; s < locals->section_count; s++)
-  for(U64 g = 0; g < locals->sections[s].group_count; g++)
-  {
-    UIShell_LocalGroup *group = &locals->sections[s].groups[g];
-    group->pins = push_array(arena, UIShell_LocalPin, group->pin_count);
-    group->pin_count = 0;
-  }
-  for(U64 i = 0; i < counts[2]; i++)
-  {
-    UIShell_LocalGroup *g = pin_group[i];
-    if(!g) { continue; }
-    UIShell_LocalPin *p = &g->pins[g->pin_count++];
-    p->group = g;
-    p->ghost = push_str8_copy(arena, uishell_sidebar_string(sorted[2][i]->entity.id));
-    p->target = uishell_sidebar_card_entity_copy(arena, uishell_sidebar_dashboard_entity(sorted[2][i], str8_lit(".target")));
-    p->label = push_str8_copy(arena, uishell_sidebar_dashboard_text(sorted[2][i], str8_lit(".label")));
-    p->source = push_str8_copy(arena, uishell_sidebar_dashboard_text(sorted[2][i], str8_lit(".source")));
-    p->compact = uishell_sidebar_dashboard_true(sorted[2][i], str8_lit(".compact"));
-    p->position = uishell_sidebar_dashboard_position(sorted[2][i]);
-  }
-  for(U64 s = 0; s < locals->section_count; s++)
-  {
-    UIShell_LocalSection *section = &locals->sections[s];
-    section->named = !str8_match(section->label, uishell_sidebar_local_group_names(scratch.arena, section), 0);
-  }
   state->locals = locals;
-  scratch_end(scratch);
   return locals;
 }
 
@@ -1490,14 +1390,6 @@ internal UIShell_Locals *
 uishell_sidebar_window_locals(CFG_Node *window)
 {
   return uishell_sidebar_locals(uishell_sidebar_window_state(window));
-}
-
-// A section's title: the name you gave it; else its groups' names, joined.
-// One group's name is the title then, and renaming the section renames it.
-internal String8
-uishell_sidebar_local_title(Arena *arena, UIShell_LocalSection *section)
-{
-  return section->named ? section->label : uishell_sidebar_local_group_names(arena, section);
 }
 
 // The local section with this id, or 0.
@@ -1562,188 +1454,80 @@ internal U64
 uishell_sidebar_group_handle(UIShell_LocalGroup *group)
 { return group ? uishell_sidebar_local_handle(str8_lit(".group"), group->id) : 0; }
 
-//- Changing them. Each change is sent at once, and what reads them next
-// reads the core's Dashboard again. The stream is followed again once the
-// rows built from the current view are done (uishell_sidebar_publish).
+//- Changing them. Each gesture is one intent; what reads them next reads
+// the core's again. The stream is followed again once the rows built from
+// the current view are done (uishell_sidebar_publish).
 
-typedef struct UIShell_LocalFacts UIShell_LocalFacts;
-struct UIShell_LocalFacts
+// A local intent of `kind` with every text empty.
+internal WheelhouseLocalIntent
+uishell_sidebar_local_intent(U32 kind)
 {
-  WheelhouseLocalFact v[8];
-  U64 count;
-};
-
-internal void
-uishell_sidebar_local_fact_text(UIShell_LocalFacts *facts, String8 key, String8 value)
-{
-  WheelhouseLocalFact *f = &facts->v[facts->count++];
-  f->key = uishell_sidebar_text(key); f->kind = WHEELHOUSE_FACT_TEXT; f->text = uishell_sidebar_text(value);
+  WheelhouseLocalIntent intent = {0};
+  intent.kind = kind;
+  intent.section = intent.group = intent.label = intent.after = intent.ghost = intent.pin_label = intent.source = uishell_sidebar_text(str8_zero());
+  intent.target = (WheelhouseEntity){intent.section, intent.section, intent.section};
+  return intent;
 }
 
-internal void
-uishell_sidebar_local_fact_bool(UIShell_LocalFacts *facts, String8 key, B32 value)
-{
-  WheelhouseLocalFact *f = &facts->v[facts->count++];
-  f->key = uishell_sidebar_text(key); f->kind = WHEELHOUSE_FACT_BOOL; f->integer = !!value;
-}
-
-internal void
-uishell_sidebar_local_fact_ref(UIShell_LocalFacts *facts, String8 key, WheelhouseEntity entity)
-{
-  WheelhouseLocalFact *f = &facts->v[facts->count++];
-  f->key = uishell_sidebar_text(key); f->kind = WHEELHOUSE_FACT_ENTITY; f->entity = entity;
-}
-
+// Applies a local intent. A refusal (deleting the default group, say)
+// changes nothing and is no error to show. Sections it removed take their
+// Views with them.
 internal B32
-uishell_sidebar_local_set(UIShell_SidebarState *state, String8 kind, String8 id, UIShell_LocalFacts *facts)
-{
-  if(!state || !state->core || !id.size) { return 0; }
-  char *error = 0;
-  B32 ok = uishell_sidebar_result(state, wheelhouse_local_set(state->core, uishell_sidebar_text(kind), uishell_sidebar_text(id),
-    facts->v, facts->count, &error), error);
-  state->locals_sent = 1;
-  rd_request_frame();
-  return ok;
-}
-
-internal B32
-uishell_sidebar_local_remove(UIShell_SidebarState *state, String8 kind, String8 id)
+uishell_sidebar_local_apply(UIShell_SidebarState *state, WheelhouseLocalIntent *intent)
 {
   if(!state || !state->core) { return 0; }
+  UIShell_Locals *before = uishell_sidebar_locals(state);
   char *error = 0;
-  B32 ok = uishell_sidebar_result(state, wheelhouse_local_remove(state->core, uishell_sidebar_text(kind), uishell_sidebar_text(id), &error), error);
+  U32 receipt = wheelhouse_apply_local_intent(state->core, intent, 0, &error);
+  if(receipt == WHEELHOUSE_INTENT_INVALID) { uishell_sidebar_result(state, 0, error); }
+  else { wheelhouse_string_free(error); }
+  if(receipt != WHEELHOUSE_INTENT_ACCEPTED) { return 0; }
   state->locals_sent = 1;
   rd_request_frame();
-  return ok;
-}
-
-internal void
-uishell_sidebar_local_put_section(UIShell_SidebarState *state, String8 id, String8 title, U64 position)
-{
-  Temp scratch = scratch_begin(0, 0);
-  UIShell_LocalFacts facts = {0};
-  uishell_sidebar_local_fact_text(&facts, str8_lit("display.label"), title);
-  uishell_sidebar_local_fact_text(&facts, str8_lit(".position"), push_str8f(scratch.arena, "%I64u", position));
-  uishell_sidebar_local_set(state, str8_lit(".section"), id, &facts);
-  scratch_end(scratch);
-}
-
-internal void
-uishell_sidebar_local_put_group(UIShell_SidebarState *state, String8 id, String8 label, U64 position, String8 section, B32 is_default)
-{
-  Temp scratch = scratch_begin(0, 0);
-  UIShell_LocalFacts facts = {0};
-  uishell_sidebar_local_fact_text(&facts, str8_lit("display.label"), label);
-  uishell_sidebar_local_fact_text(&facts, str8_lit(".position"), push_str8f(scratch.arena, "%I64u", position));
-  uishell_sidebar_local_fact_ref(&facts, str8_lit(".section"), uishell_sidebar_entity(uishell_sidebar_local_provider, str8_lit(".section"), section));
-  uishell_sidebar_local_fact_bool(&facts, str8_lit(".default"), is_default);
-  uishell_sidebar_local_set(state, str8_lit(".group"), id, &facts);
-  scratch_end(scratch);
-}
-
-// A group's pins come after its workspaces, from this position on.
-read_only global U64 uishell_sidebar_pin_position_base = 1000000;
-
-// Sets the pin `pin` describes (its group is ignored) in `group`, at `index`
-// among its pins. A pin missing its target still shows, as no longer present.
-internal void
-uishell_sidebar_local_put_pin(UIShell_SidebarState *state, UIShell_LocalPin *pin, String8 group, U64 index)
-{
-  Temp scratch = scratch_begin(0, 0);
-  UIShell_LocalFacts facts = {0};
-  uishell_sidebar_local_fact_text(&facts, str8_lit(".position"), push_str8f(scratch.arena, "%I64u", uishell_sidebar_pin_position_base+index));
-  uishell_sidebar_local_fact_ref(&facts, str8_lit(".group"), uishell_sidebar_entity(uishell_sidebar_local_provider, str8_lit(".group"), group));
-  if(pin->target.kind.len && pin->target.id.len) { uishell_sidebar_local_fact_ref(&facts, str8_lit(".target"), pin->target); }
-  if(pin->label.size) { uishell_sidebar_local_fact_text(&facts, str8_lit(".label"), pin->label); }
-  if(pin->source.size) { uishell_sidebar_local_fact_text(&facts, str8_lit(".source"), pin->source); }
-  if(pin->compact) { uishell_sidebar_local_fact_bool(&facts, str8_lit(".compact"), 1); }
-  uishell_sidebar_local_set(state, str8_lit(".ref"), pin->ghost, &facts);
-  scratch_end(scratch);
-}
-
-// Puts the groups `ids` names, in that order, in `section`, each moved
-// there as need be; the section's other groups are left where they are.
-internal void
-uishell_sidebar_local_order_groups(UIShell_SidebarState *state, String8 section, String8 *ids, U64 count)
-{
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
-  for(U64 i = 0; i < count; i++)
+  UIShell_Locals *after = uishell_sidebar_locals(state);
+  CFG_Node *window = cfg_node_from_id(state->window);
+  for(U64 b = 0; window != &cfg_nil_node && b < before->section_count; b++)
   {
-    for(U64 s = 0; s < locals->section_count; s++)
-    for(U64 g = 0; g < locals->sections[s].group_count; g++)
-    {
-      UIShell_LocalGroup *group = &locals->sections[s].groups[g];
-      if(!str8_match(group->id, ids[i], 0)) { continue; }
-      if(group->position != i || !str8_match(group->section->id, section, 0))
-      { uishell_sidebar_local_put_group(state, group->id, group->label, i, section, group->is_default); }
-    }
+    B32 kept = 0;
+    for(U64 a = 0; a < after->section_count && !kept; a++) { kept = str8_match(after->sections[a].id, before->sections[b].id, 0); }
+    if(!kept) { uishell_sidebar_local_close_views(window, before->sections[b].id); }
   }
+  return 1;
 }
 
-// The same for pins: the pins `ghosts` names, in that order, in `group`.
+// The sidebar's local groups always include the default one, which hosts
+// New workspace: the core makes it whenever none is (once told, per core).
 internal void
-uishell_sidebar_local_order_pins(UIShell_SidebarState *state, String8 group_id, String8 *ghosts, U64 count)
+uishell_sidebar_keep_default_group(UIShell_SidebarState *state)
 {
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
-  for(U64 i = 0; i < count; i++)
-  {
-    for(U64 s = 0; s < locals->section_count; s++)
-    for(U64 g = 0; g < locals->sections[s].group_count; g++)
-    for(U64 p = 0; p < locals->sections[s].groups[g].pin_count; p++)
-    {
-      UIShell_LocalPin *pin = &locals->sections[s].groups[g].pins[p];
-      if(!str8_match(pin->ghost, ghosts[i], 0)) { continue; }
-      if(pin->position != uishell_sidebar_pin_position_base+i || !str8_match(pin->group->id, group_id, 0))
-      { uishell_sidebar_local_put_pin(state, pin, group_id, i); }
-    }
-  }
+  if(!state || !state->core || state->default_group_core == state->core) { return; }
+  char *error = 0;
+  if(uishell_sidebar_result(state, wheelhouse_set_keeps_default_group(state->core, 1, &error), error)) { state->default_group_core = state->core; }
 }
 
-// After an edit, every run is numbered from 0 again (pins from their base),
-// and a section that showed its groups' names (in `before`, the Dashboard as
-// the edit began; a section new since does) shows their names now. Only what
-// differs is set.
+// A pin's own facts on an intent.
 internal void
-uishell_sidebar_local_settle(UIShell_SidebarState *state, UIShell_Locals *before)
+uishell_sidebar_local_intent_pin(WheelhouseLocalIntent *intent, UIShell_LocalPin *pin)
 {
-  Temp scratch = scratch_begin(0, 0);
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
-  for(U64 s = 0; s < locals->section_count; s++)
-  {
-    UIShell_LocalSection *section = &locals->sections[s];
-    B32 named = 0;
-    for(U64 b = 0; b < before->section_count; b++)
-    { if(str8_match(before->sections[b].id, section->id, 0)) { named = before->sections[b].named; } }
-    String8 title = named ? section->label : uishell_sidebar_local_group_names(scratch.arena, section);
-    if(section->position != s || !str8_match(title, section->label, 0))
-    { uishell_sidebar_local_put_section(state, section->id, title, s); }
-    for(U64 g = 0; g < section->group_count; g++)
-    {
-      UIShell_LocalGroup *group = &section->groups[g];
-      if(group->position != g) { uishell_sidebar_local_put_group(state, group->id, group->label, g, section->id, group->is_default); }
-      for(U64 p = 0; p < group->pin_count; p++)
-      {
-        if(group->pins[p].position != uishell_sidebar_pin_position_base+p)
-        { uishell_sidebar_local_put_pin(state, &group->pins[p], group->id, p); }
-      }
-    }
-  }
-  scratch_end(scratch);
+  if(pin->target.kind.len && pin->target.id.len) { intent->target = pin->target; }
+  intent->pin_label = uishell_sidebar_text(pin->label);
+  intent->source = uishell_sidebar_text(pin->source);
+  intent->compact = pin->compact != 0;
 }
 
-// Makes the default Workspaces section and group when no group is the
-// default; they can be renamed and moved but not deleted.
+// Adds the pin `pin` describes (its group is ignored) to `group`, before the
+// pin at `index` there, or last. A ghost already pinned is refused: moving
+// one is uishell_sidebar_pin_place's.
 internal void
-uishell_sidebar_local_ensure_default(UIShell_SidebarState *state)
+uishell_sidebar_local_add_pin(UIShell_SidebarState *state, UIShell_LocalPin *pin, String8 group, U64 index)
 {
-  UIShell_Locals *locals = uishell_sidebar_locals(state);
-  if(!state || !state->core) { return; }
-  for(U64 s = 0; s < locals->section_count; s++)
-  for(U64 g = 0; g < locals->sections[s].group_count; g++)
-  { if(locals->sections[s].groups[g].is_default) { return; } }
-  U64 position = locals->section_count ? locals->sections[locals->section_count-1].position+1 : 0;
-  uishell_sidebar_local_put_section(state, uishell_sidebar_default_local_id, str8_lit("Workspaces"), position);
-  uishell_sidebar_local_put_group(state, uishell_sidebar_default_local_id, str8_lit("Workspaces"), 0, uishell_sidebar_default_local_id, 1);
+  WheelhouseLocalIntent intent = uishell_sidebar_local_intent(WHEELHOUSE_LOCAL_ADD_PIN);
+  intent.ghost = uishell_sidebar_text(pin->ghost);
+  intent.group = uishell_sidebar_text(group);
+  intent.has_index = index != max_U64;
+  intent.index = index;
+  uishell_sidebar_local_intent_pin(&intent, pin);
+  uishell_sidebar_local_apply(state, &intent);
 }
 
 // JSON string contents: runs of plain bytes are kept as they are, with only
@@ -1970,7 +1754,7 @@ uishell_sidebar_publish_workspaces(UIShell_SidebarState *state, UIShell_Controll
 internal void
 uishell_sidebar_publish(UIShell_SidebarState *state, UIShell_ControlledSplit *split)
 {
-  uishell_sidebar_local_ensure_default(state);
+  uishell_sidebar_keep_default_group(state);
   uishell_sidebar_publish_workspaces(state, split);
   if(state->locals_sent) { state->locals_sent = 0; uishell_sidebar_refresh(state); rd_request_frame(); }
 }
@@ -4738,9 +4522,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
         // double click's first click collapsed it, so it opens again.
         if(local_section && list_sig.double_clicked == sel)
         {
-          Temp title_scratch = scratch_begin(0, 0);
-          uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), uishell_sidebar_local_title(title_scratch.arena, local_section));
-          scratch_end(title_scratch);
+          uishell_sidebar_local_begin_rename(state, uishell_sidebar_section_handle(local_section), local_section->label);
           toggle = !toggle;
         }
         uishell_sidebar_header_more_ui(&tabs);
@@ -5732,7 +5514,7 @@ uishell_sidebar_new_section(UIShell_SidebarState *state, CFG_Node *window)
   RD_PanelID panel = sidebar->root->first != &rd_nil_arrangement_panel ? rd_arrangement_add(sidebar, sidebar->root->id, 0.25f) : sidebar->root->id;
   UIShell_LocalGroup *group = uishell_sidebar_local_new_group(window, str8_lit("New section"));
   if(!group) { scratch_end(scratch); return &cfg_nil_node; }
-  String8 title = uishell_sidebar_local_title(scratch.arena, group->section);
+  String8 title = group->section->label;
   String8 key = uishell_sidebar_local_key(scratch.arena, group->section->id);
   CFG_Node *view = uishell_sidebar_section_view_new(window, sidebar, panel, uishell_sidebar_last_tab(sidebar, panel), key, title);
   rd_arrangement_set(sidebar);

@@ -26,6 +26,7 @@ mod facts;
 pub mod host;
 pub mod item_actions;
 pub mod lifecycle;
+pub mod locals;
 pub mod managed;
 mod metadata;
 pub mod overview;
