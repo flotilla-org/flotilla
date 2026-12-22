@@ -520,8 +520,86 @@ pub struct Pool {
     levels: Vec<f32>,
     baseline: Background,
     lattice: Lattice,
+    // Present only for a rendered basin. Empty means no foam.
+    basin_coverage: Option<Vec<f32>>,
 }
+/// Borrowed, solved basin. A subscriber can rebuild the exact water pass
+/// without advancing contacts, simulating spray or owning the input clock.
+#[derive(Clone, Copy)]
+pub struct BasinSurface<'a> {
+    levels: &'a [f32],
+    coverage: &'a [f32],
+}
+
+impl<'a> BasinSurface<'a> {
+    pub const WIDTH: usize = STANDARD.width;
+    pub const MAX_SAMPLES: usize = STANDARD.width * STANDARD.rows;
+
+    /// Validate a complete row-major snapshot before changing a mesh.
+    pub fn from_samples(levels: &'a [f32], coverage: &'a [f32]) -> Option<Self> {
+        let n = levels.len();
+        if !(2 * Self::WIDTH..=Self::MAX_SAMPLES).contains(&n)
+            || !n.is_multiple_of(Self::WIDTH)
+            || !(coverage.is_empty() || coverage.len() == n)
+            // Bound slopes before finite differences and squared normal lengths.
+            || !levels.iter().all(|h| h.abs() <= 1.0e6)
+            || !coverage.iter().all(|v| (0.0..=1.0).contains(v))
+        {
+            return None;
+        }
+        Some(Self { levels, coverage })
+    }
+
+    pub fn samples(self) -> (&'a [f32], &'a [f32]) {
+        (self.levels, self.coverage)
+    }
+
+    /// Append the basin floor and its single water pass to a dry scene.
+    pub fn append(self, mesh: &mut Mesh) -> Result<(), &'static str> {
+        if !mesh.water_indices.is_empty() {
+            return Err("scene already contains water");
+        }
+        super::basin::basin(mesh);
+        let start = mesh.indices.len() as u32;
+        self.append_water(mesh);
+        mesh.water_indices = start..mesh.indices.len() as u32;
+        Ok(())
+    }
+
+    fn append_water(self, mesh: &mut Mesh) {
+        let base = mesh.vertices.len();
+        grid(
+            mesh,
+            Self::WIDTH,
+            self.levels,
+            [STANDARD.step; 2],
+            -12.,
+            true,
+            None,
+        );
+        for (vertex, &foam) in mesh.vertices[base..].iter_mut().zip(self.coverage) {
+            vertex.normal[3] = foam;
+        }
+        if self.levels.len() < Self::MAX_SAMPLES {
+            extend_flat_row(mesh, Self::WIDTH);
+        }
+    }
+}
+
+fn extend_flat_row(mesh: &mut Mesh, width: usize) {
+    for v in mesh.vertices.iter_mut().rev().take(width) {
+        v.position[2] = 39.;
+    }
+}
+
 impl Pool {
+    pub fn basin_surface(&self) -> Option<BasinSurface<'_>> {
+        Some(BasinSurface {
+            levels: &self.levels,
+            coverage: self.basin_coverage.as_deref()?,
+        })
+    }
+
     pub const FRONT_SPEED: f32 = 4.;
     pub fn height(&self, x: f32, z: f32) -> f32 {
         self.sample(x, z, false)
@@ -876,7 +954,7 @@ impl Fluid {
             }
         }
 
-        let pool = self.pool(ground);
+        let mut pool = self.pool(ground);
         let Lattice {
             width,
             step,
@@ -885,6 +963,26 @@ impl Fluid {
         let start_water = mesh.indices.len() as u32;
         let water = &pool.levels;
         let rows = water.len() / width;
+        if ground.basin
+            && !ground.sea
+            && ground.course.is_straight()
+            && width == STANDARD.width
+            && ground.twin.is_none()
+        {
+            let coverage = if self.foam.is_empty() {
+                Vec::new()
+            } else {
+                self.coverage(pool.lattice, rows)
+            };
+            BasinSurface {
+                levels: water,
+                coverage: &coverage,
+            }
+            .append_water(mesh);
+            pool.basin_coverage = Some(coverage);
+            mesh.water_indices = start_water..mesh.indices.len() as u32;
+            return pool;
+        }
         if ground.sea {
             ocean(mesh, &pool, ground, &self.coverage(pool.lattice, rows));
         } else {
@@ -924,9 +1022,7 @@ impl Fluid {
                 }
             }
         } else if rows < max_rows {
-            for v in mesh.vertices.iter_mut().rev().take(width) {
-                v.position[2] = 39.;
-            }
+            extend_flat_row(mesh, width);
         }
         mesh.water_indices = start_water..mesh.indices.len() as u32;
         pool
@@ -1041,6 +1137,7 @@ impl Fluid {
         }
         Pool {
             levels: water,
+            basin_coverage: None,
             baseline,
             lattice,
         }
@@ -1050,6 +1147,47 @@ impl Fluid {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solved_basin_rebuilds_water_and_foam_for_an_independent_observer() {
+        let mut fluid = Fluid::default();
+        for t in [0., 0.12, 0.44, 0.85] {
+            let mut original = Mesh::default();
+            if t > 0. {
+                fluid.strikes = vec![[0., -1., t, 0.75], [0.5, -1., t * 0.7, 0.4]];
+                fluid.foam = vec![[0.2, -1., 0.52, 0.7]];
+            }
+            let pool = fluid.surfaces(&Ground::basin(), &mut original);
+            let (h, c) = pool.basin_surface().unwrap().samples();
+            if t > 0. {
+                assert!(c.iter().any(|v| *v > 0.));
+                assert!(h.iter().any(|v| *v != 0.));
+            }
+            let mut other = Mesh::default();
+            let heights = h.to_vec();
+            let foam = c.to_vec();
+            drop(pool);
+            let received = BasinSurface::from_samples(&heights, &foam).unwrap();
+            received.append(&mut other).unwrap();
+            assert!(received.append(&mut other).is_err());
+            assert_eq!(other.water_indices, original.water_indices);
+            assert!(
+                bytemuck::cast_slice::<_, u8>(&other.vertices)
+                    == bytemuck::cast_slice::<_, u8>(&original.vertices)
+            );
+            assert!(other.indices == original.indices);
+        }
+        assert!(fluid
+            .surfaces(&Ground::road(&[0.; 256]), &mut Mesh::default())
+            .basin_surface()
+            .is_none());
+        let h = [0.; BasinSurface::WIDTH * 2];
+        assert!(BasinSurface::from_samples(&[f32::MAX; BasinSurface::WIDTH * 2], &[]).is_none());
+        assert!(BasinSurface::from_samples(&h, &[1.1; BasinSurface::WIDTH * 2]).is_none());
+        assert!(BasinSurface::from_samples(&h[1..], &[]).is_none());
+        assert!(BasinSurface::from_samples(&h, &h[1..]).is_none());
+        assert!(BasinSurface::from_samples(&[f32::NAN; BasinSurface::WIDTH * 2], &[]).is_none());
+    }
 
     #[test]
     fn moving_tread_converges_toward_a_continuous_pass() {
