@@ -2077,26 +2077,16 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
     assert_eq!(win.layout().groups[0].id, ids[0]);
 }
 
-#[test]
-fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_distinct() {
+fn workspace_on_two_hosts() -> (OverviewWindow, Facts) {
     use super::document::Book;
-    use super::spatial::{Destination, SpatialInputs};
-    let mut projection = SpatialInputs::default();
-    let fleet = cluster_fleet(65, 2);
-    assert!(projection.refresh(&fleet, false));
-    assert_eq!(projection.tiles().iter().map(|t| t.summary_count.max(1)).sum::<u32>(), 130);
-    assert_eq!(projection.tiles().iter().filter(|t| t.summary_count > 0).count(), 1);
-    assert!(!projection.refresh(&fleet, false));
-
     let mut window = OverviewWindow::default();
-    let mut projection = SpatialInputs::default();
     let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
     book.jump(2);
     window.set_motion(false);
     window.set_view_mode(ViewMode::Grid, 0.);
     window.set_document(Some(book.draft().clone()), 0.);
     let entries = vec![entry("source", vec![segment("agents", entity("agent", "task"))], 1)];
-    let mut facts = Facts {
+    let facts = Facts {
         id: "task".into(),
         title: "One task".into(),
         kind: "agent".into(),
@@ -2111,6 +2101,21 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     };
     window.set_facts(vec![facts.clone()]);
     window.update(entries, None, 1.6, 1.);
+    (window, facts)
+}
+
+#[test]
+fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_distinct() {
+    use super::spatial::{Destination, SpatialInputs};
+    let mut projection = SpatialInputs::default();
+    let fleet = cluster_fleet(65, 2);
+    assert!(projection.refresh(&fleet, false));
+    assert_eq!(projection.tiles().iter().map(|t| t.summary_count.max(1)).sum::<u32>(), 130);
+    assert_eq!(projection.tiles().iter().filter(|t| t.summary_count > 0).count(), 1);
+    assert!(!projection.refresh(&fleet, false));
+
+    let (mut window, mut facts) = workspace_on_two_hosts();
+    let mut projection = SpatialInputs::default();
     let before = window.content_version();
     assert!(projection.refresh(&window, true));
     let [left, right] = projection.tiles() else { panic!("expected both copies") };
@@ -2386,4 +2391,38 @@ fn caption_probe_cost() {
         };
         eprintln!("{size} captions cold {cold:?} scan {:?} adaptive {:?}", measure(false), measure(true));
     }
+}
+
+#[test]
+fn focus_finds_every_closed_copy_and_preserves_each_collapse_choice() {
+    let (mut window, mut facts) = workspace_on_two_hosts();
+    let here = Some(tab_workspace_id(1));
+    let check = |w: &OverviewWindow, copies: usize, focused: bool| {
+        let layout = w.layout();
+        assert_eq!(layout.clusters().count(), copies);
+        for (_, _, c) in layout.clusters() {
+            assert_eq!(c.current, focused);
+            assert_eq!(c.collapsed, !focused);
+            assert_eq!(c.is_open(), focused);
+            assert_eq!(c.tiles.len(), usize::from(focused));
+            if focused {
+                assert_eq!(Some(c.tiles[0].workspace_id), here);
+            }
+        }
+    };
+    window.toggle_cluster(0, 0, 2.);
+    window.toggle_cluster(1, 0, 3.);
+    check(&window, 2, false);
+    window.update_unchanged(here, 1.6, 4.);
+    check(&window, 2, true);
+    facts.hosts.remove(0);
+    window.set_facts(vec![facts.clone()]);
+    window.update_unchanged(here, 1.6, 5.);
+    check(&window, 1, true);
+    facts.hosts.push("feta".into());
+    window.set_facts(vec![facts]);
+    window.update_unchanged(here, 1.6, 6.);
+    check(&window, 2, true);
+    window.update_unchanged(None, 1.6, 7.);
+    check(&window, 2, false);
 }

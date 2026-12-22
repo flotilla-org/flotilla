@@ -1833,6 +1833,36 @@ From Wheelhouse run `python3 -B tools/prism-overview/verify-preview-demand.py NE
 
 Signed host `352f26926c45` replayed both lenses with all previews, filtered previews and the removal control. At frame 179 each lens kept all three partially covered rear tiles and dropped eight fully covered requests (19 → 11). At frame 449 all five rear requests dropped (19 → 14). Per lens the picker recorded 270 partly covered tile frames and 1,020 fully sampled as covered and culled. The 16 reference and filtered capture pairs matched byte for byte, as did both fully covered versus absent captures. With the fixture off, all 32 ordinary phase captures matched host `9d754c2aec67`. The checker rejected an ordinary trace lacking overlap. These results cover a single opaque occluder. Keep joint occlusion, depth ties and uncertain edges conservative. Do not infer a timing gain from instrumented picks.
 
+## Closed copies and downstream consumers
+
+On the portable merge of navigation with main `9ee00e6`, enumerate direct
+consumers from Cargo metadata so workspace-inherited dependencies count.
+
+```sh
+cargo metadata --no-deps --format-version=1 --locked |
+  python3 -c 'import json,sys
+for p in json.load(sys.stdin)["packages"]:
+    if any(d["name"]=="binnacle-group" for d in p["dependencies"]):
+        print("-p",p["name"])' |
+  xargs cargo check --locked --all-targets
+cargo check --locked --target wasm32-unknown-unknown -p binnacle-wasm -p wheelhouse-wasm
+cargo test --locked -p wheelhouse-core --lib overview::tests::
+```
+
+All ten direct consumers compiled on Apple Silicon with default features.
+Both wasm32 checks passed. This covers in-tree matches in those configurations.
+Downstream exhaustive matches outside the repository can still break on
+`GroupBy::OrderedField`.
+
+Local portable checkpoint `331fa5a` passed 57 overview tests. The combined
+stack passed 60 plus both opt-in checks with `-- --ignored` (fourth-pass
+placements and caption probes). The two-host test explicitly collapses
+both copies before switching the current workspace. Every occurrence
+opens on focus. With focus held, one host leaves and returns, then both
+collapse again on blur. This exercises Binnacle through the Rust window
+controller using supplied facts. The separate signed ingress tests below
+cover real socket updates with scripted subjects.
+
 ## Live membership over the native socket
 
 From wheelhouse on the Mac after building the signed Prism client, run
