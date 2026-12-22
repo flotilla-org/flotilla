@@ -75,6 +75,14 @@ pub trait Attach: Send {
     fn open(&mut self, stream: &mut Stream) -> Result<Publication, AttachError>;
 }
 
+// Reconnect for control only where the media link always offers input to ask
+// for. An attach route learns its publication only after attaching, and its
+// native publications never take input, so a click there must not tear the
+// stream down; it takes input when wanted at connect.
+pub(super) fn reconnects_for_control(route: &Route) -> bool {
+    matches!(route, Route::Link { handshake: true, .. })
+}
+
 /// How the media worker reaches the producer.
 pub enum Route {
     /// A media link carrying `publication`; `handshake` selects tracks on it
@@ -421,7 +429,7 @@ impl Session {
         };
         inner.state.media_status.set("Not connected");
         inner.state.input_status.set("Observation only");
-        let control_on_media = matches!(route, Route::Link { handshake: true, .. } | Route::Attach(_));
+        let control_on_media = reconnects_for_control(&route);
         let shared = Arc::new(Shared {
             inner: Mutex::new(inner),
             wake,

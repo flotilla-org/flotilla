@@ -1,5 +1,9 @@
-use super::{Session, State, Taken, session::wait_ready_for_test};
+use super::{
+    Attach, AttachError, Publication, Route, Session, State, Taken,
+    session::{reconnects_for_control, wait_ready_for_test},
+};
 use crate::ffi::{FT_PIXEL_FORMAT_BGRA8_UNORM, FT_PIXEL_FORMAT_RGBA8_UNORM, FT_STATUS_CLOSED, FT_STATUS_OK, FT_STATUS_TIMEOUT};
+use crate::local::Stream;
 
 fn cpu(taken: Taken) -> Option<super::CpuFrame> {
     match taken {
@@ -84,4 +88,26 @@ fn navigation_needs_an_advertised_verb_and_a_bounded_url() {
     let mut url = String::new();
     assert_eq!(session.pending_navigation(&mut url), 5);
     assert_eq!(url, "https://example.test/next");
+}
+
+struct NoAttach;
+
+impl Attach for NoAttach {
+    fn open(&mut self, _: &mut Stream) -> Result<Publication, AttachError> {
+        unreachable!("never connected")
+    }
+}
+
+// Asking for control while connected reconnects only where the media link
+// offers input; elsewhere it would just drop a live stream.
+#[test]
+fn only_a_handshake_link_reconnects_for_control() {
+    let link = |handshake| Route::Link {
+        publication: Publication::Cpu,
+        handshake,
+    };
+    assert!(reconnects_for_control(&link(true)));
+    assert!(!reconnects_for_control(&link(false)));
+    assert!(!reconnects_for_control(&Route::Attach(Box::new(NoAttach))));
+    assert!(!reconnects_for_control(&Route::Service));
 }

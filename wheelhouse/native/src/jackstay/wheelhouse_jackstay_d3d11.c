@@ -342,8 +342,12 @@ static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
         result = wh_js_reader_read(run, &reader, &d, texture, readiness);
         // Mapped or discarded: no GPU work of ours still uses it.
         ft_acquired_frame_release(&frame);
-        if (result == FT_STATUS_TIMEOUT && !wh_js_run_stopping(run, false))
-          result = FT_STATUS_ERROR;
+        // Cut short by stop or a reconnect request: end cleanly, not as a
+        // video failure.
+        if (result == FT_STATUS_TIMEOUT)
+          result = wh_js_run_stopping(run, false) ? FT_STATUS_OK : FT_STATUS_ERROR;
+        if (result == FT_STATUS_OK && wh_js_run_stopping(run, false))
+          break;
         if (result != FT_STATUS_OK)
           break;
       }
