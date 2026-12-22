@@ -394,6 +394,9 @@ def targets():
             srcs = headers + [source],
             compatible = linux,
         )
+    # 300 s: warm, a translation takes under a second, but on a fresh runner
+    # the five share zig's first build of its libc headers, which has taken
+    # from 24 s to over 120 s on a busy runner.
     for h in HEADERS:
         stem = h.removesuffix(".h").removeprefix("jackstay_")
-        _check("abi-zig-translate-" + stem, [zig, "translate-c", "-lc", include + h], 120, quiet = True, srcs = headers, compatible = linux)
+        _check("abi-zig-translate-" + stem, [zig, "translate-c", "-lc", include + h], 300, quiet = True, srcs = headers, compatible = linux)
