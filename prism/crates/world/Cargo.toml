@@ -1,0 +1,57 @@
+[package]
+name = "prism-world"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+
+[dependencies]
+prism-core = { features = ["resident"], path = "../core" }
+wgpu = { version = "=30.0.2", default-features = false, features = ["metal","std","parking_lot","wgsl"] }
+glam = { version = "0.33", features = ["bytemuck"] }
+bytemuck = {version="1",features=["derive"]}
+
+[features]
+lakeside-shaders = ["opaque-terrain"]
+opaque-terrain = []
+single-sample = []
+default = []
+equipment = []
+surface-map = []
+compute-vertices = []
+performance = ["equipment", "racing", "boats", "bells", "soundstage", "clay"]
+water = []
+coupe = []
+racing = ["water", "coupe"]
+boats = ["water"]
+bells = ["water"]
+soundstage = ["water"]
+clay = []
+pass-timing = []
+wide-topology-probe = []
+prefix-topology-probe = []
+
+[[test]]
+name = "circuit"
+path = "tests/circuit.rs"
+required-features = ["racing"]
+
+[[test]]
+name = "swell"
+path = "tests/swell.rs"
+required-features = ["boats"]
+
+[[example]]
+name = "coupe"
+path = "examples/coupe.rs"
+required-features = ["performance"]
+
+[[example]]
+name = "aperture"
+path = "examples/aperture.rs"
+required-features = ["soundstage"]
+
+[[example]]
+name = "contact_cost"
+path = "examples/contact_cost.rs"
+required-features = ["racing", "boats"]

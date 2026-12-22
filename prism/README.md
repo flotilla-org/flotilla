@@ -1,0 +1,38 @@
+# Prism
+
+Prism provides reusable scene data and a Metal-backed renderer. This intake
+has no dependency on Wheelhouse or Orbit. The caller owns its data, camera,
+input and presentation targets.
+
+* `prism-core` owns handles, transforms and signals. It builds for wasm
+  without wgpu. Enable `resident` for GPU buffers.
+* `prism-world` enables residency. It provides meshes, lights and rendering.
+  The default feature set is empty. Orbit enables `performance` to add
+  equipment, racing, boats, bells, soundstage and clay. Keep feature checks
+  in separate Cargo invocations so one client's requirements cannot silently
+  supply another's.
+
+## Verify from the repository root
+
+```sh
+cargo check --locked -p prism-core --target wasm32-unknown-unknown
+cargo test --locked -p prism-core -p prism-world
+cargo check --locked -p prism-world --all-targets --features performance
+cargo test --locked -p prism-world --features performance
+SLANGC=/path/to/slangc bash prism/crates/world/compile.sh
+git diff --exit-code -- prism/crates/world/src
+```
+
+The initial source matches the Prism crates used for Orbit’s signed
+Lakeside replay, including the optional terrain and water specializations.
+The renderer accepts indexed meshes and retained assemblies. Callers own
+their lifetime and the input clock. Build the optional scene families
+explicitly. The default feature set excludes them.
+
+The generated WGSL travels with the Slang sources. Run hardware-dependent
+checks separately on Metal, including the optional display and equipment
+bindings together.
+
+```sh
+cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib render:: -- --ignored --test-threads=1
+```
