@@ -83,14 +83,15 @@ pub enum CrewScript {
     Reporter {
         ask: Option<String>,
     },
-    /// A task's worker that starts a child task (#4969), a reporter asking `ask` when given, and
-    /// ends its turn. It answers the question its child's turn brings with `convoy.resume`, and once
+    /// A task's worker that starts a child task (#4969), a reporter asking `ask` when given,
+    /// placed as its own convoy is (#5078), and ends its turn. It answers the question its child's turn brings with `convoy.resume`, and once
     /// its child has landed reports the turns its child's news came as.
     Delegator {
         ask: Option<String>,
     },
     /// A governor that first starts convoy `name` of `workflow` in its project, titled `title`,
-    /// as `flotilla convoy start --title` does (#4959), then supervises as [`Self::Supervisor`].
+    /// as `flotilla convoy start --title` does (#4959), placed as its own convoy is (#5078), then
+    /// supervises as [`Self::Supervisor`].
     Starter {
         name: String,
         workflow: String,
@@ -633,11 +634,12 @@ impl Crew {
     async fn delegate(&mut self, ask: Option<String>) -> Option<Ending> {
         let reporter = CrewScript::Reporter { ask }.render();
         let agent = crate::DUMMY_AGENT_ADAPTER.parse().ok()?;
+        let placement = self.own_placement().await?;
         let intent = flotilla_protocol::ConvoyStartIntent::builder()
             .project_ref(crate::catalog::FLEET_PROJECT.into())
             .workflow_ref(flotilla_resources::TASK_WORKFLOW.into())
             .instruction(format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} {reporter}"))
-            .placement_policy(crate::catalog::DUMMY_FULFILMENT_KIND.into())
+            .placement_policy(placement)
             .agent_overrides(vec![agent])
             .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
             .build();
@@ -704,12 +706,31 @@ impl Crew {
     }
 
     async fn start_then_supervise(&mut self, name: &str, workflow: &str, title: &str) -> Option<Ending> {
-        let mut start = crate::catalog::dispatch(name, workflow, crate::catalog::DUMMY_FULFILMENT_KIND);
+        let placement = self.own_placement().await?;
+        let mut start = crate::catalog::dispatch(name, workflow, &placement);
         if let CommandAction::ConvoyStart { intent } = &mut start {
             intent.title = Some(title.to_owned());
         }
         self.persist(start).await?;
         self.supervise().await
+    }
+
+    /// The kind this crew's own vessel was placed by, as `flotilla convoy explain` on its own
+    /// convoy shows it: a convoy it starts is placed the same way, on whichever host its own runs
+    /// (#5078). A fleet's kinds are its own, so no kind is assumed.
+    async fn own_placement(&mut self) -> Option<String> {
+        let explain =
+            CommandAction::QueryExplainConvoy { namespace: Some(self.identity.namespace.clone()), name: self.identity.convoy.clone() };
+        let CommandValue::ConvoyExplanation(explanation) = self.persist(explain).await? else { return None };
+        let explanation = *explanation;
+        let decision = explanation.vessel_placements.get(&self.identity.vessel).cloned().or(explanation.placement);
+        match decision {
+            Some(decision) => Some(decision.kind),
+            None => {
+                tracing::warn!(crew = %self.identity.subject(), "dummy crew's convoy explains no placement");
+                None
+            }
+        }
     }
 
     /// Ends this crew's own convoy through its crew commands. Its end leaves nothing to report:
