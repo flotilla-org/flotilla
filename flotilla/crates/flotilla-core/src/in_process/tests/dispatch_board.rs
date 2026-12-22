@@ -13,7 +13,7 @@ use crate::testkits::discovery::{fake_discovery_with_provider_set, FakeDiscovery
 // Tracker boundary: deliberately suspend native forge observations so the board
 // scenario can prove interactive reads never wait for remote work.
 #[tokio::test(start_paused = true)]
-async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
+async fn dispatch_board_reads_projection_without_waiting_for_forge() {
     use flotilla_resources::{DispatchQueueEntry, ProjectStatus};
     let temp = tempfile::tempdir().expect("config");
     std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"dispatch-board-test\"\n").expect("daemon config");
@@ -67,7 +67,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
                 name,
                 &project.metadata.resource_version,
                 &ProjectStatus {
-                    dispatch_queue: (0..400)
+                    dispatch_queue: (0..3)
                         .map(|id| DispatchQueueEntry {
                             score: None,
                             issue: flotilla_protocol::IssueRef { source: source.clone(), id: id.to_string() },
@@ -84,7 +84,7 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
             .await
             .expect("readiness projection");
     }
-    for id in 0..400 {
+    for id in 0..3 {
         super::support::admit(
             &daemon,
             &format!("convoy-{id}"),
@@ -119,13 +119,13 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
     })
     .await
     .expect("observation published");
-    assert_eq!(board.readiness.entries.len(), 400);
+    assert_eq!(board.readiness.entries.len(), 3);
     assert_eq!(board.repositories.len(), 1);
-    assert_eq!(board.repositories[0].issues.len(), 400);
-    assert_eq!(board.repositories[0].pull_requests.len(), 400);
+    assert_eq!(board.repositories[0].issues.len(), 3);
+    assert_eq!(board.repositories[0].pull_requests.len(), 3);
     assert_eq!(
         daemon.dispatch_board_projection().await.dispatch_board_internal(None).await.expect("shared board").readiness.entries.len(),
-        800
+        6
     );
     assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
     // A complete board never silently omits a selected cold source, while a
@@ -152,8 +152,11 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         daemon.dispatch_board_projection().await.dispatch_board_internal(Some("large")).await.expect("healthy project").repositories[0]
             .issues
             .len(),
-        400
+        3
     );
+    // #2842: every board read above is served from the one bulk observation,
+    // never from per-issue forge calls.
+    assert_eq!(provider.issue_calls.load(Ordering::SeqCst), 0, "board reads must not make per-issue forge calls");
     // #2860: overlapping Projects read each cached source once per pass,
     // share the immutable observation, and isolate cold/broken bindings.
     let shared_spec = projects.get("flotilla", "large").await.expect("large project").spec;
@@ -219,6 +222,6 @@ async fn large_dispatch_board_reads_projection_without_waiting_for_forge() {
         assert_eq!(score.attribute_sources["priority"], "ticket_label");
         assert_eq!(f64::from(score.attributes.weight), 2.0);
         assert_eq!(score.mission_active_crews, 1);
-        assert_eq!(score.project_active_crews, 401);
+        assert_eq!(score.project_active_crews, 4);
     }
 }

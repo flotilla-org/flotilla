@@ -374,51 +374,60 @@ case "$1" in success|failure)
             .collect()
     }
 
+    /// Starts the isolation wrapper around a long probe, ends it as `ending` says, and checks that
+    /// nothing naming its root outlives the bound and that the root is gone.
+    #[cfg(target_os = "linux")]
+    async fn probe_ending_case(ending: &str) {
+        use std::os::unix::process::CommandExt;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let root = dir.path().join("flotilla-observation-probe");
+        let args = observation_args(&root.to_string_lossy(), &test_observation(), "sleep", &["30"]);
+        let args = args.iter().map(|arg| scaled_deadlines(arg)).collect::<Vec<_>>();
+        let mut wrapper = std::process::Command::new("env").args(&args).process_group(0).spawn().expect("wrapper");
+        let pid = wrapper.id() as i32;
+        let started = std::time::Instant::now();
+        while !root.join("cwd").exists() {
+            assert!(started.elapsed() < Duration::from_secs(10), "{ending}: the wrapper did not start");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        match ending {
+            "sigkill-wrapper" => unsafe {
+                libc::kill(pid, libc::SIGKILL);
+            },
+            "sigkill-group" => unsafe {
+                libc::kill(-pid, libc::SIGKILL);
+            },
+            _ => {
+                // A burst of TERMs lands during cleanup, which must run to the end.
+                for _ in 0..50 {
+                    if wrapper.try_wait().expect("wrapper status").is_some() {
+                        break;
+                    }
+                    unsafe {
+                        libc::kill(pid, libc::SIGTERM);
+                    }
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+            }
+        }
+        // Reap the wrapper off the runtime thread, so the other endings run alongside; the
+        // wrapper's own deadlines end it.
+        let _ = tokio::task::spawn_blocking(move || wrapper.wait()).await;
+        tokio::time::sleep(Duration::from_secs(6)).await;
+        assert_eq!(processes_naming(&root), Vec::<u32>::new(), "{ending}: processes survive the bound");
+        assert!(!root.exists(), "{ending}: the root remains");
+    }
+
     // #4090: however the wrapper ends, nothing it started outlives the bound and its root is gone.
-    // Deadlines are scaled as for the endpoint (watchdog 3s, child limit 4s).
+    // Deadlines are scaled as for the endpoint (watchdog 3s, child limit 4s). The endings run
+    // concurrently; each checks only processes naming its own root.
     #[cfg(target_os = "linux")]
     // Real clock: asserts on real subprocess lifetimes against the wrapper's real deadlines.
     #[tokio::test]
     async fn no_probe_outlives_its_bound_however_the_wrapper_ends() {
-        use std::os::unix::process::CommandExt;
-        for ending in ["sigkill-wrapper", "sigkill-group", "term-during-cleanup"] {
-            let dir = tempfile::tempdir().expect("tempdir");
-            let root = dir.path().join("flotilla-observation-probe");
-            let args = observation_args(&root.to_string_lossy(), &test_observation(), "sleep", &["30"]);
-            let args = args.iter().map(|arg| scaled_deadlines(arg)).collect::<Vec<_>>();
-            let mut wrapper = std::process::Command::new("env").args(&args).process_group(0).spawn().expect("wrapper");
-            let pid = wrapper.id() as i32;
-            let started = std::time::Instant::now();
-            while !root.join("cwd").exists() {
-                assert!(started.elapsed() < Duration::from_secs(10), "{ending}: the wrapper did not start");
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-            tokio::time::sleep(Duration::from_millis(300)).await;
-            match ending {
-                "sigkill-wrapper" => unsafe {
-                    libc::kill(pid, libc::SIGKILL);
-                },
-                "sigkill-group" => unsafe {
-                    libc::kill(-pid, libc::SIGKILL);
-                },
-                _ => {
-                    // A burst of TERMs lands during cleanup, which must run to the end.
-                    for _ in 0..50 {
-                        if wrapper.try_wait().expect("wrapper status").is_some() {
-                            break;
-                        }
-                        unsafe {
-                            libc::kill(pid, libc::SIGTERM);
-                        }
-                        tokio::time::sleep(Duration::from_millis(2)).await;
-                    }
-                }
-            }
-            let _ = wrapper.wait();
-            tokio::time::sleep(Duration::from_secs(6)).await;
-            assert_eq!(processes_naming(&root), Vec::<u32>::new(), "{ending}: processes survive the bound");
-            assert!(!root.exists(), "{ending}: the root remains");
-        }
+        let endings = ["sigkill-wrapper", "sigkill-group", "term-during-cleanup"].map(probe_ending_case);
+        futures::future::join_all(endings).await;
     }
 
     // The same sentinel contract exercises local, SSH host, and image
