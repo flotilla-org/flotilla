@@ -165,7 +165,8 @@ pub struct VerbDeclaration {
     /// Whether the verb runs at the daemon the caller reached, wherever its subject is homed,
     /// rather than at the subject's home: it reads what lies where the caller runs, such as an
     /// artifact's file and the calling crew's session (#4967). The route still checks the
-    /// subject against the caller first.
+    /// subject against the caller first. Such a verb may itself call a subject's home to run it
+    /// there, as `convoy.wait` does (#5089); that call is held open until it answers.
     pub here: bool,
     pub params: Vec<ParamDeclaration>,
 }

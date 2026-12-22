@@ -149,6 +149,16 @@ pub async fn invoke_verb(socket: &std::path::Path, verb: &str, subject: &str, pa
     invoke_verb_as(socket, verb, subject, params, &uuid::Uuid::new_v4().to_string()).await
 }
 
+/// [`invoke_verb`] on several `subjects` in one invocation.
+pub async fn invoke_verb_on(
+    socket: &std::path::Path,
+    verb: &str,
+    subjects: &[&str],
+    params: serde_json::Value,
+) -> (u16, serde_json::Value) {
+    post_invocation(socket, verb, subjects, params, &uuid::Uuid::new_v4().to_string()).await
+}
+
 /// [`invoke_verb`] under the caller's `invocation` id, as a caller repeating an invocation sends it.
 pub async fn invoke_verb_as(
     socket: &std::path::Path,
@@ -157,8 +167,18 @@ pub async fn invoke_verb_as(
     params: serde_json::Value,
     invocation: &str,
 ) -> (u16, serde_json::Value) {
+    post_invocation(socket, verb, &[subject], params, invocation).await
+}
+
+async fn post_invocation(
+    socket: &std::path::Path,
+    verb: &str,
+    subjects: &[&str],
+    params: serde_json::Value,
+    invocation: &str,
+) -> (u16, serde_json::Value) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let invocation = serde_json::json!({ "invocation": invocation, "subjects": [subject], "params": params });
+    let invocation = serde_json::json!({ "invocation": invocation, "subjects": subjects, "params": params });
     let body = serde_json::to_vec(&invocation).expect("an invocation is JSON");
     let stream = tokio::net::UnixStream::connect(socket).await.expect("connect to the main socket");
     let mut stream = flotilla_transport::traffic::Tracked::new(stream);

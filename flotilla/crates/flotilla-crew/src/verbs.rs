@@ -53,6 +53,22 @@ pub trait ConvoyCommands: Send + Sync {
         Err("no convoys are read here".into())
     }
 
+    /// What `convoy.wait` on `convoys`, homed at `home`, answers there, called through its front
+    /// door for `caller` to wait at most `timeout` whole seconds: each convoy's answer, in no
+    /// order. It ends soon after `timeout` whether or not the home answers, and dropping it ends
+    /// the wait there. `Err` is why the home gave no answer.
+    async fn wait_at(
+        &self,
+        caller: &CommandCaller,
+        home: &str,
+        namespace: &str,
+        convoys: &[Address],
+        timeout: std::time::Duration,
+    ) -> Result<Vec<Value>, String> {
+        let _ = (caller, namespace, convoys, timeout);
+        Err(format!("no way to home {home} is installed"))
+    }
+
     /// What a message verb came to, run as `caller` here (#5002): its answer, or its refusal.
     async fn message(&self, caller: &CommandCaller, call: MessageCall) -> Result<Value, String> {
         let _ = (caller, call);

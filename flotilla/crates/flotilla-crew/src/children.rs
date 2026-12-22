@@ -194,7 +194,8 @@ impl ChildState {
 }
 
 /// `report`'s text, read from its artifact in `namespace`: inline up to `limit` bytes, cut at a
-/// character boundary. `Err` says why it could not be read.
+/// character boundary. The artifact's record is read here or, replicated from another home, as
+/// that home's copy. `Err` says why it could not be read.
 pub async fn report_text(
     artifacts: &dyn KindKeyed<Artifact>,
     bodies: &dyn ArtifactBodies,
@@ -203,12 +204,14 @@ pub async fn report_text(
     limit: usize,
 ) -> Result<ReportText, String> {
     let reference = format!("artifact/{}", report.artifact);
-    let artifact = match artifacts.get(namespace, &report.artifact).await {
-        Ok(artifact) => artifact,
-        Err(ResourceError::NotFound { .. }) => return Err(format!("report {reference} is no longer held")),
+    let artifact = match artifacts.get_read(namespace, &report.artifact).await {
+        Ok(artifact) => artifact.object,
+        // Absence here says nothing of the homes this one holds no copies of.
+        Err(ResourceError::NotFound { .. }) => return Err(format!("report {reference} has no record here, nor a copy of another home's")),
         Err(error) => return Err(format!("report {reference}: {error}")),
     };
-    let bytes = bodies.bytes(&artifact.spec.digest).await?.ok_or_else(|| format!("report {reference}'s body is not held here"))?;
+    let read = bodies.bytes(&artifact.spec.digest).await.map_err(|error| format!("report {reference}'s body was not read: {error}"))?;
+    let bytes = read.ok_or_else(|| format!("report {reference}'s body is not held here"))?;
     let (text, truncated) = inline(&bytes, limit);
     Ok(ReportText { artifact: reference, text, truncated })
 }

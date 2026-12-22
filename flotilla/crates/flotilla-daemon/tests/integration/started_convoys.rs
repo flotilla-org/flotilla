@@ -3,7 +3,10 @@
 //! as an operator through the verb route, on virtual time.
 use std::time::Duration;
 
-use flotilla_daemon_testkit::{daemon::TestDaemon, front_door::invoke_verb};
+use flotilla_daemon_testkit::{
+    daemon::TestDaemon,
+    front_door::{invoke_verb, invoke_verb_on},
+};
 use flotilla_dummy_fleet::{
     catalog::{self, DUMMY_FULFILMENT_KIND},
     SCRIPT_LINE_PREFIX,
@@ -20,7 +23,10 @@ struct Fleet {
 }
 
 async fn fleet() -> Fleet {
-    let fleet = TestDaemon::builder().start().await;
+    fleet_of(TestDaemon::builder().start().await)
+}
+
+fn fleet_of(fleet: TestDaemon) -> Fleet {
     let directory = tempfile::Builder::new().prefix("fv-").tempdir_in("/tmp").expect("socket directory");
     let socket = directory.path().join("flotilla.sock");
     let serving = fleet.serve_socket(&socket);
@@ -47,10 +53,15 @@ impl Fleet {
     /// `convoy.wait` on `convoy` for at most `timeout` seconds, as an operator: its one convoy's
     /// answer.
     async fn wait(&self, convoy: &str, timeout: u64) -> Value {
-        let (status, answer) = invoke_verb(&self.socket, "convoy.wait", convoy, json!({ "timeout": timeout.to_string() })).await;
-        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "convoy.wait: {answer}");
-        let [one] = answer["outcomes"][0]["result"]["convoys"].as_array().cloned().unwrap_or_default().try_into().expect("one convoy");
+        let [one] = self.wait_all(&[convoy], timeout).await.try_into().expect("one convoy");
         one
+    }
+
+    /// `convoy.wait` on all of `convoys` at once: each one's answer.
+    async fn wait_all(&self, convoys: &[&str], timeout: u64) -> Vec<Value> {
+        let (status, answer) = invoke_verb_on(&self.socket, "convoy.wait", convoys, json!({ "timeout": timeout.to_string() })).await;
+        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "convoy.wait: {answer}");
+        answer["outcomes"][0]["result"]["convoys"].as_array().cloned().unwrap_or_default()
     }
 
     /// The messages waiting in the person roles' inboxes.
@@ -221,43 +232,109 @@ async fn an_outside_caller_answers_a_waited_question_and_the_child_receives_it()
     assert!(waiting.iter().all(|item| format!("{}/message:{}", item.inbox, item.message) != message), "answered, it waits no more");
 }
 
-// Behaviour (#5060): across two homes, a person at one answers the question of a convoy started
-// and running at the other. `convoy.wait` at the child's home names the question's message by its
-// address; the person's `message.answer` at their own home runs at the message's home and reaches
-// the stalled seat, which reports what it was told and lands.
-#[tokio::test(start_paused = true)]
-async fn a_person_at_another_home_answers_a_waited_question() {
-    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+/// Two fleets on two homes, `there` started first.
+async fn two_homes() -> (Fleet, Fleet) {
+    let there = fleet_of(TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await);
     tokio::time::advance(Duration::from_secs(1)).await;
-    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
-    TestDaemon::trust(&here, &there).await;
-    let directory = tempfile::Builder::new().prefix("fh-").tempdir_in("/tmp").expect("socket directory");
-    let (socket_there, socket_here) = (directory.path().join("there.sock"), directory.path().join("here.sock"));
-    let serving_there = there.serve_socket(&socket_there);
-    let _serving_here = here.serve_socket(&socket_here);
-    let there = Fleet { fleet: there, socket: socket_there, _serving: serving_there, _directory: directory };
+    let here = fleet_of(TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await);
+    (here, there)
+}
+
+// Behaviour (#5060, #5089): across two homes, `convoy.wait` at a home other than the child's
+// answers as it does at the child's home. A person waiting `here` on a convoy started and running
+// `there` is answered its question with the message it waits in, though no copy of the convoy here
+// holds its stalls; their `message.answer` here reaches the stalled seat, which reports what it
+// was told and lands; and the wait here then answers the report's text, as the wait there does.
+#[tokio::test(start_paused = true)]
+async fn a_person_at_another_home_waits_on_a_convoy_answers_it_and_reads_its_report() {
+    let (here, there) = two_homes().await;
+    TestDaemon::trust(&here.fleet, &there.fleet).await;
     let asking = there.start("asking", "reporter ask=Which-file?").await;
     let record = there.convoy("asking").await.metadata.name;
-    // The child asks at its own home, where the stall-judge tells the person.
+    here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.metadata.name == record).await;
     let mut asked = Value::Null;
     for _ in 0..40 {
-        asked = there.wait(&asking, 30).await;
-        if asked["question"]["message"].is_string() {
+        asked = here.wait(&asking, 30).await;
+        assert!(asked["error"].is_null() && asked["unreached"].is_null(), "its home answers: {asked}");
+        if !asked["question"].is_null() {
             break;
         }
     }
-    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message, there: {asked}")).to_owned();
+    assert_eq!(asked["question"]["text"], json!("Which file?"), "{asked}");
+    let began = tokio::time::Instant::now();
+    let again = here.wait(&asking, 30).await;
+    assert!(began.elapsed() < Duration::from_secs(30) && again == asked, "asked, it answers at once: {again}");
+    let at_home = there.wait(&asking, 1).await;
+    assert_eq!(asked, at_home, "as at its home");
+    let message = asked["question"]["message"].as_str().unwrap_or_else(|| panic!("the question's message: {asked}")).to_owned();
 
     // The person answers once the message has replicated here.
     let named = message.rsplit_once("/message:").expect("a message address").1.to_owned();
-    here.wait("the question's message here", |held: &ResourceObject<flotilla_resources::Message>| held.metadata.name == named).await;
-    let (status, answered) = invoke_verb(&socket_here, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
+    here.fleet.wait("the question's message here", |held: &ResourceObject<flotilla_resources::Message>| held.metadata.name == named).await;
+    let (status, answered) = invoke_verb(&here.socket, "message.answer", &message, json!({ "text": "Look in main.rs." })).await;
     assert_eq!((status, &answered["outcomes"][0]["status"]), (200, &json!("done")), "message.answer here: {answered}");
     let reply = answered["outcomes"][0]["result"]["reply"].as_str().expect("the reply's address");
     assert!(reply.contains("/role:worker/message:"), "to the stalled seat: {reply}");
 
     there.fleet.wait("the child Landed there", landed(&record)).await;
-    let answer = there.wait(&asking, 1).await;
+    let answer = here.wait(&asking, 1).await;
     let report = answer["report"]["text"].as_str().unwrap_or_default();
     assert_eq!(report.matches("Look in main.rs.").count(), 1, "the child was told the answer, once: {answer}");
+    assert_eq!(answer, there.wait(&asking, 1).await, "as at its home");
+}
+
+// Behaviour (#5089): one wait may name convoys of several homes, and answers for each as its home
+// does, in the order named. It answers at once with the one homed here that already asks, and still
+// says what the one homed elsewhere asks, though the wait there was cut short; a wait on the one
+// elsewhere beside one that settles without asking answers its question too.
+#[tokio::test(start_paused = true)]
+async fn one_wait_spans_convoys_of_two_homes() {
+    let (here, there) = two_homes().await;
+    // Started before the homes meet, while each is its own project's home, so each keeps its own.
+    let elsewhere = there.start("elsewhere", "reporter ask=Which-file?").await;
+    let own = here.start("own", "reporter ask=Which-line?").await;
+    let quiet = here.start("quiet", "supervisor").await;
+    TestDaemon::trust(&here.fleet, &there.fleet).await;
+    let copy = here.fleet.wait("the convoy's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "elsewhere").await;
+    let home = |convoy: &ResourceObject<Convoy>| convoy.metadata.annotations.get(flotilla_resources::ORIGIN_ROOT_ANNOTATION).cloned();
+    assert_eq!((home(&copy), home(&here.convoy("own").await)), (Some(there.fleet.home()), None), "each at its own home");
+    for (named, asks) in
+        [([&quiet, &elsewhere], [None, Some("Which file?")]), ([&own, &elsewhere], [Some("Which line?"), Some("Which file?")])]
+    {
+        let mut answers = Vec::new();
+        for _ in 0..40 {
+            answers = here.wait_all(&named.map(String::as_str), 30).await;
+            if answers.iter().zip(asks).all(|(answer, asks)| answer["question"].is_null() == asks.is_none()) {
+                break;
+            }
+        }
+        assert_eq!(answers.len(), 2, "{answers:?}");
+        for ((answer, convoy), asks) in answers.iter().zip(named).zip(asks) {
+            assert_eq!(answer["convoy"], json!(convoy), "in the order named: {answers:?}");
+            assert!(answer["error"].is_null() && answer["unreached"].is_null(), "{answer}");
+            assert_eq!(answer["question"]["text"].as_str(), asks, "{answer}");
+            assert_eq!(answer["question"]["message"].is_string(), asks.is_some(), "{answer}");
+        }
+    }
+}
+
+// Behaviour (#5089): while a convoy's home does not answer, a wait elsewhere still answers from the
+// copy it holds and says the home was not reached, so a question it cannot see is not taken for
+// none; and it never calls the report gone, since the home may hold it.
+#[tokio::test(start_paused = true)]
+async fn a_wait_whose_convoys_home_is_unreachable_says_so_and_answers_from_its_copy() {
+    let (here, there) = two_homes().await;
+    // Linked without trust: each home's records replicate, but Tender holds no way to call it.
+    let _linked = TestDaemon::link(&here.fleet, &there.fleet).await;
+    let child = there.start("child", "reporter").await;
+    let record = there.convoy("child").await.metadata.name;
+    here.fleet.wait("the child's copy Landed here", landed(&record)).await;
+    let answer = here.wait(&child, 1).await;
+    assert_eq!(answer["phase"], json!("Landed"), "{answer}");
+    assert!(answer["unreached"].as_str().unwrap_or_default().contains("there's front door"), "names the home: {answer}");
+    let report = &answer["report"];
+    assert!(report["artifact"].as_str().unwrap_or_default().starts_with("artifact/"), "{answer}");
+    // The report's record is held here as a copy; its body is not, and the home that has it is named.
+    let error = report["error"].as_str().unwrap_or_default();
+    assert!(error.contains("body") && error.contains("there's front door"), "{answer}");
 }
