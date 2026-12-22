@@ -79,6 +79,21 @@ pub trait ExecutorActionPort: Send + Sync {
     async fn tracked_repo_identity_for_path(&self, repo_path: &Path) -> Option<RepoIdentity>;
 }
 
+/// The local checkout of the repository `selector` names, read through `port`.
+pub async fn resolve_repo_selector(
+    port: &dyn ExecutorActionPort,
+    selector: &RepoSelector,
+) -> Result<PathBuf, flotilla_protocol::DispatcherError> {
+    let repository = port.repository_for_selector(selector).await?;
+    let key = repository.spec.key();
+    port.local_checkout_for_repository(&key).await?.ok_or_else(|| {
+        flotilla_protocol::DispatcherError::new(
+            flotilla_protocol::DispatcherErrorClass::Missing,
+            format!("Repository {key} has no available checkout on this host"),
+        )
+    })
+}
+
 pub struct ExecutorActions<'a> {
     pub port: &'a dyn ExecutorActionPort,
     pub namespace: &'a std::sync::RwLock<String>,
@@ -138,18 +153,6 @@ impl ExecutorActions<'_> {
             ran_at: None,
         });
         id
-    }
-
-    /// The local checkout of the repository `selector` names.
-    async fn resolve_repo_selector(&self, selector: &RepoSelector) -> Result<PathBuf, flotilla_protocol::DispatcherError> {
-        let repository = self.port.repository_for_selector(selector).await?;
-        let key = repository.spec.key();
-        self.port.local_checkout_for_repository(&key).await?.ok_or_else(|| {
-            flotilla_protocol::DispatcherError::new(
-                flotilla_protocol::DispatcherErrorClass::Missing,
-                format!("Repository {key} has no available checkout on this host"),
-            )
-        })
     }
 
     pub async fn execute_action_resource_apply(&self, id: u64, command: &Command) -> Result<u64, String> {
@@ -351,7 +354,7 @@ impl ExecutorActions<'_> {
         let CommandAction::UntrackRepo { repo } = &command.action else {
             return Err("UntrackRepo action selected the wrong handler".into());
         };
-        let repo_path = match self.resolve_repo_selector(repo).await {
+        let repo_path = match resolve_repo_selector(self.port, repo).await {
             Ok(path) => path,
             Err(tracked_error) => self.port.resolve_observation_root_selector(repo).map_err(|_| tracked_error)?,
         };

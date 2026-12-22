@@ -3212,20 +3212,6 @@ impl InProcessDaemon {
         .await
     }
 
-    async fn resolve_repo_selector(
-        &self,
-        selector: &flotilla_protocol::RepoSelector,
-    ) -> Result<PathBuf, flotilla_protocol::DispatcherError> {
-        let repository = self.repository_for_selector(selector).await?;
-        let key = repository.spec.key();
-        self.local_checkout_for_repository(&key).await?.ok_or_else(|| {
-            flotilla_protocol::DispatcherError::new(
-                flotilla_protocol::DispatcherErrorClass::Missing,
-                format!("Repository {key} has no available checkout on this host"),
-            )
-        })
-    }
-
     fn resolve_observation_root_selector(&self, selector: &flotilla_protocol::RepoSelector) -> Result<PathBuf, String> {
         let roots = self.config.load_observation_roots()?;
         match selector {
@@ -3286,18 +3272,20 @@ impl InProcessDaemon {
         use flotilla_protocol::CommandAction;
 
         match &command.action {
-            CommandAction::Checkout { repo, .. } => self.resolve_repo_selector(repo).await.map_err(String::from),
+            CommandAction::Checkout { repo, .. } => executor_actions::resolve_repo_selector(self, repo).await.map_err(String::from),
             CommandAction::RemoveCheckout { checkout, .. } => {
                 if let Some(selector) = command.context_repo.as_ref() {
-                    self.resolve_repo_selector(selector).await.map_err(String::from)
+                    executor_actions::resolve_repo_selector(self, selector).await.map_err(String::from)
                 } else {
                     self.resolve_checkout_selector(checkout).await.map(|(repo, _)| repo)
                 }
             }
-            CommandAction::Refresh { repo: Some(selector) } => self.resolve_repo_selector(selector).await.map_err(String::from),
+            CommandAction::Refresh { repo: Some(selector) } => {
+                executor_actions::resolve_repo_selector(self, selector).await.map_err(String::from)
+            }
             CommandAction::FetchCheckoutStatus { .. } | CommandAction::ArchiveSession { .. } | CommandAction::GenerateBranchName { .. } => {
                 let selector = command.context_repo.as_ref().ok_or_else(|| "command requires repo context".to_string())?;
-                self.resolve_repo_selector(selector).await.map_err(String::from)
+                executor_actions::resolve_repo_selector(self, selector).await.map_err(String::from)
             }
             _ => Err("command does not resolve to a single repo".to_string()),
         }
@@ -6039,10 +6027,7 @@ impl DaemonHandle for InProcessDaemon {
     }
 }
 
-impl InProcessDaemon {}
-
 impl InProcessDaemon {
-    /// Access the environment collaborator used for discovery and registration.
     /// The crew service: crew outcomes, lifecycle teardown, turns and message delivery.
     pub fn crew(&self) -> &CrewService {
         &self.crew
@@ -6053,6 +6038,7 @@ impl InProcessDaemon {
         &self.admission
     }
 
+    /// Access the environment collaborator used for discovery and registration.
     pub fn environment_manager(&self) -> &EnvironmentManager {
         &self.environment_manager
     }
