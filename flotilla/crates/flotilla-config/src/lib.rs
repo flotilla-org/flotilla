@@ -544,11 +544,27 @@ fn default_artifact_retention_days() -> BTreeMap<String, u64> {
 
 /// Host-local event relay settings. The token is read from a daemon-owned file;
 /// this path is never included in a vessel's staged credential set.
-#[derive(Debug, Clone, Deserialize, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
 pub struct RelayConfig {
     pub endpoint: String,
     pub install_id: String,
     pub consumer_token_file: PathBuf,
+}
+
+impl RelayConfig {
+    /// The install's consumer token, read from its file on every call so a rotation takes effect
+    /// at once. An unreadable or empty file is refused, naming the file and never its contents.
+    pub async fn consumer_token(&self) -> Result<String, String> {
+        let path = self.consumer_token_file.display();
+        let token = tokio::fs::read_to_string(&self.consumer_token_file)
+            .await
+            .map_err(|error| format!("read relay consumer token file `{path}`: {error}"))?;
+        let token = token.trim();
+        if token.is_empty() {
+            return Err(format!("relay consumer token file `{path}` is empty"));
+        }
+        Ok(token.to_string())
+    }
 }
 
 /// `[notify]` in `daemon.toml` (#4961): the push services this host publishes on when a Message
