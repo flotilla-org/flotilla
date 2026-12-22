@@ -462,7 +462,7 @@ async fn the_planners_read_a_host_by_name_and_hear_its_changes() {
         let records = Arc::clone(&records);
         async move { records.apply("b1", None, &BTreeMap::new(), &BTreeMap::new(), &spec).await.expect("apply") }
     };
-    let changed = RecordChange::Changed { name: "b1".into(), home: "kiwi".into() };
+    let changed = RecordChange::Changed { name: "b1".into(), home: "alpha".into() };
     let cap = || HostRecords::get(records.as_ref(), "b1").expect("read").map(|host| host.max_vessels);
 
     assert_eq!(cap(), None);
