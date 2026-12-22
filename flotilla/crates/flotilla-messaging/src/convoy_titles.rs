@@ -1,8 +1,6 @@
 //! Convoy titles resolved to addresses, nearest first (#4959). A title is what people call a
 //! convoy; a message always names the address the title resolved to, never the title.
 
-use std::fmt::Write;
-
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_resources::convoy::engine::convoy_reference_address;
 use serde::{Deserialize, Serialize};
@@ -31,17 +29,6 @@ pub enum TitleLevel {
     Fleet,
 }
 
-impl TitleLevel {
-    fn describe(self) -> &'static str {
-        match self {
-            Self::StartedByYou => "started by you",
-            Self::OwnConvoy => "your own convoy",
-            Self::Project => "in your project",
-            Self::Fleet => "in the fleet",
-        }
-    }
-}
-
 /// One convoy a title names: its address, what a message to it names.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TitledConvoy {
@@ -59,28 +46,6 @@ pub struct TitledContacts {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub level: Option<TitleLevel>,
     pub candidates: Vec<TitledConvoy>,
-}
-
-impl TitledContacts {
-    pub fn render(&self) -> String {
-        let mut text = format!("\n## Title `{}`\n\n", self.title);
-        match self.level {
-            None => text.push_str("No convoy has this title.\n"),
-            Some(level) => {
-                if self.candidates.len() > 1 {
-                    writeln!(text, "{} convoys {} have this title; name one by its address:", self.candidates.len(), level.describe())
-                        .expect("String write");
-                } else {
-                    writeln!(text, "One convoy {} has this title:", level.describe()).expect("String write");
-                }
-                for candidate in &self.candidates {
-                    writeln!(text, "- `{}` (convoy `{}`, project `{}`)", candidate.address, candidate.name, candidate.project)
-                        .expect("String write");
-                }
-            }
-        }
-        text
-    }
 }
 
 /// Every convoy held in `namespace`, to resolve a title over.

@@ -331,7 +331,10 @@ impl LeafSubscriptionTable {
                     }
                 };
                 let mut brief = if active_conflict {
-                    format!("{}\n\nPR #{number} is conflicting. Rebase onto the current base branch, rerun the gates, push, and continue shepherding the PR. Stage only the files you resolved (`git add <path>`), never `git add -A` or `git add .` during a rebase.", rule.brief.trim())
+                    flotilla_agent::prompts::render(
+                        flotilla_agent::prompts::TURN_CONFLICT,
+                        serde_json::json!({ "brief": rule.brief.trim(), "number": number }),
+                    )
                 } else if active_probe {
                     let checks = match cr.checks.value {
                         Some(ObservedChecks::Pass) => "pass",
@@ -344,9 +347,20 @@ impl LeafSubscriptionTable {
                         Some(false) => "false",
                         None => "unknown",
                     };
-                    format!(
-                        "{}\n\n## Turn firing context\n\n- Condition source: `{source}`\n- Head SHA: `{head_sha}`\n- Checks: {checks}\n{}- Review actionable at head: {actionable_review}\n- Durable convoy record: `{namespace}/{convoy_name}`\n- Target crew: `{}/{}`\n",
-                        rule.brief.trim(), failing_checks_brief(cr), rule.to.vessel, rule.to.role,
+                    flotilla_agent::prompts::render(
+                        flotilla_agent::prompts::TURN_FIRING_CONTEXT,
+                        serde_json::json!({
+                            "brief": rule.brief.trim(),
+                            "source": source,
+                            "probe": {
+                                "head_sha": head_sha,
+                                "checks": checks,
+                                "failing_checks": failing_checks(cr),
+                                "actionable_review": actionable_review,
+                            },
+                            "convoy": format!("{namespace}/{convoy_name}"),
+                            "crew": format!("{}/{}", rule.to.vessel, rule.to.role),
+                        }),
                     )
                 } else {
                     claim_at
@@ -418,10 +432,12 @@ impl LeafSubscriptionTable {
                         )))
                     }
                 };
-                let observation = format!(
-                    "- Issue updated at: `{updated_at}`\n- Issue state: {:?}\n- Issue labels: {:?}\n",
-                    issue.state.value, issue.labels.value
-                );
+                let observation = serde_json::json!({
+                    "kind": "issue",
+                    "updated_at": updated_at.to_string(),
+                    "state": format!("{:?}", issue.state.value),
+                    "labels": format!("{:?}", issue.labels.value),
+                });
                 let brief = claim_at
                     .map(|claim_at| {
                         compose_subject_turn_brief(
@@ -429,7 +445,7 @@ impl LeafSubscriptionTable {
                             source,
                             rule,
                             leaf,
-                            &observation,
+                            observation,
                             claim_at,
                             claim.and_then(|claim| claim.decision_ledger_ref.as_deref()),
                         )
@@ -497,11 +513,13 @@ impl LeafSubscriptionTable {
                     return Ok(());
                 }
                 let evidence_at = artifact.spec.recorded_at.unwrap_or(artifact.metadata.creation_timestamp);
-                let observation = format!(
-                    "- Artifact: `{name}`\n- Subject: `{subject}`\n- Digest: `{}`\n- Summary: `{}`\n",
-                    artifact.spec.digest,
-                    serde_json::to_string(&artifact.spec.summary).map_err(|error| error.to_string())?
-                );
+                let observation = serde_json::json!({
+                    "kind": "artifact",
+                    "name": name.to_string(),
+                    "subject": subject.to_string(),
+                    "digest": artifact.spec.digest.to_string(),
+                    "summary": serde_json::to_string(&artifact.spec.summary).map_err(|error| error.to_string())?,
+                });
                 let brief = claim_at
                     .map(|claim_at| {
                         compose_subject_turn_brief(
@@ -509,7 +527,7 @@ impl LeafSubscriptionTable {
                             source,
                             rule,
                             leaf,
-                            &observation,
+                            observation,
                             claim_at,
                             claim.and_then(|claim| claim.decision_ledger_ref.as_deref()),
                         )
@@ -696,19 +714,9 @@ pub(super) fn change_request_turn_revision(leaf: &Leaf, cr: &flotilla_resources:
     })
 }
 
-/// The failing checks of `cr` as brief lines, each with the link to its run.
-fn failing_checks_brief(cr: &flotilla_resources::ChangeRequestStatus) -> String {
-    if cr.failing_checks.is_empty() {
-        return String::new();
-    }
-    let mut lines = String::from("- Failing checks:\n");
-    for check in &cr.failing_checks {
-        match &check.url {
-            Some(url) => lines.push_str(&format!("  - `{}`: {url}\n", check.name)),
-            None => lines.push_str(&format!("  - `{}` (the forge gives no link)\n", check.name)),
-        }
-    }
-    lines
+/// The failing checks of `cr`, each with the link to its run, for a turn's firing context.
+fn failing_checks(cr: &flotilla_resources::ChangeRequestStatus) -> Vec<serde_json::Value> {
+    cr.failing_checks.iter().map(|check| serde_json::json!({ "name": check.name, "url": check.url })).collect()
 }
 
 /// True when an episode's recorded revision is `progress` itself or a repeat
@@ -738,28 +746,31 @@ pub(super) fn compose_change_request_turn_brief(
 ) -> String {
     let review_link = match (&leaf.address, leaf.field_path.as_str()) {
         (LeafAddress::ChangeRequest { service, scope, number }, ".review.actionable-at-head") if service == "github.com" => {
-            format!("- Review feedback: https://github.com/{scope}/pull/{number}\n")
+            Some(format!("https://github.com/{scope}/pull/{number}"))
         }
-        _ => String::new(),
+        _ => None,
     };
-    let observation = format!(
-        "- Head SHA: `{}`\n- Review actionable at head: {:?}\n{}- Checks: {:?}\n{}- Mergeability: {:?}\n",
-        cr.head_sha.value.as_deref().unwrap_or("unknown"),
-        cr.review.actionable_at_head.value,
-        review_link,
-        cr.checks.value,
-        failing_checks_brief(cr),
-        cr.mergeable.value,
-    );
-    compose_subject_turn_brief(convoy, source, rule, leaf, &observation, claim_at, decision_ledger_ref)
+    let observation = serde_json::json!({
+        "kind": "change_request",
+        "head_sha": cr.head_sha.value.as_deref().unwrap_or("unknown"),
+        "actionable_review": format!("{:?}", cr.review.actionable_at_head.value),
+        "review_link": review_link,
+        "checks": format!("{:?}", cr.checks.value),
+        "failing_checks": failing_checks(cr),
+        "mergeability": format!("{:?}", cr.mergeable.value),
+    });
+    compose_subject_turn_brief(convoy, source, rule, leaf, observation, claim_at, decision_ledger_ref)
 }
 
+/// A turn's brief and its firing context: the condition that fired, what was observed of its
+/// subject (`observation`, a `kind` and that kind's facts), the claim it fired past and the
+/// convoy's repositories.
 pub(super) fn compose_subject_turn_brief(
     convoy: &ResourceObject<Convoy>,
     source: &str,
     rule: &TurnDeliveryRule,
     leaf: &Leaf,
-    observation: &str,
+    observation: serde_json::Value,
     claim_at: DateTime<Utc>,
     decision_ledger_ref: Option<&str>,
 ) -> String {
@@ -767,19 +778,22 @@ pub(super) fn compose_subject_turn_brief(
         .spec
         .repositories
         .iter()
-        .map(|repo| format!("- {}: branch `{}` → `{}`", repo.url, repo.source_ref, repo.target_ref))
-        .collect::<Vec<_>>()
-        .join("\n");
-    format!(
-        "{}\n\n## Turn firing context\n\n- Condition source: `{source}`\n- Fired leaf: `{leaf:?}`\n{}- Claim durability fence: `{}`\n- Decision ledger: {}\n- Durable convoy record: `{}/{}`\n- Target crew: `{}/{}`\n\n## Repositories and branches\n\n{}\n",
-        rule.brief.trim(),
-        observation,
-        claim_at.to_rfc3339(),
-        decision_ledger_ref.unwrap_or("MISSING (crew completed without a decision ledger)"),
-        convoy.metadata.namespace,
-        convoy.metadata.name,
-        rule.to.vessel,
-        rule.to.role,
-        repositories,
+        .map(|repo| serde_json::json!({ "url": repo.url, "source_ref": repo.source_ref, "target_ref": repo.target_ref }))
+        .collect::<Vec<_>>();
+    flotilla_agent::prompts::render(
+        flotilla_agent::prompts::TURN_FIRING_CONTEXT,
+        serde_json::json!({
+            "brief": rule.brief.trim(),
+            "source": source,
+            "fired": {
+                "leaf": format!("{leaf:?}"),
+                "observation": observation,
+                "claim_fence": claim_at.to_rfc3339(),
+                "decision_ledger": decision_ledger_ref,
+                "repositories": repositories,
+            },
+            "convoy": format!("{}/{}", convoy.metadata.namespace, convoy.metadata.name),
+            "crew": format!("{}/{}", rule.to.vessel, rule.to.role),
+        }),
     )
 }

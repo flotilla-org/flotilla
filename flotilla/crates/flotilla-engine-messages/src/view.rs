@@ -237,6 +237,24 @@ pub fn turn_header(resource: &Resource<Message>, roles: &FleetRoles, lookups: &d
     })
 }
 
+/// What an engine message's turn says of it when [`turn_header`] cannot spell it: its parties as
+/// the engine stores them and no subject, so the turn still reaches its receiver framed.
+pub fn unspelled_turn_header(resource: &Resource<Message>) -> TurnHeader {
+    let spec = resource.spec();
+    TurnHeader {
+        sender: spec.sender.to_string(),
+        receiver: spec.inbox.to_string(),
+        relation: old_relation(spec.relation),
+        subject: None,
+        expects: match spec.expectation {
+            Expectation::Nothing => Expects::Nothing,
+            Expectation::Reply => Expects::Reply,
+            Expectation::Outcome { .. } => Expects::Outcome,
+        },
+        body: body_text(spec.body.value()),
+    }
+}
+
 fn old_relation(relation: Relation) -> MessageRelation {
     match relation {
         Relation::Supervisor => MessageRelation::Supervisor,
