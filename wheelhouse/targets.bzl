@@ -388,6 +388,10 @@ def targets():
                 "-lGL",
                 "-lEGL",
                 "-lfreetype",
+                # Buck builds Jackstay with its Linux backend, which the
+                # session in wheelhouse-ffi links (native/build.sh's Cargo
+                # build leaves the backend off).
+                "-lpipewire-0.3",
             ] + LINUX_LIBS,
         }),
     )
