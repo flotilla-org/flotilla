@@ -102,14 +102,8 @@ fn hold_coordinator() -> std::fs::File {
     lock
 }
 
-fn open_channel(packet: &mut UnixStream, channel: u32) {
-    let open = OpenChannel {
-        channel,
-        session_id: "same".into(),
-        role: ChannelRole::Watcher,
-        take: false,
-        identity: AttachmentIdentity::default(),
-    };
+fn open_channel(packet: &mut UnixStream, channel: u32, role: ChannelRole) {
+    let open = OpenChannel { channel, session_id: "same".into(), role, take: false, identity: AttachmentIdentity::default() };
     PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL, &open).unwrap().write(packet).unwrap();
 }
 
@@ -374,7 +368,7 @@ fn output_admission_packet_watcher_blocks_reverse_stream_until_channel_close() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    open_channel(&mut packet, 1);
+    open_channel(&mut packet, 1, ChannelRole::Watcher);
     assert_eq!(PacketFrame::read(&mut packet).unwrap().msg_type, MSG_SESSION_ROLE);
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
     PacketFrame::new(CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL, &CloseChannel { channel: 1, reason: None })
@@ -401,7 +395,7 @@ fn output_admission_failed_packet_open_does_not_leave_a_lease() {
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
-    open_channel(&mut packet, 1);
+    open_channel(&mut packet, 1, ChannelRole::Watcher);
     let frame = PacketFrame::read(&mut packet).unwrap();
     assert_eq!(frame.msg_type, MSG_CONTROL_ERROR, "passthrough cannot render a packet channel");
     let (_ba, head) = a.connect("watch", Some(&b.context()));
@@ -467,9 +461,8 @@ fn output_admission_activity_membership_retries_transient_coordinator_contention
     rejected(&a, "watch", Some(&b.context()), 409, "cycle");
 }
 
-// While another daemon holds the coordinator, every kind of subscription waits
-// for its verdict instead of being refused, the daemon goes on serving others,
-// and frames sent behind a waiting channel open keep their order.
+// While another daemon holds the coordinator, every kind of stream upgrade waits
+// for its verdict instead of being refused, and the daemon goes on serving others.
 #[test]
 fn output_admission_waits_for_a_busy_coordinator_without_stalling_the_daemon() {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
@@ -493,28 +486,35 @@ fn output_admission_waits_for_a_busy_coordinator_without_stalling_the_daemon() {
         let head = read_head(&mut waiting);
         assert!(head.starts_with(verdict), "{action}: {head}");
     }
+}
 
+// A channel open sent while another daemon holds the coordinator is not
+// refused, and the frames sent behind it reach the channel once it opens.
+#[cfg(feature = "ghostty-vt")]
+#[test]
+fn output_admission_keeps_frames_behind_a_waiting_channel_open() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Session::new("one");
+    let b = Session::with_engine("two", VtEngineKind::Ghostty);
     let (mut packet, head) = b.connect("connect", Some(&a.context()));
     assert!(head.starts_with("HTTP/1.1 101"), "{head}");
     PacketFrame::read(&mut packet).unwrap();
     PacketFrame::read(&mut packet).unwrap();
     let lock = hold_coordinator();
-    // The passthrough engine renders no channel, so each open that is admitted
-    // is answered with an error naming its channel.
-    open_channel(&mut packet, 1);
-    open_channel(&mut packet, 2);
+    open_channel(&mut packet, 1, ChannelRole::Controller);
+    PacketFrame::new(1, MSG_SESSION_RESIZE, &Resize { cols: 77, rows: 13 }).unwrap().write(&mut packet).unwrap();
     // The second answer comes a whole pass after the frames were sent.
     b.service.inspect("same").unwrap();
     b.service.inspect("same").unwrap();
     lock.unlock().unwrap();
-    for channel in [1, 2] {
-        let error = loop {
-            let frame = PacketFrame::read(&mut packet).unwrap();
-            if frame.msg_type == MSG_CONTROL_ERROR {
-                break frame.decode::<ControlError>().unwrap();
-            }
-        };
-        assert_eq!(error.channel, channel);
-        assert!(!error.message.contains("busy"), "{}", error.message);
-    }
+    // The channel's first frame: an error would come on the control channel.
+    let frame = loop {
+        let frame = PacketFrame::read(&mut packet).unwrap();
+        if frame.channel == 1 || frame.msg_type == MSG_CONTROL_ERROR {
+            break frame;
+        }
+    };
+    assert_eq!(frame.msg_type, cleat::packet::MSG_SESSION_ROLE);
+    let terminal = b.service.inspect("same").unwrap().terminal;
+    assert_eq!((terminal.cols, terminal.rows), (77, 13));
 }
