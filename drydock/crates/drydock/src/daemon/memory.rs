@@ -174,8 +174,9 @@ impl Daemon {
         let (asked, room) = if whole { (limit, environments == 0) } else { (request.size.memory_bytes, request.size.memory_bytes <= free) };
         if !room {
             let asks = if whole { format!("the whole machine's {}", amount(asked)) } else { amount(asked) };
+            let holding = if environments == 1 { "1 environment holds".to_owned() } else { format!("{environments} environments hold") };
             let reason = format!(
-                "{provider}'s machine has {} of memory free and this environment asks for {asks}: {environments} environments hold {} of its {}",
+                "{provider}'s machine has {} of memory free and this environment asks for {asks}: {holding} {} of its {}",
                 amount(free),
                 amount(taken),
                 amount(limit)

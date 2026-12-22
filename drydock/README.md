@@ -282,6 +282,7 @@ audience = ["3f1c…", "a90b…"]
 
 Without the section it is not published. drydockd publishes when it starts and
 again whenever Tender starts, and withdraws when it stops or reloads.
+`scripts/live-shared-machine.py` checks all of this on a real machine and its engine.
 
 ### Machine memory
 
