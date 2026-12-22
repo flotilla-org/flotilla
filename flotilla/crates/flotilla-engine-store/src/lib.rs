@@ -89,10 +89,8 @@ pub const RETIRED_TABLES: &[&str] = &["convoy_quota", "account_binding_candidate
 /// table no kind declares, and an older entry's rows for one are left out, so this only discards
 /// the retired rows. Run it before the store opens; on a store without them it changes nothing.
 pub fn drop_retired_tables(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
-    let batch: String = RETIRED_TABLES
-        .iter()
-        .map(|table| format!("DROP VIEW IF EXISTS \"{table}_view\";\nDROP TABLE IF EXISTS \"{table}\";\n"))
-        .collect();
+    let batch: String =
+        RETIRED_TABLES.iter().map(|table| format!("DROP VIEW IF EXISTS \"{table}_view\";\nDROP TABLE IF EXISTS \"{table}\";\n")).collect();
     connection.execute_batch(&batch)
 }
 

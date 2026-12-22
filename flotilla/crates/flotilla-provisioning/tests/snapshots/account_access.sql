@@ -67,6 +67,7 @@ CREATE TABLE "account_binding" (
   "selection" TEXT NOT NULL,
   "selection_pinned_by" TEXT,
   "selection_index" INTEGER,
+  "selection_chance_ppm" INTEGER,
   "opened_at" INTEGER NOT NULL,
   "state" TEXT NOT NULL,
   "state_since" INTEGER NOT NULL,
@@ -75,6 +76,7 @@ CREATE TABLE "account_binding" (
   CHECK (CASE WHEN "selection" = 'pn'
       THEN "selection_pinned_by" IS NOT NULL
       AND "selection_index" IS NULL
+      AND "selection_chance_ppm" IS NULL
       END),
   CHECK (CASE WHEN "selection" = 'dr'
       THEN "selection_index" IS NOT NULL
@@ -95,19 +97,6 @@ CREATE TABLE "account_binding_grants" (
   "account_binding" INTEGER NOT NULL,
   "key" INTEGER NOT NULL REFERENCES "strings" ("id"),
   "scope" TEXT NOT NULL,
-  PRIMARY KEY ("account_binding", "key"),
-  FOREIGN KEY ("account_binding") REFERENCES "account_binding" ("id") ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
-CREATE TABLE "account_binding_candidates" (
-  "account_binding" INTEGER NOT NULL,
-  "value" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  PRIMARY KEY ("account_binding", "value"),
-  FOREIGN KEY ("account_binding") REFERENCES "account_binding" ("id") ON DELETE CASCADE
-) STRICT, WITHOUT ROWID;
-CREATE TABLE "account_binding_exclusions" (
-  "account_binding" INTEGER NOT NULL,
-  "key" INTEGER NOT NULL REFERENCES "strings" ("id"),
-  "value" TEXT NOT NULL,
   PRIMARY KEY ("account_binding", "key"),
   FOREIGN KEY ("account_binding") REFERENCES "account_binding" ("id") ON DELETE CASCADE
 ) STRICT, WITHOUT ROWID;
@@ -157,6 +146,7 @@ CREATE VIEW "account_binding_view" AS SELECT
   (SELECT "name" FROM "codes" WHERE "kind" = 'ab' AND "field" = 'selection' AND "code" = "account_binding"."selection") AS "selection",
   "account_binding"."selection_pinned_by",
   "account_binding"."selection_index",
+  "account_binding"."selection_chance_ppm",
   "account_binding"."opened_at",
   (SELECT "name" FROM "codes" WHERE "kind" = 'ab' AND "field" = 'state' AND "code" = "account_binding"."state") AS "state",
   "account_binding"."state_since",
@@ -168,15 +158,6 @@ CREATE VIEW "account_binding_grants_view" AS SELECT
   (SELECT "s" FROM "strings" WHERE "id" = "account_binding_grants"."key") AS "key",
   "account_binding_grants"."scope"
 FROM "account_binding_grants";
-CREATE VIEW "account_binding_candidates_view" AS SELECT
-  "account_binding_candidates"."account_binding",
-  (SELECT "s" FROM "strings" WHERE "id" = "account_binding_candidates"."value") AS "value"
-FROM "account_binding_candidates";
-CREATE VIEW "account_binding_exclusions_view" AS SELECT
-  "account_binding_exclusions"."account_binding",
-  (SELECT "s" FROM "strings" WHERE "id" = "account_binding_exclusions"."key") AS "key",
-  "account_binding_exclusions"."value"
-FROM "account_binding_exclusions";
 CREATE VIEW "account_binding_epochs_view" AS SELECT
   "account_binding_epochs"."account_binding",
   "account_binding_epochs"."pos",

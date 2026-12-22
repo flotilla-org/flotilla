@@ -36,6 +36,7 @@ use crate::account_pace::{self, AccountPace};
 use crate::agent_draw::AccountsFor;
 use crate::random::RandomSource;
 use crate::support::{authoritative_placement_host, is_ssh_host, placement_target_host};
+use flotilla_protocol::decisions::AccountWorking;
 
 /// The requester an alternative set belongs to: one agent crew of one vessel.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,7 +104,10 @@ impl Judged {
     /// Each usable candidate's weight in the draw, in [`RequesterAlternatives::usable`]'s order:
     /// an account with no reading is on pace.
     fn weights(&self, usable: &[&CredentialName]) -> Vec<f64> {
-        usable.iter().map(|credential| self.paces.get(*credential).map_or(AccountPace::default().weight(), AccountPace::weight)).collect()
+        usable
+            .iter()
+            .map(|credential| self.paces.get(*credential).map_or(account_pace::weight(&AccountPace::default()), account_pace::weight))
+            .collect()
     }
 
     /// The judgements of `credentials`, for a draw's working.
@@ -455,10 +459,12 @@ async fn check_at_host(
 }
 
 /// A selected credential and how it was chosen.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Selected {
     pub credential: CredentialName,
     pub selection: Selection,
+    /// How it was chosen, as the `dispatch.account` span logs it (#5047).
+    pub working: AccountWorking,
 }
 
 /// The accounts usable for this start (#5044), before any agent is drawn: for each agent role of
@@ -625,14 +631,68 @@ fn limited(item: &str, limit: &UsageLimitEntry) -> String {
 
 /// Select one credential (#3882 as amended by #3884 and #5046): an authorized, usable pin wins; an
 /// unauthorized or unusable pin refuses; otherwise a draw over the usable candidates by pace
-/// ([`AccountPace::weight`]), which is the uniform draw it always was while every candidate is on
-/// pace, as with no readings.
+/// ([`account_pace::weight`]), which is the uniform draw it always was while every candidate is on
+/// pace, as with no readings. The draw's working is logged on the `dispatch.account` span, refused
+/// or not, and the selection carries it for the launch's decision document (#5047).
 pub fn select(
     alternatives: &RequesterAlternatives,
     pin: Option<(&str, &str)>,
     judged: &Judged,
     random: &dyn RandomSource,
 ) -> Result<Selected, String> {
+    let mut working = account_working(alternatives, judged);
+    let chosen = choose(alternatives, pin, judged, random);
+    match &chosen {
+        Ok((credential, selection, odds)) => {
+            working.odds = odds.clone();
+            working.drawn = Some(credential.0.to_string());
+            if let Selection::Pin { pinned_by } = selection {
+                working.pinned_by = Some(pinned_by.to_string());
+            }
+        }
+        Err(refusal) => working.refusal = Some(refusal.clone()),
+    }
+    log_account_draw(&alternatives.requester.role, random.seed(), &working);
+    let (credential, selection, _) = chosen?;
+    Ok(Selected { credential, selection, working })
+}
+
+/// The account draw's working before the choice: the candidates, the exclusions and the paces.
+fn account_working(alternatives: &RequesterAlternatives, judged: &Judged) -> AccountWorking {
+    let requester = &alternatives.requester;
+    AccountWorking {
+        requirement: requester.access.0.to_string(),
+        item: requester.item.clone(),
+        vessel: requester.vessel.clone(),
+        candidates: alternatives.candidates.keys().map(|name| name.0.to_string()).collect(),
+        excluded: alternatives.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
+        paces: judged.of(alternatives.candidates.keys().map(|name| &*name.0)),
+        ..AccountWorking::default()
+    }
+}
+
+/// The account draw's working, on the `dispatch.account` span the OpenTelemetry path exports, as
+/// `dispatch.draw` carries the agent draw's.
+fn log_account_draw(role: &str, seed: u64, working: &AccountWorking) {
+    let encoded = serde_json::to_string(working).unwrap_or_else(|error| format!("unencodable working: {error}"));
+    let span = tracing::info_span!("dispatch.account", role, seed, working = %encoded);
+    let _entered = span.enter();
+    match (&working.drawn, &working.refusal) {
+        (_, Some(reason)) => tracing::warn!(role, %reason, "no account could be chosen"),
+        (Some(credential), None) => {
+            tracing::info!(role, %credential, p = working.odds.get(credential).copied().unwrap_or(1.0), "account chosen")
+        }
+        (None, None) => {}
+    }
+}
+
+/// The credential, how it was chosen and each usable candidate's chance, or why none can be.
+fn choose(
+    alternatives: &RequesterAlternatives,
+    pin: Option<(&str, &str)>,
+    judged: &Judged,
+    random: &dyn RandomSource,
+) -> Result<(CredentialName, Selection, BTreeMap<String, f64>), String> {
     let requester = &alternatives.requester;
     if let Some((pin, pinned_by)) = pin {
         let credential = CredentialName(pin.to_string().into());
@@ -645,7 +705,8 @@ pub fn select(
         if let Some(reason) = alternatives.exclusions.get(&credential) {
             return Err(format!("account pin `{pin}` for role `{}` is refused: {reason}", requester.role));
         }
-        return Ok(Selected { credential, selection: Selection::Pin { pinned_by: pinned_by.to_string().into() } });
+        let odds = BTreeMap::from([(pin.to_owned(), 1.0)]);
+        return Ok((credential, Selection::Pin { pinned_by: pinned_by.to_string().into() }, odds));
     }
     let usable = alternatives.usable();
     if usable.is_empty() {
@@ -658,15 +719,11 @@ pub fn select(
         crate::agent_draw::pick(&weights, random)
     };
     let total: f64 = weights.iter().sum();
-    tracing::info!(
-        role = %requester.role,
-        credential = %usable[index],
-        p = weights[index] / total,
-        weights = ?usable.iter().zip(&weights).map(|(name, weight)| (name.0.to_string(), *weight)).collect::<Vec<_>>(),
-        "account drawn by pace"
-    );
+    let odds: BTreeMap<String, f64> = usable.iter().zip(&weights).map(|(name, weight)| (name.0.to_string(), weight / total)).collect();
+    let chance_ppm = Some(flotilla_resources::account_access::ppm_of(weights[index] / total));
+    let credential = usable[index].clone();
     let index = u32::try_from(index).map_err(|_| "too many candidates for a draw".to_string())?;
-    Ok(Selected { credential: usable[index as usize].clone(), selection: Selection::Draw { index } })
+    Ok((credential, Selection::Draw { index, chance_ppm }, odds))
 }
 
 /// Build the record for a selection.
@@ -691,8 +748,6 @@ pub fn binding_record(
         credential: selected.credential.clone(),
         account: candidate.account.clone(),
         grants: candidate.grants.clone(),
-        candidates: alternatives.candidates.keys().cloned().collect(),
-        exclusions: alternatives.exclusions.clone(),
         selection: selected.selection,
         epochs,
         opened_at: now,
@@ -718,7 +773,7 @@ pub async fn choose_bindings(
     usage: Usage<'_>,
     random: &dyn RandomSource,
     now: Timestamp,
-) -> Result<Vec<PendingBinding>, String> {
+) -> Result<ChosenBindings, String> {
     let mut alternatives = authorized_alternatives(reads, namespace, project_ref, repositories, workflow).await?;
     let judged = exclude_limited(&mut alternatives, accounts, namespace, usage, now).await?;
     let roles = alternatives.iter().map(|alternative| alternative.requester.role.as_str()).collect::<BTreeSet<_>>();
@@ -726,6 +781,7 @@ pub async fn choose_bindings(
         return Err(format!("account pin names role `{role}`, which has no account requirement in this workflow"));
     }
     let mut pending = Vec::new();
+    let mut workings = Vec::new();
     for alternative in &mut alternatives {
         let placement = placements.get(&alternative.requester.vessel).map(|(spec, decision)| (spec, decision)).or(fallback);
         if let Some((spec, decision)) = placement {
@@ -733,9 +789,18 @@ pub async fn choose_bindings(
         }
         let pin = pins.get(&alternative.requester.role).map(|pin| (pin.as_str(), CONVOY_START_PIN));
         let selected = select(alternative, pin, &judged, random)?;
+        workings.push((alternative.requester.role.clone(), selected.working.clone()));
         pending.push(binding_record(project_ref, convoy, alternative, selected, now)?);
     }
-    Ok(pending)
+    Ok(ChosenBindings { pending, workings })
+}
+
+/// The bindings admission chose for a launch's requesters, and each draw's working by role for
+/// the launch's decision document (#5047).
+#[derive(Debug, Clone, Default)]
+pub struct ChosenBindings {
+    pub pending: Vec<PendingBinding>,
+    pub workings: Vec<(String, AccountWorking)>,
 }
 
 /// The reason a withdrawn authorization records (#3882).
@@ -1213,7 +1278,7 @@ mod tests {
         assert_eq!(draw(7), draw(7));
         let drawn = (0..64).map(|seed| draw(seed).credential.0).collect::<BTreeSet<_>>();
         assert_eq!(drawn, BTreeSet::from(["box-a".into(), "box-c".into()]));
-        let Selected { credential, selection: Selection::Draw { index } } = draw(7) else { panic!("a draw") };
+        let Selected { credential, selection: Selection::Draw { index, .. }, .. } = draw(7) else { panic!("a draw") };
         assert_eq!(set.usable()[index as usize], &credential);
     }
 

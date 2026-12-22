@@ -56,7 +56,7 @@ use flotilla_store::{
 };
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
-use tracing::warn;
+use tracing::{debug, warn};
 
 use crate::account_access::AccountAccessReads;
 use crate::kinds::{selected_definitions, AdmissionKinds};
@@ -146,6 +146,10 @@ pub struct ConvoyAdmission {
     usage_readings: std::sync::RwLock<Arc<dyn flotilla_resources::account_usage::UsageReadings>>,
     /// Where a crew stopped at its account's limit is told to a person (#5046); none tells no one.
     attentions: Option<Arc<dyn flotilla_resources::attentions::Attentions>>,
+    /// Where each launch's decision document is written (#5047): none kept until composition
+    /// installs the fleet's blob stores.
+    #[builder(default = std::sync::RwLock::new(Arc::new(flotilla_resources::decision_documents::NoDecisionDocuments)))]
+    decision_documents: std::sync::RwLock<Arc<dyn flotilla_resources::decision_documents::DecisionDocuments>>,
     fulfilment_decider: Arc<dyn FulfilmentDecider>,
     /// The engine's convoys, which admission reserves and creates launches on.
     convoys: EngineConvoyPath,
@@ -190,6 +194,9 @@ struct AdmissionRuntime<'a> {
     accounts: &'a dyn flotilla_resources::account_access::AccountRecords,
     /// The accounts' usage readings (#5046).
     usage_readings: Arc<dyn flotilla_resources::account_usage::UsageReadings>,
+    /// The agent decisions the last agent draw of this admission made (#5047), taken into the
+    /// prepared admission for the launch's decision document.
+    agent_decisions: std::sync::Mutex<Option<AgentDecisions>>,
     /// The convoys as the store holds them now, which a request snapshot does not copy: a
     /// generated branch is not one an open convoy works on (#4840).
     live_convoys: &'a dyn KindListed<ResourceConvoy>,
@@ -246,6 +253,7 @@ impl ConvoyAdmission {
                 random: self.account_random(),
                 accounts: &*self.accounts,
                 usage_readings: self.usage_readings(),
+                agent_decisions: std::sync::Mutex::default(),
                 live_convoys: &*self.kinds.convoys,
             },
         }
@@ -712,9 +720,10 @@ impl ConvoyAdmission {
                 ensure: None,
                 provenance: BTreeMap::new(),
             },
-            &bindings,
+            &bindings.pending,
         )
         .await?;
+        self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         let address = convoy_address(&admission.spec.role, &admission.spec.project_ref);
         let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
         Ok((admission.name, address, admission.naming, warnings))
@@ -1332,9 +1341,11 @@ impl ConvoyAdmission {
                 ensure: Some(&ensure.spec),
                 provenance: annotations,
             },
-            &bindings,
+            &bindings.pending,
         )
         .await?;
+        // A standing convoy's re-admission is a launch of its own, with its own document.
+        self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         Ok(admission.name)
     }
 
@@ -1390,9 +1401,12 @@ impl ConvoyAdmission {
                     provenance: annotations,
                 },
                 LaunchCommit::Relaunch { reason: changes },
-                &bindings,
+                &bindings.pending,
             )
             .await?;
+        // A roll relaunches the crew in place under the convoy's own name: its document replaces
+        // the launch's, as its draws now choose the crew that runs.
+        self.keep_decisions(&admission.name, admission.agent_decisions.as_ref(), &bindings);
         Ok(launches)
     }
 }
@@ -1495,11 +1509,14 @@ impl ConvoyAdmission {
                     ensure: None,
                     provenance: BTreeMap::new(),
                 },
-                &bindings,
+                &bindings.pending,
             )
             .await
         {
-            Ok(()) => CommandValue::ConvoyCreated { name: address },
+            Ok(()) => {
+                self.keep_decisions(name, None, &bindings);
+                CommandValue::ConvoyCreated { name: address }
+            }
             Err(message) => CommandValue::Error { message },
         }
     }
@@ -1514,7 +1531,7 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         placements: AdmittedPlacements<'_>,
         pins: &[(String, String)],
-    ) -> Result<Vec<PendingBinding>, String> {
+    ) -> Result<crate::account_access::ChosenBindings, String> {
         let by_role = account_pins(pins)?;
         let weights = self.fleet_weights(namespace).await?;
         let readings = self.usage_readings();
@@ -1544,6 +1561,43 @@ impl ConvoyAdmission {
     /// Replace the account draw's random source; tests fix its seed (#3884).
     pub fn set_account_random(&self, random: Arc<dyn crate::random::RandomSource>) {
         *self.random.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = random;
+    }
+
+    /// Where each launch's decision document is written and read (#5047).
+    pub fn decision_documents(&self) -> Arc<dyn flotilla_resources::decision_documents::DecisionDocuments> {
+        Arc::clone(&self.decision_documents.read().unwrap_or_else(|poisoned| poisoned.into_inner()))
+    }
+
+    /// Replace where decision documents are kept: composition installs the fleet's blob stores.
+    pub fn set_decision_documents(&self, documents: Arc<dyn flotilla_resources::decision_documents::DecisionDocuments>) {
+        *self.decision_documents.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = documents;
+    }
+
+    /// Writes launch `launch`'s decision document (#5047) from what its agent draw decided and its
+    /// account draws' workings, in a task of its own: a failed or slow write never holds or fails
+    /// the start. A failure is reported here; the `dispatch.draw` and `dispatch.account` spans
+    /// still carry the working.
+    fn keep_decisions(&self, launch: &str, agents: Option<&AgentDecisions>, chosen: &crate::account_access::ChosenBindings) {
+        let documents = self.decision_documents();
+        if !documents.keeps() {
+            debug!(convoy = %launch, "no decision document is kept: this host has no blob store");
+            return;
+        }
+        let document = decision_document(launch, agents, chosen, self.account_random().seed(), self.clock.now());
+        let launch = launch.to_owned();
+        tokio::spawn(async move {
+            match tokio::time::timeout(DECISION_WRITE_BOUND, documents.write(&document)).await {
+                Ok(Ok(())) => debug!(convoy = %launch, "kept the launch's decision document"),
+                Ok(Err(error)) => {
+                    warn!(convoy = %launch, %error, "the launch's decision document was not written; its draws' spans carry the working")
+                }
+                Err(_) => warn!(
+                    convoy = %launch,
+                    bound_secs = DECISION_WRITE_BOUND.as_secs(),
+                    "the launch's decision document was not written in time; its draws' spans carry the working"
+                ),
+            }
+        });
     }
 
     fn usage_readings(&self) -> Arc<dyn flotilla_resources::account_usage::UsageReadings> {
@@ -2613,7 +2667,8 @@ impl AdmissionReadContext<'_> {
         .await?;
         let random = Arc::clone(&self.runtime.random);
         let draw = AgentDraw { weights: &weights, version, features: &features, surface, accounts: &accounts, random: &*random };
-        choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
+        let decisions = choose_agents(&mut workflow.spec, &mut cascade, &intent.agent_overrides, override_layer, &draw)?;
+        *self.runtime.agent_decisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(decisions);
         if purpose == PlacementPurpose::Admission {
             self.runtime.resolve_convoy_skills(&cascade, intent, &mut workflow.spec).await?;
             validate_fork_workflow_admission(&*self.kinds.repositories, namespace, repositories, &workflow_ref, &workflow.spec).await?;
@@ -3589,6 +3644,7 @@ impl AdmissionReadContext<'_> {
             .maybe_placement_decision(placement_decision)
             .vessel_placements(vessel_placements)
             .image_builds(image_builds)
+            .maybe_agent_decisions(self.runtime.agent_decisions.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take())
             .build())
     }
 }
@@ -3617,6 +3673,8 @@ pub struct PreparedConvoyAdmission {
     /// Builds for the composed images, created with the convoy.
     #[builder(default)]
     pub image_builds: Vec<crate::image_build::PlannedImageBuild>,
+    /// What the agent draw decided, for the launch's decision document (#5047).
+    pub agent_decisions: Option<AgentDecisions>,
 }
 
 #[derive(Clone, Debug)]
@@ -4809,19 +4867,29 @@ fn declared_shapes(harness: &str) -> Vec<String> {
 /// role's definition, and what neither fixes drawn from the dispatch weights (#4783). A role
 /// drawn once keeps its draw wherever it appears in the workflow. Records where each setting
 /// came from in `cascade`: a drawn one as `sampled`, with its probability and the weights' version.
+/// Returns each agent role's decisions for the launch's decision document (#5047): the features,
+/// the pins with where each came from, and the draw's working, the one its span logs.
 pub fn choose_agents(
     workflow: &mut WorkflowTemplateSpec,
     cascade: &mut flotilla_resources::ResolvedCascade,
     overrides: &[flotilla_protocol::AgentOverride],
     override_layer: &str,
     draw: &AgentDraw<'_>,
-) -> Result<(), String> {
+) -> Result<AgentDecisions, String> {
+    use flotilla_protocol::decisions::{DecidedFeature, DecidedPin, RoleDecision};
     let features: Vec<String> = draw.features.iter().map(|feature| feature.name.clone()).collect();
+    let decided_features: Vec<DecidedFeature> = draw
+        .features
+        .iter()
+        .map(|feature| DecidedFeature { name: feature.name.clone(), source: feature_source(feature.source).to_owned() })
+        .collect();
+    let mut decisions = AgentDecisions { weights_version: draw.version.clone(), seed: draw.random.seed(), roles: BTreeMap::new() };
     let surface = draw.surface.unwrap_or(draw.weights.surface_default);
     let mut drawn: BTreeMap<String, Option<crate::agent_draw::Drawn>> = BTreeMap::new();
     for crew in workflow.roles.iter_mut().chain(workflow.vessels.iter_mut().flat_map(|vessel| &mut vessel.crew)) {
         if let CrewSource::Agent { selector, brief_template, .. } = &mut crew.source {
             let definition = cascade.roles.get(&crew.role).cloned().unwrap_or_default();
+            let mut pinned = BTreeMap::new();
             for (field, target, default) in [
                 ("agent", &mut selector.adapter, &definition.agent),
                 ("model", &mut selector.model, &definition.model),
@@ -4829,16 +4897,26 @@ pub fn choose_agents(
             ] {
                 if let Some(value) = target.as_ref() {
                     cascade.set(&format!("roles.{}.{field}", crew.role), value, "convoy:workflow");
+                    pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "workflow".to_owned() });
                 } else {
                     *target = default.as_deref().map(String::from);
+                    if let Some(value) = target.as_ref() {
+                        pinned.insert(field.to_owned(), DecidedPin { value: value.clone(), from: "role definition".to_owned() });
+                    }
                 }
             }
+            let decision = decisions.roles.entry(crew.role.clone()).or_insert_with(|| RoleDecision {
+                features: decided_features.clone(),
+                pins: pinned.clone(),
+                ..RoleDecision::default()
+            });
             if let Some(template) = brief_template {
                 cascade.set(&format!("roles.{}.brief_template", crew.role), template, "convoy:workflow");
                 cascade.roles.entry(crew.role.clone()).or_default().brief_template = None;
             }
             // `--agent` pins the capability exactly as it always has: nothing is drawn for it.
-            if overrides.iter().any(|choice| choice.capability == selector.capability) {
+            if let Some(choice) = overrides.iter().find(|choice| choice.capability == selector.capability) {
+                decision.pins.insert("agent".to_owned(), DecidedPin { value: choice.adapter.clone(), from: override_layer.to_owned() });
                 continue;
             }
             // A model the weights don't name rides on whichever harness is drawn, as a model
@@ -4876,6 +4954,7 @@ pub fn choose_agents(
                         draw.random,
                     );
                     log_draw(&crew.role, &draw.version, draw.random.seed(), &working, result.as_ref().err());
+                    decision.agent = Some(working);
                     let choice = match result {
                         Ok(choice) => Some(choice),
                         // A role whose harness is configured keeps that choice when the weights
@@ -4935,6 +5014,15 @@ pub fn choose_agents(
         }
     }
     apply_agent_overrides(workflow, overrides)?;
+    // Only an agent role's decisions are kept.
+    let agent_roles: BTreeSet<&str> = workflow
+        .roles
+        .iter()
+        .chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew))
+        .filter(|crew| matches!(crew.source, CrewSource::Agent { .. }))
+        .map(|crew| crew.role.as_str())
+        .collect();
+    decisions.roles.retain(|role, _| agent_roles.contains(role.as_str()));
     for crew in workflow.roles.iter().chain(workflow.vessels.iter().flat_map(|vessel| &vessel.crew)) {
         if let CrewSource::Agent { selector, .. } = &crew.source {
             if overrides.iter().any(|choice| choice.capability == selector.capability) {
@@ -4950,7 +5038,59 @@ pub fn choose_agents(
             }
         }
     }
-    validate_agent_choices(workflow)
+    validate_agent_choices(workflow)?;
+    Ok(decisions)
+}
+
+/// What admission decided for a launch's agents before its accounts were drawn (#5047): the
+/// weights' version, the random source's seed, and each agent role's decisions.
+#[derive(Debug, Clone, Default)]
+pub struct AgentDecisions {
+    pub weights_version: String,
+    pub seed: u64,
+    pub roles: BTreeMap<String, flotilla_protocol::decisions::RoleDecision>,
+}
+
+/// How long a launch's decision document is given to be written before the write is reported as
+/// not done (#5047). The start never waits for it.
+pub const DECISION_WRITE_BOUND: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// Launch `launch`'s decision document: its agent roles' decisions with each role's account draws
+/// beside them, at `now`. A launch with no agent draw (`convoy create`, or every role pinned)
+/// takes `seed`, its random source's, and records no weights version.
+pub fn decision_document(
+    launch: &str,
+    agents: Option<&AgentDecisions>,
+    chosen: &crate::account_access::ChosenBindings,
+    seed: u64,
+    now: chrono::DateTime<chrono::Utc>,
+) -> flotilla_protocol::decisions::DecisionDocument {
+    use flotilla_protocol::decisions::{DecidedPin, DecisionDocument, DECISION_FORMAT};
+    let mut roles = agents.map(|agents| agents.roles.clone()).unwrap_or_default();
+    for (role, working) in &chosen.workings {
+        let decision = roles.entry(role.clone()).or_default();
+        if let Some(pinned_by) = &working.pinned_by {
+            let credential = working.drawn.clone().unwrap_or_default();
+            decision.pins.insert(ACCOUNT_SETTING.to_owned(), DecidedPin { value: credential, from: pinned_by.clone() });
+        }
+        decision.accounts.push(working.clone());
+    }
+    DecisionDocument {
+        format: DECISION_FORMAT,
+        launch: launch.to_owned(),
+        decided_at: now.to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
+        weights_version: agents.map(|agents| agents.weights_version.clone()),
+        seed: agents.map_or(seed, |agents| agents.seed),
+        roles,
+    }
+}
+
+/// Where a feature came from, as the decision document says it.
+fn feature_source(source: flotilla_resources::FeatureSource) -> &'static str {
+    match source {
+        flotilla_resources::FeatureSource::Label => "issue label",
+        flotilla_resources::FeatureSource::Dispatcher => "convoy start --feature",
+    }
 }
 
 /// The labels of a convoy's issues at dispatch, each once, in order: its label features (#4783).

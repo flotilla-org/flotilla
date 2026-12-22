@@ -1,5 +1,6 @@
 mod access_delivery_kinds;
 mod access_delivery_records;
+mod account_bindings_before_5047;
 mod account_records;
 mod artifact_records;
 mod checkout_controller;

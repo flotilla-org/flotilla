@@ -4425,6 +4425,7 @@ impl InProcessDaemon {
             accounts: &*self.accounts,
             manifest_roots: &*self.manifest_roots,
             attentions: self.attentions(),
+            decisions: self.admission.decision_documents(),
         }
     }
 
@@ -5781,6 +5782,10 @@ impl InProcessDaemon {
             }
             CommandAction::QueryExplainConvoy { namespace, name } => {
                 answer(self.explain_convoy_internal(namespace.as_deref(), name).await, |v| CommandValue::ConvoyExplanation(Box::new(v)))
+            }
+            CommandAction::QueryDecisionDocument { launch } => {
+                let read = read_projections::explained_decisions(&*self.admission.decision_documents(), launch).await;
+                Some(Ok(CommandValue::Decisions(Box::new(read))))
             }
             CommandAction::QueryIssues { repo, params, page, count } => Some(
                 async {
