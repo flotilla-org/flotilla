@@ -231,7 +231,7 @@ pub fn host_kind_from_owner(sidebar: bool) -> HostKind {
 }
 
 /// How `host` shows a panel of `tab_count` Views. A panel shows tabs once
-/// there is another View to switch to, or while a View is dragged over it,
+/// there is another View to switch to, or while a View from elsewhere is dragged over it,
 /// so the drop shows where it lands.
 pub fn presentation(host: Option<HostKind>, tab_count: usize, view_dragged_over: bool) -> Presentation {
     match host {
