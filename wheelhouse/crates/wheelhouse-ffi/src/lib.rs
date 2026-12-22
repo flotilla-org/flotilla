@@ -40,6 +40,7 @@ pub mod dashboard;
 pub mod dock;
 pub mod documents;
 pub mod lifecycle;
+pub mod locals;
 pub mod overview;
 pub mod picker;
 pub mod rich_text;
@@ -171,6 +172,8 @@ pub struct WheelhouseCore {
     /// Each picker start whose command failed, and why, until the picker
     /// next asks after its start.
     start_failures: Arc<Mutex<Vec<(WorkspaceId, String)>>>,
+    /// What wheelhouse_locals_get last lent out.
+    locals: Option<locals::LocalsCache>,
 }
 impl Handle for WheelhouseCore {
     const NAME: &'static str = "sidebar";
@@ -309,6 +312,7 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             picker_project: String::new(),
             picker_choices: Default::default(),
             start_failures: Default::default(),
+            locals: None,
         })),
         Err(message) => {
             if !error_out.is_null() {

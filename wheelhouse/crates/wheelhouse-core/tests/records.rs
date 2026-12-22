@@ -522,9 +522,17 @@ fn closing_a_registered_workspace_keeps_its_record_and_forgetting_drops_it() {
     let open = sidebar.export_record(&name).unwrap();
     sidebar.observe(vec![], vec![]);
     assert_eq!(sidebar.export_record(&name).unwrap(), open);
+    // The names' generation moves whenever the names do: here forgetting,
+    // then importing the record back.
+    let before = sidebar.record_names_generation();
     sidebar.forget_workspace(worker());
     assert_eq!(sidebar.record_names(), ["dashboard"]);
     assert!(sidebar.record_generation(&name).is_err());
+    let forgotten = sidebar.record_names_generation();
+    assert_ne!(forgotten, before);
+    sidebar.import_record(&name, &open).unwrap();
+    assert_eq!(sidebar.record_names(), vec!["dashboard".to_owned(), name]);
+    assert_ne!(sidebar.record_names_generation(), forgotten, "importing a workspace record names it");
 }
 
 #[test]

@@ -10,12 +10,15 @@ use flotilla_protocol::{
     call::{CallEvent, CommandCall},
     Command, CommandAction, CommandValue,
 };
+use flotilla_schema::Tokens;
 
 /// What came of a call to another home.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Called {
-    /// The home ran the command, with this outcome.
-    Answered(Box<CommandValue>),
+    /// The home ran the command, with this outcome, and the position its commits moved each home
+    /// to: a caller that must read what it wrote here waits for this host's copies to reach them
+    /// (#5113).
+    Answered(Box<CommandValue>, Tokens),
     /// The home is known unreachable, for this reason: nothing was sent.
     Unreachable(String),
     /// The two hosts speak no common version of the call: nothing was sent.
@@ -47,7 +50,7 @@ impl Delivery for CallDelivery {
     async fn admit(&self, home: &str, namespace: &str, document: serde_json::Value) -> Result<flotilla_messaging::Admitted, Undelivered> {
         let command = Command::builder().action(CommandAction::ResourceApply { namespace: namespace.to_owned(), document }).build();
         match self.0.call(home, CommandCall { command, on_behalf_of: None }, &mut |_| {}).await {
-            Called::Answered(answer) => match *answer {
+            Called::Answered(answer, _) => match *answer {
                 CommandValue::ResourceObject(object) => admitted(&object.value).map_err(Undelivered::Refused),
                 CommandValue::Error { message } => Err(Undelivered::Refused(message)),
                 value => Err(Undelivered::Refused(format!("unexpected admission result: {value:?}"))),
