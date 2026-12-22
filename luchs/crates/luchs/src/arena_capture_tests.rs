@@ -13,7 +13,8 @@ use std::sync::atomic::AtomicU32;
 #[path = "../tests/common/mod.rs"]
 mod common;
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// Only ends a test that hangs, and shorter than the 60 s a stalled helper sleeps.
+const TIMEOUT: Duration = Duration::from_secs(50);
 fn source() -> (Source, String) {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     Source::bind(

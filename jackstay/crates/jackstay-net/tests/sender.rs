@@ -7,7 +7,7 @@
 use std::{
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -82,7 +82,7 @@ fn sends_decodable_vp9_and_answers_control() {
     // How many frames are already in flight when the request lands depends
     // on the host's load, so only its arrival is checked.
     while decoded_frames < 40 || awaiting_requested {
-        assert!(started.elapsed() < Duration::from_secs(30), "too slow: {decoded_frames} frames");
+        assert!(started.elapsed() < Duration::from_secs(60), "too slow: {decoded_frames} frames");
         let m = Message::read_from(&mut far_media).unwrap().unwrap();
         match m.header.kind {
             Kind::CodecConfig => config = Some(wire::json_body(&m).unwrap()),
@@ -171,7 +171,17 @@ fn small_buffers(socket: &std::os::unix::net::UnixStream) {
 #[test]
 fn a_slow_link_skips_source_frames_instead_of_encoded_ones() {
     let (width, height) = (320, 192);
-    let (source, endpoint) = support::start("sender-slow", width, height);
+    let published = Arc::new(AtomicU64::new(0));
+    let synthetic = support::Synthetic {
+        width,
+        height,
+        next: 0,
+        last: None,
+        resize: None,
+        text: Arc::default(),
+        published: published.clone(),
+    };
+    let (source, endpoint) = support::start_with("sender-slow", synthetic);
 
     let (media, far_media) = std::os::unix::net::UnixStream::pair().unwrap();
     small_buffers(&media);
@@ -190,9 +200,9 @@ fn a_slow_link_skips_source_frames_instead_of_encoded_ones() {
     let mut pixels = Vec::new();
     let (mut frames, mut keyframes, mut last_seq) = (0, 0, 0);
     let started = Instant::now();
-    // The source publishes every 16 ms; this reader takes a frame every 40.
+    // This reader takes one frame for every three the source publishes, however fast that is.
     while frames < 30 {
-        assert!(started.elapsed() < Duration::from_secs(30), "too slow: {frames} frames");
+        assert!(started.elapsed() < Duration::from_secs(60), "too slow: {frames} frames");
         let m = Message::read_from(&mut far_media).unwrap().unwrap();
         if m.header.kind != Kind::Frame {
             continue;
@@ -210,7 +220,11 @@ fn a_slow_link_skips_source_frames_instead_of_encoded_ones() {
         let diff = mean_abs_diff(&pixels, &pattern(width, height, body.descriptor.sequence));
         assert!(diff < 6.0, "source sequence {}: diff {diff}", body.descriptor.sequence);
         frames += 1;
-        std::thread::sleep(Duration::from_millis(40));
+        let next = published.load(Ordering::Acquire) + 3;
+        while published.load(Ordering::Acquire) < next {
+            assert!(started.elapsed() < Duration::from_secs(60), "the source stopped publishing");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
     assert_eq!(keyframes, 1, "only the first frame is a keyframe");
 

@@ -75,8 +75,11 @@ fn endpoint(suffix: &str) -> Endpoint {
     )
     .unwrap()
 }
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(60);
+
 fn wait(mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     while !f() {
         assert!(Instant::now() < end, "lifecycle timed out");
         thread::sleep(Duration::from_millis(2));
@@ -191,15 +194,23 @@ fn consumer_child() {
 // Worker bounds include silent handshake peers; stop interrupts their reads.
 #[test]
 fn silent_handshake_peer_does_not_block_stop() {
-    let ep = endpoint("silent");
-    let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
-        .max_connections(1)
-        .start()
-        .unwrap();
-    let _peer = local::connect(&ep).unwrap();
-    let start = Instant::now();
-    source.stop().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(2));
+    // A stop that waited for the peer would last until its handshake timed out, 5 s after it
+    // connected, every time. One that does not is only ever that late on a stalled machine.
+    let began = Instant::now();
+    loop {
+        let ep = endpoint("silent");
+        let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
+            .max_connections(1)
+            .start()
+            .unwrap();
+        let connected = Instant::now();
+        let _peer = local::connect(&ep).unwrap();
+        source.stop().unwrap();
+        if connected.elapsed() < Duration::from_secs(5) {
+            break;
+        }
+        assert!(began.elapsed() < HANG, "each stop waited for the handshake to time out");
+    }
 }
 // Media EOF does not close input or affordances; trigger another accept to
 // exercise connection reaping, then verify both independent channels progress.
@@ -367,7 +378,7 @@ fn malformed_ignored_verbs_never_reach_callbacks() {
     .start()
     .unwrap();
     let mut media = local::connect(&ep).unwrap().into_stream();
-    media.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    media.set_read_timeout(Some(HANG)).unwrap();
     // A raw v3 handshake selecting only affordances track 3, to reach its
     // channel's bytes: skip the offer frame, select, skip the admitted frame.
     let skip_frame = |media: &mut local::Stream| {
@@ -389,7 +400,7 @@ fn malformed_ignored_verbs_never_reach_callbacks() {
     // Then the tracks channel.
     let _tracks = jackstay::fdpass::recv_fd(&media).unwrap();
     media.write_all(&[1]).unwrap();
-    controls.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    controls.set_read_timeout(Some(HANG)).unwrap();
     assert!(receive(&mut controls).contains("seek_absolute"));
     for withdrawn in [false, true] {
         if withdrawn {

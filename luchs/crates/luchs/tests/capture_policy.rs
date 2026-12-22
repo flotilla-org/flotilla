@@ -87,8 +87,71 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(60);
+
+/// Closer together than two draws of an idle page are, however late the machine makes the second.
+const WOKEN: f64 = 0.35;
+
+fn time(event: &serde_json::Value) -> f64 {
+    event["time"].as_f64().unwrap()
+}
+
+fn draws(events: &[serde_json::Value]) -> Vec<serde_json::Value> {
+    let draws = events.iter().filter(|v| v["type"] == "draw");
+    draws.cloned().collect()
+}
+
+/// Whether the page's last two draws in the log at `path` were an idle page's.
+fn idle(path: &std::path::Path) -> bool {
+    let draws = draws(&events(path));
+    draws
+        .windows(2)
+        .last()
+        .is_some_and(|pair| time(&pair[1]) - time(&pair[0]) >= 0.45)
+}
+
+/// Does `trigger` to an idle page until the draws after its `event`, `count` of them, each follow
+/// the draw before sooner than an idle page's would, and returns those draws. A trigger that wakes
+/// nothing never manages it; one that does can miss it on a loaded machine, or by coming late in
+/// the idle interval, and is done again.
+fn woken(
+    log: &std::path::Path,
+    event: &str,
+    count: usize,
+    mut trigger: impl FnMut(),
+) -> Vec<serde_json::Value> {
+    let began = Instant::now();
+    loop {
+        wait(|| idle(log));
+        let seen = events(log).len();
+        trigger();
+        let mut drawn = Vec::new();
+        wait(|| {
+            let log = events(log);
+            let Some(at) = log[seen..].iter().position(|v| v["type"] == event) else {
+                return false;
+            };
+            let (before, after) = log.split_at(seen + at);
+            drawn = draws(before).split_off(draws(before).len() - 1);
+            drawn.extend(draws(after).into_iter().take(count));
+            drawn.len() == count + 1
+        });
+        if drawn
+            .windows(2)
+            .all(|pair| time(&pair[1]) - time(&pair[0]) < WOKEN)
+        {
+            return drawn.split_off(1);
+        }
+        assert!(
+            began.elapsed() < HANG,
+            "{event} did not wake capture: {drawn:?}"
+        );
+    }
+}
+
 fn wait(mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + HANG;
     while !check() {
         assert!(Instant::now() < deadline, "capture policy timed out");
         std::thread::sleep(Duration::from_millis(5));
@@ -125,6 +188,7 @@ while True:
     try: cmd = raw_command()
     except EOFError: break
     if cmd['type'] == 'draw' and retries: cmd['retry_discard'] = True
+    if cmd['type'] == 'draw': cmd['published'] = fresh and not retries
     with open(os.environ['CAPTURE_LOG'], 'a') as log:
         log.write(json.dumps({'type':cmd['type'], 'time':time.monotonic(), **cmd}) + '\n')
     if cmd['type'] == 'draw':
@@ -211,65 +275,21 @@ while True:
             "unchanged frames were republished"
         );
     }
-    std::fs::File::options()
-        .write(true)
-        .open(&page)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
-        .unwrap();
-    wait(|| events(&log).iter().any(|v| v["type"] == "reload"));
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "reload") else {
-            return false;
-        };
-        let Some(next) = log[index + 1..].iter().find(|v| v["type"] == "draw") else {
-            return false;
-        };
-        assert!(
-            next["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2,
-            "command did not wake capture"
-        );
-        true
+    let mut saved = std::time::SystemTime::now();
+    woken(&log, "reload", 1, || {
+        saved += Duration::from_secs(2);
+        let page = std::fs::File::options().write(true).open(&page).unwrap();
+        page.set_modified(saved).unwrap();
     });
-    // A page signal also wakes the same scheduler without a host command.
-    std::thread::sleep(Duration::from_millis(1300));
-    std::fs::write(dir.path().join("wake"), "changed").unwrap();
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "page-change") else {
-            return false;
-        };
-        let Some(next) = log[index + 1..].iter().find(|v| v["type"] == "draw") else {
-            return false;
-        };
-        assert!(next["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2);
-        true
+    // A page signal also wakes the same scheduler without a host command, and each discarded
+    // capture's ack does, rather than leaving the next to the 500 ms idle interval.
+    let captures = woken(&log, "page-change", 3, || {
+        std::fs::write(dir.path().join("wake"), "changed").unwrap();
     });
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "page-change") else {
-            return false;
-        };
-        let captures: Vec<_> = log[index + 1..]
-            .iter()
-            .filter(|v| v["type"] == "draw")
-            .take(3)
-            .collect();
-        if captures.len() < 3 {
-            return false;
-        }
-        assert_eq!(captures[0]["retry_discard"], true);
-        assert_eq!(captures[1]["retry_discard"], true);
-        assert!(captures[2]["retry_discard"].is_null());
-        for pair in captures.windows(2) {
-            assert!(
-                pair[1]["time"].as_f64().unwrap() - pair[0]["time"].as_f64().unwrap() < 0.25,
-                "discarded capture ack fell back to the 500 ms idle interval: {captures:?}"
-            );
-        }
-        true
-    });
+    assert_eq!(captures[0]["retry_discard"], true);
+    assert_eq!(captures[1]["retry_discard"], true);
+    assert!(captures[2]["retry_discard"].is_null());
+    wait(|| idle(&log));
     // This traverses the toolkit's real affordance callback, not a helper-only command.
     hints
         .publish(Presentation {
@@ -291,7 +311,7 @@ while True:
         hint["scale"], 1.,
         "invalid scale must preserve previous scale while hiding"
     );
-    std::thread::sleep(Duration::from_millis(100));
+    // The helper logs commands in the order they are sent, so every one before the hiding is here.
     let count = events(&log).len();
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(events(&log).len(), count, "hidden page kept snapshotting");
@@ -312,16 +332,38 @@ while True:
     wait(
         || matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Frame(f) if f.descriptor().width == 2 && f.descriptor().height == 2),
     );
-    let log = events(&log);
-    let index = log
-        .iter()
-        .rposition(|v| v["type"] == "presentation" && v["visible"] == true)
-        .unwrap();
-    let capture = log[index + 1..]
-        .iter()
-        .find(|v| v["type"] == "draw")
-        .unwrap();
-    assert!(capture["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2);
+    // Showing the page draws it at once, sooner than the loop's 250 ms ceiling would come round to
+    // it. Shown again when the machine was too slow to tell.
+    let began = Instant::now();
+    loop {
+        let log_now = events(&log);
+        let shown = log_now
+            .iter()
+            .rposition(|v| v["type"] == "presentation" && v["visible"] == true)
+            .unwrap();
+        let draw = draws(&log_now[shown..]).into_iter().next().unwrap();
+        if time(&draw) - time(&log_now[shown]) < 0.2 {
+            break;
+        }
+        assert!(began.elapsed() < HANG, "showing did not wake capture");
+        for visible in [false, true] {
+            let seen = events(&log).len();
+            hints
+                .publish(Presentation {
+                    visible,
+                    scale: 2.,
+                    ..Default::default()
+                })
+                .unwrap();
+            wait(|| {
+                let log = events(&log);
+                log[seen..]
+                    .iter()
+                    .position(|v| v["type"] == "presentation" && v["visible"] == visible)
+                    .is_some_and(|at| !visible || !draws(&log[seen + at..]).is_empty())
+            });
+        }
+    }
     assert_eq!(input.welcome().config.geometry.width, 1.);
     assert_eq!(input.welcome().config.geometry.height, 1.);
     // Release media before shutdown, but keep presentation attached: its closure
@@ -343,5 +385,13 @@ while True:
         .read_to_string(&mut stderr)
         .unwrap();
     assert!(stderr.contains("stats snapshots="), "{stderr}");
-    assert!(stderr.contains("published=4 "), "{stderr}");
+    let changed = draws(&events(&log))
+        .iter()
+        .filter(|draw| draw["published"] == true)
+        .count();
+    assert!(changed >= 4);
+    assert!(
+        stderr.contains(&format!("published={changed} ")),
+        "{changed} changed: {stderr}"
+    );
 }

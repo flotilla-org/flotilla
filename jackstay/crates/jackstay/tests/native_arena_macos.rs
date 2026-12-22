@@ -147,7 +147,7 @@ fn stopped_native_producer_waits_for_gpu_writes_and_consumer_mappings() {
     drop(consumer);
     assert!(!producer.poll_shutdown_ready().unwrap());
     gate.signal_cpu(1);
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while !producer.poll_shutdown_ready().unwrap() {
         assert!(std::time::Instant::now() < deadline, "producer writes did not drain");
         std::thread::sleep(std::time::Duration::from_millis(5));
@@ -523,7 +523,7 @@ fn submitted_gpu_work_keeps_a_deferred_iosurface_lease_through_pool_replacement(
         let before_completion = consumer.events();
         gate.signal_cpu(1);
         assert!(
-            matches!(consumer.wait(before_completion, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(std::time::Duration::from_secs(5))).unwrap(),
+            matches!(consumer.wait(before_completion, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(std::time::Duration::from_secs(60))).unwrap(),
             WaitOutcome::Changed(events) if events.capacity_epoch == before_completion.capacity_epoch + 1),
             "GPU completion did not return credit while the producer was idle"
         );

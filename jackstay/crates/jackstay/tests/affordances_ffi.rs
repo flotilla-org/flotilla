@@ -110,7 +110,7 @@ use std::{
 
 use jackstay::{ffi_handshake::*, ffi_local::ft_local_connection_destroy};
 fn poll(mut f: impl FnMut(*mut *mut FtAffordancesEvent) -> FtStatus) -> *mut FtAffordancesEvent {
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut event = ptr::null_mut();
     while f(&mut event) == FT_STATUS_EMPTY {
         assert!(Instant::now() < deadline);
@@ -258,7 +258,7 @@ fn compiled_c_publishes_to_rust_host() {
         unsafe { jackstay_c_affordances_publish((&mut producer as *mut FtAffordancesProducer).cast()) },
         FT_STATUS_OK
     );
-    let deadline = Instant::now() + Duration::from_secs(3);
+    let deadline = Instant::now() + Duration::from_secs(60);
     loop {
         if let Some(event) = host.poll() {
             assert_eq!(

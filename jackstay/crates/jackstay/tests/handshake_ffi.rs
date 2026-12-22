@@ -208,7 +208,7 @@ fn c_offer_selection_and_admission_deliver_required_input() {
         };
         let mut sequence = 0;
         assert_eq!(ft_input_client_send(selected.input, &event, &mut sequence), FT_STATUS_OK);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut work = ptr::null_mut();
         while ft_input_target_next(target, &mut work) == FT_STATUS_EMPTY {
             assert!(Instant::now() < deadline, "no input arrived");

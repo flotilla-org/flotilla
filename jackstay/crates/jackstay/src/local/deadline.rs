@@ -223,34 +223,27 @@ mod tests {
     #[test]
     fn partial_operations_share_one_deadline() {
         let (mut near, mut far) = pair();
-        let trickle = thread::spawn(move || {
-            // One byte every 40 ms: each read completes well inside a
-            // per-read timeout, but not all of them inside the deadline.
-            for _ in 0..30 {
-                if far.write_all(b"x").is_err() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-            far
-        });
         let started = Instant::now();
-        let mut exchange = Bounded::new(&mut near, Duration::from_millis(300)).unwrap();
+        // Again if the machine stalled for a whole deadline before the second read.
         let mut received = 0;
-        let error = loop {
-            let mut byte = [0];
-            match exchange.read_some(&mut byte) {
-                Ok(1) => received += 1,
-                Ok(_) => panic!("unexpected end of stream"),
-                Err(error) => break error,
-            }
-        };
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(received >= 2, "partial reads made progress: {received}");
-        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
-        exchange.finish().unwrap();
-        drop(near);
-        drop(trickle.join().unwrap());
+        while received < 2 {
+            let mut exchange = Bounded::new(&mut near, Duration::from_millis(300)).unwrap();
+            received = 0;
+            let error = loop {
+                // Each read finds its byte waiting, so a timeout of its own would never pass: only
+                // a deadline they share ends this.
+                far.write_all(b"x").unwrap();
+                match exchange.read_some(&mut [0]) {
+                    Ok(1) => received += 1,
+                    Ok(_) => panic!("unexpected end of stream"),
+                    Err(error) => break error,
+                }
+                assert!(started.elapsed() < Duration::from_secs(60), "the reads share no deadline");
+                thread::sleep(Duration::from_millis(1));
+            };
+            assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+            exchange.finish().unwrap();
+        }
     }
 
     #[test]

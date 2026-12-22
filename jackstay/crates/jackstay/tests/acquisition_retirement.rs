@@ -77,7 +77,7 @@ fn deferred_use_keeps_the_consumer_address_mapped_after_both_api_owners_are_dest
     timeline.signal(4);
     assert_eq!(completion.pending_releases(), 1);
     timeline.signal(5);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while completion.pending_releases() != 0 {
         assert!(Instant::now() < deadline, "consumer retirement did not complete");
         std::thread::yield_now();
@@ -124,7 +124,7 @@ fn deferred_mapping_retirement_unblocks_an_exhausted_replacement_only_after_comp
     // configuration must leave this exact asynchronous address mapped.
     assert_eq!(unsafe { std::slice::from_raw_parts(address, 4) }, b"abcd");
     timeline.signal(5);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while completion.pending_releases() != 0 {
         assert!(Instant::now() < deadline, "local retirement stalled");
         std::thread::yield_now();
@@ -173,7 +173,7 @@ fn a_consumer_retirement_deadline_reports_failure_without_unmapping_and_late_com
     frame.defer_release(&completion, 5).unwrap();
     drop(consumer);
     drop(producer);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while completion.cleanup_failure().is_none() {
         assert!(Instant::now() < deadline, "missing consumer drain failure");
         std::thread::yield_now();

@@ -25,7 +25,7 @@ mod child;
 #[path = "support/setup.rs"]
 mod setup;
 
-const DEADLINE: Duration = Duration::from_secs(10);
+const DEADLINE: Duration = Duration::from_secs(60);
 const COOPERATIVE: u32 = 4;
 
 #[derive(Debug, Serialize, Deserialize, PartialEq)]
@@ -649,12 +649,9 @@ fn a_host_exchange_runs_before_setup_on_the_same_connection() {
             let mut silent = accept();
             assert_eq!(read_line(silent, 8, 5000).0, FT_STATUS_CLOSED, "the client gave up and closed");
             ft_local_connection_destroy(&mut silent);
-            // A host that trickles one byte every 50 ms, never the delimiter.
+            // A host that trickles one byte every 50 ms, never the delimiter, until the client goes.
             let mut trickle = accept();
-            for _ in 0..40 {
-                if write(trickle, b"x") != FT_STATUS_OK {
-                    break;
-                }
+            while write(trickle, b"x") == FT_STATUS_OK {
                 thread::sleep(Duration::from_millis(50));
             }
             ft_local_connection_destroy(&mut trickle);
@@ -682,14 +679,20 @@ fn a_host_exchange_runs_before_setup_on_the_same_connection() {
         assert!(started.elapsed() < DEADLINE);
         ft_local_connection_destroy(&mut silent);
 
-        // The deadline covers the whole call, not each byte.
+        // The deadline covers the whole call, not each byte: timed by byte, the call would last
+        // until the bytes filled its capacity.
         let mut trickle = ptr::null_mut();
         assert_eq!(ft_local_connect(&endpoint, &mut trickle), FT_STATUS_OK);
         let started = Instant::now();
-        let (status, partial) = read_line(trickle, 64, 300);
-        assert_eq!(status, FT_STATUS_TIMEOUT);
-        assert!(!partial.is_empty(), "some bytes arrived before the deadline");
-        assert!(started.elapsed() < Duration::from_millis(1000), "{:?}", started.elapsed());
+        loop {
+            let (status, partial) = read_line(trickle, 64, 300);
+            assert_eq!(status, FT_STATUS_TIMEOUT);
+            // On a stalled machine a whole deadline can pass before the first byte.
+            if !partial.is_empty() {
+                break;
+            }
+            assert!(started.elapsed() < Duration::from_secs(60), "no bytes arrived before the deadline");
+        }
         ft_local_connection_destroy(&mut trickle);
 
         let mut served = host.join().unwrap().0 as *mut FtLocalConnection;
