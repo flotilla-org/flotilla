@@ -55,6 +55,7 @@ mod tests {
             environment: Vec::new(),
             fulfilment_grants: None,
             resume: None,
+            project: None,
         };
         // Adapter environment contains delivered material only; the terminal
         // pool adds the vessel baseline after the launch plan is prepared.

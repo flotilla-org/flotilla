@@ -12,6 +12,10 @@
 //! stream; the launch stopping closes its generation, and so does its vessel's teardown,
 //! which waits for the close before the vessel's agent goes; the daemon stopping leaves it open,
 //! and the next daemon carries it on from the store.
+//!
+//! The crew's memory files ship beside its log, on the same events: once its thread is named, at
+//! each turn's end, and when its launch stops or its vessel is torn down. They are its
+//! conversation's, the convoy's role, whichever thread it runs.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -23,7 +27,7 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_agent_connector::{SessionLog, StreamKey, ThreadId};
+use flotilla_agent_connector::{MemoryKey, SessionLog, StreamKey, ThreadId};
 use flotilla_core::in_process::memory_tables::MemoryTable;
 use flotilla_core::in_process::{RecentTurn, RecentTurns, SessionLogReads};
 use flotilla_engine_messages::SessionObserved;
@@ -37,8 +41,8 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Describe, RowWriter, TableSet};
 use flotilla_session_log_shipper::{
-    read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Progress, ReadError, Settings, Shipping, Stream,
-    StreamSummary, VesselFiles,
+    read_page, spawn, ByteSource, Cursor, Follow, Followed, Listed as Entry, ListedKind, Memory, Progress, ReadError, Settings, Shipping,
+    Stream, StreamSummary, VesselFiles,
 };
 use flotilla_state_machines::machines::agent_session::Activity;
 use futures::{future::join_all, StreamExt};
@@ -77,6 +81,8 @@ pub(super) fn spawn_session_logs(state: Arc<ControllerRuntimeState>, stores: Sto
             return None;
         }
     };
+    // Before any launch rebuilds a home from them.
+    let _ = state.session_log_stores.set(stores.clone());
     let settings = Settings {
         chunk_bytes: config.session_logs.chunk_bytes,
         flush_interval: Duration::from_secs(config.session_logs.flush_interval_secs),
@@ -198,6 +204,53 @@ struct Shipped {
     shipping: BTreeMap<String, Shipping>,
     /// The streams of threads the session has left, closed at its next activity.
     left: Vec<Shipping>,
+    memory: Vec<Arc<MemoryShipping>>,
+}
+
+/// One crew's memory files being shipped to one store.
+struct MemoryShipping {
+    /// The launch's name, and the store's location.
+    launch: String,
+    store: String,
+    objects: Arc<dyn ObjectStore>,
+    key: MemoryKey,
+    session: String,
+    source: Source,
+    /// Opened at the first ship that reaches the store.
+    writer: tokio::sync::Mutex<Option<Memory>>,
+}
+
+impl MemoryShipping {
+    /// Ships the files that changed. What fails is logged, and tried again at the next event.
+    async fn ship(&self) {
+        if let Err(error) = self.try_ship().await {
+            warn!(launch = %self.launch, store = %self.store, %error, "memory files: not all shipped; tried again at the next turn end");
+        }
+    }
+
+    async fn try_ship(&self) -> Result<(), String> {
+        let mut writer = self.writer.lock().await;
+        let memory = match writer.take() {
+            Some(memory) => memory,
+            None => {
+                let (files, home, trees) = (Arc::clone(&self.source.files), self.source.home.clone(), self.source.log.memory());
+                Memory::open(Arc::clone(&self.objects), self.key.clone(), &self.session, files, home, trees)
+                    .await
+                    .map_err(|error| error.to_string())?
+            }
+        };
+        let shipped = writer.insert(memory).ship().await.map_err(|error| error.to_string())?;
+        if shipped > 0 {
+            info!(launch = %self.launch, store = %self.store, files = shipped, "memory files: shipped");
+        }
+        Ok(())
+    }
+}
+
+/// What a crew's memory files are keyed by, whichever home its launches run at.
+pub(super) fn memory_key(harness: &str, convoy: &str, convoy_home: &str, role: &str) -> Result<MemoryKey, String> {
+    // A convoy's name is unique only at its own home.
+    MemoryKey::new(harness, &format!("{convoy}@{convoy_home}"), role)
 }
 
 /// The logs being shipped and being closed, shared by the shipping task and the teardowns that
@@ -205,8 +258,14 @@ struct Shipped {
 #[derive(Default)]
 pub(super) struct Shipments {
     streams: tokio::sync::Mutex<Streams>,
-    /// Closes under way, each with its crew's environment: its sender goes when the close ends.
-    closing: Mutex<Vec<(String, watch::Receiver<()>)>>,
+    /// Closes under way: a close's sender goes when it ends.
+    closing: Mutex<Vec<(Closing, watch::Receiver<()>)>>,
+}
+
+/// Whose close is under way.
+struct Closing {
+    launch: String,
+    environment: String,
 }
 
 #[derive(Default)]
@@ -230,47 +289,76 @@ impl Shipments {
                 self.close(&mut streams, name);
             }
         }
+        self.closed(|closing| closing.environment == environment).await;
+    }
+
+    /// Closes what is still shipped of ended launch `launch`, and waits for its closes to end: the
+    /// store then holds all it will of it.
+    pub(super) async fn settle(&self, launch: &str) {
+        {
+            let mut streams = self.streams.lock().await;
+            if streams.shipped.contains_key(launch) {
+                streams.closed.insert(launch.to_owned());
+                self.close(&mut streams, launch.to_owned());
+            }
+        }
+        self.closed(|closing| closing.launch == launch).await;
+    }
+
+    /// Waits for the closes under way that `which` selects.
+    async fn closed(&self, which: impl Fn(&Closing) -> bool) {
         let closing: Vec<_> = self
             .closing
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .iter()
-            .filter(|(at, _)| at == environment)
+            .filter(|(closing, _)| which(closing))
             .map(|(_, close)| close.clone())
             .collect();
         join_all(closing.into_iter().map(|mut close| async move { while close.changed().await.is_ok() {} })).await;
     }
 
-    /// Ships the rest of launch `name`'s log and closes its generation in each store, with those
-    /// of the threads it left.
+    /// Ships the rest of launch `name`'s log and memory files, and closes its generation in each
+    /// store, with those of the threads it left.
     fn close(&self, streams: &mut Streams, name: String) {
         let Some(stopped) = streams.shipped.remove(&name) else { return };
         let shipping = stopped.left.into_iter().chain(stopped.shipping.into_values()).collect();
-        self.close_streams(stopped.environment, name, shipping);
+        self.close_streams(Closing { launch: name, environment: stopped.environment }, shipping, stopped.memory);
     }
 
     /// Closes the streams of the threads launch `name`'s session has left.
     fn close_left(&self, streams: &mut Streams, name: &str) {
         let Some(shipped) = streams.shipped.get_mut(name).filter(|shipped| !shipped.left.is_empty()) else { return };
         let left = std::mem::take(&mut shipped.left);
-        self.close_streams(shipped.environment.clone(), name.to_owned(), left);
+        let closing = Closing { launch: name.to_owned(), environment: shipped.environment.clone() };
+        self.close_streams(closing, left, Vec::new());
     }
 
     /// Closing reads the transcripts' last lines and writes the close markers: not on the
     /// caller's task.
-    fn close_streams(&self, environment: String, name: String, shipping: Vec<Shipping>) {
+    fn close_streams(&self, closed: Closing, shipping: Vec<Shipping>, memory: Vec<Arc<MemoryShipping>>) {
         let (ending, ended) = watch::channel(());
+        let name = closed.launch.clone();
         tokio::spawn(async move {
             let _ending = ending;
-            for shipping in shipping {
-                if let Err(error) = shipping.close().await {
-                    warn!(launch = %name, %error, "session log: the generation was not closed");
+            let logs = async {
+                for shipping in shipping {
+                    if let Err(error) = shipping.close().await {
+                        warn!(launch = %name, %error, "session log: the generation was not closed");
+                    }
                 }
-            }
+            };
+            tokio::join!(logs, ship_memory(memory));
         });
         let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         closing.retain(|(_, close)| close.has_changed().is_ok());
-        closing.push((environment, ended));
+        closing.push((closed, ended));
+    }
+}
+
+async fn ship_memory(memory: Vec<Arc<MemoryShipping>>) {
+    for memory in memory {
+        memory.ship().await;
     }
 }
 
@@ -280,9 +368,11 @@ struct Crew {
     address: Address,
     harness: String,
     thread: ThreadId,
+    memory: MemoryKey,
 }
 
-/// Where a crew's transcript is read from.
+/// Where a crew's transcript and memory files are read from.
+#[derive(Clone)]
 struct Source {
     files: Arc<dyn VesselFiles>,
     home: PathBuf,
@@ -418,13 +508,37 @@ impl Shippers {
                 }
             }
         }
+        let memory = || {
+            let trees = source.log.memory();
+            self.stores
+                .iter()
+                .filter(|_| !trees.is_empty())
+                .map(|(store, objects)| {
+                    Arc::new(MemoryShipping {
+                        launch: launch.name.clone(),
+                        store: store.clone(),
+                        objects: Arc::clone(objects),
+                        key: crew.memory.clone(),
+                        session: crew.session.clone(),
+                        source: source.clone(),
+                        writer: Default::default(),
+                    })
+                })
+                .collect()
+        };
         let mut streams = self.shipments.streams.lock().await;
-        let shipped = streams.shipped.entry(launch.name.clone()).or_insert_with(|| Shipped {
-            session: crew.session.clone(),
-            environment: launch.environment.clone(),
-            thread: crew.thread.clone(),
-            shipping: BTreeMap::new(),
-            left: Vec::new(),
+        let mut first = Vec::new();
+        let shipped = streams.shipped.entry(launch.name.clone()).or_insert_with(|| {
+            let shipped = Shipped {
+                session: crew.session.clone(),
+                environment: launch.environment.clone(),
+                thread: crew.thread.clone(),
+                shipping: BTreeMap::new(),
+                left: Vec::new(),
+                memory: memory(),
+            };
+            first.clone_from(&shipped.memory);
+            shipped
         });
         shipped.shipping.extend(opened);
         let shipping = shipped.shipping.len();
@@ -439,6 +553,9 @@ impl Shippers {
         } else {
             self.unopened.remove(&launch.name);
         }
+        drop(streams);
+        // As its launch found them, so a file its harness deletes later is known to have been there.
+        ship_memory(first).await;
     }
 
     /// `session` was seen at `activity`: the threads it left are closed, and a turn's end ships
@@ -457,22 +574,27 @@ impl Shippers {
         }
     }
 
-    /// Ships every finished line of `session`'s log now, first opening it in each store it did
-    /// not open in before.
+    /// Ships every finished line of `session`'s log and its changed memory files now, first opening
+    /// it in each store it did not open in before.
     pub(super) async fn turn_ended(&mut self, session: &str) {
         let retried: Vec<CrewLaunch> =
             self.unopened.values().filter(|(unopened, _)| unopened == session).map(|(_, launch)| launch.clone()).collect();
         for launch in retried {
             self.open(launch).await;
         }
-        let streams = self.shipments.streams.lock().await;
-        for shipped in streams.shipped.values().filter(|shipped| shipped.session == session) {
-            for shipping in shipped.shipping.values() {
-                if let Err(error) = shipping.flush().await {
-                    warn!(%session, %error, "session log: a turn's end was not shipped");
+        let mut memory = Vec::new();
+        {
+            let streams = self.shipments.streams.lock().await;
+            for shipped in streams.shipped.values().filter(|shipped| shipped.session == session) {
+                for shipping in shipped.shipping.values() {
+                    if let Err(error) = shipping.flush().await {
+                        warn!(%session, %error, "session log: a turn's end was not shipped");
+                    }
                 }
+                memory.extend(shipped.memory.iter().cloned());
             }
         }
+        ship_memory(memory).await;
     }
 
     /// Logs that launch `name` is not shipped yet, and why, unless that is what was last logged
@@ -493,7 +615,8 @@ impl Shippers {
         let (Some(convoy), Some(role)) = (&spec.convoy, &spec.role) else { return Ok(Err(NO_CONVOY)) };
         let address = flotilla_engine_messages::session_address(&convoy.home, &convoy.name, role, &session)
             .ok_or_else(|| format!("session {session} has no address"))?;
-        Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)? }))
+        let memory = memory_key(harness, &convoy.name, &convoy.home, role)?;
+        Ok(Ok(Crew { session, address, harness: harness.to_owned(), thread: ThreadId::new(thread)?, memory }))
     }
 }
 
@@ -615,7 +738,7 @@ impl MemoryTable for SessionLogTable {
 const SESSION_LOGS: &str = "session_logs";
 
 /// A vessel's files as its agent lists and follows them.
-struct AgentFiles(Arc<dyn VesselAgent>);
+pub(super) struct AgentFiles(pub(super) Arc<dyn VesselAgent>);
 
 #[async_trait]
 impl VesselFiles for AgentFiles {
@@ -640,6 +763,10 @@ impl VesselFiles for AgentFiles {
 
     async fn follow(&self, path: &Path, offset: u64) -> io::Result<Followed> {
         Ok(self.0.follow_file(path, offset).await.map_err(io::Error::other)?.boxed())
+    }
+
+    async fn read(&self, path: &Path, limit: u64) -> io::Result<Option<Vec<u8>>> {
+        self.0.read(path, limit).await.map_err(io::Error::other)
     }
 }
 

@@ -160,6 +160,10 @@ async fn running_sessions(daemon: &TestDaemon, count: usize) -> Vec<Row> {
     loop {
         let rows: Vec<Row> = daemon.rows("terminal_session", "").await.into_iter().filter(realised).collect();
         if rows.len() >= count {
+            // A terminal's row can land before its agent session's, whose address the facet takes.
+            for terminal in &rows {
+                agent_address(daemon, terminal).await;
+            }
             return rows;
         }
         let seen: Vec<String> = rows.iter().map(|row| text(row, "identity")).collect();

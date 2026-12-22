@@ -57,8 +57,11 @@ use flotilla_schema::{
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
-        agent_session::{AgentSession, AgentSessionLabel, AgentSessionRequest, MemoryAgentSessionWorld, Receive, StartedBy},
+        agent_session::{
+            AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld, Receive, StartedBy,
+        },
         consumer::{ConsumerKind, Receiver},
+        convoy::ConvoyId,
         message::{
             Deliver, DropReason, Expectation, MemoryMessageWorld, Message, MessageLabel, MessageRef, MessageSpec, MessageState, Relation,
             Supersedes,
@@ -155,6 +158,18 @@ pub struct Sessions {
 pub struct EarlierThread {
     pub thread: String,
     pub started_by: String,
+    /// The newest earlier launch identified with it, and the home that launch is recorded at.
+    pub last_run_by: String,
+    pub last_run_at: String,
+}
+
+/// A crew's place in its convoy, the same wherever its vessels are leased.
+#[derive(Clone, Copy, Debug)]
+pub struct CrewSeat<'a> {
+    pub convoy: &'a ConvoyId,
+    pub role: &'a str,
+    /// What its work's vessels are launches of.
+    pub vessels: &'a str,
 }
 
 /// What this home's writer recorded of one of its sessions, as it recorded it.
@@ -448,9 +463,14 @@ impl Sessions {
                 })
             })
             .collect();
-        let Some((_, _, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
+        let Some((_, last, thread)) = identified.iter().max_by_key(|(at, _, _)| *at) else { return Ok(None) };
         let started_by = identified.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, _, _)| *at);
-        Ok(started_by.map(|(_, name, _)| EarlierThread { thread: thread.clone(), started_by: (*name).to_owned() }))
+        Ok(started_by.map(|(_, name, _)| EarlierThread {
+            thread: thread.clone(),
+            started_by: (*name).to_owned(),
+            last_run_by: (*last).to_owned(),
+            last_run_at: self.home.log().home().to_owned(),
+        }))
     }
 
     /// One keyed read of a session; absence means no such record.
@@ -969,6 +989,50 @@ impl MessagePrimitives {
     }
     pub fn service(&self) -> &Arc<Service> {
         &self.service
+    }
+
+    /// The thread launch `launch` of the crew in `seat` continues, wherever it last ran:
+    /// [`Sessions::earlier_thread_in`] at this home, or the thread of `harness` its newest launch
+    /// at another home was identified with, when that launch is the later (#4960).
+    pub fn earlier_thread(
+        &self,
+        seat: CrewSeat<'_>,
+        lineage: &[String],
+        launch: &str,
+        harness: &str,
+    ) -> Result<Option<EarlierThread>, String> {
+        let here = self.sessions.earlier_thread_in(lineage, launch, harness)?;
+        let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let sessions = views
+            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(seat.convoy))
+            .map_err(|error| format!("AgentSessions of convoy {}: {error}", seat.convoy.name))?;
+        let elsewhere: Vec<_> = sessions
+            .iter()
+            .filter(|session| *session.home != *self.home)
+            .filter_map(|session| {
+                let spec = session.value.spec();
+                let vessel = spec.vessel.as_ref()?;
+                let same = spec.role.as_deref() == Some(seat.role) && LaunchName::launch_of(&vessel.name) == seat.vessels;
+                let (recorded, thread) = session.value.state().identity()?;
+                (same && recorded == harness).then_some((session.created_at, session, thread))
+            })
+            .collect();
+        let Some((at, newest, thread)) = elsewhere.iter().max_by_key(|(at, ..)| *at) else { return Ok(here) };
+        if let Some(here) = &here {
+            let last = views.found::<Resource<AgentSession>>(&here.last_run_by, &self.home);
+            if last.is_some_and(|last| last.created_at >= *at) {
+                return Ok(Some(here.clone()));
+            }
+        }
+        // The thread's first launch is this home's, where it ran here before it moved.
+        let started_here = here.filter(|here| here.thread == *thread).map(|here| here.started_by);
+        let first = elsewhere.iter().filter(|(_, _, other)| other == thread).min_by_key(|(at, ..)| *at);
+        Ok(Some(EarlierThread {
+            thread: (*thread).to_owned(),
+            started_by: started_here.or_else(|| first.map(|(_, session, _)| session.name.clone())).unwrap_or_else(|| newest.name.clone()),
+            last_run_by: newest.name.clone(),
+            last_run_at: newest.home.to_string(),
+        }))
     }
     /// A tick for each commit after this call that writes a Message, this home's or one applied
     /// from another home's log, read from the log rather than by listing the messages.

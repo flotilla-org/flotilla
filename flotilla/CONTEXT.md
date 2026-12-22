@@ -556,8 +556,18 @@ AgentSession on the same thread appends to the same stream (#3796). Each launch
 writes its part in a generation of its own, starting where the last one ended
 if the file still holds it; a replaced or rewritten transcript starts a
 generation at the file's start, and a launch that ends writes a close marker.
+A launch in a home that does not have the thread rebuilds its restore set from
+the stream, and starts a new thread where the stream is not whole (#4960).
 _Avoid_: Transcript (one file of it), rollout (Codex's name for its transcript),
 history.
+
+**Conversation Memory**:
+The files a harness writes in its home to remember across sessions, as its
+connector declares them for each version. They belong to the conversation (the
+convoy and the role), not to a project or a thread, and are not shared between
+harnesses. Each change ships as a whole-file version, and a launch restores the
+newest of each (#4960).
+_Avoid_: Session Log (one thread's record), context, notes.
 
 **TerminalSession**:
 The **Home-bound Runtime** resource for one terminal-backed **Process** in a

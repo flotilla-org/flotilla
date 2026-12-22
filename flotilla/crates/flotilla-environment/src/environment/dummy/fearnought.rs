@@ -2,7 +2,8 @@
 //! vendor holds. It serves the routes the daemon uses over a socket on this host. Its feeders
 //! stand in for the dummy harness's: each declares the thread its launch chose and keeps that
 //! thread's Claude Code transcript, as a dummy crew does, under the home the feeder's environment
-//! gives the dummy harness. A run appends its message.
+//! gives the dummy harness. A run appends its message there, and a line to the project's memory
+//! file, which the next session there starts with.
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -104,6 +105,8 @@ struct Feeder {
     argv: Vec<String>,
     thread: String,
     transcript: PathBuf,
+    /// The memory file of its project.
+    memory: PathBuf,
     stopped: bool,
 }
 
@@ -124,39 +127,53 @@ impl Feeders {
         self.entries.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Appends `line` to `transcript` in the backing's tree.
-    fn append(&self, transcript: &Path, line: &Value) -> Result<(), String> {
+    /// The file at `path` in the backing's tree; none while nothing is there.
+    fn read(&self, path: &Path) -> Result<Option<String>, String> {
         let runner = self.runner.upgrade().ok_or("the backing is gone")?;
-        let mut written = runner.files().get(transcript).cloned().unwrap_or_default();
-        written.push_str(&format!("{line}\n"));
-        runner.change(DummyFileChange::Wrote { path: transcript.to_path_buf(), content: written });
+        let held = runner.files().get(path).cloned();
+        Ok(held)
+    }
+
+    /// Appends `line` to the file at `path` in the backing's tree.
+    fn append(&self, path: &Path, line: &str) -> Result<(), String> {
+        let written = format!("{}{line}\n", self.read(path)?.unwrap_or_default());
+        let runner = self.runner.upgrade().ok_or("the backing is gone")?;
+        runner.change(DummyFileChange::Wrote { path: path.to_path_buf(), content: written });
         Ok(())
     }
 
     /// Starts the feeder `body` posts: its thread is the one its launch chose, its transcript
-    /// begins as a Claude Code session's does.
+    /// begins as a Claude Code session's does, with the memory the session loaded. A resume needs
+    /// the thread's transcript in the home, as Claude Code's does.
     fn start(&self, body: &Value) -> Result<Value, String> {
         let argv: Vec<String> = serde_json::from_value(body["argv"].clone()).map_err(|error| format!("argv: {error}"))?;
         let thread = argv.iter().skip_while(|arg| *arg != "--thread").nth(1).cloned().ok_or("the feeder names no --thread")?;
         let cwd = body["cwd"].as_str().unwrap_or("/");
         let variable = |name: &str| body["env"][name].as_str().map(str::to_owned).or_else(|| self.environment.get(name).cloned());
         let home = flotilla_protocol::agent_choice::harness_home(HARNESS, &variable).ok_or("the feeder's environment names no home")?;
-        // Claude Code names a project's directory from its working directory.
-        let project: String = cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
-        let transcript = Path::new(&home).join("projects").join(project).join(format!("{thread}.jsonl"));
-        self.append(&transcript, &json!({ "type": "session-start", "sessionId": thread, "cwd": cwd }))?;
+        // Claude Code names a project's directory from its working directory, unless it is told one.
+        let project = variable("CLAUDE_CODE_PROJECT_DIR_NAME")
+            .unwrap_or_else(|| cwd.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect());
+        let project = Path::new(&home).join("projects").join(project);
+        let (transcript, memory) = (project.join(format!("{thread}.jsonl")), project.join("memory/MEMORY.md"));
+        if argv.iter().any(|arg| arg == "--resume") && self.read(&transcript)?.is_none() {
+            return Err(format!("No conversation found with session ID: {thread}"));
+        }
+        let remembered = self.read(&memory)?;
+        self.append(&transcript, &json!({ "type": "session-start", "sessionId": thread, "cwd": cwd, "memory": remembered }).to_string())?;
         let mut entries = self.entries();
-        entries.push(Feeder { argv, thread, transcript, stopped: false });
+        entries.push(Feeder { argv, thread, transcript, memory, stopped: false });
         Ok(entries.last().expect("just pushed").entry(entries.len()))
     }
 
     fn run(&self, thread: &str, body: &Value) -> Result<Value, String> {
-        let transcript =
-            self.entries().iter().find(|feeder| feeder.thread == thread && !feeder.stopped).map(|feeder| feeder.transcript.clone());
-        let transcript = transcript.ok_or_else(|| format!("no running feeder declared {thread}"))?;
+        let running = |feeder: &&Feeder| feeder.thread == thread && !feeder.stopped;
+        let files = self.entries().iter().find(running).map(|feeder| (feeder.transcript.clone(), feeder.memory.clone()));
+        let (transcript, memory) = files.ok_or_else(|| format!("no running feeder declared {thread}"))?;
         for message in body["messages"].as_array().into_iter().flatten() {
-            self.append(&transcript, &json!({ "type": "user", "sessionId": thread, "message": message }))?;
+            self.append(&transcript, &json!({ "type": "user", "sessionId": thread, "message": message }).to_string())?;
         }
+        self.append(&memory, &format!("- a run of {thread}"))?;
         Ok(json!({}))
     }
 

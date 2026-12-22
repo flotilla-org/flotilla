@@ -19,19 +19,28 @@
 //!
 //! The bytes come through a [`ByteSource`], so where the file lives is the source's business, not
 //! the shipper's. [`Follow`] reads a home in a vessel through the vessel's agent.
+//!
+//! A harness's memory files ship beside the streams, as whole-file versions under the
+//! conversation's [`MemoryKey`] ([`Memory`]). A launch in a new home takes both back:
+//! [`restore_set`] rebuilds the files a thread's resume needs, and [`newest_memory`] reads the
+//! newest version of each memory file.
 
 mod chunk;
 mod follow;
+mod memory;
 mod page;
 mod read;
+mod rebuild;
 mod shipper;
 mod source;
 mod stream;
 
-pub use flotilla_agent_connector::StreamKey;
+pub use flotilla_agent_connector::{MemoryKey, StreamKey};
 pub use follow::{Follow, Followed, Listed, ListedKind, VesselFiles};
+pub use memory::{newest_memory, Memory, MemoryFile};
 pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};
+pub use rebuild::{restore_set, Restored};
 pub use shipper::{spawn, Progress, Settings, Shipping};
 pub use source::{ByteSource, SourceFile};
 pub use stream::{ShipError, Stream};
