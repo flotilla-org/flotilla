@@ -2241,6 +2241,31 @@ typedef struct {
   size_t entry_count;
 } WheelhouseRichWindow;
 
+// A line of a Block as the host laid it out: the byte it starts at, and
+// its top from the Block's top.
+typedef struct {
+  uint32_t start;
+  float top;
+} WheelhouseRichLine;
+
+// The host's measures, which wheelhouse_rich_text_place calls during the
+// call only, with user.
+typedef struct {
+  void *user;
+  // The heights of the count entries at the current width into
+  // heights[0..count], once a pass for the whole Window; a non-finite
+  // one, for an entry the host can't lay out, leaves it as it is.
+  void (*heights)(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights);
+  // The Block's lines in order into *lines and *count, borrowed until
+  // the next call to either, and a stamp in *stamp that changes whenever
+  // the Block is laid out anew: 1, or 0 while it has none.
+  uint32_t (*lines)(void *user,
+                    uint64_t key,
+                    const WheelhouseRichLine **lines,
+                    size_t *count,
+                    uint64_t *stamp);
+} WheelhouseRichMeasure;
+
 // Fractions of the document's height.
 typedef struct {
   double start;
@@ -2619,6 +2644,33 @@ typedef struct {
   const WheelhouseStripEntry *entries;
   size_t count;
 } WheelhouseStrip;
+
+// A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
+typedef struct {
+  WheelhouseText text;
+  uint32_t align;
+} WheelhouseTableCell;
+
+// The text of a block of cells and their headers, borrowed from the
+// table until the next wheelhouse_table_window on it or
+// wheelhouse_table_free: cells holds rows_len*cols_len cells row by row,
+// row_headers and col_headers one header per item. An item without a key
+// has empty text, as does every cell in its row or column.
+typedef struct {
+  const WheelhouseTableCell *cells;
+  const WheelhouseText *row_headers;
+  const WheelhouseText *col_headers;
+  size_t rows_len;
+  size_t cols_len;
+} WheelhouseTableWindow;
+
+// One item a host shows on an axis, as its binnacle Snapshot's strip has
+// it: has_key is 0 while the Table Source has not filled its Position.
+typedef struct {
+  uint64_t key;
+  uint64_t position;
+  uint32_t has_key;
+} WheelhouseTableItem;
 
 // What the host's find bar says, as of the last wheelhouse_table_frame.
 typedef struct {
@@ -4033,6 +4085,18 @@ uint32_t wheelhouse_rich_text_window(WheelhouseRichText *h,
                                      WheelhouseRichWindow *out,
                                      char **error_out);
 
+// The View's Window placed for a host width wide, in one call a frame
+// (flotilla#5059): measures what the Window holds through measure until
+// the heights agree with the host's layouts, at most 8 times, then keeps
+// the Scroll Anchor on its line. out's entries are borrowed from the
+// handle until the next call on it.
+uint32_t wheelhouse_rich_text_place(WheelhouseRichText *h,
+                                    uint64_t subscription,
+                                    float width,
+                                    const WheelhouseRichMeasure *measure,
+                                    WheelhouseRichWindow *out,
+                                    char **error_out);
+
 uint32_t wheelhouse_rich_text_thumb(WheelhouseRichText *h,
                                     uint64_t subscription,
                                     WheelhouseRichThumb *out,
@@ -4596,6 +4660,18 @@ WheelhouseText wheelhouse_table_header(WheelhouseTable *table,
                                        uint32_t axis,
                                        uint64_t key,
                                        uint64_t position);
+
+// The text of the cells where rows_len rows cross cols_len columns, and
+// of those items' headers, in one call for a frame: read anew only when
+// the items or the table's data changed since the last call, so a frame
+// where nothing changed reads and allocates nothing. Valid until the next
+// wheelhouse_table_window on table or wheelhouse_table_free; NULL
+// arrays with zero lengths for a NULL table or NULL items.
+WheelhouseTableWindow wheelhouse_table_window(WheelhouseTable *table,
+                                              const WheelhouseTableItem *rows,
+                                              size_t rows_len,
+                                              const WheelhouseTableItem *cols,
+                                              size_t cols_len);
 
 // What the find bar says about the Find Query in force: the count, counted
 // once until the query or the data changes, and where the last step landed.
