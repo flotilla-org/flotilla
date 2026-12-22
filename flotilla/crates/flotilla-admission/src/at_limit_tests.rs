@@ -94,7 +94,7 @@ pub(crate) async fn limit_elsewhere(fixture: &HandlerContractFixture, credential
     let candidate = Candidate { account: None, grants: BTreeMap::new(), epoch: 1, binaries: Default::default() };
     let alternatives =
         RequesterAlternatives { requester, candidates: BTreeMap::from([(name.clone(), candidate)]), exclusions: BTreeMap::new() };
-    let selected = Selected { credential: name, selection: Selection::Draw { index: 0 } };
+    let selected = Selected { credential: name, selection: Selection::Draw { index: 0, chance_ppm: None }, working: Default::default() };
     accounts
         .open("flotilla", vec![binding_record(Some("project"), &convoy, &alternatives, selected, now(fixture)).expect("binding")])
         .await

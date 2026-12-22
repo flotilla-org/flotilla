@@ -76,12 +76,22 @@ pub fn convoy_registry() -> Result<KindRegistry, RegistryError> {
     Ok(kinds)
 }
 
-/// Shim `drop-convoy-quota-table`: drops the tables of fields the engine no longer stores, with
-/// their readable views, from an older store: the Convoy's quota, which admission always granted
-/// empty and nothing reads. Opening ignores a table no kind declares, so this only discards the
-/// retired rows. Run it before the store opens. Retires when no store holds the table.
+/// The tables of fields the engine no longer stores, each with its readable view.
+///
+/// - Shim `drop-convoy-quota-table`: the Convoy's quota, which admission always granted empty and
+///   nothing reads. Retires when no store holds the table.
+/// - Shim `drop-account-binding-candidate-tables` (#5047): an AccountBinding's candidates and
+///   exclusions, which only `convoy explain` displayed; the launch's decision document holds them
+///   now, with each candidate's odds. Retires when no store holds the tables.
+pub const RETIRED_TABLES: &[&str] = &["convoy_quota", "account_binding_candidates", "account_binding_exclusions"];
+
+/// Drops [`RETIRED_TABLES`], with their readable views, from an older store. Opening ignores a
+/// table no kind declares, and an older entry's rows for one are left out, so this only discards
+/// the retired rows. Run it before the store opens; on a store without them it changes nothing.
 pub fn drop_retired_tables(connection: &rusqlite::Connection) -> rusqlite::Result<()> {
-    connection.execute_batch("DROP VIEW IF EXISTS \"convoy_quota_view\";\nDROP TABLE IF EXISTS \"convoy_quota\";")
+    let batch: String =
+        RETIRED_TABLES.iter().map(|table| format!("DROP VIEW IF EXISTS \"{table}_view\";\nDROP TABLE IF EXISTS \"{table}\";\n")).collect();
+    connection.execute_batch(&batch)
 }
 
 /// Registers the engine's crew kind (#3629 layer 6): Vessel, the
