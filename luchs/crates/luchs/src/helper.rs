@@ -324,19 +324,12 @@ impl Helper {
     }
 }
 
-/// The exit of a helper that closed its stream, allowed the time it takes
-/// to exit after closing: an interpreter closes its socket while finalizing.
+/// Waits for a helper that closed its stream to exit. Its exit is the next
+/// event, however long it takes: an interpreter closes its socket while
+/// finalizing, before it exits (docs/helper-protocol.md: EOF, then the exit
+/// status is checked).
 fn exit_after_close(process: &Mutex<Process>) -> io::Result<ExitStatus> {
-    let deadline = Instant::now() + Duration::from_secs(1);
-    loop {
-        if let Some(status) = process.lock().unwrap().try_wait()? {
-            return Ok(status);
-        }
-        if Instant::now() >= deadline {
-            return Err(io::Error::other("renderer closed socket without exiting"));
-        }
-        thread::sleep(Duration::from_millis(10));
-    }
+    process.lock().unwrap().wait()
 }
 
 impl CommandSender {

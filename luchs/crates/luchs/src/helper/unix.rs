@@ -74,6 +74,10 @@ impl Process {
         self.0.try_wait()
     }
 
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.0.wait()
+    }
+
     /// Ask a running helper to exit before the final kill.
     pub fn request_stop(&mut self) {
         // SAFETY: the unreaped child owns this PID.

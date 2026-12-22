@@ -240,6 +240,10 @@ impl Process {
         self.child.try_wait()
     }
 
+    pub fn wait(&mut self) -> io::Result<ExitStatus> {
+        self.child.wait()
+    }
+
     /// Windows has no `SIGTERM` for a windowless process. [`Link::shutdown`]
     /// already disconnected the pipe, which is the helper's request to exit.
     pub fn request_stop(&mut self) {}
