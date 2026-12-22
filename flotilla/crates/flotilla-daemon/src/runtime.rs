@@ -1555,7 +1555,7 @@ fn spawn_convoy_controller(
                 daemon.crew_message_path(),
             )
             .with_forges(daemon.forge_records())
-            .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
+            .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
@@ -1584,7 +1584,7 @@ fn spawn_convoy_controller(
                     Arc::clone(home.memory()),
                     daemon.host_records(),
                     daemon.crew_message_path(),
-                    daemon.reconciler_wakes(namespace_string.clone()),
+                    daemon.crew().reconciler_wakes(namespace_string.clone()),
                     daemon.convoy_wakes(),
                 )
             });

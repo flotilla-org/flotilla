@@ -956,7 +956,7 @@ pub(super) fn spawn_pending_supervisor_turn_task_with_watches(
         // writes, or its own watch events would keep this loop running.
         loop {
             let mut failed = false;
-            if let Err(error) = daemon.reconcile_pending_supervisor_turns_once(&namespace).await {
+            if let Err(error) = daemon.crew().reconcile_pending_supervisor_turns_once(&namespace).await {
                 warn!(%error, %namespace, "failed to reconcile pending supervisor turns");
                 failed = true;
             }

@@ -21,6 +21,7 @@ pub async fn concurrent_convoy_phase_change_prevents_operator_abandonment() {
     let racing = Arc::clone(&daemon);
     let racing_name = name.clone();
     daemon
+        .crew()
         .abandon_convoy_internal_with_hook("flotilla", &name, "operator abandons", None, || async move {
             let current = racing.resource_reads().listed::<ResourceConvoy>().get("flotilla", &racing_name).await.expect("convoy");
             let engine = convoy_engine(&racing);
@@ -232,7 +233,7 @@ pub async fn convoy_teardown_removes_its_managed_children() {
     }
     assert_eq!(open_attentions(&daemon).await.len(), 3, "one message per attention");
 
-    daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect("convoy teardown");
+    daemon.crew().reap("flotilla", &convoy_ref).await.expect("convoy teardown");
 
     assert!(open_attentions(&daemon).await.is_empty(), "no attention is left about the reaped convoy");
 
@@ -251,7 +252,7 @@ pub async fn convoy_teardown_removes_its_managed_children() {
 
     // Deleting it again has nothing left to end, and is refused naming what still holds it: its
     // standing role has not counted its end.
-    let held = daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect_err("a held, ended convoy's delete is refused");
+    let held = daemon.crew().reap("flotilla", &convoy_ref).await.expect_err("a held, ended convoy's delete is refused");
     assert!(held.contains("standing-role:quartermaster"), "the refusal names the hold: {held}");
     assert_eq!(
         reads.listed::<ResourceConvoy>().get("flotilla", &convoy_ref).await.expect("convoy").status.expect("status").phase,
@@ -280,7 +281,7 @@ pub async fn a_reap_ends_a_convoy_whose_checkout_is_live() {
     );
 
     // The convoy ends, and the checkout is released by its controller.
-    daemon.reap_convoy_internal("flotilla", &convoy_ref).await.expect("reap");
+    daemon.crew().reap("flotilla", &convoy_ref).await.expect("reap");
     let convoys = reads.listed::<ResourceConvoy>();
     assert_eq!(
         convoys.get("flotilla", &convoy_ref).await.expect("an ended convoy is kept").status.expect("status").phase,

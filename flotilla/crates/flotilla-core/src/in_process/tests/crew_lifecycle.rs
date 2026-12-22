@@ -455,7 +455,7 @@ async fn replica_wake_engine_does_not_write_stalled_condition() {
     let replica = daemon.resource_reads();
     super::test_engine(&daemon);
     flotilla_provisioning_testkit::replicate_home(authority.service(), "authority", &daemon.decided_store());
-    let mut wakes = daemon.reconciler_wakes("flotilla".into());
+    let mut wakes = daemon.crew().reconciler_wakes("flotilla".into());
     let replica_check = replica.clone();
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {

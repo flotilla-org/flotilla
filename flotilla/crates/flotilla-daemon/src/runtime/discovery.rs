@@ -402,7 +402,7 @@ pub(super) async fn apply_ssh_host_observation(
         // never a heartbeat emitted by a daemon on the target host.
         heartbeat_at: probe_succeeded.then(flotilla_resources::clock::now),
         ready,
-        free_space: FreeSpace { free_bytes, floor_bytes: Some(daemon.admission_free_space_floor_bytes()?) },
+        free_space: FreeSpace { free_bytes, floor_bytes: Some(daemon.admission().admission_free_space_floor_bytes()?) },
         conditions,
     };
     // Patched against the Host as its port holds it, so the probe's facts written meanwhile stand.

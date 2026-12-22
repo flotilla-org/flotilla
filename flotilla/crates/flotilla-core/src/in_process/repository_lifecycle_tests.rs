@@ -20,6 +20,7 @@ use flotilla_discovery_api::ProviderCategory;
 use flotilla_discovery_api::ProviderDescriptor;
 use flotilla_discovery_api::UnmetRequirement;
 use flotilla_github_providers::factories::issue_tracker::GitHubIssueProviderFactory;
+use flotilla_resources::ConvoySpec;
 
 struct CountingVcsFactory {
     inner: FakeVcsFactory,

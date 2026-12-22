@@ -144,7 +144,7 @@ pub async fn ensure_reconciliation_recovers_a_roll_interrupted_after_retirement(
     ensures.apply("flotilla", ApplyMeta::of(&InputMeta::from(&first.metadata)), next.clone()).await.expect("change config");
     let desired = ensures.get("flotilla", "quartermaster").await.expect("desired ensure");
     daemon.prepare_ensured_convoy("flotilla", &desired).await.expect("prepare replacement");
-    daemon.abandon_convoy_internal("flotilla", &old_ref, "simulate crash after retirement", None).await.expect("retire old work");
+    daemon.crew().abandon("flotilla", &old_ref, "simulate crash after retirement", None).await.expect("retire old work");
     // No successor was committed: the next ordinary passes must recover it.
     daemon.reconcile_convoy_ensures_once_with_backing_inspector("flotilla", &VerifiedDeadBacking).await.expect("schedule recovery");
     clock.advance(chrono::Duration::minutes(3));
@@ -280,7 +280,8 @@ pub async fn admission_rejects_agent_roles_reused_across_vessels_before_writing_
         ])
         .build();
     let spec = ConvoySpec::builder().workflow_ref("workflow".to_string()).project_ref("flotilla".to_string()).build();
-    let error = daemon.write_admission_briefs("flotilla", "convoy-ambiguous", &spec, &workflow).await.expect_err("duplicate role");
+    let error =
+        daemon.admission().write_admission_briefs("flotilla", "convoy-ambiguous", &spec, &workflow).await.expect_err("duplicate role");
     assert!(error.contains("agent role `coder` occurs in vessels `implement` and `verify`"), "{error}");
     assert!(writer.writes.lock().await.is_empty(), "admission must not publish a partial set of briefs");
 }
@@ -464,10 +465,7 @@ pub async fn abandoned_ensure_generation_survives_a_stale_reconcile_write_and_is
         first.metadata.annotations.get(flotilla_resources::WORKFLOW_SNAPSHOT_ANNOTATION).cloned().expect("workflow archive pointer");
 
     let principal = PrincipalRef::implicit_for_namespace("flotilla");
-    daemon
-        .abandon_convoy_internal("flotilla", &first_ref, "operator requested replacement", Some(&principal))
-        .await
-        .expect("abandon generation");
+    daemon.crew().abandon("flotilla", &first_ref, "operator requested replacement", Some(&principal)).await.expect("abandon generation");
 
     // This patch represents a reconcile that read the generation while it was
     // still active and lost the optimistic write race to the abandon command.
@@ -627,7 +625,7 @@ pub async fn admission_refuses_same_role_briefs_before_writing_any_artifact() {
     second.name = "second".into();
     workflow.vessels.push(second);
     let spec = ConvoySpec::builder().workflow_ref("same-role".into()).project_ref("flotilla".into()).build();
-    let error = daemon.write_admission_briefs("flotilla", "same-role", &spec, &workflow).await.expect_err("collision refused");
+    let error = daemon.admission().write_admission_briefs("flotilla", "same-role", &spec, &workflow).await.expect_err("collision refused");
     assert!(error.contains("convoy-wide unique roles"));
     assert!(writer.writes.lock().await.is_empty(), "refusal is before all artifact writes");
 }

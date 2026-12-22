@@ -75,7 +75,7 @@ mod repository_discovery;
 use flotilla_change_request::ChangeRequestTracker;
 use flotilla_protocol::{
     commands::RepositoryIdentityChange, qualified_path::QualifiedPath, result_set::Rows, CanonicalHostId, CliListKind, CliListResponse,
-    CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, CrewListResponse, DaemonEvent, EnvironmentId,
+    CliListRow, Command, CommandAction, CommandValue, ConvoyExplanation, CrewCommandContext, DaemonEvent, EnvironmentId,
     FleetHealthResponse, FleetListResponse, HostListResponse, HostName, HostProviderStatus, HostProvidersResponse, HostStatusResponse,
     HostSummary, NodeId, NodeInfo, PrincipalRef, ProviderData, ProviderInfo, QueryCursor, RepoIdentity, RepoInfo, RepoProvidersResponse,
     RepoSummary, ResourceRef, StatusResponse, StreamKey, SurfaceDeclaration, AGENT_ADAPTER_PROVIDER_CATEGORY,
@@ -83,10 +83,10 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     host_direct_environment_name, observed_change_request_subjects, ChangeRequest as ResourceChangeRequest,
-    CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatusPatch, CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost,
-    InputMeta, IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent,
-    Repository, RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
+    CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoyStatusPatch,
+    CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost, InputMeta,
+    IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent, Repository,
+    RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
     TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
@@ -1963,10 +1963,6 @@ impl InProcessDaemon {
         *self.brief_artifact_writer.write().await = Some(writer);
     }
 
-    pub async fn admission_free_space_bytes(&self) -> Result<Option<u64>, String> {
-        self.admission.free_space_bytes().await
-    }
-
     pub fn local_environment_id(&self) -> &EnvironmentId {
         &self.local_environment_id
     }
@@ -2017,10 +2013,6 @@ impl InProcessDaemon {
 
     pub async fn set_vessel_suspension(&self, suspension: Arc<dyn flotilla_crew::ports::VesselSuspension>) {
         self.crew.set_vessel_suspension(suspension).await;
-    }
-
-    pub async fn ledger_delivery_environment(&self, namespace: &str, environment_ref: &str) -> Result<BTreeMap<String, String>, String> {
-        self.crew.ledger_delivery_environment(namespace, environment_ref).await
     }
 
     async fn repository_inspector(&self) -> Result<Arc<dyn RepositoryInspector>, String> {
@@ -2863,12 +2855,6 @@ impl InProcessDaemon {
         self.crew.unsubscribe_waits(connection_id).await;
     }
 
-    /// The convoys the leaf rows wake, for the Convoy controller; the stream ends, with why, when
-    /// the rows stop.
-    pub fn reconciler_wakes(&self, namespace: String) -> futures::stream::BoxStream<'static, Result<String, String>> {
-        self.crew.reconciler_wakes(namespace)
-    }
-
     /// The launches operators ask the Convoy controller to reconcile now, from when it subscribes.
     pub fn convoy_wakes(&self) -> tokio::sync::broadcast::Receiver<String> {
         self.convoy_wakes.subscribe()
@@ -2886,10 +2872,6 @@ impl InProcessDaemon {
             return Err(format!("Convoy/{name}: the Convoy controller is not running on this daemon"));
         }
         Ok(format!("Convoy/{name} woken"))
-    }
-
-    pub fn change_request_stale_after(&self) -> Duration {
-        self.crew.change_request_stale_after()
     }
 
     pub async fn refresh_change_request_hint(&self, hint: &flotilla_address::Address) -> Result<(), String> {
@@ -2944,10 +2926,6 @@ impl InProcessDaemon {
 
     pub async fn watch_change_request_convoy_demands(&self, namespace: &str) {
         self.crew.watch_change_request_convoy_demands(namespace).await;
-    }
-
-    pub async fn refresh_demanded_owned_change_requests(&self) -> Result<(), String> {
-        self.crew.refresh_demanded_owned_change_requests().await
     }
 
     pub fn set_change_request_relay_healthy(&self, healthy: bool) {
@@ -3771,42 +3749,14 @@ impl InProcessDaemon {
         self.admission.prepare_ensured_convoy(self, namespace, ensure).await
     }
 
-    pub async fn reap_convoy_internal(&self, namespace: &str, name: &str) -> Result<(), String> {
-        self.crew.reap(namespace, name).await
-    }
-
     /// The fleet's dispatch weights, which the `fleet.*` verbs edit (#4783).
     pub fn dispatch_weights(&self) -> Arc<dyn flotilla_store::kind_ports::KindKeyed<flotilla_resources::DispatchWeights>> {
         self.admission.kinds().dispatch_weights.clone()
     }
 
-    pub fn admission_free_space_floor_bytes(&self) -> Result<u64, String> {
-        self.admission.admission_free_space_floor_bytes()
-    }
-
     /// Replace the account draw's random source (#3884); tests fix its seed.
     pub fn set_account_random(&self, random: Arc<dyn flotilla_admission::random::RandomSource>) {
         self.admission.set_account_random(random);
-    }
-
-    /// The home pass over one convoy's account bindings (#3907).
-    pub async fn reconcile_convoy_accounts(
-        &self,
-        namespace: &str,
-        convoy: &str,
-    ) -> Result<Vec<(String, flotilla_admission::account_access::BindingChange)>, String> {
-        self.admission.reconcile_convoy_accounts(namespace, convoy).await
-    }
-
-    /// Rebind one requester's account (#3907).
-    pub async fn rebind_account(
-        &self,
-        namespace: &str,
-        convoy: &str,
-        role: &str,
-        pin: Option<&str>,
-    ) -> Result<flotilla_resources::AccountBindingSpec, String> {
-        self.admission.rebind_account(namespace, convoy, role, pin).await
     }
 
     async fn run_convoy_start(
@@ -4548,8 +4498,8 @@ impl InProcessDaemon {
             None => None,
         };
         local_host::LocalHostReading {
-            disk_free_bytes: self.admission_free_space_bytes().await.ok().flatten(),
-            admission_free_space_floor_bytes: self.admission_free_space_floor_bytes().ok(),
+            disk_free_bytes: self.admission().free_space_bytes().await.ok().flatten(),
+            admission_free_space_floor_bytes: self.admission().admission_free_space_floor_bytes().ok(),
             daemon_version: identity.map(|identity| identity.version.clone()),
             daemon_started_at: identity.map(|identity| identity.started_at),
             blob_sync,
@@ -4840,21 +4790,6 @@ impl InProcessDaemon {
         .await
     }
 
-    pub async fn crew_list_internal(&self, requested: &CrewCommandContext) -> Result<CrewListResponse, String> {
-        self.crew.crew_list_internal(requested).await
-    }
-
-    /// An operator's forced completion of a crew member's part, attributed to `principal`.
-    pub async fn crew_complete_as_principal_internal(
-        &self,
-        requested: &CrewCommandContext,
-        message: Option<String>,
-        disposition: Option<String>,
-        principal: PrincipalRef,
-    ) -> Result<flotilla_protocol::CommandValue, String> {
-        self.crew.complete(requested, message, disposition, Some(principal)).await
-    }
-
     /// A crew's turn ended (its Stop hook, #3108): the checkouts its terminal session works in
     /// here, those ready in its environment whose path holds its working directory, are inspected
     /// afresh through their home's checkout inspector, so their records show what the turn did.
@@ -4887,39 +4822,6 @@ impl InProcessDaemon {
                 .map_err(|unanswered| unanswered.to_string())?;
         }
         Ok(())
-    }
-
-    /// The checkout launches the engine holds for `convoy`, at every home (#3108).
-    pub async fn held_checkouts(
-        &self,
-        convoy: &ResourceObject<ResourceConvoy>,
-    ) -> Result<Vec<flotilla_resources::checkout_records::CheckoutRecord>, String> {
-        self.crew.held_checkouts(convoy).await
-    }
-
-    pub async fn abandon_convoy_internal(
-        &self,
-        namespace: &str,
-        name: &str,
-        reason: &str,
-        principal_ref: Option<&PrincipalRef>,
-    ) -> Result<(), String> {
-        self.crew.abandon(namespace, name, reason, principal_ref).await
-    }
-
-    pub async fn abandon_convoy_internal_with_hook<F, Fut>(
-        &self,
-        namespace: &str,
-        name: &str,
-        reason: &str,
-        principal_ref: Option<&PrincipalRef>,
-        before_update: F,
-    ) -> Result<(), String>
-    where
-        F: FnOnce() -> Fut,
-        Fut: std::future::Future<Output = ()>,
-    {
-        self.crew.abandon_convoy_internal_with_hook(namespace, name, reason, principal_ref, before_update).await
     }
 
     pub async fn crew_handoff_internal(&self, requested: &CrewCommandContext, target: &str, message: &str) -> Result<(), String> {
@@ -5092,10 +4994,6 @@ impl InProcessDaemon {
 
     pub async fn deliver_standing_turn(&self, request: &flotilla_crew::leaf_engine::CrewTurnIntent) -> Result<TurnDeliveryRung, String> {
         self.crew.deliver_turn(request).await.map(|admission| admission.rung)
-    }
-
-    pub async fn reconcile_pending_supervisor_turns_once(&self, namespace: &str) -> Result<(), String> {
-        self.crew.reconcile_pending_supervisor_turns_once(namespace).await
     }
 
     /// The home root of an existing resource addressed by a mutation. New
@@ -6141,21 +6039,20 @@ impl DaemonHandle for InProcessDaemon {
     }
 }
 
-impl InProcessDaemon {
-    /// Write the crew admission materials using the configured admission collaborators.
-    pub async fn write_admission_briefs(
-        &self,
-        namespace: &str,
-        name: &str,
-        spec: &ConvoySpec,
-        workflow: &WorkflowTemplateSpec,
-    ) -> Result<bool, String> {
-        self.admission.write_admission_briefs(namespace, name, spec, workflow).await
-    }
-}
+impl InProcessDaemon {}
 
 impl InProcessDaemon {
     /// Access the environment collaborator used for discovery and registration.
+    /// The crew service: crew outcomes, lifecycle teardown, turns and message delivery.
+    pub fn crew(&self) -> &CrewService {
+        &self.crew
+    }
+
+    /// Convoy admission and its host facts.
+    pub fn admission(&self) -> &ConvoyAdmission {
+        &self.admission
+    }
+
     pub fn environment_manager(&self) -> &EnvironmentManager {
         &self.environment_manager
     }

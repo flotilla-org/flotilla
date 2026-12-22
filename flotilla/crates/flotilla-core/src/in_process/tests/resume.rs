@@ -31,7 +31,7 @@ async fn working_resume_uses_message_delivery_instead_of_pending_brief_release()
         .convoy_resume_internal("flotilla", &probe.convoy, "operator guidance", Some("work"), Some("coder"), ResumeIntent::Reminder)
         .await
         .expect("queue intent");
-    daemon.reconcile_pending_supervisor_turns_once("flotilla").await.expect("migration scan");
+    daemon.crew().reconcile_pending_supervisor_turns_once("flotilla").await.expect("migration scan");
     let records = crew_messages(&daemon, "flotilla").await;
     assert_eq!(records.len(), 1);
     assert_eq!(records[0].spec.body, "operator guidance");
@@ -186,7 +186,7 @@ async fn declared_access_stall_routes_to_project_governor_and_resumes() {
     };
     terminals.ready(&governor_launch, "governor-pool-session", &governor_facts);
     observe_attention(&probe.engine, &governor_launch, working(clock.now()));
-    let mut wakes = daemon.reconciler_wakes("flotilla".to_string());
+    let mut wakes = daemon.crew().reconciler_wakes("flotilla".to_string());
     let task = tokio::spawn(async move {
         while let Some(wake) = futures::StreamExt::next(&mut wakes).await {
             wake.map_err(flotilla_resources::ResourceError::other)?;
