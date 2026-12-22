@@ -1,11 +1,6 @@
 use clap::{Command as ClapCommand, FromArgMatches, Parser, Subcommand};
 
-use crate::{
-    commands::host::HostNounPartial,
-    noun::NounCommand,
-    resolved::{Refinable, Resolved},
-    subject::format_parse_error,
-};
+use crate::{commands::host::HostNounPartial, noun::NounCommand, resolved::Resolved, subject::format_parse_error};
 
 pub fn parse_noun_command(tokens: &[&str]) -> Result<NounCommand, String> {
     let cmd = <NounCommand as Subcommand>::augment_subcommands(ClapCommand::new("flotilla").no_binary_name(true));

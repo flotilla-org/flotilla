@@ -17,8 +17,9 @@
 //!   label, a crew's own id) is labelled by its id. A label already taken is
 //!   refused, never qualified: [`clash`] at admission, the crew verbs after.
 //!   [`old_id`] gives back the id crews submit against on the old path.
-//!   Only the import qualifies a label by its seat ([`imported_label`]),
-//!   for old ids that repeat across crews.
+//!   Only the layer 9 import qualified a label by its seat
+//!   (`@<role>[~<seat>]/<id>`), for old ids that repeated across crews;
+//!   [`old_id`] still reads such a label back.
 //! - **Targets**: a promise is about its convoy's work, so its target is the
 //!   convoy's address.
 //! - **Submissions**: a `pr` submission is its change request's address at
@@ -138,18 +139,6 @@ fn unqualified(label: &str) -> &str {
     match label.strip_prefix('@').and_then(|rest| rest.split_once('/')) {
         Some((_, id)) => id,
         None => label,
-    }
-}
-
-/// The label an imported old promise gets (layer 9 only, #3721 look-over
-/// ruling): its old id while no other crew of the convoy uses that id, else
-/// qualified by its seat, `@<role>[~<seat>]/<id>`. Old records named promises
-/// per crew, so this keeps their ids; a new declaration is never qualified.
-pub fn imported_label(seat: &SeatName, id: &str, repeated: bool) -> String {
-    if repeated {
-        format!("@{}/{id}", seat_key(seat))
-    } else {
-        id.to_owned()
     }
 }
 

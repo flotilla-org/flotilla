@@ -672,26 +672,6 @@ pub trait LocalViewSource<T: Resource>: Send + Sync {
     async fn list(&self) -> Result<ResourceList<T>, ResourceError>;
     async fn watch(&self, start: WatchStart) -> Result<WatchStream<T>, ResourceError>;
 }
-/// Shared local snapshot/watch handoff for consumers that maintain their own
-/// projection state. No duplicate index or event serialization is needed.
-pub async fn recover_local_view<T: Resource>(source: &dyn LocalViewSource<T>) -> Result<(ResourceList<T>, WatchStream<T>), ResourceError> {
-    let mut warnings = RecoveryWarnings::default();
-    loop {
-        let result = async {
-            let listed = source.list().await?;
-            let events = source.watch(WatchStart::resuming_from(&listed)).await?;
-            Ok((listed, events))
-        }
-        .await;
-        match result {
-            Err(error @ ResourceError::WatchExpired { .. }) => {
-                warnings.warn::<T>(&error);
-                tokio::time::sleep(VIEW_RESTART_BACKOFF).await;
-            }
-            result => return result,
-        }
-    }
-}
 fn clone_read_object<T: Resource>(item: &ReadResourceObject<T>) -> ReadResourceObject<T> {
     ReadResourceObject {
         object: ResourceObject {

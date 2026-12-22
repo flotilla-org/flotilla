@@ -1,7 +1,7 @@
 //! Checkouts on a real decided store, for the tests of their readers: each is requested through
 //! the checkout port and stepped as the Checkout controller would step it.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use flotilla_engine_store::StoreLog;
 use flotilla_protocol::PrincipalRef;
@@ -50,9 +50,6 @@ pub struct CheckoutFixture {
     pub inputs: StagedFacts<Vec<ChangeItem>>,
     /// The engine Convoys checkouts are held for, at this home.
     convoys: Home<Convoy, StoreLog>,
-    /// Held across a convoy's admission: it reads that none of its name is launched before it
-    /// creates one.
-    admitting: Mutex<()>,
 }
 
 /// The project every fixture convoy is admitted under; the authority that holds.
@@ -135,7 +132,7 @@ impl CheckoutFixture {
             LifecycleReadPort::new(StoreReads::new(Arc::clone(&store)), home.to_owned())
                 .with_checkouts(Arc::clone(&checkouts) as Arc<dyn CheckoutRecords>),
         );
-        Self { home: home.to_owned(), store, lifecycles, checkouts, reads, staged, inputs, convoys, admitting: Mutex::new(()) }
+        Self { home: home.to_owned(), store, lifecycles, checkouts, reads, staged, inputs, convoys }
     }
 
     /// The same fixture whose [`Self::reads`] serve `environments` and `clones` too, as a daemon's
@@ -206,14 +203,6 @@ impl CheckoutFixture {
     /// The holder of checkouts held for engine Convoy `name`'s newest launch here.
     pub fn holder(&self, name: &str) -> CheckoutHolder {
         CheckoutHolder::Convoy(self.launch(name))
-    }
-
-    /// Admits engine Convoy `name` here unless a launch is held already, as admission does once
-    /// for a convoy whose vessels follow. Returns the launch's name.
-    pub fn ensure_convoy(&self, name: &str) -> String {
-        let _admitting = self.admitting.lock().expect("admitting");
-        let held = self.convoys.newest_launch(name, None).expect("the log reads").map(|launch| launch.name().to_owned());
-        held.unwrap_or_else(|| self.open_convoy(name))
     }
 
     /// Re-points the lead seat's supervisor on the newest launch of engine Convoy `name`: a write that ends nothing.

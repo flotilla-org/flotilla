@@ -7,7 +7,6 @@ use flotilla_protocol::{
 };
 
 use crate::{
-    quote::quote_value,
     resolved::{HostResolution, RepoContext},
     Resolved,
 };
@@ -677,217 +676,6 @@ impl ConvoyNoun {
     }
 }
 
-impl std::fmt::Display for ConvoyNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "convoy")?;
-        if let Some(subject) = &self.subject {
-            write!(f, " {subject}")?;
-        }
-        match &self.verb {
-            ConvoyVerb::List => write!(f, " list")?,
-            ConvoyVerb::Explain(args) => {
-                write!(f, " explain")?;
-                if let Some(name) = &args.name {
-                    write!(f, " {}", quote_value(name))?;
-                }
-            }
-            ConvoyVerb::Work(work) => {
-                write!(f, " work {}", work.subject)?;
-                match &work.verb {
-                    ConvoyWorkVerb::Complete { message, force } => {
-                        write!(f, " complete")?;
-                        if *force {
-                            write!(f, " --force")?;
-                        }
-                        if let Some(message) = message {
-                            write!(f, " --message {message}")?;
-                        }
-                    }
-                }
-            }
-            ConvoyVerb::Promise(promise) => {
-                write!(f, " promise {}", quote_value(&promise.subject))?;
-                match &promise.verb {
-                    ConvoyPromiseVerb::Keep(args) => write!(f, " keep --reason {}", quote_value(&args.reason))?,
-                    ConvoyPromiseVerb::Retract(args) => write!(f, " retract --reason {}", quote_value(&args.reason))?,
-                }
-            }
-            ConvoyVerb::Link(ConvoyLinkArgs { name, reference }) => {
-                write!(f, " link {} {}", quote_value(name), quote_value(reference))?;
-            }
-            ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => {
-                write!(f, " unlink {} {}", quote_value(name), quote_value(reference))?;
-            }
-            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => {
-                write!(f, " rename {} {}", quote_value(name), quote_value(title))?;
-            }
-            ConvoyVerb::Abandon(ConvoyAbandonArgs { name, reason }) => {
-                write!(f, " abandon {} --reason {}", quote_value(name), quote_value(reason))?;
-            }
-            ConvoyVerb::End(ConvoyEndArgs { name, reason }) => {
-                write!(f, " end {}", quote_value(name))?;
-                if let Some(reason) = reason {
-                    write!(f, " --reason {}", quote_value(reason))?;
-                }
-            }
-            ConvoyVerb::Rebind(ConvoyRebindArgs { name, role, account }) => {
-                write!(f, " rebind {} --role {}", quote_value(name), quote_value(role))?;
-                if let Some(account) = account {
-                    write!(f, " --account {}", quote_value(account))?;
-                }
-            }
-            ConvoyVerb::Resume(ConvoyResumeArgs { name, prompt, withdraw, vessel, role, reopen }) => {
-                write!(f, " resume {}", quote_value(name))?;
-                if *reopen {
-                    write!(f, " --reopen")?;
-                }
-                if let Some(prompt) = prompt {
-                    write!(f, " --prompt {}", quote_value(prompt))?;
-                }
-                if *withdraw {
-                    write!(f, " --withdraw")?;
-                }
-                if let Some(vessel) = vessel {
-                    write!(f, " --vessel {}", quote_value(vessel))?;
-                }
-                if let Some(role) = role {
-                    write!(f, " --role {}", quote_value(role))?;
-                }
-            }
-            ConvoyVerb::Start(args) => {
-                let ConvoyStartArgs {
-                    project,
-                    change_request,
-                    continue_branch,
-                    continue_pr,
-                    issue,
-                    issue_service,
-                    issue_scope,
-                    name,
-                    branch,
-                    workflow,
-                    inputs,
-                    instruction,
-                    placement_policy,
-                    needs,
-                    escalation_reason,
-                    agent_overrides,
-                    promise_exclusions,
-                    account_pins,
-                    promises,
-                    skills,
-                    features,
-                    surface,
-                    title,
-                    no_attach,
-                    attach,
-                } = args.as_ref();
-                write!(f, " start --project {}", quote_value(project))?;
-                if let Some(title) = title {
-                    write!(f, " --title {}", quote_value(title))?;
-                }
-                if let Some(branch) = continue_branch {
-                    write!(f, " --continue-branch {}", quote_value(branch))?;
-                }
-                if let Some(pr) = continue_pr {
-                    write!(f, " --continue-pr {}", quote_value(pr))?;
-                }
-                if let Some(change_request) = change_request {
-                    write!(f, " --pr {}", quote_value(change_request))?;
-                }
-                if let Some(issue) = issue {
-                    write!(f, " --issue {}", quote_value(issue))?;
-                }
-                if let Some(service) = issue_service {
-                    write!(f, " --issue-service {}", quote_value(service))?;
-                }
-                if let Some(scope) = issue_scope {
-                    write!(f, " --issue-scope {}", quote_value(scope))?;
-                }
-                if let Some(name) = name {
-                    write!(f, " --name {}", quote_value(name))?;
-                }
-                if let Some(branch) = branch {
-                    write!(f, " --branch {}", quote_value(branch))?;
-                }
-                if let Some(workflow) = workflow {
-                    write!(f, " --workflow {}", quote_value(workflow))?;
-                }
-                for (key, value) in inputs {
-                    write!(f, " --input {}", quote_value(&format!("{key}={value}")))?;
-                }
-                if let Some(instruction) = instruction {
-                    write!(f, " --instruction {}", quote_value(instruction))?;
-                }
-                if let Some(placement_policy) = placement_policy {
-                    write!(f, " --fulfilment {}", quote_value(placement_policy))?;
-                }
-                for need in needs {
-                    write!(f, " --need {}", quote_value(need))?;
-                }
-                if let Some(reason) = escalation_reason {
-                    write!(f, " --escalation-reason {}", quote_value(reason))?;
-                }
-                for (role, kind) in promise_exclusions {
-                    write!(f, " --exclude-promise {}", quote_value(&format!("{role}={kind}")))?;
-                }
-                for (role, credential) in account_pins {
-                    write!(f, " --account {}", quote_value(&format!("{role}={credential}")))?;
-                }
-                for promise in promises {
-                    write!(f, " --promise {}", quote_value(&promise.to_string()))?;
-                }
-                for skill in skills {
-                    write!(f, " --skill {}", quote_value(skill))?;
-                }
-                for choice in agent_overrides {
-                    write!(f, " --agent {}", quote_value(&choice.to_string()))?;
-                }
-                for feature in features {
-                    write!(f, " --feature {}", quote_value(feature))?;
-                }
-                if let Some(surface) = surface {
-                    write!(f, " --surface {}", quote_value(surface))?;
-                }
-                if *no_attach {
-                    write!(f, " --no-attach")?;
-                }
-                if *attach {
-                    write!(f, " --attach")?;
-                }
-            }
-            ConvoyVerb::Create(ConvoyCreateArgs {
-                template,
-                inputs,
-                r#ref,
-                project_ref,
-                placement_policy,
-                escalation_reason,
-                adopted_checkout,
-            }) => {
-                write!(f, " create --template {}", quote_value(template))?;
-                for (k, v) in inputs {
-                    write!(f, " --input {}", quote_value(&format!("{k}={v}")))?;
-                }
-                if let Some(reference) = r#ref {
-                    write!(f, " --ref {}", quote_value(reference))?;
-                }
-                write!(f, " --project {}", quote_value(project_ref))?;
-                if let Some(placement_policy) = placement_policy {
-                    write!(f, " --fulfilment {}", quote_value(placement_policy))?;
-                }
-                if let Some(reason) = escalation_reason {
-                    write!(f, " --escalation-reason {}", quote_value(reason))?;
-                }
-                if let Some(adopted_checkout) = adopted_checkout {
-                    write!(f, " --adopt-checkout {}", quote_value(&adopted_checkout.display().to_string()))?;
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -899,7 +687,6 @@ mod tests {
     use super::ConvoyNoun;
     use crate::{
         resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
         Resolved,
     };
 
@@ -907,15 +694,14 @@ mod tests {
         ConvoyNoun::try_parse_from(args).expect("should parse")
     }
 
-    // Glue: the CLI must preserve explicit opt-in through resolution and display.
+    // Glue: the CLI must preserve explicit opt-in through resolution.
     #[test]
-    fn convoy_continuation_flags_resolve_and_round_trip() {
+    fn convoy_continuation_flags_resolve() {
         for (flag, value, expected) in [
             ("--continue-branch", "wip/old", flotilla_protocol::ConvoyContinuation::Branch("wip/old".into())),
             ("--continue-pr", "7", flotilla_protocol::ConvoyContinuation::ChangeRequest("7".into())),
         ] {
             let args = ["convoy", "start", "--project", "flotilla", flag, value];
-            assert_round_trip::<ConvoyNoun>(&args);
             let Resolved::NeedsContext { command, .. } = parse(&args).resolve().expect("resolve") else { panic!("context command") };
             let CommandAction::ConvoyStart { intent } = command.action else { panic!("start") };
             assert_eq!(intent.continuation, Some(expected));
@@ -929,7 +715,6 @@ mod tests {
     fn convoy_list_resolves_as_fleet_query() {
         let resolved = parse(&["convoy", "list"]).resolve().expect("resolve");
         assert!(matches!(resolved, Resolved::Ready(Command { action: CommandAction::QueryFleetList { .. }, .. })));
-        assert_round_trip::<ConvoyNoun>(&["convoy", "list"]);
     }
 
     #[test]
@@ -938,7 +723,6 @@ mod tests {
         let prefix = parse(&["convoy", "explain", "held-work"]).resolve().expect("name after explain");
         let resolved = parse(&["convoy", "held-work", "explain"]).resolve().expect("resolve");
         assert_eq!(prefix, resolved);
-        assert_round_trip::<ConvoyNoun>(&["convoy", "explain", "held-work"]);
         assert!(parse(&["convoy", "one", "explain", "two"]).resolve().is_err());
         assert!(matches!(resolved, Resolved::NeedsContext { command, .. }
             if command.action == CommandAction::QueryExplainConvoy { namespace: None, name: "held-work".to_string() }));
@@ -953,7 +737,6 @@ mod tests {
             RepoContext::None,
             HostResolution::Local,
         );
-        assert_round_trip::<ConvoyNoun>(&["convoy", "link", "work@lab", "lab:robert/project-map!12"]);
         let unlink = parse(&["convoy", "unlink", "work@lab", "lab:robert/project-map!12"]).resolve().expect("unlink command");
         crate::test_utils::assert_needs_context(
             unlink,
@@ -964,7 +747,7 @@ mod tests {
     }
 
     #[test]
-    fn convoy_rename_resolves_and_round_trips() {
+    fn convoy_rename_resolves() {
         let rename = parse(&["convoy", "rename", "work#3", "Title with spaces"]).resolve().expect("rename command");
         crate::test_utils::assert_needs_context(
             rename,
@@ -972,14 +755,6 @@ mod tests {
             RepoContext::None,
             HostResolution::Local,
         );
-        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", "Title with spaces"]);
-        assert_round_trip::<ConvoyNoun>(&["convoy", "rename", "work#3", ""]);
-        assert_round_trip::<ConvoyNoun>(&["convoy", "start", "--project", "flotilla", "--title", "A title"]);
-    }
-
-    #[test]
-    fn round_trip_explain() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "held-work", "explain"]);
     }
 
     #[test]
@@ -1052,11 +827,6 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_complete() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "convoy-a", "work", "implement", "complete"]);
-    }
-
-    #[test]
     fn convoy_resume_resolves_with_optional_crew_selector() {
         let resolved = parse(&[
             "convoy",
@@ -1090,7 +860,6 @@ mod tests {
     // CLI glue: the opt-in survives display/parse and command resolution.
     #[test]
     fn convoy_resume_reopen_is_explicit() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "resume", "convoy-a", "--prompt", "continue", "--reopen"]);
         crate::test_utils::assert_needs_context(
             parse(&["convoy", "resume", "convoy-a", "--prompt", "continue", "--reopen"]).resolve().unwrap(),
             CommandAction::ConvoyResume {
@@ -1154,7 +923,6 @@ mod tests {
             "--exclude-promise",
             "reviewer=decision-ledger",
         ];
-        assert_round_trip::<ConvoyNoun>(&args);
         let Resolved::NeedsContext { command, .. } = parse(&args).resolve().expect("resolve exclusions") else {
             panic!("command expected")
         };
@@ -1170,7 +938,6 @@ mod tests {
     #[test]
     fn start_account_pins_reach_admission() {
         let args = ["convoy", "start", "--project", "flotilla", "--account", "coder=claude-jseo-oauth"];
-        assert_round_trip::<ConvoyNoun>(&args);
         let Resolved::NeedsContext { command, .. } = parse(&args).resolve().expect("resolve pins") else { panic!("command expected") };
         let CommandAction::ConvoyStart { intent } = command.action else { panic!("start expected") };
         assert_eq!(intent.account_pins, vec![("coder".into(), "claude-jseo-oauth".into())]);
@@ -1183,7 +950,6 @@ mod tests {
     #[test]
     fn rebind_carries_role_and_pin() {
         let args = ["convoy", "rebind", "coder@flotilla", "--role", "coder", "--account", "claude-jseo-oauth"];
-        assert_round_trip::<ConvoyNoun>(&args);
         let Resolved::NeedsContext { command, .. } = parse(&args).resolve().expect("resolve rebind") else { panic!("command expected") };
         assert_eq!(
             command.action,
@@ -1226,7 +992,6 @@ mod tests {
             "--promise",
             "pr:ui_split.v2@coder[linux]/coder",
         ];
-        assert_round_trip::<ConvoyNoun>(&args);
         let Resolved::NeedsContext { command, .. } = parse(&args).resolve().expect("resolve promises") else { panic!("command expected") };
         let CommandAction::ConvoyStart { intent } = command.action else { panic!("start expected") };
         assert_eq!(
@@ -1268,11 +1033,6 @@ mod tests {
     }
 
     #[test]
-    fn round_trip_start_with_agent_overrides() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "start", "--project", "flotilla", "--agent", "code=claude-code:sonnet"]);
-    }
-
-    #[test]
     fn create_carries_the_escalation_reason_its_placement_refusal_asks_for() {
         let args = ["convoy", "reviewer", "create", "--template", "review", "--project", "flotilla", "--fulfilment", "host-direct-feta"];
         let with_reason = [&args[..], &["--escalation-reason", "desktop verification"]].concat();
@@ -1282,7 +1042,6 @@ mod tests {
             panic!("create resolves to a convoy start intent");
         };
         assert_eq!(intent.escalation_reason.as_deref(), Some("desktop verification"));
-        assert_round_trip::<ConvoyNoun>(&with_reason);
     }
 
     #[test]
@@ -1307,26 +1066,6 @@ mod tests {
         assert_eq!(intent.needs, ["platform:windows"]);
         assert_eq!(intent.placement_policy.as_deref(), Some("host-direct-windows"));
         assert_eq!(intent.escalation_reason.as_deref(), Some("desktop verification"));
-    }
-
-    #[test]
-    fn round_trip_resume() {
-        assert_round_trip::<ConvoyNoun>(&[
-            "convoy",
-            "resume",
-            "convoy-a",
-            "--prompt",
-            "rebase",
-            "--vessel",
-            "implement",
-            "--role",
-            "coder",
-        ]);
-    }
-
-    #[test]
-    fn round_trip_resume_withdraw() {
-        assert_round_trip::<ConvoyNoun>(&["convoy", "resume", "convoy-a", "--withdraw"]);
     }
 
     #[test]
@@ -1681,52 +1420,10 @@ mod tests {
         assert!(err.contains("adopted checkout path /tmp/flotilla-missing-checkout cannot be resolved"), "{err}");
     }
 
-    // Display quoting must preserve whitespace-bearing values when re-parsed.
-    #[test]
-    fn round_trip_create() {
-        assert_round_trip::<ConvoyNoun>(&[
-            "convoy",
-            "my-convoy",
-            "create",
-            "--template",
-            "scratch",
-            "--input",
-            "topic=my work",
-            "--ref",
-            "main",
-            "--project",
-            "flotilla",
-            "--fulfilment",
-            "host-direct-local",
-            "--adopt-checkout",
-            "/tmp/my repo",
-        ]);
-    }
-
-    #[test]
-    fn create_display_quotes_values_with_whitespace() {
-        let parsed = parse(&[
-            "convoy",
-            "my-convoy",
-            "create",
-            "--template",
-            "scratch",
-            "--input",
-            "topic=my work",
-            "--project",
-            "flotilla",
-            "--adopt-checkout",
-            "/tmp/my repo",
-        ]);
-        let displayed = parsed.to_string();
-        assert!(displayed.contains("--input \"topic=my work\""), "expected quoted input in {displayed:?}");
-        assert!(displayed.contains("--adopt-checkout \"/tmp/my repo\""), "expected quoted checkout in {displayed:?}");
-    }
     #[test]
     fn explicit_skills_round_trip_into_the_dispatch_intent() {
         // Intended: repeated --skill preserves order, including explicit removal.
         let args = ["convoy", "start", "--project", "demo", "--skill", "a/b@testing", "--skill", "-research"];
-        assert_round_trip::<ConvoyNoun>(&args);
         let resolved = parse(&args).resolve().expect("resolve skills");
         let Resolved::NeedsContext { command: Command { action: CommandAction::ConvoyStart { intent }, .. }, .. } = resolved else {
             panic!("start intent");

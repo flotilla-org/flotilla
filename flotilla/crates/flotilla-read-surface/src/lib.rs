@@ -99,18 +99,6 @@ impl ResourceReads {
         }
     }
 
-    /// A surface over `ports`, served in `namespace` when given.
-    pub fn from_ports(namespace: Option<&str>, ports: &[KindPort]) -> Result<Self, ResourceError> {
-        let reads = Self::new();
-        if let Some(namespace) = namespace {
-            reads.serve_in(namespace);
-        }
-        for port in ports {
-            reads.install_port(port)?;
-        }
-        Ok(reads)
-    }
-
     /// `requested`, or the namespace the surface serves when none is requested: the engine's
     /// records are all in it. A surface serving none stamps no namespace.
     pub fn in_namespace(&self, requested: Option<&str>) -> String {

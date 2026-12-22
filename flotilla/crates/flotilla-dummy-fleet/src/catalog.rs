@@ -266,12 +266,6 @@ pub fn documents(forge_service_url: &str, host_ref: &str, long_runner_turns: u32
     Ok(documents)
 }
 
-/// The standing governor's workflow: one governor that resumes the stalled crew its supervision
-/// turns name, and declares no exit, so it runs until it is stopped.
-pub fn governor_workflow() -> WorkflowTemplateSpec {
-    governor_workflow_running(CrewScript::Supervisor)
-}
-
 /// The governor's workflow, its crew running `script`.
 pub fn governor_workflow_running(script: CrewScript) -> WorkflowTemplateSpec {
     WorkflowTemplateSpec::builder().roles(vec![crew(GOVERNOR_ROLE, script)]).build()

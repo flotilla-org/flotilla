@@ -8,10 +8,6 @@ license = "Apache-2.0 OR MIT"
 name = "flotilla-tui"
 path = "src/main.rs"
 
-[[example]]
-name = "glyph_showcase"
-test = false
-
 [dependencies]
 flotilla-address = {workspace = true}
 flotilla-cli = {workspace = true}
@@ -19,7 +15,6 @@ flotilla-config = {workspace = true}
 flotilla-discovery-api = {workspace = true}
 flotilla-paths = {workspace = true}
 flotilla-daemon-api = {workspace = true}
-humantime = {workspace = true}
 bon = {workspace = true}
 chrono = {workspace = true, features = ["clock"]}
 flotilla-client = {workspace = true}

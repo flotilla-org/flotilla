@@ -1,11 +1,7 @@
-use chrono::{DateTime, Utc};
 use flotilla_protocol::AgentOverride;
 use serde::{Deserialize, Serialize};
 
-use crate::{
-    checkout::ConditionValue, resource::define_resource, status_patch::NoStatusPatch, ControllerRetry, ReplicationClass, RepositoryKey,
-    StalledCondition,
-};
+use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, RepositoryKey};
 
 // No status is written: a standing role's state is derived from its generations (#3108).
 define_resource!(
@@ -149,81 +145,25 @@ fn config_changes(declared: &ConvoyEnsureSpec, admitted: Option<&ConvoyEnsureSpe
     changes
 }
 
-/// Shim `convoy-ensure-status-import`: the old stored status, which the first-start import reads
-/// and drops, as a role's state is derived from its generations. Retires when no store awaiting
-/// the import holds one.
+/// A ConvoyEnsure holds no status: a standing role's state is derived from its generations
+/// (#3108). An older status object decodes, its fields dropped.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConvoyEnsureStatus {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub admitted_config_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub config_drift: Option<ConvoyEnsureConfigDrift>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub declaration_refused: Option<crate::DeclarationRefusedCondition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub convoy_ref: Option<String>,
-    /// Consecutive failed generations in the current strike run, as the last pass derived them
-    /// from the role's generations; it is shown, and no decision reads it.
-    #[serde(default, rename = "strikes")]
-    pub restart_count: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub running_since: Option<DateTime<Utc>>,
-    /// Wall-clock time at which automatic admission will next be attempted.
-    #[serde(default, rename = "next_attempt", skip_serializing_if = "Option::is_none")]
-    pub retry_at: Option<DateTime<Utc>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_failure: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub hold_reason: Option<ConvoyEnsureHoldReason>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub observed_config_hash: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conditions: Vec<ConvoyEnsureCondition>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub retry: Option<ControllerRetry>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub stalled: Option<StalledCondition>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConvoyEnsureConfigDrift {
-    pub changes: Vec<String>,
-    pub observed_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ConvoyEnsureCondition {
-    #[serde(rename = "type")]
-    pub condition_type: String,
-    pub value: ConditionValue,
-    pub reason: String,
-    pub message: String,
-    pub observed_at: DateTime<Utc>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ConvoyEnsureHoldReason {
-    BackingUnverified,
-    RestartLimit,
-}
+pub struct ConvoyEnsureStatus {}
 
 #[cfg(test)]
 mod tests {
-    use chrono::{TimeZone, Utc};
+
     use serde_json::json;
 
     use super::*;
 
+    // Behaviour: an ensure has no status, so an older status object decodes with its fields dropped.
     #[test]
-    fn the_previous_generations_status_decodes_its_operator_vocabulary() {
-        let status: ConvoyEnsureStatus =
-            serde_json::from_value(json!({ "strikes": 3, "next_attempt": "2026-08-25T21:30:00Z", "hold_reason": "restart_limit" }))
-                .expect("decode status");
-
-        assert_eq!(status.restart_count, 3);
-        assert_eq!(status.retry_at, Some(Utc.with_ymd_and_hms(2026, 8, 25, 21, 30, 0).single().expect("timestamp")));
-        assert_eq!(status.hold_reason, Some(ConvoyEnsureHoldReason::RestartLimit));
+    fn an_older_status_decodes_to_the_empty_status() {
+        for value in [json!({ "strikes": 3, "hold_reason": "restart_limit" }), json!({})] {
+            let status: ConvoyEnsureStatus = serde_json::from_value(value).expect("decode status");
+            assert_eq!(status, ConvoyEnsureStatus {});
+        }
     }
 
     #[test]

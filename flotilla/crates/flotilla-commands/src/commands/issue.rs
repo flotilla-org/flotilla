@@ -92,26 +92,6 @@ impl IssueNoun {
     }
 }
 
-impl std::fmt::Display for IssueNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "issue")?;
-        self.subjects.write(f)?;
-        if let Some(verb) = &self.verb {
-            match verb {
-                IssueVerb::Open => write!(f, " open")?,
-                IssueVerb::SuggestBranch => write!(f, " suggest-branch")?,
-                IssueVerb::Search { query } => {
-                    write!(f, " search")?;
-                    for word in query {
-                        write!(f, " {word}")?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
@@ -120,7 +100,6 @@ mod tests {
     use super::IssueNoun;
     use crate::{
         resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
         Resolved, SubjectArgs,
     };
 
@@ -206,15 +185,5 @@ mod tests {
     fn issue_open_no_subject_errors() {
         let noun = IssueNoun { subjects: SubjectArgs::default(), verb: Some(super::IssueVerb::Open) };
         assert!(noun.resolve().is_err());
-    }
-
-    #[test]
-    fn round_trip_open() {
-        assert_round_trip::<IssueNoun>(&["issue", "1", "open"]);
-    }
-
-    #[test]
-    fn round_trip_suggest_branch() {
-        assert_round_trip::<IssueNoun>(&["issue", "1,5,7", "suggest-branch"]);
     }
 }

@@ -9,7 +9,6 @@ use crate::{
     error::ResourceError,
     labels::{LifecycleAuthority, AUTHORITY_LABEL},
     status_patch::StatusPatch,
-    watch::{ResourceList, WatchEvent},
 };
 
 macro_rules! define_resource {
@@ -397,24 +396,6 @@ impl InputMeta {
     pub fn set_lifecycle_authority(&mut self, authority: LifecycleAuthority) {
         self.labels.insert(AUTHORITY_LABEL.to_string(), authority.as_label_value().to_string());
     }
-
-    pub fn with_lifecycle_authority(mut self, authority: LifecycleAuthority) -> Self {
-        self.set_lifecycle_authority(authority);
-        self
-    }
-
-    pub fn with_added_finalizer(mut self, finalizer: impl Into<String>) -> Self {
-        let finalizer = finalizer.into();
-        if self.finalizers.iter().all(|existing| existing != &finalizer) {
-            self.finalizers.push(finalizer);
-        }
-        self
-    }
-
-    pub fn without_finalizer(mut self, finalizer: &str) -> Self {
-        self.finalizers.retain(|existing| existing != finalizer);
-        self
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -444,10 +425,6 @@ impl ObjectMeta {
             .transpose()
     }
 
-    pub fn is_pending_finalization(&self) -> bool {
-        !self.finalizers.is_empty() && self.deletion_timestamp.is_some()
-    }
-
     pub fn set_lifecycle_authority(&mut self, authority: LifecycleAuthority) {
         self.labels.insert(AUTHORITY_LABEL.to_string(), authority.as_label_value().to_string());
     }
@@ -466,28 +443,6 @@ pub struct ResourceObject<T: Resource> {
 }
 
 impl<T: Resource> ResourceObject<T> {
-    pub fn matches_update(&self, meta: &InputMeta, spec: &T::Spec) -> Result<bool, ResourceError> {
-        let current_spec = serde_json::to_value(T::canonicalize_spec(&self.metadata.labels, Cow::Borrowed(&self.spec))?)
-            .map_err(|err| ResourceError::decode(format!("serialize current spec: {err}")))?;
-        let requested_spec = serde_json::to_value(T::canonicalize_spec(&meta.labels, Cow::Borrowed(spec))?)
-            .map_err(|err| ResourceError::decode(format!("serialize requested spec: {err}")))?;
-        Ok(self.metadata.name == meta.name
-            && self.metadata.labels == meta.labels
-            && self.metadata.annotations == meta.annotations
-            && self.metadata.owner_references == meta.owner_references
-            && self.metadata.finalizers == meta.finalizers
-            && self.metadata.deletion_timestamp == meta.deletion_timestamp
-            && current_spec == requested_spec)
-    }
-
-    pub fn matches_status(&self, status: &T::Status) -> Result<bool, ResourceError> {
-        let Some(current_status) = &self.status else { return Ok(false) };
-        let current =
-            serde_json::to_value(current_status).map_err(|err| ResourceError::decode(format!("serialize current status: {err}")))?;
-        let requested = serde_json::to_value(status).map_err(|err| ResourceError::decode(format!("serialize requested status: {err}")))?;
-        Ok(current == requested)
-    }
-
     /// The object in its resource document shape, borrowed: serializes as
     /// [`to_k8s_object`](Self::to_k8s_object) does, without cloning it.
     pub fn as_k8s(&self) -> K8sResourceObjectRef<'_, T> {
@@ -712,16 +667,6 @@ pub struct K8sResourceList<T: Resource> {
     pub items: Vec<K8sResourceObject<T>>,
 }
 
-impl<T: Resource> K8sResourceList<T> {
-    pub fn into_resource_list(self) -> Result<ResourceList<T>, ResourceError> {
-        Ok(ResourceList {
-            items: self.items.into_iter().map(ResourceObject::from_k8s_object).collect::<Result<_, _>>()?,
-            resource_version: self.metadata.resource_version,
-            generation: self.metadata.generation,
-        })
-    }
-}
-
 #[derive(Debug, Clone, Serialize)]
 pub struct K8sInputMetadata<'a> {
     pub name: &'a str,
@@ -803,18 +748,6 @@ pub struct K8sWatchEvent<T: Resource> {
     #[serde(rename = "type")]
     pub event_type: String,
     pub object: K8sResourceObject<T>,
-}
-
-impl<T: Resource> K8sWatchEvent<T> {
-    pub fn into_watch_event(self) -> Result<WatchEvent<T>, ResourceError> {
-        let object = ResourceObject::from_k8s_object(self.object)?;
-        match self.event_type.as_str() {
-            "ADDED" => Ok(WatchEvent::Added(object)),
-            "MODIFIED" => Ok(WatchEvent::Modified(object)),
-            "DELETED" => Ok(WatchEvent::Deleted(object)),
-            other => Err(ResourceError::decode(format!("unknown watch event type '{other}'"))),
-        }
-    }
 }
 
 impl From<&ObjectMeta> for InputMeta {

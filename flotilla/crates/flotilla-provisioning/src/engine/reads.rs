@@ -257,12 +257,6 @@ impl LifecycleReadPort {
         self
     }
 
-    /// Serves `convoys` as the engine's convoys.
-    pub fn with_convoys(mut self, convoys: Arc<dyn flotilla_resources::convoy_records::ConvoyRecords>) -> Self {
-        self.convoys = Some(convoys);
-        self
-    }
-
     /// Serves `clones` as the engine's clones.
     pub fn with_clones(mut self, clones: Arc<dyn flotilla_resources::clone_records::CloneRecords>) -> Self {
         self.clones = Some(clones);
