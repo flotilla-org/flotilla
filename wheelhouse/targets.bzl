@@ -343,6 +343,7 @@ def targets():
         header_namespace = "",
         exported_deps = [
             ":wheelhouse-ffi",
+            ":jackstay-libs",
             ":wheelhouse-ingress",
             ":wheelhouse-accesskit",
             ":wheelhouse-git-watcher",
@@ -388,12 +389,22 @@ def targets():
                 "-lGL",
                 "-lEGL",
                 "-lfreetype",
-                # Buck builds Jackstay with its Linux backend, which the
-                # session in wheelhouse-ffi links (native/build.sh's Cargo
-                # build leaves the backend off).
-                "-lpipewire-0.3",
             ] + LINUX_LIBS,
         }),
+    )
+
+    # What Jackstay's Linux backend needs from the host, for every C link of
+    # wheelhouse-ffi: Buck builds Jackstay with that backend, and the session
+    # in wheelhouse-ffi reaches its PipeWire shim (native/build.sh's Cargo build
+    # leaves the backend off). --no-as-needed, so the library stays wherever
+    # the link line puts it relative to the Rust archives that use it.
+    native.cxx_library(
+        name = "jackstay-libs",
+        exported_linker_flags = select({
+            "DEFAULT": [],
+            "prelude//os:linux": ["-Wl,--push-state,--no-as-needed", "-lpipewire-0.3", "-Wl,--pop-state"],
+        }),
+        visibility = ["PUBLIC"],
     )
 
     app_headers = select({

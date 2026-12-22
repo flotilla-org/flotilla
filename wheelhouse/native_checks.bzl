@@ -169,7 +169,7 @@ def native_checks(build):
         }),
         link_style = "static_pic",
         # The session is in wheelhouse-ffi; Jackstay's headers come with jackstay-c.
-        deps = [":wheelhouse-ffi", "//jackstay:jackstay-c", ":system-libs"],
+        deps = [":wheelhouse-ffi", ":jackstay-libs", "//jackstay:jackstay-c"],
         compatible_with = UNIX + WINDOWS,
     )
     jackstay_cmd = ["{python}", "tools/test-jackstay.py",
