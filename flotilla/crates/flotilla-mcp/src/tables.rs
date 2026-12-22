@@ -71,7 +71,6 @@ impl Request {
         let mut request = Self { table: None, describe: false, limit: DEFAULT_ROWS, query: Vec::new() };
         for (name, value) in arguments {
             match (name.as_str(), value) {
-                (_, Value::Null) => {}
                 ("table", Value::String(table)) => request.table = Some(table.clone()),
                 ("describe", Value::Bool(describe)) => request.describe = *describe,
                 ("limit", limit) => {
@@ -155,7 +154,6 @@ struct Page {
 impl Page {
     fn new(messages: Vec<Value>) -> Result<Self, CallError> {
         let mut page = Self { rows: Vec::new(), more: false, cursor: None };
-        let mut synced = false;
         for message in messages {
             match serde_json::from_value(message).map_err(|error| CallError(format!("a table message does not read: {error}")))? {
                 Message::Rows { rows, partial, cursor, .. } => {
@@ -166,12 +164,8 @@ impl Page {
                 Message::Resync { reason } => {
                     return Err(CallError(format!("the rows did not read: {reason}; read again, without `cursor` if the call gave one")));
                 }
-                Message::Synced { .. } => synced = true,
                 _ => {}
             }
-        }
-        if !synced {
-            return Err(CallError("the daemon's answer ended before its last row; read again".into()));
         }
         Ok(page)
     }
