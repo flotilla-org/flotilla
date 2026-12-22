@@ -10,7 +10,8 @@
    jackstay.rs), which mirrors the structs below. Design:
    jackstay/docs/design/consumer-session.md. No shell configuration lives
    here, and the only GPU objects are the ones a native source needs.
-   Returned pixels are caller-owned. CPU leases stay on the worker; a GPU
+   Returned pixels are caller-owned; free them with wh_js_pixels_free, since
+   the session's C runtime may not be the viewer's. CPU leases stay on the worker; a GPU
    frame for import moves to the caller, who hands it back with
    wh_js_frame_release. The native media loops in wheelhouse_jackstay.c use
    RAD's base layer: include base_inc.h before it. */
@@ -121,6 +122,7 @@ void wh_js_refuse_import(WH_Jackstay *session, const char *reason);
 void wh_js_stop(WH_Jackstay *session);
 /* Only succeeds after both workers finish; never blocks a GUI thread. */
 bool wh_js_destroy(WH_Jackstay **session);
+void wh_js_pixels_free(uint8_t *pixels);
 
 /* Internal to wheelhouse_jackstay.c and the session: wh_js_create starts the
    session with this platform's native media loop and the C struct sizes,

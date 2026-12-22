@@ -619,7 +619,7 @@ internal void uishell_jackstay_session_ui(UIShell_JackstayView *v,Rng2F32 rect)
       uishell_jackstay_forget_imports(v,1);
       uishell_jackstay_show_texture(v,texture,1,frame.width,frame.height,frame.version);
     }
-    free(frame.pixels);
+    wh_js_pixels_free(frame.pixels);
   }
   // The producer's title for the tab, and its navigation when it has any.
   char *title=state.page_title[0]?state.page_title:state.window_title;

@@ -151,6 +151,16 @@ impl Pixels {
         std::mem::forget(self);
         data
     }
+
+    /// Free what `into_raw` gave away, with the allocator that made it, so
+    /// a viewer built against another C runtime need not share its heap.
+    ///
+    /// # Safety
+    /// `data` came from `into_raw` and is not used again; null is ignored.
+    pub unsafe fn free_raw(data: *mut u8) {
+        // SAFETY: the caller's guarantee; free accepts null.
+        unsafe { libc::free(data.cast()) };
+    }
 }
 
 impl Drop for Pixels {

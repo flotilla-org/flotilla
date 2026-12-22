@@ -168,7 +168,7 @@ static void d3d11_frames(Renderer *r, WH_Jackstay *session, WH_JS_Path path,
       for (size_t x = 0; x < (size_t)frame.width * 4; ++x)
         lit |= frame.pixels[(size_t)(frame.height / 2) * frame.width * 4 + x];
       assert(lit);
-      free(frame.pixels);
+      wh_js_pixels_free(frame.pixels);
     } else {
       sleep_ms(5);
       continue;
@@ -216,7 +216,7 @@ static int d3d11_main(const char *address, const char *mode) {
     wh_js_snapshot(session, &state, &frame, ~0ull);
     if (frame.native)
       wh_js_frame_release(session, &frame, 0); // never sampled
-    free(frame.pixels);
+    wh_js_pixels_free(frame.pixels);
     disconnected = !state.connected;
     sleep_ms(5);
   }
@@ -337,7 +337,7 @@ static int session_main(int argc, char **argv) {
       sleep_ms(5);
     }
     assert(frame.pixels && !state.control);
-    free(frame.pixels);
+    wh_js_pixels_free(frame.pixels);
     wh_js_stop(session);
     wait_state(session, 2);
     assert(wh_js_destroy(&session));
@@ -409,7 +409,7 @@ static int session_main(int argc, char **argv) {
   WH_JS_Frame frame = {0};
   wh_js_snapshot(session, &state, &frame, 0);
   assert(frame.pixels && frame.width && frame.height);
-  free(frame.pixels);
+  wh_js_pixels_free(frame.pixels);
   ft_input_event key = {.kind = FT_INPUT_KEY,
                         .action = FT_INPUT_DOWN,
                         .key_kind = FT_INPUT_PHYSICAL_KEY,

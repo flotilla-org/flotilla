@@ -11,7 +11,9 @@ use std::{
 
 use jackstay::{
     acquisition::arena::FrameDescriptor,
-    consumer::{Attach, AttachError, Config, Incarnation, Link, NativeMedia, Path, Publication, Route, Session, State, Taken, Text},
+    consumer::{
+        Attach, AttachError, Config, Incarnation, Link, NativeMedia, Path, Pixels, Publication, Route, Session, State, Taken, Text,
+    },
     ffi::{FtStatus, FT_STATUS_ERROR, FT_STATUS_INVALID_ARGUMENT, FT_STATUS_TIMEOUT, FT_STATUS_UNTRUSTED_PEER},
     ffi_acquisition::{FtAcquiredFrame, FtAcquisitionReleaseTimeline},
     ffi_input::{FtInputConfig, FtInputEvent},
@@ -400,6 +402,16 @@ pub unsafe extern "C" fn wh_js_snapshot(session: *mut Session, state: *mut WhJsS
     if let Some(frame) = frame {
         write_frame(frame, taken);
     }
+}
+
+/// Free a taken CPU frame's pixels.
+///
+/// # Safety
+/// `pixels` came from `wh_js_snapshot` and is not used again; null is ignored.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wh_js_pixels_free(pixels: *mut u8) {
+    // SAFETY: the caller's guarantee.
+    unsafe { Pixels::free_raw(pixels) };
 }
 
 /// # Safety

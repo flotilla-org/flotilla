@@ -2,8 +2,9 @@
 //! viewer's snapshot, present, focus and release, idle or taking a frame, and
 //! a native media loop's per-frame hooks on its worker allocate nothing.
 //! Counted by this test binary's global allocator, on the measuring thread.
-//! Pixels are copied into `malloc` blocks the C viewer frees; that copy is
-//! the producer's, on the worker, and is not a Rust allocation.
+//! Pixels are copied into `malloc` blocks the viewer frees with
+//! `wh_js_pixels_free`; that copy is the producer's, on the worker, and is not
+//! a Rust allocation.
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     cell::Cell,
@@ -107,17 +108,9 @@ fn viewer_calls_allocate_nothing_idle_or_taking_a_frame() {
         assert_eq!(busy, 0, "taking a frame allocated");
         assert!(!frame.pixels.is_null() && !state.frame_pending);
         assert_eq!(std::ffi::CStr::from_ptr(state.media_status.as_ptr().cast()).to_bytes(), b"");
-        libc_free(frame.pixels);
+        wh_js_pixels_free(frame.pixels);
         assert!(wh_js_destroy(&mut session));
     }
-}
-
-fn libc_free(pixels: *mut u8) {
-    unsafe extern "C" {
-        fn free(block: *mut c_void);
-    }
-    // SAFETY: the session gave this malloc block away.
-    unsafe { free(pixels.cast()) };
 }
 
 /// Per-frame hook allocations measured on the worker, and whether it ran.
