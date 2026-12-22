@@ -5,6 +5,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
+    path::Path,
     sync::{
         atomic::{AtomicBool, Ordering},
         Arc, Mutex,
@@ -12,13 +13,14 @@ use std::{
 };
 
 use async_trait::async_trait;
+use flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE_ENV;
 use flotilla_discovery_api::{
     provider_config::ProviderConfigView, EnvironmentBag, Factory, ProviderCategory, ProviderDescriptor, UnmetRequirement,
 };
 use flotilla_environment::environment::dummy::{dummy_draw, DUMMY_FLEET_ENV};
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{result_set::CleatEndpoint, TerminalStatus};
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_terminal::{
     ScreenActivity, TerminalEnvVars, TerminalPool, TerminalSession, TerminalSessionLiveness, TerminalSessionTag, TerminalSubmission,
 };
@@ -322,14 +324,47 @@ impl DummyTerminalPool {
         self.fleet.sessions.get(name).filter(|session| session.environment == self.environment)
     }
 
-    fn launch(&self, name: &str, command: &str, cwd: &ExecutionEnvironmentPath, environment: &TerminalEnvVars) -> Result<(), String> {
+    /// The configured account session `name` starts on: the one its delivered token names. The
+    /// token is read as the harness starts, as Claude Code's launch reads it, and only the name of
+    /// a configured account is kept.
+    async fn account(&self, name: &str, environment: &TerminalEnvVars) -> Option<String> {
+        let (_, file) = environment.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV)?;
+        let read = if self.fleet.on_host(&self.environment) {
+            tokio::fs::read_to_string(file).await.map_err(|error| error.to_string())
+        } else {
+            match self.fleet.vendor.runner(&self.environment) {
+                Some(runner) => runner.run("cat", &["--", file], Path::new("/"), &ChannelLabel::Default).await,
+                None => Err(format!("environment {} is gone", self.environment)),
+            }
+        };
+        match read {
+            Ok(token) if self.fleet.config.agent.accounts.contains_key(token.trim()) => Some(token.trim().to_owned()),
+            Ok(_) => {
+                tracing::info!(session = name, "the dummy crew's token names no account in [dummy_fleet.agent.accounts]");
+                None
+            }
+            Err(error) => {
+                tracing::warn!(session = name, %error, "the dummy crew's token file was not read");
+                None
+            }
+        }
+    }
+
+    fn launch(
+        &self,
+        name: &str,
+        command: &str,
+        cwd: &ExecutionEnvironmentPath,
+        environment: &TerminalEnvVars,
+        account: Option<String>,
+    ) -> Result<(), String> {
         if self.fleet.sessions.is_destroyed(&self.environment) {
             return Err(format!("session {name} cannot start: environment {} is gone", self.environment));
         }
         let environment: TerminalEnvVars =
             self.home.iter().map(|home| ("HOME".to_owned(), home.clone())).chain(environment.iter().cloned()).collect();
         let environment = &environment;
-        let identity = CrewIdentity::from_environment(environment);
+        let identity = CrewIdentity::from_environment(environment).map(|identity| CrewIdentity { account, ..identity });
         let script = environment.iter().rev().find(|(key, _)| key == DUMMY_SCRIPT_ENV).map(|(_, script)| script.as_str());
         let launched = match (identity, script) {
             (Some(identity), Some(script)) => {
@@ -413,7 +448,8 @@ impl TerminalPool for DummyTerminalPool {
         if self.own(session_name).is_some() {
             return Ok(());
         }
-        self.launch(session_name, command, cwd, env_vars)
+        let account = self.account(session_name, env_vars).await;
+        self.launch(session_name, command, cwd, env_vars, account)
     }
 
     async fn kill_session(&self, session_name: &str) -> Result<(), String> {
@@ -595,8 +631,8 @@ mod tests {
         let one = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "one".into(), home: None };
         let two = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "two".into(), home: None };
         let path = ExecutionEnvironmentPath::new("/workspace");
-        one.launch("one-session", "shell", &path, &vec![]).expect("one");
-        two.launch("two-session", "shell", &path, &vec![]).expect("two");
+        one.launch("one-session", "shell", &path, &vec![], None).expect("one");
+        two.launch("two-session", "shell", &path, &vec![], None).expect("two");
         assert_eq!(fleet.snapshot().live_sessions, 2);
         fleet.sessions.destroy_environment(&fleet, "one");
         fleet.sessions.destroy_environment(&fleet, "one");
