@@ -410,6 +410,7 @@ struct UIShell_OverviewMove
   B32 sets_view_mode;
   U32 view_mode;
   B32 backs;
+  B32 up;
   // A press, its drag and its release, for the core to follow.
   B32 grabs;
   U64 grab_group;
@@ -1239,6 +1240,11 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   {
     moved = wheelhouse_overview_pan(o->state->core, move.pan_dx, move.pan_dy, 0) || moved;
   }
+#if WH_PRISM
+  // Apply Up after drawing, just like entering a branch. Both observers
+  // must finish the current sample before a new movement can start.
+  if(move.up && !wh_world_up(o->state)) { move.backs = 1; }
+#endif
   if(move.backs)
   {
     moved = wheelhouse_overview_back(o->state->core, o->now_ms, 0) || moved;

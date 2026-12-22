@@ -29,7 +29,7 @@ def replay(path, mode, policy, length):
                     '--check-reference', '--phase-frames', str(length)], env=env, check=True)
 
 
-def receipt(path, policy, length):
+def receipt(path, policy, length, audit):
     log = (path / 'output.log').read_text()
     route = [(int(a), int(b)) for a, b in re.findall(r'World branch=(\d+) previous=(\d+)', log)]
     if route != [(CONVOY, 0), (KIND, CONVOY), (CONVOY, KIND), (0, CONVOY)]:
@@ -63,7 +63,13 @@ def receipt(path, policy, length):
             raise ValueError(f'{path} inconsistent delivery at {frame}')
         records[frame] = (key, retained, pose, camera)
     end = 2 * length - 1
-    window = range(length + 86, end + 1)
+    # Archived builds applied the button before rendering its release frame.
+    # Current builds finish that sample in both windows before moving.
+    edge = length + 86
+    legacy = audit and log.index(f'World branch=0 previous={CONVOY}') < log.index(f'World receipt frame={edge} ')
+    if not legacy and records[edge][2][:2] != (CONVOY, KIND):
+        raise ValueError(f'{path} second Up changed its own release frame')
+    window = range(edge if legacy else edge + 1, end + 1)
     if any(i not in records for i in window):
         raise ValueError(f'{path} missing return receipts')
     key, retained, pose, camera = records[end]
@@ -121,7 +127,7 @@ def main():
             path = args.root / f'{policy}-{length}-{mode}'
             if not args.audit:
                 replay(path, mode, policy, length)
-            pose, retained, camera, digest = receipt(path, policy, length)
+            pose, retained, camera, digest = receipt(path, policy, length, args.audit)
             if wanted.setdefault(length, pose) != pose:
                 raise ValueError(f'{path} different input at the same replay frame')
             if samples.setdefault((length, retained, camera), digest) != digest:

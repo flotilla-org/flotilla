@@ -133,7 +133,7 @@ The motion test reverses 32 times at 40 ms intervals and checks eye, aim and
 every hit pivot at the same instant before and after each command. This
 proves position continuity for that fixture. Velocity can still change on a
 reversal. Receipts describe the retained layer, not monitor presentation.
-The linked observer's separate replay clock needs its own interruption test.
+The [paired interruption replay](#linked-returns) checks the linked observer clock.
 
 ### Shared catalogue saves
 
@@ -801,6 +801,37 @@ policy for late observers. The host receipt trace includes polling and
 startup. It does not measure compositor presentation. A diagnostic retry
 found a native trace interleaved inside a Rust number. The pose record
 now goes to stderr in one write.
+
+### Linked returns
+
+The signed `cf78c80` replay drew a future pose at ticks 199 and 206.
+The Up button changed navigation before the renderer sampled the window,
+but the paired clock accepted that movement on the following tick. The
+15 Hz observer even submitted at 206, between scheduled ticks. Entering
+a branch already happened after drawing. The overlay now queues Up with
+the other moves, so a release finishes the current sample in both views.
+Ordinary pointer navigation also starts the return on the following frame.
+
+From `wheelhouse`, run `python3 -B tools/prism-overview/verify-linked-return.py "$out"`
+with a new directory. Add `--audit` to check existing evidence. Two windows
+follow the same four moves through Expedition on one Metal worker, first
+at 60/60 Hz then at 30/15 Hz. For every moving tick the replay checks the
+source curve, both requested poses and the submission schedule. For
+retained images it joins by generation and revision, then compares both
+camera vectors at common source ticks, including all four moves.
+
+Executable `b2869f4962e7` with bridge `d20468621d97` passed 54 moving ticks
+per run. The equal-rate pair retained 52 common moving samples and the
+slower pair 14. All 14 shared across rates matched exactly. The 32 phase
+captures were identical to the earlier build, which still fails the
+per-tick audit. Ten more single-window runs matched 74 of 80 captures
+against `cf78c80`. Only the six mid-return images changed with the new
+release timing. All four longer runs again settled on `6dc91e8d8e33`.
+
+This covers scripted pointer releases with identical
+lenses. It does not measure monitor delivery or synchronise independent
+human gestures. The different-yaw and backpressure checks below remain
+separate.
 
 ### Source ticks and late readers
 
