@@ -62,8 +62,9 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
         HostName::new("here"),
     )
     .await;
+    let members = crate::fleet_members::FleetMembers::new(Arc::clone(&daemon));
     let replication = Arc::new(Replication::new(daemon, Default::default(), Arc::default()));
-    let following = spawn_door_changes(here.paths.runtime.clone(), "lab".to_owned(), doors, Arc::clone(&replication));
+    let following = spawn_door_changes(here.paths.runtime.clone(), "lab".to_owned(), members, doors, Arc::clone(&replication));
 
     // Each trusts the other, as an operator joins two hosts: there's door admits its Trusted Group.
     for (truster, trusted, name) in [(&here, &there, "there"), (&there, &here, "here")] {
