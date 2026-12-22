@@ -127,7 +127,12 @@ impl DockerEnvironmentProvider {
         let output = self
             .inner
             .runner
-            .run("docker", &["ps", "-a", "--no-trunc", "--filter", &filter, "--format", LIST_FORMAT], Path::new("/"), &ChannelLabel::Default)
+            .run(
+                "docker",
+                &["ps", "-a", "--no-trunc", "--filter", &filter, "--format", LIST_FORMAT],
+                Path::new("/"),
+                &ChannelLabel::Default,
+            )
             .await
             .map_err(|error| format!("look for an interrupted launch's container {name}: {error}"))?;
         let agent = |mounts: &[ProvisionedMount]| {
