@@ -1,6 +1,8 @@
 # The tree's one Cargo target directory. Each project's own .gitignore still
 # covers its other build outputs.
 /target/
+# Per-crew build directories (target-coder/, ...), wherever a crew makes one.
+target-*/
 /buck-out/
 /.tools/
 /rust-project.json
