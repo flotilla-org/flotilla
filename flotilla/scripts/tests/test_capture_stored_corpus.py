@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""The corpus capture masks every string a decoder does not need and keeps one record per shape.
+"""The corpus capture masks every string a decoder does not need and keeps a few records of each
+kind that together exercise everything the rest do.
 
 Every record here is made up. Each test names a kind of fleet detail the public corpus must not
 carry, or a property a decoder relies on that the masking must keep.
@@ -284,12 +285,12 @@ class StoreReplayTest(unittest.TestCase):
         for secret in STORE_SECRETS:
             self.assertNotIn(secret, text)
 
-    def test_each_shape_is_kept_as_its_smallest_feed(self):
+    def test_a_feed_holding_nothing_a_smaller_one_lacks_is_left_out(self):
         longer = json.loads(json.dumps(FEED))
-        longer["events"] = longer["events"] * 3
+        longer["changes"] = longer["changes"] * 3
         lines = [json.dumps({"kind": "Message", "feed": feed}) for feed in (longer, FEED)]
         ((_, (documents, records, _)),) = capture.capture_store(lines, self.masker, lambda feed: True).items()
-        self.assertEqual((records, [len(document["events"]) for document in documents]), (2, [2]))
+        self.assertEqual((records, [len(document["changes"]) for document in documents]), (2, [1]))
 
     def test_a_kinds_later_shapes_try_the_strings_already_kept_before_searching(self):
         other = json.loads(json.dumps(FEED))
@@ -310,8 +311,8 @@ class StoreReplayTest(unittest.TestCase):
         first = len(calls) - 3
         self.assertEqual(calls[first:], [False, True, True])
         self.assertGreater(first, 3)
-        self.assertEqual(lines_seen[0], "store/Message: 2 resources")
-        self.assertTrue(lines_seen[-1].endswith(f"2 shapes, 1 searched, 1 kept, {len(calls)} replays"), lines_seen[-1])
+        self.assertEqual(lines_seen[0], "store/Message: 2 documents cover 2 records")
+        self.assertEqual(lines_seen[-1], f"store/Message: checked 2/2, 1 searched, 1 kept, {len(calls)} checks")
 
     def test_a_feed_that_replays_masked_keeps_nothing(self):
         ((_, (documents, _, kept)),) = capture.capture_store(self.lines, self.masker, lambda feed: True).items()
@@ -324,7 +325,7 @@ class StoreReplayTest(unittest.TestCase):
             def __call__(self, feed):
                 return False
 
-        with self.assertRaisesRegex(RuntimeError, "does not replay even unmasked"):
+        with self.assertRaisesRegex(RuntimeError, "does not pass even unmasked: error: Message rows"):
             capture.capture_store(self.lines, self.masker, Refusing())
 
     def test_a_decoder_comparing_names_keeps_none_of_them(self):
@@ -368,7 +369,7 @@ class StoreReplayTest(unittest.TestCase):
         self.assertEqual({masked["identity"]["name"], masked["snapshot"]["name"], masked["events"][0]["name"]}, {"secret-message"})
 
 
-class DistinctTest(unittest.TestCase):
+class CoveringTest(unittest.TestCase):
     def setUp(self):
         self.masker = capture.Masker(b"salt-for-tests!!")
 
@@ -377,23 +378,66 @@ class DistinctTest(unittest.TestCase):
         spec.update(extra or {})
         return self.masker.document({"apiVersion": "flotilla.work/v1", "kind": "Vessel", "spec": spec, "status": {"phase": phase}})
 
-    def test_records_differing_only_in_masked_values_share_a_shape(self):
-        kept = capture.distinct([self.record(f"vessel-{index}", "Running") for index in range(50)])
-        self.assertEqual(len(kept), 1)
+    def chosen(self, documents, found_of=capture.features):
+        found = [found_of(document) for document in documents]
+        return [documents[index] for index in capture.covering(found, [len(capture.compact(d)) for d in documents])]
 
-    def test_a_different_kept_value_or_field_is_a_different_shape(self):
+    def test_records_differing_only_in_masked_values_are_one(self):
+        self.assertEqual(len(self.chosen([self.record(f"vessel-{index}", "Running") for index in range(50)])), 1)
+
+    def test_every_field_path_and_kept_value_any_record_has_is_kept_by_fewer_records(self):
         records = [
             self.record("a", "Running"),
             self.record("b", "Done"),
             self.record("c", "Running", {"pinned": True}),
             self.record("d", "Running", {"items": ["x", "y"]}),
             self.record("e", "Running", {"items": []}),
+            self.record("f", "Running", {"pinned": True, "items": ["z"]}),
         ]
-        self.assertEqual(capture.distinct(records), records)
+        chosen = self.chosen(records)
+        self.assertEqual(set().union(*map(capture.features, chosen)), set().union(*map(capture.features, records)))
+        self.assertLess(len(chosen), len(records))
+        self.assertEqual({record["status"]["phase"] for record in chosen}, {"Running", "Done"})
+        # A record another kept record holds all of is not kept.
+        self.assertNotIn(records[0], chosen)
+        self.assertNotIn(records[4], chosen)
 
-    def test_list_length_does_not_make_a_new_shape(self):
-        records = [self.record("a", "Running", {"items": ["x"]}), self.record("b", "Running", {"items": ["x", "y", "z"]})]
-        self.assertEqual(len(capture.distinct(records)), 1)
+    def test_of_records_alike_the_smallest_is_kept(self):
+        records = [self.record("a", "Running", {"items": ["x", "y", "z"]}), self.record("b", "Running", {"items": ["x"]})]
+        self.assertEqual(self.chosen(records), [records[1]])
+
+    def test_a_feed_holding_the_only_instance_of_an_order_of_edges_is_kept(self):
+        masker = capture.FeedMasker(capture.store_masker(b"salt-for-tests!!"))
+        again = json.loads(json.dumps(FEED))
+        again["events"].append(again["events"][1])
+        bigger = json.loads(json.dumps(FEED))
+        bigger["changes"] = bigger["changes"] * 3
+        feeds = [masker.feed(feed) for feed in (FEED, again, bigger)]
+        # `again` adds only an edge after the same edge, which only it holds; `bigger` adds nothing
+        # a decoder sees. So `again` is kept, and holds everything `FEED` does.
+        self.assertEqual(capture.features(feeds[1]), capture.features(feeds[0]))
+        self.assertIn(("order", "dv", "dv"), capture.feed_features(feeds[1]) - capture.feed_features(feeds[0]))
+        self.assertEqual(self.chosen(feeds, capture.feed_features), [feeds[1]])
+
+
+class ServedCheckTest(unittest.TestCase):
+    def test_a_served_document_keeps_the_field_names_its_check_reads_and_no_secret(self):
+        # As a Host's builder capacity, whose one-word field names no list holds.
+        host = {"apiVersion": "flotilla.work/v1", "kind": "Host",
+                "spec": {"display_name": "secret-host"},
+                "status": {"image_build_capacity": {"kind": "builder", "architecture": "secret-arch", "slots": 2}}}
+
+        def reads(document):
+            capacity = document["status"]["image_build_capacity"]
+            return {"architecture", "slots"} <= set(capacity)
+
+        self.assertFalse(reads(capture.Masker(b"salt-for-tests!!").document(host)))
+        captured = capture.capture_served({"Host": [host, json.loads(json.dumps(host).replace("secret-host", "secret-host-2"))]},
+                                          capture.Masker(b"salt-for-tests!!"), reads)
+        ((documents, records, kept),) = captured.values()
+        self.assertEqual((len(documents), records, kept), (1, 2, ["architecture", "slots"]))
+        self.assertTrue(reads(documents[0]))
+        self.assertNotIn("secret", json.dumps(documents))
 
 
 class FakeDaemon(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
@@ -423,14 +467,14 @@ def serve(routes):
 
 
 class CaptureTest(unittest.TestCase):
-    def test_capture_writes_masked_distinct_documents_for_every_served_kind_and_stored_resource(self):
+    def test_capture_writes_masked_covering_documents_for_every_served_kind_and_stored_resource(self):
         vessels = [
             {"apiVersion": "flotilla.work/v1", "kind": "Vessel", "metadata": {"name": f"secret-vessel-{index}"},
              "spec": {"name": f"secret-vessel-{index}"}, "status": {"phase": "Running"}}
             for index in range(3)
         ]
         hosts = [{"apiVersion": "flotilla.work/v1", "kind": "Host", "metadata": {"name": "secret-host"},
-                  "spec": {"display_name": "secret-host"}}]
+                  "spec": {"display_name": "secret-host"}, "status": {"image_build_capacity": {"kind": "builder", "slots": 2}}}]
         routes = {
             capture.API: {"kinds": ["vessels", "hosts", "issues"], "namespaces": {"vessels": ["flotilla", "other"], "hosts": ["flotilla"], "issues": ["flotilla"]}},
             f"{capture.API}/namespaces/flotilla/vessels": {"items": vessels[:2]},
@@ -449,15 +493,20 @@ class CaptureTest(unittest.TestCase):
             other = json.loads(json.dumps(FEED).replace("secret-message", "secret-message-2"))
             feeds = Path(temp) / "feeds.jsonl"
             feeds.write_text("".join(json.dumps({"kind": "Message", "feed": feed}) + "\n" for feed in (FEED, other)))
-            # The build's replay check, stood in for: it reads `Turn` verbatim.
+            # The build's check, stood in for: a feed reads `Turn` verbatim, a Host the field `slots`.
             replay = Path(temp) / "replay.py"
-            replay.write_text("import sys\nfor line in sys.stdin:\n    print('ok' if 'Turn' in line else 'error: Turn', flush=True)\n")
+            replay.write_text("import sys\nfor line in sys.stdin:\n"
+                              "    need = ('\"slots\"' if '\"Host\"' in line else '') if 'apiVersion' in line else 'Turn'\n"
+                              "    print('ok' if need in line else 'error: ' + need, flush=True)\n")
             command = [sys.executable, str(SCRIPT), "r42", "--socket", socket_path, "--output", str(output), "--store-feeds", str(feeds),
                        "--replay-command", json.dumps([sys.executable, str(replay)])]
             result = subprocess.run(command, capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn("Vessel: 1 shapes of 3 records", result.stderr)
-            self.assertIn("store/Message: 1 shapes of 2 resources; kept for decoding: ['Turn']", result.stderr)
+            self.assertIn("Vessel: 1 of 3 records; kept for decoding: []", result.stderr)
+            self.assertIn("Host: 1 of 1 records; kept for decoding: ['slots']", result.stderr)
+            self.assertIn("store/Message: 1 of 2 resources; kept for decoding: ['Turn']", result.stderr)
+            text = (output / "r42" / "store" / "Message.json").read_text()
+            self.assertEqual(text.splitlines()[1:-1], [capture.compact(document) for document in json.loads(text)])
             written = {path.name: json.loads(path.read_text()) for path in (output / "r42").iterdir() if path.is_file()}
             self.assertEqual(sorted(written), ["Host.json", "Vessel.json"])
             stored = {path.name: json.loads(path.read_text()) for path in (output / "r42" / "store").iterdir()}

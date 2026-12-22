@@ -7,31 +7,36 @@ Run on a fleet host after a roll, from a checkout of the rolled build, against i
     sqlite3 STATE_DIR/decided.sqlite ".backup /tmp/decided-copy.sqlite"   # flotillad's --state-dir
     scripts/capture-stored-corpus r1144 --store /tmp/decided-copy.sqlite
 
-It writes two parts, each masked and kept as one document per distinct shape:
+It writes two parts, each masked, as a JSON array of compact documents, one per line:
 
 - `<generation>/<Kind>.json`, the served documents: it asks the daemon which kinds it serves,
   lists each kind's records in every namespace, and keeps each record's `apiVersion`, `kind`,
   `spec` and `status`.
 - `<generation>/store/<Kind>.json`, the decided store's resources: `capture-store-feeds` (built
-  from this checkout with Cargo, at most 8 jobs) reads the copy, never the live store, and prints
-  each resource as the replication feed a follower receives (its snapshot, entries and changes,
-  with every frozen, inline and edge-argument CBOR document as JSON).
+  from this checkout with Cargo, optimised, at most 8 jobs) reads the copy, never the live store,
+  and prints each resource as the replication feed a follower receives (its snapshot, entries
+  and changes, with every frozen, inline and edge-argument CBOR document as JSON).
+
+Of each kind it keeps a small set of records that together exercise everything any record does
+in a decoder: every field path, every kept value (a variant, a state, an edge code) and every
+syntax of a masked one, and every pair of edges a resource took in turn (`covering`).
 
 The repository is public, so before anything is written:
 
-- A string a decoder needs as written is kept only where this script lists it: the value of a key
-  in `KEPT_KEYS` (phases, states and closed vocabularies), anything under a key in `KEPT_TREES`
-  (condition tables), or a public name in `KEPT_VALUES`. These lists describe served documents;
-  the store part keeps no value for its key, and instead keeps only the pieces its replay through
-  this build (`capture-store-feeds --replay`) needs verbatim, each wherever it appears, as few as
-  it needs, listing them for review.
+- A string is kept only where a decoder needs it as written. In served documents, the value of a
+  key in `KEPT_KEYS` (phases, states and closed vocabularies), anything under a key in
+  `KEPT_TREES` (condition tables), or a public name in `KEPT_VALUES`; the store part keeps no
+  value for its key. Then each kept document is checked through this build
+  (`capture-store-feeds --replay`): a feed replays into an empty store, and a served document
+  reads as the corpus tests read it. Where it does not, the fewest pieces it needs verbatim are
+  kept back, each wherever it appears, and listed for review.
 - Every other string is replaced with one of the same syntax that still parses: a timestamp, a
   digest, a UUID, a URL, an image reference or an address keeps its form and loses its content;
   anything else has each `/`-separated segment replaced with `m<hash>`. Equal strings and pieces
   mask equally within one capture, in both parts, under a random salt the capture does not keep.
-- A map key is kept only where it is a field name (`FIELD_WORDS`, or a name with an underscore)
-  or an enum variant's name (`VARIANT`, as a stored CBOR document writes one); any other key is
-  masked like a string.
+- A map key is kept where it is a field name (`FIELD_WORDS`, or a name with an underscore), an
+  enum variant's name (`VARIANT`, as a stored CBOR document writes one), or what the check needs;
+  any other key is masked like a string.
 
 Review every file and the strings the store part kept before committing, and never refresh a
 corpus to make a schema-changing PR pass: fix the decoder instead.
@@ -39,6 +44,7 @@ corpus to make a schema-changing PR pass: fix the decoder instead.
 
 import argparse
 import hashlib
+import heapq
 import http.client
 import json
 import os
@@ -294,32 +300,84 @@ class Masker:
         return value
 
 
-def shape(value):
-    """A masked document's shape: its structure, kept strings and the syntax of masked ones.
-
-    Two documents with one shape take the same decoder paths, so the corpus keeps only one.
-    """
-    if isinstance(value, dict):
-        return "{" + ",".join(f"{json.dumps(k)}:{shape(v)}" for k, v in sorted(value.items())) + "}"
-    if isinstance(value, list):
-        return "[" + ",".join(sorted({shape(v) for v in value})) + "]"
-    if isinstance(value, str):
-        return json.dumps(re.sub(r"m[0-9a-f]{8}|[0-9a-v]{16,}", "*", value))
-    if isinstance(value, bool) or value is None:
-        return json.dumps(value)
-    return "number"
+# A masked piece of a string (`m<hash>`, a long key or digest) and anything holding a digit (a
+# number, a masked token or host): the parts of a leaf whose value no decoder branches on.
+MASKED_PIECE = re.compile(r"m[0-9a-f]{8}|[0-9a-v]{16,}")
+DIGITS = re.compile(r"[0-9A-Za-z]*[0-9][0-9A-Za-z]*")
 
 
-def distinct(documents):
-    """One document per distinct shape, in first-seen order."""
-    seen = set()
-    kept = []
-    for document in documents:
-        key = shape(document)
-        if key not in seen:
-            seen.add(key)
-            kept.append(document)
-    return kept
+def features(document):
+    """What a masked document exercises in a decoder: each map key's path, each leaf's path with
+    its kind (a kept string with its digits generalised, or a masked string's syntax), lists by
+    element. Masked map keys are one `*` path step, so data maps' entries do not count apart."""
+    found = set()
+
+    def walk(value, path):
+        if isinstance(value, dict) and list(value) == ["$bytes"]:
+            found.add(("leaf", path, "bytes"))
+        elif isinstance(value, dict):
+            for key, inner in value.items():
+                step = DIGITS.sub("#", MASKED_PIECE.sub("*", key))
+                found.add(("key", path + (step,)))
+                walk(inner, path + (step,))
+        elif isinstance(value, list):
+            for inner in value:
+                walk(inner, path + ("[]",))
+        elif isinstance(value, str):
+            found.add(("leaf", path, DIGITS.sub("#", MASKED_PIECE.sub("*", value))))
+        elif isinstance(value, bool) or value is None:
+            found.add(("leaf", path, json.dumps(value)))
+        else:
+            found.add(("leaf", path, "number"))
+
+    walk(document, ())
+    return found
+
+
+def feed_features(feed):
+    """A masked feed's `features`, and each pair of edges its entries took one after the other,
+    so a feed holding the only instance of an order is kept."""
+    found = features(feed)
+    for entries in ([entry["event"] for entry in (feed["snapshot"] or {}).get("entries", [])], feed["events"]):
+        steps = [event["cause"].get("edge") or event["cause"]["cause"] for event in entries]
+        found.update(("order", first, second) for first, second in zip(steps, steps[1:]))
+    return found
+
+
+def compact(document):
+    return json.dumps(document, sort_keys=True, separators=(",", ":"))
+
+
+def covering(found, sizes):
+    """Indexes of a small set of documents that together hold every feature any holds: each
+    pick has the most features not yet held per byte, the smaller first on a tie, and a pick the
+    others make redundant is dropped."""
+    uncovered = set().union(*found) if found else set()
+    # Lazy greedy: a document's gain only falls as others are picked, so a stale gain bounds it.
+    heap = [(-len(features) / max(sizes[index], 1), sizes[index], index) for index, features in enumerate(found)]
+    heapq.heapify(heap)
+    chosen = []
+    while uncovered and heap:
+        _, size, index = heapq.heappop(heap)
+        gain = len(found[index] & uncovered) / max(size, 1)
+        if gain == 0:
+            continue
+        if heap and gain < -heap[0][0]:
+            heapq.heappush(heap, (-gain, size, index))
+            continue
+        chosen.append(index)
+        uncovered -= found[index]
+    # A pick whose features the later picks all hold is dropped, the largest tried first.
+    for index in sorted(chosen, key=lambda index: (-sizes[index], index)):
+        others = [other for other in chosen if other != index]
+        if others and found[index] <= set().union(*(found[other] for other in others)):
+            chosen = others
+    return sorted(chosen, key=lambda index: (sizes[index], index))
+
+
+def write_documents(path, documents):
+    """A JSON array, one compact document per line."""
+    path.write_text("[\n" + ",\n".join(compact(document) for document in documents) + "\n]\n" if documents else "[]\n")
 
 
 class FeedMasker:
@@ -459,7 +517,8 @@ def keys(value):
 
 
 class Replay:
-    """`capture-store-feeds --replay`: whether a feed replays through this build."""
+    """`capture-store-feeds --replay`: whether a feed replays through this build, or a served
+    document reads as the corpus tests read it."""
 
     def __init__(self, command, root):
         self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
@@ -471,8 +530,10 @@ class Replay:
         verdict = self.process.stdout.readline().strip()
         if not verdict:
             raise RuntimeError("capture-store-feeds --replay stopped")
-        self.error = None if verdict == "ok" else verdict
-        return verdict == "ok"
+        # `unregistered`: a served kind this build does not register, which no test reads.
+        passed = verdict in ("ok", "unregistered")
+        self.error = None if passed else verdict
+        return passed
 
     def close(self):
         self.process.stdin.close()
@@ -507,69 +568,78 @@ def store_masker(salt, keep=frozenset()):
     return Masker(salt, keep, kept_keys=frozenset(), kept_trees=frozenset())
 
 
-def capture_store(lines, masker, replay, progress=lambda line: None):
-    """Each kind's masked feeds, one per distinct shape, how many resources it held, and the
-    strings kept because the build needed them verbatim.
+def select(label, originals, mask, found_of, check, progress):
+    """A small set of `originals`' masked documents that together exercise everything any of
+    them does (`covering` their `found_of` features), each checked through this build (`check`)
+    and masked as far as the check allows, with how many records there were and the strings kept.
 
-    A feed is masked as a served document is, except that no value is kept for its key
-    (`KEPT_KEYS`, `KEPT_TREES` describe served documents): when the masked feed does not replay
-    through this build (`replay`), strings are kept back, each wherever it appears, as few as
-    the replay needs. So only what a decoder reads verbatim, such as an enum variant's name, is
-    ever kept, and never part of a name. Feeds are taken smallest first, so each shape is kept
-    as the smallest feed that has it, and a feed whose shape, masked, is already kept is not
-    checked again. A feed that does not replay fully masked is tried next with the strings
-    already kept for its kind, and searched, beside those, only when they are not enough.
-    `progress` is told how each kind goes."""
-
-    def masking(keep=frozenset()):
-        return FeedMasker(store_masker(masker.salt, keep))
-
+    A document that does not pass masked tries the strings already kept for its kind, and is
+    searched beside those only when they are not enough: strings are kept back, each wherever it
+    appears, as few as the check needs. So only what a decoder reads verbatim, such as an enum
+    variant's or a field's name, is ever kept, and never part of a name."""
+    masked = [mask(original) for original in originals]
+    sizes = [len(compact(document)) for document in masked]
+    chosen = covering([found_of(document) for document in masked], sizes)
+    progress(f"{label}: {len(chosen)} documents cover {len(originals)} records")
     calls = 0
 
-    def check(feed):
+    def checks(document):
         nonlocal calls
         calls += 1
-        return replay(feed)
+        return check(document)
 
+    kept = set()
+    searched = 0
+    documents = []
+    for number, index in enumerate(chosen, 1):
+        original, document = originals[index], masked[index]
+        if not checks(document):
+            # Every piece masking acts on, and every key whole, so a string masked in one place
+            # and kept in another (a field name, a variant's name) can be kept.
+            units = sorted({atom for text in set(strings(original)) for atom in Masker.atoms(text)} | set(keys(original)))
+
+            def passes(keep):
+                return checks(mask(original, keep))
+
+            if not passes(units):
+                raise RuntimeError(f"{label}: a captured record does not pass even unmasked: {getattr(check, 'error', None)}")
+            given = kept & set(units)
+            more = needed(units, passes, given)
+            if more:
+                searched += 1
+            kept.update(more)
+            document = mask(original, given | set(more))
+        documents.append(document)
+        progress(f"{label}: checked {number}/{len(chosen)}, {searched} searched, {len(kept)} kept, {calls} checks")
+    return documents, len(originals), sorted(kept)
+
+
+def capture_store(lines, masker, replay, progress=lambda line: None):
+    """Each kind's masked feeds (`select`), how many resources it held, and the strings kept
+    because the build needed them verbatim to replay (`replay`).
+
+    A feed is masked as a served document is, except that no value is kept for its key
+    (`KEPT_KEYS`, `KEPT_TREES` describe served documents)."""
     feeds = {}
     for line in lines:
         if line.strip():
             entry = json.loads(line)
             feeds.setdefault(entry["kind"], []).append(entry["feed"])
-    captured = {}
-    for kind, originals in feeds.items():
-        originals.sort(key=lambda feed: len(json.dumps(feed)))
-        seen = set()
-        documents = []
-        kept = set()
-        searched = 0
-        progress(f"store/{kind}: {len(originals)} resources")
-        for number, original in enumerate(originals, 1):
-            masked = masking().feed(original)
-            if shape(masked) in seen:
-                continue
-            seen.add(shape(masked))
-            if not check(masked):
-                # Every piece masking acts on, and every key whole, so a string masked in one
-                # place and kept in another (a field name, a variant's name) can be kept.
-                units = sorted({atom for text in set(strings(original)) for atom in Masker.atoms(text)} | set(keys(original)))
-                def replays(keep):
-                    return check(masking(keep).feed(original))
-                if not replays(units):
-                    raise RuntimeError(f"{kind}: a captured resource does not replay even unmasked: {replay.error}")
-                given = kept & set(units)
-                more = needed(units, replays, given)
-                if more:
-                    searched += 1
-                kept.update(more)
-                masked = masking(given | set(more)).feed(original)
-            documents.append(masked)
-            progress(
-                f"store/{kind}: resource {number}/{len(originals)}, {len(seen)} shapes, {searched} searched, "
-                f"{len(kept)} kept, {calls} replays"
-            )
-        captured[kind] = (distinct(documents), len(originals), sorted(kept))
-    return captured
+
+    def mask(feed, keep=frozenset()):
+        return FeedMasker(store_masker(masker.salt, keep)).feed(feed)
+
+    return {kind: select(f"store/{kind}", originals, mask, feed_features, replay, progress) for kind, originals in feeds.items()}
+
+
+def capture_served(records, masker, check, progress=lambda line: None):
+    """Each served kind's masked documents (`select`), how many records it held, and the strings
+    kept because the corpus tests read them verbatim (`check`)."""
+
+    def mask(document, keep=frozenset()):
+        return Masker(masker.salt, keep).document(document)
+
+    return {kind: select(kind, originals, mask, features, check, progress) for kind, originals in records.items()}
 
 
 def stored_document(item, kind):
@@ -601,8 +671,8 @@ def get(socket_path, path):
         connection.close()
 
 
-def capture(socket_path, masker):
-    """Each served kind's masked documents, one per distinct shape, and how many records it held."""
+def served(socket_path):
+    """Each served kind's records, unmasked: never write them as they are."""
     discovery = get(socket_path, API)
     namespaces = discovery.get("namespaces", {})
     captured = {}
@@ -613,9 +683,9 @@ def capture(socket_path, masker):
             listing = get(socket_path, f"{API}/namespaces/{namespace}/{plural}")
             for item in listing["items"]:
                 kind = kind or item.get("kind")
-                documents.append(masker.document(stored_document(item, kind)))
+                documents.append(stored_document(item, kind))
         if kind:
-            captured[kind] = (distinct(documents), len(documents))
+            captured[kind] = documents
         else:
             print(f"{plural}: no records", file=sys.stderr)
     return captured
@@ -646,7 +716,7 @@ def main():
         "--replay-command",
         type=json.loads,
         default=STORE_FEEDS + ["--replay"],
-        help="the replay check, as a JSON list (default: capture-store-feeds --replay, built from this checkout)",
+        help="the check of feeds and served documents, as a JSON list (default: capture-store-feeds --replay, built from this checkout)",
     )
     args = parser.parse_args()
     if not re.fullmatch(r"r[0-9]+", args.generation):
@@ -658,21 +728,27 @@ def main():
     lines = args.store_feeds.read_text().splitlines() if args.store_feeds else store_feeds(args.store.resolve(), root)
     # One masker for both parts, so a name masks the same in a served record and a stored one.
     masker = Masker()
-    captured = capture(args.socket, masker)
+    records = served(args.socket)
+
+    def progress(line):
+        print(line, file=sys.stderr, flush=True)
+
     replay = Replay(args.replay_command, root)
     try:
-        stored = capture_store(lines, masker, replay, lambda line: print(line, file=sys.stderr, flush=True))
+        captured = capture_served(records, masker, replay, progress)
+        stored = capture_store(lines, masker, replay, progress)
     finally:
         replay.close()
     destination.mkdir(parents=True)
     (destination / "store").mkdir()
-    for kind, (documents, records) in sorted(captured.items()):
-        (destination / f"{kind}.json").write_text(json.dumps(documents, indent=2, sort_keys=True) + "\n")
-        print(f"{kind}: {len(documents)} shapes of {records} records", file=sys.stderr)
-    for kind, (documents, records, kept) in sorted(stored.items()):
-        (destination / "store" / f"{kind}.json").write_text(json.dumps(documents, indent=2, sort_keys=True) + "\n")
-        print(f"store/{kind}: {len(documents)} shapes of {records} resources; kept for decoding: {kept}", file=sys.stderr)
-    print(f"Wrote {destination}; review every file before committing", file=sys.stderr)
+    for kind, (documents, count, kept) in sorted(captured.items()):
+        write_documents(destination / f"{kind}.json", documents)
+        print(f"{kind}: {len(documents)} of {count} records; kept for decoding: {kept}", file=sys.stderr)
+    for kind, (documents, count, kept) in sorted(stored.items()):
+        write_documents(destination / "store" / f"{kind}.json", documents)
+        print(f"store/{kind}: {len(documents)} of {count} resources; kept for decoding: {kept}", file=sys.stderr)
+    size = sum(path.stat().st_size for path in destination.rglob("*.json"))
+    print(f"Wrote {destination} ({size} bytes); review every file before committing", file=sys.stderr)
 
 
 if __name__ == "__main__":

@@ -33,18 +33,22 @@ scripts/capture-stored-corpus r<release> --store /tmp/decided-copy.sqlite
 ```
 
 The script asks the daemon which kinds it serves and lists each kind's records in every
-namespace. It builds `capture-store-feeds` with Cargo (at most 8 jobs) to read the store copy.
-That tool opens the copy read-only and refuses a store with a write-ahead log beside it, which
-is a live store. This repository is public, so the script keeps only what a decoder needs:
+namespace. It builds `capture-store-feeds` with Cargo (optimised, at most 8 jobs) to read the
+store copy. That tool opens the copy read-only and refuses a store with a write-ahead log beside
+it, which is a live store. This repository is public, so the script keeps only what a decoder
+needs:
 
-- one document per distinct shape (structure, kept strings and the syntax of masked ones), not
-  every record; the store part keeps each shape's smallest feed;
+- of each kind, a small set of records that together exercise everything any record of it does
+  in a decoder: every field path, every kept value and every syntax of a masked one, and, in the
+  store part, every pair of edges a resource took one after the other. Each file is a JSON array
+  with one compact document per line;
 - in the served part, the strings of the keys it lists (`KEPT_KEYS`: phases, states and closed
   vocabularies; and the `exit` condition tables);
-- in the store part, only the pieces its replay through this build needs verbatim (an enum
-  variant's name, an edge code, a condition), each wherever it appears and as few as the replay
-  needs. The script lists them per kind (`kept for decoding: [...]`);
 - map keys that are field names or enum variants' names;
+- in both parts, the pieces this build needs verbatim, found by checking each kept document
+  through it (`capture-store-feeds --replay`): a feed replays into an empty store, and a served
+  document reads as the corpus tests above read it. Each piece is kept wherever it appears, as
+  few as the check needs. The script lists them per kind (`kept for decoding: [...]`);
 - every other string replaced with one of the same syntax that still parses. Timestamps become
   one fixed time. Digests, UUIDs and keys keep their length and alphabet. URLs, image
   references and addresses keep their form, with each host and segment masked (a change
