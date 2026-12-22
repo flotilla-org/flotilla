@@ -303,8 +303,6 @@ pub fn binding_spec(old: &AccountBindingSpec) -> BindingSpec {
         credential: old.credential.clone(),
         account: old.account.as_deref().map(Text::from),
         grants: old.grants.clone(),
-        candidates: old.candidates.clone(),
-        exclusions: old.exclusions.iter().map(|(name, reason)| (name.clone(), reason.into())).collect(),
         selection: old.selection.clone(),
         epochs: old.epochs.clone(),
         // The old shape records no limits.
@@ -349,8 +347,6 @@ fn record(binding: &Resource<AccountBinding>, home: &str) -> BindingRecord {
             credential: spec.credential.clone(),
             account: spec.account.as_deref().map(String::from),
             grants: spec.grants.clone(),
-            candidates: spec.candidates.clone(),
-            exclusions: spec.exclusions.iter().map(|(name, reason)| (name.clone(), reason.to_string())).collect(),
             selection: spec.selection.clone(),
             epochs: spec.epochs.clone(),
             opened_at: spec.opened_at,
