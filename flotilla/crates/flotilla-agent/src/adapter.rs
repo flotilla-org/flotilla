@@ -814,13 +814,13 @@ pub const CLAUDE_CODE_SHELL_ENV: &str = "CLAUDE_CODE_SHELL";
 /// The Claude Code release this crate was read against: its `CLAUDE_CODE_SHELL` handling and
 /// the hook payloads [`crate::hooks`] parses. `ci/crew-image/test-harness-pins.py` fails when
 /// the stdlib pin moves past it.
-pub const CLAUDE_CODE_VERIFIED: &str = "2.1.337";
+pub const CLAUDE_CODE_VERIFIED: &str = "2.1.354";
 
 /// The Codex release whose source every Codex contract in this crate was read against: the
 /// launch overrides below, the composer, footer, prompt and hook-review text the screen
 /// classifiers match, and the hook schemas and trust records in [`crate::hooks`].
 /// `ci/crew-image/test-harness-pins.py` fails when the stdlib pin moves past it.
-pub const CODEX_VERIFIED: &str = "0.174.0";
+pub const CODEX_VERIFIED: &str = "0.179.0";
 
 /// Names the flotilla environment a session runs in. Docker vessels and
 /// SSH hosts with daemon reach applied carry it; a host-direct session on

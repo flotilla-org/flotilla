@@ -103,7 +103,9 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `claude-2-1-287-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.287 session logs | No host runs a 2.1.287 image |
+| `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `codex-0-160-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.160.0 session logs | No host runs a 0.160.0 image |
+| `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 | `codex-notify-payload` | `crates/flotilla-agent/src/hooks.rs`; `crates/flotilla-resources/src/terminal_session.rs`, `codex_native_hooks`, `codex_completed_after` | Crews and homes installed with Codex's notify hook | No crew home or running crew uses notify |
 | `pre-env-socket-vessel-identity` | `crates/flotilla-daemon/src/server/caller.rs`, `legacy_crew_identity` | Vessels that mount the main run directory instead of an environment socket | No such vessel remains |
 | `skill-source-dir` | `crates/flotilla-environment/src/environment/runner.rs`, `skill_source_dir` | Stale skill source tokens in older vessels, kept out of session capture | No such vessel remains |

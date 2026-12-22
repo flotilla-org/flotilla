@@ -41,7 +41,9 @@ approval and question scenarios. It also covers 2.1.287 and 2.1.337 under
 flotilla crew settings, whose bypass-permissions footer has no `? for shortcuts`
 hint: an empty composer there is the marker alone with the cursor at the value
 start. The 2.1.337 recording at 200×50 includes the diff panel, whose divider
-ends on the composer's top rule.
+ends on the composer's top rule. The 2.1.354 recording at 200×50 covers the
+same crew scenarios plus working and the question dialog, which 2.1.354 draws
+without the rule before its footer.
 Select it explicitly with `--recognizer claude-code`.
 
 `codex` is verified against the recorded 0.160.0 and 0.162.1 harnesses;
