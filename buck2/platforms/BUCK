@@ -1,4 +1,5 @@
 load("@prelude//platforms:defs.bzl", "execution_platform")
+load(":cache.bzl", "host_execution_platform")
 
 # For configuring the macOS and Windows graphs from another host (analysis
 # only): `buck2 cquery --target-platforms //buck2/platforms:macos-arm64 ...`.
@@ -37,5 +38,12 @@ execution_platform(
     cpu_configuration = "prelude//cpu:arm64",
     os_configuration = "prelude//os:macos",
     use_windows_path_separators = False,
+    visibility = ["PUBLIC"],
+)
+
+# The host's execution platform, `.buckconfig`'s `build.execution_platforms`:
+# the prelude's default with the action cache buck2/cache.sh turns on (#5028).
+host_execution_platform(
+    name = "host",
     visibility = ["PUBLIC"],
 )
