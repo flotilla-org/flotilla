@@ -32,6 +32,7 @@ use flotilla_protocol::{
     PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
+use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::address::{record_name, remote_change_request_address};
 use flotilla_resources::checkout_path::checkout_path;
 use flotilla_resources::convoy::engine::{split_launch, standing_name, EngineConvoyPath};
@@ -704,9 +705,9 @@ impl ConvoyAdmission {
                 ensure: None,
                 provenance: BTreeMap::new(),
             },
+            &bindings,
         )
         .await?;
-        self.accounts.open(namespace, bindings).await?;
         let address = convoy_address(&admission.spec.role, &admission.spec.project_ref);
         let warnings = admission.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
         Ok((admission.name, address, admission.naming, warnings))
@@ -736,26 +737,32 @@ impl ConvoyAdmission {
         Ok(name)
     }
 
+    /// Admits launch `name` as `bundle` froze it, its requesters' account `bindings` opening in
+    /// the launch's own write (#5052).
     async fn create_convoy_with_workflow_snapshot(
         &self,
         namespace: &str,
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
+        bindings: &[PendingBinding],
     ) -> Result<(), String> {
-        self.write_launch(namespace, name, bundle, LaunchCommit::Admit).await.map(|_| ())
+        self.write_launch(namespace, name, bundle, LaunchCommit::Admit, bindings).await.map(|_| ())
     }
 
     /// Writes what admission froze for launch `name` (its briefs, workflow and placement
     /// snapshots, image builds) and commits it as `commit` says: admitted as a reserved launch, or
     /// a standing convoy's crew relaunched in place under its configuration (#4957), which returns
-    /// the crew launches it started. The snapshots of a launch never admitted are released; a
-    /// refused relaunch leaves its convoy's as they were.
+    /// the crew launches it started. Either way the account `bindings` admission chose commit in
+    /// that same write (#5052): the home's binding pass, woken by the launch, never finds its
+    /// requesters unbound and draws over them. The snapshots of a launch never admitted are
+    /// released; a refused relaunch leaves its convoy's as they were.
     async fn write_launch(
         &self,
         namespace: &str,
         name: &str,
         bundle: ConvoySnapshotBundle<'_>,
         commit: LaunchCommit<'_>,
+        bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
         let ConvoySnapshotBundle {
             spec,
@@ -795,12 +802,11 @@ impl ConvoyAdmission {
             let seed = ConvoyStatus { placement_decision, naming, ensure_admission: ensure.cloned(), ..ConvoyStatus::default() };
             let convoy = self.launch_object(namespace, name, spec, workflow, seed, annotations)?;
             let result = match commit {
-                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy).await.map(|()| Vec::new()),
+                LaunchCommit::Admit => self.convoys.admit_reserved(&convoy, bindings).await.map(|()| Vec::new()),
                 LaunchCommit::Relaunch { reason } => {
                     let works: Vec<String> = workflow.vessels.iter().map(|vessel| vessel.name.clone()).collect();
-                    self.convoys
-                        .relaunch(&convoy, &works, flotilla_resources::convoy::engine::RelaunchCause::Roll, reason, Some(&convoy))
-                        .await
+                    let cause = flotilla_resources::convoy::engine::RelaunchCause::Roll;
+                    self.convoys.relaunch(&convoy, &works, cause, reason, Some(&convoy), bindings).await
                 }
             };
             if result.is_err() {
@@ -1339,9 +1345,9 @@ impl ConvoyAdmission {
                 ensure: Some(&ensure.spec),
                 provenance: annotations,
             },
+            &bindings,
         )
         .await?;
-        self.accounts.open(namespace, bindings).await?;
         Ok(admission.name)
     }
 
@@ -1397,9 +1403,9 @@ impl ConvoyAdmission {
                     provenance: annotations,
                 },
                 LaunchCommit::Relaunch { reason: changes },
+                &bindings,
             )
             .await?;
-        self.accounts.open(namespace, bindings).await?;
         Ok(launches)
     }
 }
@@ -1502,13 +1508,11 @@ impl ConvoyAdmission {
                     ensure: None,
                     provenance: BTreeMap::new(),
                 },
+                &bindings,
             )
             .await
         {
-            Ok(()) => match self.accounts.open(namespace, bindings).await {
-                Ok(()) => CommandValue::ConvoyCreated { name: address },
-                Err(message) => CommandValue::Error { message },
-            },
+            Ok(()) => CommandValue::ConvoyCreated { name: address },
             Err(message) => CommandValue::Error { message },
         }
     }
@@ -1523,7 +1527,7 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         placements: AdmittedPlacements<'_>,
         pins: &[(String, String)],
-    ) -> Result<Vec<flotilla_resources::account_access::PendingBinding>, String> {
+    ) -> Result<Vec<PendingBinding>, String> {
         let by_role = account_pins(pins)?;
         crate::account_access::choose_bindings(
             &self.kinds.account_access(),
@@ -1551,8 +1555,9 @@ impl ConvoyAdmission {
         *self.random.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = random;
     }
 
-    /// The home pass over one convoy's account bindings (#3882 lifecycle). Only binding a
-    /// requester that has none is serialised against admission; the rest is per convoy.
+    /// The home pass over one convoy's account bindings (#3882 lifecycle). It binds only a
+    /// requester that truly has none: the bindings admission chose are written with the launch
+    /// itself (#5052), so the pass, woken by the launch, never finds them missing.
     pub async fn reconcile_convoy_accounts(
         &self,
         namespace: &str,
@@ -5135,6 +5140,12 @@ fn require_open_continuation(status: &flotilla_protocol::ChangeRequestStatus, id
 
 #[cfg(test)]
 pub async fn handler_contract_fixture() -> HandlerContractFixture {
+    handler_contract_fixture_with(|path| path).await
+}
+
+/// [`handler_contract_fixture`], admission writing its convoys through `wrap` of the engine's path.
+#[cfg(test)]
+pub async fn handler_contract_fixture_with(wrap: impl FnOnce(EngineConvoyPath) -> EngineConvoyPath) -> HandlerContractFixture {
     use flotilla_discovery_testkit::fake_discovery;
 
     // Discovery stands in for host/subprocess I/O; orchestration and stores are real.
@@ -5160,7 +5171,7 @@ pub async fn handler_contract_fixture() -> HandlerContractFixture {
     let admission = ConvoyAdmission::builder()
         .kinds(crate::test_support::kinds_of(&engine.engine))
         .home(NodeId::new(engine.engine.home()))
-        .convoys(engine.convoys.path())
+        .convoys(wrap(engine.convoys.path()))
         .accounts(Arc::clone(&engine.engine.ports.accounts))
         .discovered_checkouts(DiscoveredCheckouts::default())
         .config(Arc::clone(&config))

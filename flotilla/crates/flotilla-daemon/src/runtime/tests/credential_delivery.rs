@@ -1033,9 +1033,14 @@ async fn slow_work_credential_phase_keeps_heartbeat_available_and_completes() {
     )
     .await
     .expect("publish initial heartbeat");
-    // #2220: runtime installs the ensure controller even when background
-    // loops are disabled, so explicit daemon entry points still delegate.
-    assert!(daemon.reconcile_convoy_ensures_once(NAMESPACE).await.expect("installed ensure controller").is_empty());
+    // #2220: the ensure controller answers explicit passes even when background loops are disabled.
+    let pass = daemon.convoy_ensures().reconcile_convoy_ensures(
+        &*daemon,
+        NAMESPACE,
+        flotilla_admission::reconcilers::convoy_ensure::EnsureSelection::Every,
+        &*daemon,
+    );
+    assert!(pass.await.expect("ensure controller").is_empty());
     let surface = daemon.resource_reads();
     surface
         .keyed::<CredentialSpec>()

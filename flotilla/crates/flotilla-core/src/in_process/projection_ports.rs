@@ -139,8 +139,8 @@ impl flotilla_projections::ports::StandingRoles for InProcessDaemon {
         project: &str,
         role: &str,
     ) -> Result<flotilla_projections::ports::StandingRoleReading, String> {
-        let reconciler = self.convoy_ensure_reconciler().await?;
-        let standing = reconciler
+        let standing = self
+            .convoy_ensures()
             .standing_role(namespace, project, role)
             .await?
             .ok_or_else(|| format!("no ConvoyEnsure declares role {role} of project {project}"))?;

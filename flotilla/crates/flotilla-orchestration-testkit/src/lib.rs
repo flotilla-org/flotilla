@@ -1,8 +1,8 @@
 //! Standing-convoy behavior scenarios driven by an injected controller.
 use async_trait::async_trait;
 use chrono::Utc;
-use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, ConvoyEnsureReconciler, StandingConvoyBackingInspector};
-use flotilla_admission::reconcilers::convoy_ensure::EnsureReads;
+use flotilla_admission::convoy_ensure::{ConvoyEnsureAdmission, StandingConvoyBackingInspector};
+use flotilla_admission::reconcilers::convoy_ensure::EnsureSelection;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CommandAction, HostName, NodeId};
@@ -68,34 +68,47 @@ pub use teardown::*;
 mod addressing;
 pub use addressing::*;
 
-/// Injects the controller crate at the composition boundary without a production cycle. Each
-/// call composes the controller over `daemon`'s ports, as the runtime does.
+/// The passes a scenario drives on `daemon`'s standing-convoy controller, the daemon admitting
+/// and, unless a scenario names another, inspecting backing.
 #[async_trait]
-pub trait EnsureScenarioController: Send + Sync {
-    fn create(&self, daemon: &InProcessDaemon) -> Arc<dyn ConvoyEnsureReconciler>;
-    async fn dependency_hash(
+pub trait EnsurePasses {
+    async fn reconcile_convoy_ensures_once(&self, namespace: &str) -> Result<Vec<String>, String>;
+    async fn reconcile_convoy_ensures_once_with_backing_inspector(
         &self,
-        daemon: &InProcessDaemon,
         namespace: &str,
-        ensure: &ResourceObject<ConvoyEnsure>,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
+    ) -> Result<Vec<String>, String>;
+    async fn reconcile_convoy_ensure_now(
+        &self,
+        namespace: &str,
+        name: &str,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
     ) -> Result<String, String>;
-    async fn start(&self, daemon: &InProcessDaemon, namespace: &str, ensure: &ResourceObject<ConvoyEnsure>) -> Result<String, String>;
+    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String>;
 }
 
-/// What standing-convoy reconciliation at `daemon` reads, from its read surface.
-pub fn ensure_reads(daemon: &InProcessDaemon) -> EnsureReads {
-    let reads = daemon.resource_reads();
-    EnsureReads {
-        ensures: reads.queried(),
-        declared: flotilla_store::Followed::new(reads.listed()),
-        projects: reads.queried(),
-        repositories: reads.keyed(),
-        workflows: reads.keyed(),
-        fulfilment_kinds: reads.keyed(),
-        hosts: reads.queried(),
-        convoys: reads.queried(),
-        cascade: flotilla_store::CascadeSources { projects: reads.keyed(), designations: reads.keyed(), crew_defaults: reads.queried() },
-        reached: reads.reached(),
+#[async_trait]
+impl EnsurePasses for InProcessDaemon {
+    async fn reconcile_convoy_ensures_once(&self, namespace: &str) -> Result<Vec<String>, String> {
+        self.reconcile_convoy_ensures_once_with_backing_inspector(namespace, self).await
+    }
+    async fn reconcile_convoy_ensures_once_with_backing_inspector(
+        &self,
+        namespace: &str,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
+    ) -> Result<Vec<String>, String> {
+        self.convoy_ensures().reconcile_convoy_ensures(self, namespace, EnsureSelection::Every, backing_inspector).await
+    }
+    async fn reconcile_convoy_ensure_now(
+        &self,
+        namespace: &str,
+        name: &str,
+        backing_inspector: &dyn StandingConvoyBackingInspector,
+    ) -> Result<String, String> {
+        self.convoy_ensures().reconcile_convoy_ensure_now(self, namespace, name, backing_inspector).await
+    }
+    async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
+        self.convoy_ensures().roll_convoy_ensure(self, namespace, name).await
     }
 }
 
@@ -104,12 +117,12 @@ pub fn admission(daemon: &InProcessDaemon) -> &dyn ConvoyEnsureAdmission {
     daemon
 }
 
-async fn assert_independent_placement_snapshots(factory: &dyn EnsureScenarioController, replica_before_admission: bool) {
+async fn assert_independent_placement_snapshots(replica_before_admission: bool) {
     // The second origin declared the ensure first, so it stays the ensure's home once the first
     // origin's copy replicates to it: an ensure belongs to its earliest declaration.
     let declared_later = standing_epoch() + chrono::Duration::seconds(1);
-    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_at(factory, "feta", true, declared_later).await;
-    let (second, second_reads, _second_clock, _second_temp) = standing_ensure_fixture_for(factory, "udder", true).await;
+    let (first, first_reads, _first_clock, _first_temp) = standing_ensure_fixture_at("feta", true, declared_later).await;
+    let (second, second_reads, _second_clock, _second_temp) = standing_ensure_fixture_for("udder", true).await;
     for daemon in [&first, &second] {
         configure_standing_ensure_agent(daemon, Vec::new()).await;
     }
@@ -283,18 +296,15 @@ fn test_meta(name: &str) -> InputMeta {
     InputMeta::builder().name(name.to_string()).build()
 }
 
-async fn standing_ensure_fixture(
-    factory: &dyn EnsureScenarioController,
-) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
-    standing_ensure_fixture_for(factory, "local", true).await
+async fn standing_ensure_fixture() -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
+    standing_ensure_fixture_for("local", true).await
 }
 
 async fn standing_ensure_fixture_for(
-    factory: &dyn EnsureScenarioController,
     host: &str,
     materialize_ensure: bool,
 ) -> (Arc<InProcessDaemon>, ResourceReads, Arc<VirtualClock>, tempfile::TempDir) {
-    standing_ensure_fixture_at(factory, host, materialize_ensure, standing_epoch()).await
+    standing_ensure_fixture_at(host, materialize_ensure, standing_epoch()).await
 }
 
 /// The instant a standing fixture's daemon starts at.
@@ -304,7 +314,6 @@ fn standing_epoch() -> chrono::DateTime<Utc> {
 
 /// [`standing_ensure_fixture_for`], its daemon started, and its ensure declared, at `now`.
 async fn standing_ensure_fixture_at(
-    factory: &dyn EnsureScenarioController,
     host: &str,
     materialize_ensure: bool,
     now: chrono::DateTime<Utc>,
@@ -315,7 +324,6 @@ async fn standing_ensure_fixture_at(
     let daemon = start_daemon(temp.path(), host, clock.clone()).await;
     let reads = daemon.resource_reads();
     flotilla_engine_messages_testkit::designate_fleet(&reads, "flotilla").await;
-    daemon.install_convoy_ensure_reconciler(factory.create(&daemon)).await;
     let repository_spec = RepositorySpec::remote("https://github.com/acme/standing").expect("repository spec");
     let repository_key = repository_spec.key();
     reads
@@ -401,14 +409,19 @@ async fn standing_ensure_fixture_at(
 /// A scenario daemon named `host` over the store in `dir`, on `clock`, reading the engine over its
 /// decided store; a daemon started again over the same `dir` reads what the first one wrote.
 async fn start_daemon(dir: &std::path::Path, host: &str, clock: Arc<VirtualClock>) -> Arc<InProcessDaemon> {
-    let daemon = InProcessDaemon::new_with_resource_backend_and_clock(
-        Vec::new(),
-        Arc::new(ConfigStore::with_base(dir)),
-        fake_discovery(false),
-        HostName::new(host),
-        clock,
-    )
-    .await;
+    let config = Arc::new(ConfigStore::with_base(dir));
+    // The scenarios hold each standing role's running values in memory, fresh at every start.
+    let open = flotilla_core::in_process::decided::opener(config.state_dir().as_path());
+    let engine: flotilla_core::in_process::EngineOpener = Box::new(move |identity| {
+        Box::pin(async move {
+            let mut engine = open(identity).await?;
+            engine.standing_roles = Arc::new(flotilla_store_testkit::MemoryStandingRoles::default());
+            Ok(engine)
+        })
+    });
+    let daemon = InProcessDaemon::new_composed(Vec::new(), config, fake_discovery(false), HostName::new(host), clock, engine)
+        .await
+        .expect("compose the daemon with its decided store");
     install_engine(&daemon);
     daemon
 }

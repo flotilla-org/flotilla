@@ -444,7 +444,7 @@ impl BindingPolicy {
                 &name,
                 tracing::Instrument::instrument(
                     async move {
-                        for (binding, change) in daemon.reconcile_convoy_accounts(&namespace, &convoy).await? {
+                        for (binding, change) in daemon.admission().reconcile_convoy_accounts(&namespace, &convoy).await? {
                             tracing::info!(%binding, ?change, "account binding changed");
                         }
                         Ok(())
