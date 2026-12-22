@@ -1,4 +1,4 @@
-use std::{ffi::OsString, fmt};
+use std::ffi::OsString;
 
 use clap::{Parser, Subcommand};
 use flotilla_protocol::{Command, CommandAction, EnvironmentId, RepoSelector};
@@ -83,30 +83,6 @@ impl EnvironmentNoun {
             }
             (_, None) => Err("missing environment command".into()),
         }
-    }
-}
-
-impl fmt::Display for EnvironmentNoun {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "environment")?;
-        self.subjects.write(f)?;
-        if let Some(verb) = &self.verb {
-            match verb {
-                EnvironmentVerb::Shell => write!(f, " shell")?,
-                EnvironmentVerb::Refresh { repo } => {
-                    write!(f, " refresh")?;
-                    if let Some(repo) = repo {
-                        write!(f, " {repo}")?;
-                    }
-                }
-                EnvironmentVerb::Route(tokens) => {
-                    for token in tokens {
-                        write!(f, " {}", token.to_string_lossy())?;
-                    }
-                }
-            }
-        }
-        Ok(())
     }
 }
 

@@ -136,16 +136,6 @@ impl<B, S, P> LivenessEnrollment<B, S, P> {
     pub fn new(world_builder: B, reconciler_step: S, fixpoint: P, clock: Arc<VirtualClock>) -> Self {
         Self { world_builder, reconciler_step, fixpoint, clock, staleness_edges: Vec::new(), pass_bound: DEFAULT_PASS_BOUND }
     }
-
-    pub fn with_staleness_edges(mut self, edges: impl IntoIterator<Item = Duration>) -> Self {
-        self.staleness_edges = edges.into_iter().collect();
-        self
-    }
-
-    pub fn with_pass_bound(mut self, pass_bound: usize) -> Self {
-        self.pass_bound = pass_bound;
-        self
-    }
 }
 
 #[derive(Debug, Clone, Copy)]

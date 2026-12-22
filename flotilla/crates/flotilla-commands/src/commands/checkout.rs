@@ -1,4 +1,4 @@
-use std::{fmt, path::PathBuf};
+use std::path::PathBuf;
 
 use clap::{Parser, Subcommand};
 use flotilla_protocol::{CheckoutSelector, CheckoutTarget, Command, CommandAction, RepoSelector};
@@ -93,34 +93,6 @@ impl CheckoutNoun {
     }
 }
 
-impl fmt::Display for CheckoutNoun {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "checkout")?;
-        self.subjects.write(f)?;
-        if let Some(verb) = &self.verb {
-            match verb {
-                CheckoutVerb::Create { branch, fresh } => {
-                    write!(f, " create --branch {branch}")?;
-                    if *fresh {
-                        write!(f, " --fresh")?;
-                    }
-                }
-                CheckoutVerb::Remove => write!(f, " remove")?,
-                CheckoutVerb::Status { checkout_path, cr_id } => {
-                    write!(f, " status")?;
-                    if let Some(p) = checkout_path {
-                        write!(f, " --checkout-path {}", p.display())?;
-                    }
-                    if let Some(id) = cr_id {
-                        write!(f, " --cr-id {id}")?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -131,7 +103,6 @@ mod tests {
     use super::CheckoutNoun;
     use crate::{
         resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
         Resolved, SubjectArgs,
     };
 
@@ -232,32 +203,6 @@ mod tests {
     fn checkout_remove_no_subject_errors() {
         let noun = CheckoutNoun { subjects: SubjectArgs::default(), verb: Some(super::CheckoutVerb::Remove) };
         assert!(noun.resolve().is_err());
-    }
-
-    #[test]
-    fn round_trip_remove() {
-        assert_round_trip::<CheckoutNoun>(&["checkout", "my-feature", "remove"]);
-    }
-
-    #[test]
-    fn round_trip_create_branch() {
-        assert_round_trip::<CheckoutNoun>(&["checkout", "create", "--branch", "feat-x"]);
-    }
-
-    #[test]
-    fn round_trip_create_branch_fresh() {
-        assert_round_trip::<CheckoutNoun>(&["checkout", "create", "--branch", "feat-x", "--fresh"]);
-    }
-
-    #[test]
-    fn round_trip_status() {
-        assert_round_trip::<CheckoutNoun>(&["checkout", "my-feature", "status"]);
-    }
-
-    #[test]
-    fn marked_and_explicit_subjects_round_trip() {
-        assert_round_trip::<CheckoutNoun>(&["checkout", "@status", "status"]);
-        assert_round_trip::<CheckoutNoun>(&["checkout", "--subject", "@topic", "status"]);
     }
 
     #[test]

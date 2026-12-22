@@ -2,8 +2,8 @@
 
 use super::*;
 
-pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refuses_multiple(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refuses_multiple() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
     let action = flotilla_protocol::CommandAction::ConvoyAbandon {
         namespace: None,
@@ -22,8 +22,8 @@ pub async fn convoy_routing_falls_back_to_a_unique_terminal_generation_and_refus
 }
 
 // A plain role name goes where the executor's lookup goes: to the home of the project's holder.
-pub async fn convoy_routing_places_a_plain_role_name_in_its_project(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_routing_places_a_plain_role_name_in_its_project() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
     let action =
         flotilla_protocol::CommandAction::ConvoyAbandon { namespace: None, name: "reviewer".to_string(), reason: "routed".to_string() };
@@ -33,8 +33,8 @@ pub async fn convoy_routing_places_a_plain_role_name_in_its_project(factory: &dy
     assert_eq!(target.home, daemon.host_name().clone());
 }
 
-pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Active).await;
     seed_convoy_routing_row(&daemon, "convoy-two", Some("reviewer"), "other", flotilla_protocol::ConvoyPhase::Active).await;
     let action =
@@ -46,8 +46,8 @@ pub async fn convoy_routing_refuses_a_plain_role_name_held_in_several_projects(f
     );
 }
 
-pub async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     seed_convoy_routing_row(&daemon, "pre-identity-record", None, "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
     let action = flotilla_protocol::CommandAction::ConvoyAbandon {
         namespace: None,
@@ -59,8 +59,8 @@ pub async fn convoy_routing_prefers_an_exact_terminal_pre_identity_record(factor
     assert_eq!(target.home, daemon.host_name().clone());
 }
 
-pub async fn convoy_routing_does_not_treat_a_legacy_display_name_as_role_identity(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_routing_does_not_treat_a_legacy_display_name_as_role_identity() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     seed_convoy_routing_row(&daemon, "reviewer", None, "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
     seed_convoy_routing_row(&daemon, "convoy-one", Some("reviewer"), "flotilla", flotilla_protocol::ConvoyPhase::Landed).await;
     let action = flotilla_protocol::CommandAction::ConvoyAbandon {
@@ -73,8 +73,8 @@ pub async fn convoy_routing_does_not_treat_a_legacy_display_name_as_role_identit
     assert_eq!(target.home, daemon.host_name().clone());
 }
 
-pub async fn convoy_explain_addresses_an_exact_terminal_pre_identity_record(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_explain_addresses_an_exact_terminal_pre_identity_record() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let record = launch_convoy(
         &daemon,
         "pre-identity-record",
@@ -90,8 +90,8 @@ pub async fn convoy_explain_addresses_an_exact_terminal_pre_identity_record(fact
 
 // #2684: explain exposes the pending episode's durable age and live blocker,
 // including when the terminal has disappeared. Glue: one projection call-through.
-pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let queued_at = daemon.clock_for_scenarios().now() - chrono::Duration::seconds(601);
     // The queued turn is the home's note on the convoy, which its launch keeps.
     let status = ConvoyStatus {
@@ -140,8 +140,8 @@ pub async fn convoy_explain_surfaces_queued_turn_age_and_blocker(factory: &dyn E
     assert_eq!(turns[0].blocking_reason, "terminal session unavailable");
 }
 
-pub async fn convoy_explain_refuses_multiple_terminal_generations(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_explain_refuses_multiple_terminal_generations() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     // Each generation ends held, as an unread message to its seat holds it: neither retires.
     let mut ended = Vec::new();
     for name in ["convoy-one", "convoy-two"] {
@@ -161,8 +161,8 @@ pub async fn convoy_explain_refuses_multiple_terminal_generations(factory: &dyn 
 // #3108 retirement: a role address selects among live and ended-but-unretired holders, as a
 // listing does. Once every generation has retired, the plain name names the newest, and each is
 // reached by its record name, which reports how it ended.
-pub async fn convoy_explain_names_retired_generations_by_record_only(factory: &dyn EnsureScenarioController) {
-    let (daemon, reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_explain_names_retired_generations_by_record_only() {
+    let (daemon, reads, _clock, _temp) = standing_ensure_fixture().await;
     let convoys = reads.listed::<ResourceConvoy>();
     let mut watch = convoys.watch("flotilla").await.expect("watch");
     let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
@@ -200,8 +200,8 @@ pub async fn convoy_explain_names_retired_generations_by_record_only(factory: &d
 // #4272: `<role>@<project>` is exact. Every convoy names its project, so a bare role names the
 // role in whichever one project holds it (run 3 F6), and is refused with each candidate named
 // when several do.
-pub async fn convoy_explain_places_a_bare_role_in_its_one_project(factory: &dyn EnsureScenarioController) {
-    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+pub async fn convoy_explain_places_a_bare_role_in_its_one_project() {
+    let (daemon, _reads, _clock, _temp) = standing_ensure_fixture().await;
     let one = create_identity_convoy(&daemon, "convoy-one", "reviewer", "flotilla").await;
     let convoys = daemon.resource_reads().listed::<ResourceConvoy>();
     let explained = daemon.explain_convoy_internal(None, "reviewer").await.map(|explanation| explanation.phase);
@@ -219,11 +219,11 @@ pub async fn convoy_explain_places_a_bare_role_in_its_one_project(factory: &dyn 
     assert_eq!(flotilla_store::resolve_convoy_record(&*convoys, "flotilla", "reviewer").await, Err(several));
 }
 
-pub async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_host(factory: &dyn EnsureScenarioController) {
+pub async fn ensure_roll_targets_the_running_convoy_home_over_an_explicit_other_host() {
     use flotilla_core::command_target::{TargetHost, TargetReason};
-    let (driver, _driver_reads, _clock, _temp) = standing_ensure_fixture(factory).await;
+    let (driver, _driver_reads, _clock, _temp) = standing_ensure_fixture().await;
     driver.reconcile_convoy_ensures_once("flotilla").await.expect("initial admission");
-    let (observer, _observer_reads, _observer_clock, _observer_temp) = standing_ensure_fixture_for(factory, "observer", false).await;
+    let (observer, _observer_reads, _observer_clock, _observer_temp) = standing_ensure_fixture_for("observer", false).await;
     // The driver's history reaches the observer through the driver's log.
     let driver_root = driver.node_id().clone();
     flotilla_provisioning_testkit::replicate_home(&driver.decided_store(), driver_root.as_str(), &observer.decided_store());

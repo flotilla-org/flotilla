@@ -10,11 +10,16 @@
 use hegel::generators as gs;
 use hegel::TestCase;
 use wheelhouse_arrangement_oracle::{quantize as c_quantize, weight_bits, Oracle};
-use wheelhouse_core::arrangement::{drop_across, problem, quantize, Arrangement};
+use wheelhouse_core::arrangement::{drop_across, problem, quantize, Arrangement, Edit};
 use wheelhouse_testkit::arrangement::{build_step, draw_dir, draw_hidden, draw_panel, draw_tab, edit_step, Step, Tab};
 
 /// Applies `step` to both, then asserts they agree.
 fn step_both(rust: &mut Arrangement<Tab>, c: &mut Oracle, step: &Step) {
+    // The C had no close-tab edit (wheelhouse-core's arrangement/reference.rs
+    // transcribes its callers' rules instead).
+    if let Step::Edit { edit: Edit::CloseTab { .. }, .. } = step {
+        return;
+    }
     let outcome = step.apply(rust);
     let expected = match step {
         Step::Edit { edit, hidden } => Some(c.apply(edit, hidden)),

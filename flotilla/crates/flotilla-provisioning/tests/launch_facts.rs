@@ -117,7 +117,7 @@ async fn a_launch_s_facts_archive_with_it() {
     home.step("env#1", &Step::Released, Timestamp(3)).expect("released");
 
     let launch = Identity { kind: Resource::<Environment>::CODE, name: "env#1".into(), home: HOME.into() };
-    let mut archiver = Archiver::new(HOME, ArchiveKinds::new().with::<Environment>().companion::<Environment, EnvironmentLaunchFacts>());
+    let mut archiver = Archiver::new(HOME, ArchiveKinds::new().with::<Environment>().companion::<EnvironmentLaunchFacts>());
     let mut held = store.lock().expect("store");
     archiver.refresh(&mut held).expect("refresh");
     let due = Timestamp(3 + ARCHIVE_AFTER_MICROS);
@@ -138,4 +138,121 @@ async fn a_launch_s_facts_archive_with_it() {
     let mut read = held.read().expect("read");
     assert!(read.resolve(EnvironmentLaunchFacts::CODE, "env#1", HOME).expect("resolve").is_none(), "expunged with the launch");
     assert!(read.resolve(Resource::<Environment>::CODE, "env#1", HOME).expect("resolve").is_none());
+}
+
+/// The archive before #5055 for this kind: the launch alone, with no companion.
+fn without_companions() -> Archiver {
+    Archiver::new(HOME, ArchiveKinds::new().with::<Environment>())
+}
+
+fn with_companions() -> Archiver {
+    Archiver::new(HOME, ArchiveKinds::new().with::<Environment>().companion::<EnvironmentLaunchFacts>())
+}
+
+fn launch(name: &str) -> Identity {
+    Identity { kind: Resource::<Environment>::CODE, name: name.into(), home: HOME.into() }
+}
+
+fn facts_of(name: &str) -> Identity {
+    Identity { kind: EnvironmentLaunchFacts::CODE, name: name.into(), home: HOME.into() }
+}
+
+/// A launch `name` realised with its facts at 2; released at 3 when `end` says so.
+fn realise(home: &Arc<dyn Lifecycles<EnvironmentKind>>, staged: &StagedFacts, name: &str, end: bool) {
+    home.request(name, request(), Timestamp(1)).expect("request");
+    staged.stage(name, facts());
+    home.step(name, &Step::Realised { identity: format!("container-{name}") }, Timestamp(2)).expect("realised");
+    if end {
+        home.step(name, &Step::Released, Timestamp(3)).expect("released");
+    }
+}
+
+/// Ships `identity` as the shipper does once it is due at `at`, uploading nothing: bundle,
+/// delete, then expunge. The bundle shipped.
+fn ship(archiver: &mut Archiver, store: &mut Store, identity: &Identity, at: Timestamp) -> flotilla_engine_store::archive::Bundle {
+    let Prepared::Ready { bundle, version, .. } = archiver.prepare(store, identity).expect("prepare") else {
+        panic!("{identity:?} is bundled")
+    };
+    archiver.delete(store, identity, version, at).expect("delete");
+    archiver.refresh(store).expect("refresh");
+    assert!(archiver.expunge(store, identity, at).expect("expunge"));
+    archiver.refresh(store).expect("refresh");
+    *bundle
+}
+
+fn holds_facts(store: &mut Store, name: &str) -> bool {
+    let mut read = store.read().expect("read");
+    read.resolve(EnvironmentLaunchFacts::CODE, name, HOME)
+        .expect("resolve")
+        .is_some_and(|id| read.load::<EnvironmentLaunchFacts>(id).expect("load").is_some())
+}
+
+// Behaviour (#5055): facts an older archive left behind when it expunged their launch are due on
+// their own when the archive starts, and are bundled, deleted and expunged. Facts of a live
+// launch, and facts whose launch this store has never held, are not orphans and stay.
+#[tokio::test]
+async fn facts_an_archived_launch_left_behind_ship_on_their_own() {
+    let store = store();
+    let staged = StagedFacts::default();
+    let home = environments(&store, &staged);
+    realise(&home, &staged, "env#1", true);
+    realise(&home, &staged, "env#2", false);
+    let due = Timestamp(3 + ARCHIVE_AFTER_MICROS);
+    let mut held = store.lock().expect("store");
+    {
+        let mut write = held.write().expect("write");
+        let change = write.open_change(&flotilla_schema::NewChange::new("test", Timestamp(2))).expect("change");
+        write.insert("env#3", &facts(), change).expect("facts with no launch here");
+        write.commit().expect("commit");
+    }
+    let mut older = without_companions();
+    older.refresh(&mut held).expect("refresh");
+    ship(&mut older, &mut held, &launch("env#1"), due);
+    assert!(holds_facts(&mut held, "env#1"), "the older archive left the facts behind");
+
+    let mut archiver = with_companions();
+    archiver.refresh(&mut held).expect("refresh");
+    assert_eq!(archiver.due(due, 0), vec![Due::Ship(facts_of("env#1"))], "only the orphan is due");
+    let bundle = ship(&mut archiver, &mut held, &facts_of("env#1"), due);
+    assert_eq!(bundle.identity(), facts_of("env#1"));
+    let mut read = held.read().expect("read");
+    assert!(read.resolve(EnvironmentLaunchFacts::CODE, "env#1", HOME).expect("resolve").is_none(), "expunged");
+    assert!(read.expunged(&facts_of("env#1")).expect("tombstone"));
+    drop(read);
+    assert!(holds_facts(&mut held, "env#2"), "a live launch's facts stay");
+    assert!(holds_facts(&mut held, "env#3"), "facts whose launch has not arrived stay");
+    assert!(archiver.candidates().next().is_none(), "nothing else waits: {:?}", archiver.candidates().collect::<Vec<_>>());
+}
+
+// Behaviour (#5055): an archive started while an older build's delete of a launch awaits its
+// expunge finds the facts that delete left behind; the launch's expunge leaves them, still held,
+// for their own shipping.
+#[tokio::test]
+async fn facts_an_older_delete_left_behind_outlast_their_launchs_expunge_and_ship() {
+    let store = store();
+    let staged = StagedFacts::default();
+    let home = environments(&store, &staged);
+    realise(&home, &staged, "env#1", true);
+    let due = Timestamp(3 + ARCHIVE_AFTER_MICROS);
+    let mut held = store.lock().expect("store");
+    let mut older = without_companions();
+    older.refresh(&mut held).expect("refresh");
+    let Prepared::Ready { version, companions, .. } = older.prepare(&mut held, &launch("env#1")).expect("prepare") else {
+        panic!("bundled")
+    };
+    assert!(companions.is_empty());
+    older.delete(&mut held, &launch("env#1"), version, due).expect("delete");
+
+    let mut archiver = with_companions();
+    archiver.refresh(&mut held).expect("refresh");
+    let mut due_now = archiver.due(due, 0);
+    due_now.sort_by_key(|due| format!("{due:?}"));
+    assert_eq!(due_now, vec![Due::Expunge(launch("env#1")), Due::Ship(facts_of("env#1"))]);
+    assert!(archiver.expunge(&mut held, &launch("env#1"), due).expect("expunge"));
+    archiver.refresh(&mut held).expect("refresh");
+    assert!(holds_facts(&mut held, "env#1"), "the launch's expunge leaves the unshipped facts");
+    assert_eq!(archiver.due(due, 0), vec![Due::Ship(facts_of("env#1"))]);
+    ship(&mut archiver, &mut held, &facts_of("env#1"), due);
+    assert!(held.read().expect("read").resolve(EnvironmentLaunchFacts::CODE, "env#1", HOME).expect("resolve").is_none());
+    assert!(archiver.candidates().next().is_none());
 }

@@ -1,10 +1,9 @@
-use std::{fmt, time::Duration};
+use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
 use flotilla_protocol::{image_check::ImageCheckRequest, Command, CommandAction};
 
 use crate::{
-    quote::quote_value,
     resolved::{HostResolution, RepoContext},
     Resolved,
 };
@@ -101,35 +100,6 @@ impl ImageNoun {
     }
 }
 
-impl fmt::Display for ImageNoun {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let args = match &self.verb {
-            ImageVerb::Check(args) => args,
-            ImageVerb::Retry(args) => return write!(f, "image retry {}", quote_value(&args.name)),
-        };
-        write!(f, "image check --project {} --ref {}", quote_value(&args.project), quote_value(&args.git_ref))?;
-        for need in &args.needs {
-            write!(f, " --need {}", quote_value(need))?;
-        }
-        for agent in &args.agents {
-            write!(f, " --agent {}", quote_value(agent))?;
-        }
-        if let Some(architecture) = &args.architecture {
-            write!(f, " --arch {}", quote_value(architecture))?;
-        }
-        if args.wait {
-            write!(f, " --wait")?;
-        }
-        if args.no_wait {
-            write!(f, " --no-wait")?;
-        }
-        if args.timeout != DEFAULT_IMAGE_CHECK_TIMEOUT_SECS {
-            write!(f, " --timeout {}", args.timeout)?;
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
@@ -138,10 +108,7 @@ mod tests {
     use flotilla_protocol::{image_check::ImageCheckRequest, CommandAction};
 
     use super::{ImageNoun, ImageVerb, DEFAULT_IMAGE_CHECK_TIMEOUT_SECS};
-    use crate::{
-        resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
-    };
+    use crate::resolved::{HostResolution, RepoContext};
 
     fn parse(args: &[&str]) -> ImageNoun {
         ImageNoun::try_parse_from(args).expect("should parse")
@@ -210,28 +177,5 @@ mod tests {
             RepoContext::None,
             HostResolution::Local,
         );
-    }
-
-    #[test]
-    fn command_shapes_round_trip() {
-        assert_round_trip::<ImageNoun>(&["image", "check", "--project", "flotilla", "--ref", "main"]);
-        assert_round_trip::<ImageNoun>(&["image", "retry", "image-0123-amd64"]);
-        assert_round_trip::<ImageNoun>(&[
-            "image",
-            "check",
-            "--project",
-            "flotilla",
-            "--ref",
-            "feature/x",
-            "--need",
-            "toolchain:zig",
-            "--agent",
-            "claude",
-            "--arch",
-            "arm64",
-            "--no-wait",
-            "--timeout",
-            "60",
-        ]);
     }
 }

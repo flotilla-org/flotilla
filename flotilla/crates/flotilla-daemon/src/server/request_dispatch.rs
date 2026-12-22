@@ -9,7 +9,7 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{Artifact, Convoy, TerminalSession};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
-use tracing::{warn, Instrument};
+use tracing::{debug, warn, Instrument};
 
 use super::{caller::missing_crew_message, client_connection::QuerySubscriptions, remote_commands::RemoteCommandRouter};
 use crate::artifact::{ArtifactBody, ArtifactPutInput, ArtifactService};
@@ -637,6 +637,21 @@ async fn agent_hook(
     daemon: Option<std::sync::Arc<InProcessDaemon>>,
     mut event: AgentHookEvent,
 ) -> Result<(), String> {
+    // The usage windows the harness reported (#5045) are telemetry about the crew's account, held
+    // in memory for `/metrics`; a status line reports nothing else, and runs far more often than
+    // any hook, so it takes no other path.
+    if let Some((daemon, terminal)) = daemon.as_ref().zip(event.terminal.as_ref()).filter(|_| !event.usage.is_empty()) {
+        if let Some(item) = flotilla_agent::hooks::hook_harness_name(&event.harness) {
+            let recorded =
+                crate::account_usage::record_terminal_usage(daemon, &terminal.namespace, &terminal.session_name, item, &event.usage);
+            if let Err(error) = recorded.await {
+                debug!(session = %terminal.session_name, %error, "failed to record reported usage");
+            }
+        }
+    }
+    if event.hook_event.as_deref() == Some(flotilla_agent::hooks::CLAUDE_CODE_STATUS_LINE) {
+        return Ok(());
+    }
     let primitives = daemon.as_ref().map(|daemon| daemon.message_primitives());
     use flotilla_protocol::AgentEventType;
 

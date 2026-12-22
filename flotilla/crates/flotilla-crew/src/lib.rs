@@ -3,6 +3,7 @@
 //! Convoy reconcilers.
 
 pub mod charter_notifications;
+pub mod children;
 pub mod convoy;
 pub mod crew_actions;
 pub mod crew_capabilities;

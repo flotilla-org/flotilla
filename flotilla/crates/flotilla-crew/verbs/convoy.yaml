@@ -33,6 +33,10 @@
   params:
     vessel:
       pick_where: convoy == row.subject
+- verb: convoy.wait
+  label: Wait for convoys
+  help: Wait until a convoy ends, asks a question or changes, and read its report
+  picks: set
 - verb: convoy.start
   label: Start convoy
   help: Start a convoy in the project from a brief

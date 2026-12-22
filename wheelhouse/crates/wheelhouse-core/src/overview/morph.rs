@@ -7,7 +7,6 @@
 use std::collections::BTreeMap;
 
 use super::scene::{Scene, SceneCluster, SceneRect};
-use crate::WorkspaceId;
 
 /// How long a change of layout takes to draw.
 pub const MORPH_MS: f64 = 350.0;
@@ -53,13 +52,39 @@ fn grown(r: &SceneRect, t: f64) -> SceneRect {
 pub fn morph(from: &Scene, to: &Scene, t: f64) -> Scene {
     let t = t.clamp(0.0, 1.0);
     let mut out = to.clone();
-    let before: BTreeMap<WorkspaceId, SceneRect> = from.tiles.iter().map(|tile| (tile.workspace_id, tile.rect)).collect();
+    // One workspace can appear in several branches. Anchor an occurrence
+    // by its full path, then by proximity when a new profile regroups it.
+    fn paths(scene: &Scene) -> BTreeMap<(usize, usize), (Option<&super::logical::GroupKey>, &crate::PlacementKey)> {
+        scene.clusters.iter().map(|c| ((c.group, c.cluster), (scene.groups.get(c.group).map(|g| &g.key), &c.key))).collect()
+    }
+    let old_paths = paths(from);
+    let new_paths = paths(to);
+    let mut before = BTreeMap::new();
+    for tile in &from.tiles {
+        before.entry(tile.workspace_id).or_insert_with(Vec::new).push(tile);
+    }
     // Each tile's map from where it goes to where it is drawn, by group and
     // cluster, in order.
     let mut fits: BTreeMap<(usize, usize), Vec<Fit>> = BTreeMap::new();
     for tile in &mut out.tiles {
         let drawn = match before.get(&tile.workspace_id) {
-            Some(was) => lerp(was, &tile.rect, t),
+            Some(candidates) => {
+                let target = new_paths.get(&(tile.group, tile.cluster));
+                let distance = |r: SceneRect| {
+                    let dx = r.x0 + r.x1 - tile.rect.x0 - tile.rect.x1;
+                    let dy = r.y0 + r.y1 - tile.rect.y0 - tile.rect.y1;
+                    dx * dx + dy * dy
+                };
+                let was = candidates
+                    .iter()
+                    .min_by(|a, b| {
+                        let matches =
+                            |prior: &super::scene::SceneTile| target.is_some() && old_paths.get(&(prior.group, prior.cluster)) == target;
+                        matches(b).cmp(&matches(a)).then_with(|| distance(a.rect).total_cmp(&distance(b.rect)))
+                    })
+                    .unwrap();
+                lerp(&was.rect, &tile.rect, t)
+            }
             None => grown(&tile.rect, t),
         };
         let fit = Fit { from: tile.rect, to: drawn };

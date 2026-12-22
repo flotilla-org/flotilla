@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use flotilla_discovery_api::{EnvironmentAssertion, EnvironmentBag, UnmetRequirement};
-use flotilla_protocol::{DiscoveryEntry, DiscoveryFact, HostProviderStatus, ToolInventory, UnmetRequirementInfo};
+use flotilla_protocol::{DiscoveryEntry, DiscoveryFact, ToolInventory, UnmetRequirementInfo};
 
 pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> DiscoveryEntry {
     let mut detail = HashMap::new();
@@ -57,14 +57,6 @@ pub fn assertion_to_discovery_entry(assertion: &EnvironmentAssertion) -> Discove
         }
     };
     DiscoveryEntry { kind: kind.into(), detail }
-}
-
-pub fn health_to_proto(health: &HashMap<(&'static str, String), bool>) -> HashMap<String, HashMap<String, bool>> {
-    let mut nested: HashMap<String, HashMap<String, bool>> = HashMap::new();
-    for ((category, provider), &healthy) in health {
-        nested.entry(category.to_string()).or_default().insert(provider.clone(), healthy);
-    }
-    nested
 }
 
 pub fn inventory_from_bag(bag: &EnvironmentBag) -> ToolInventory {
@@ -118,23 +110,4 @@ pub fn unmet_requirement_to_proto(factory: &str, requirement: &UnmetRequirement)
     };
 
     UnmetRequirementInfo { factory: factory.to_string(), kind: kind.to_string(), value }
-}
-
-pub fn provider_health_to_host_statuses(health: &HashMap<(&'static str, String), bool>) -> Vec<HostProviderStatus> {
-    let mut statuses: Vec<HostProviderStatus> = health
-        .iter()
-        .map(|((category, name), healthy)| HostProviderStatus {
-            category: category.to_string(),
-            name: name.clone(),
-            // TODO: derives implementation from display name by lowercasing. The
-            // primary path (provider_statuses_from_registries) uses the actual registry
-            // key. These must agree — currently safe because all providers use lowercase
-            // keys, but will break if a display name diverges from its key.
-            implementation: name.to_lowercase(),
-            healthy: *healthy,
-            disabled_reason: None,
-        })
-        .collect();
-    statuses.sort_by(|a, b| a.category.cmp(&b.category).then_with(|| a.name.cmp(&b.name)));
-    statuses
 }

@@ -898,11 +898,12 @@ async fn a_shared_clone_is_planned_at_the_slug_its_colliding_repository_leaves_i
     let colliding = flotilla_resources::RepositorySpec::remote("https://elsewhere.example/other/fleet.git").expect("remote");
     daemon.apply::<flotilla_resources::Repository>(&colliding.key().to_string(), colliding.clone()).await;
     daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let clone = daemon.wait("the crew's clone", |_: &ResourceObject<flotilla_resources::Clone>| true).await;
+    let clone = daemon.wait_row("the crew's clone", "clone", "", |_| true).await;
+    let path = text(&clone, "path");
     let (own_key, colliding_key) = (own.spec.key(), colliding.key());
     let slugs = flotilla_resources::repository_workspace_slugs([(&own_key, &own.spec), (&colliding_key, &colliding)]);
     assert_ne!(slugs[&own_key], "fleet", "the collision qualifies the slug");
-    assert!(clone.spec.path.ends_with(&format!("/{}", slugs[&own_key])), "the clone is at {} not {}", slugs[&own_key], clone.spec.path);
+    assert!(path.ends_with(&format!("/{}", slugs[&own_key])), "the clone is at {} not {}", slugs[&own_key], path);
 }
 
 // #4414: a convoy resolves its change request's address through the forge its repository is on,

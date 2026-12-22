@@ -21,7 +21,7 @@ use flotilla_engine_store::{
     StoreLog,
 };
 use flotilla_resources::account_access::{
-    binding_name, requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
+    requester_parts, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords, BindingRecord,
     BindingState as OldState, CredentialName, EpochEntry, GrantName, GrantScope, PendingBinding, ProvisionRecord, ProvisionWrite,
     UsageLimitEntry, ACCOUNT_BINDING_LABEL, ACCOUNT_CREDENTIAL_LABEL,
 };
@@ -29,7 +29,7 @@ use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
 use flotilla_schema::{Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Write};
+use flotilla_schema_sqlite::{stream::Service, ChangeId, Write};
 use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
@@ -214,6 +214,60 @@ impl Log<AccountBinding> for BindingLog {
         *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = opened;
         Ok(version)
     }
+}
+
+/// The account bindings a convoy's launch opens in the launch's own write (#5052): admission
+/// chooses them, and they commit with the launch or not at all, so the home's binding pass,
+/// woken by the launch, never finds its requesters unbound and draws over admission's choice.
+#[derive(Clone, Debug, Default)]
+pub struct LaunchBindings(Vec<Resource<AccountBinding>>);
+
+/// What a launch's write does with a requester that already holds an open binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBinding {
+    /// It keeps it, as a relaunch's continuing seats do (#3882).
+    Kept,
+    /// The write is refused, naming it: a new launch's requesters hold none, so admission's
+    /// choice would not be the one bound.
+    Refused,
+}
+
+impl LaunchBindings {
+    /// The bindings admission chose, each named by its opening.
+    pub fn of(pending: &[PendingBinding]) -> Self {
+        Self(pending.iter().map(opening_of).collect())
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Opens each binding in `write`'s transaction, as part of `change`.
+    pub fn open_in(&self, write: &mut Write<'_>, change: ChangeId, held: HeldBinding) -> Result<(), LogError> {
+        for opening in &self.0 {
+            if let Some(other) = open_binding_written(write, opening)? {
+                match held {
+                    HeldBinding::Kept => continue,
+                    HeldBinding::Refused => {
+                        return Err(LogError::new(format!(
+                            "requester `{}` already holds open account binding `{other}`, so `{}` would not be bound",
+                            opening.spec().requester,
+                            opening.name()
+                        )));
+                    }
+                }
+            }
+            write.insert(opening.name(), opening, change).map_err(LogError::new)?;
+        }
+        Ok(())
+    }
+}
+
+/// The open binding `pending` creates, named by its opening.
+fn opening_of(pending: &PendingBinding) -> Resource<AccountBinding> {
+    let spec = binding_spec(&pending.spec);
+    let name = engine_binding_name(&pending.name, spec.opened_at);
+    Resource::stored(name, spec, State::new(BindingState::Open, pending.spec.opened_at), Version(0))
 }
 
 /// An open binding homed here of `opening`'s requester and requirement, as `write` reads it.
@@ -472,17 +526,16 @@ impl AccountRecords for EngineAccounts {
         delivered_until: Option<Timestamp>,
         now: Timestamp,
     ) -> Result<(), String> {
-        let spec = binding_spec(&opened.spec);
-        let name = engine_binding_name(&opened.name, spec.opened_at);
+        let next = opening_of(&opened);
+        let name = next.name().to_owned();
         let _opening = self.opening();
-        let Some(current) = self.open_binding(&spec.requester, &spec.requirement)? else {
+        let Some(current) = self.open_binding(&next.spec().requester, &next.spec().requirement)? else {
             return self
                 .bindings
-                .create(name.clone(), spec, &(), opened.spec.opened_at)
+                .create(name.clone(), next.spec().clone(), &(), opened.spec.opened_at)
                 .map(drop)
                 .map_err(|error| format!("open account binding `{name}`: {error:?}"));
         };
-        let next = Resource::stored(name.clone(), spec, State::new(BindingState::Open, opened.spec.opened_at), Version(0));
         let log = BindingLog { inner: self.log.clone(), opening: next, opened: Mutex::default() };
         let rebind = Home::with_log(self.home.clone(), log).map_err(|errors| format!("AccountBinding home: {errors:?}"))?;
         rebind
@@ -622,11 +675,6 @@ fn rescanned(read: &ViewRead, home: &str) -> Vec<AccountChange> {
         changes.push(AccountChange::Provision { name: provision.name, binding: provision.value.binding.name.to_string(), convoy });
     }
     changes
-}
-
-/// The requester binding name ([`binding_name`]) an engine binding was opened for.
-pub fn requester_name(binding: &BindingSpec) -> Option<String> {
-    requester_parts(&binding.requester).map(|(convoy, role)| binding_name(&convoy, &role, &binding.requirement))
 }
 
 impl std::fmt::Debug for EngineAccounts {

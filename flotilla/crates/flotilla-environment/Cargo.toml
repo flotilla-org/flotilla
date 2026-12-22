@@ -31,7 +31,6 @@ rigging-tls = {workspace = true}
 
 [target.'cfg(unix)'.dependencies]
 clap = {workspace = true, features = ["derive", "string"]}
-data-encoding = {workspace = true}
 flotilla-build-features-logging = {workspace = true}
 futures.workspace = true
 rigging-stream.workspace = true

@@ -215,6 +215,7 @@ fn an_arrangement_edit_through_the_binding_is_the_cores(tc: TestCase) {
         Edit::InsertTab { tab, to, after, select } => Edit::InsertTab { tab: s(&tab), to, after: after.as_ref().map(s), select },
         Edit::DetachTab { tab } => Edit::DetachTab { tab: s(&tab) },
         Edit::RemoveTab { tab } => Edit::RemoveTab { tab: s(&tab) },
+        Edit::CloseTab { tab, keep_view } => Edit::CloseTab { tab: s(&tab), keep_view },
         Edit::Drop { tab, to, dir, after } => Edit::Drop { tab: tab.as_ref().map(s), to, dir, after: after.as_ref().map(s) },
         Edit::Select { panel, tab } => Edit::Select { panel, tab: tab.as_ref().map(s) },
         Edit::Readdress { from, to } => Edit::Readdress { from: s(&from), to: s(&to) },
@@ -268,6 +269,7 @@ fn edit_json(edit: &wheelhouse_core::arrangement::Edit<String>) -> serde_json::V
         }
         Edit::DetachTab { tab } => json!({"edit": "detach-tab", "tab": tab}),
         Edit::RemoveTab { tab } => json!({"edit": "remove-tab", "tab": tab}),
+        Edit::CloseTab { tab, keep_view } => json!({"edit": "close-tab", "tab": tab, "keepView": keep_view}),
         Edit::Drop { tab, to, dir: d, after } => json!({"edit": "drop", "tab": tab, "to": to.0, "dir": dir(d), "after": after}),
         Edit::Settle { panel, dir: d, may_close } => json!({"edit": "settle", "panel": panel.0, "dir": dir(d), "mayClose": may_close}),
         Edit::Select { panel, tab } => json!({"edit": "select", "panel": panel.0, "tab": tab}),

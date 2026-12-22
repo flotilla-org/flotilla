@@ -131,6 +131,8 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/check_windows_graph.py
+      - name: Test the timing report's reading of Buck's logs
+        run: python3 -m unittest discover -s buck2 -p test_timing.py
       # The tree's dependency rules, over Cargo's resolution (which Cargo
       # still makes): production graphs free of testkits, the C-free bases
       # (flotilla/ci/build-graph), and rigging free of other projects' crates.
@@ -197,6 +199,7 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           buck2/affected_tests.py --rust "$BASE" HEAD > "$RUNNER_TEMP/rust.txt"
           echo "Clippy: $(wc -l < "$RUNNER_TEMP/rust.txt") targets against $BASE" >> "$GITHUB_STEP_SUMMARY"
           if [ -s "$RUNNER_TEMP/rust.txt" ]; then
@@ -211,6 +214,19 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           buck2 cquery 'kind(rust_library, //binnacle:) - filter("--", //binnacle:)' | sed 's/ (.*//; s/$/[doc]/' > "$RUNNER_TEMP/docs.txt"
           buck2 build @"$RUNNER_TEMP/docs.txt"
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-linux-clippy
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   build-test:
     name: Test
@@ -247,28 +263,55 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
-      - name: Build every target
-        id: build
-        run: |
-          export PATH="$PWD/.tools/bin:$PATH"
-          start=$(date +%s)
-          buck2 build //... --keep-going
-          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
-      # Test targets and the libraries with doctests: a pull request against
-      # its merge base, a push to main against the commit it follows.
-      - name: Select the tests the change can affect
+      # The merge base with main, or the commit a push follows: what a pull
+      # request builds and tests is what the change between them can affect.
+      - name: Select the targets and tests the change can affect
         id: select
         env:
           base: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          if [[ "${{ github.event_name }}" == "pull_request" ]]; then
+            buck2/affected_tests.py --build "$base" HEAD > "$RUNNER_TEMP/targets.txt"
+            echo "build=$(wc -l < "$RUNNER_TEMP/targets.txt")" >> "$GITHUB_OUTPUT"
+            echo "Selected $(wc -l < "$RUNNER_TEMP/targets.txt") targets to build against $base" >> "$GITHUB_STEP_SUMMARY"
+            # The Wheelhouse diagnostics below run on the app the build made.
+            wheelhouse=false
+            if grep -qx 'root//wheelhouse:wheelhouse' "$RUNNER_TEMP/targets.txt"; then wheelhouse=true; fi
+          else
+            echo "build=all" >> "$GITHUB_OUTPUT"
+            wheelhouse=true
+          fi
+          echo "wheelhouse=$wheelhouse" >> "$GITHUB_OUTPUT"
           buck2/affected_tests.py "$base" HEAD > "$RUNNER_TEMP/tests.txt"
           echo "count=$(wc -l < "$RUNNER_TEMP/tests.txt")" >> "$GITHUB_OUTPUT"
           echo "Selected $(wc -l < "$RUNNER_TEMP/tests.txt") test targets against $base" >> "$GITHUB_STEP_SUMMARY"
+      # Every target on a push to main or a manual run; on a pull request the
+      # targets the change can affect, as the tests are selected.
+      - name: Build the selected targets
+        id: build
+        if: steps.select.outputs.build != '0'
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
+          start=$(date +%s)
+          if [[ "${{ steps.select.outputs.build }}" == all ]]; then
+            buck2 build //... --keep-going
+          else
+            buck2 build @"$RUNNER_TEMP/targets.txt" --skip-incompatible-targets --keep-going
+          fi
+          echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: the build'
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       - name: Run the selected tests
+        id: test
         if: steps.select.outputs.count != '0'
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           # Buck runs a test binary per core at once; two harness threads each
           # keep a four-core runner near full without starving hegel's
@@ -276,13 +319,18 @@ jobs:
           # seed per test, as under Cargo: Buck passes tests no variable itself.
           buck2 test @"$RUNNER_TEMP/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: the tests'
+        if: ${{ !cancelled() && steps.test.outcome != 'skipped' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       # The Buck-built app where the scripts put theirs, wheelhouse/build/, and
       # Buck's Cleat where tools/cargo_target.py --cleat-bin finds it, for the
       # diagnostics that drive a Cleat daemon. They run after the tests, so a
       # failing test still leaves them to run.
       - name: 'Wheelhouse: place the Buck-built app and Cleat'
         id: wheelhouse
-        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && steps.select.outputs.wheelhouse == 'true' }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           buck2 build //wheelhouse:wheelhouse --out wheelhouse/build/wheelhouse
@@ -302,6 +350,14 @@ jobs:
         env:
           LIBGL_ALWAYS_SOFTWARE: '1'
         run: python3 ci/run-ui-diagnostics.py --os linux
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-linux
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   wheelhouse-macos:
     name: 'Buck2: Wheelhouse on macOS'
@@ -318,8 +374,10 @@ jobs:
         run: rustc --version
       - run: buck2/fetch-tools.sh
       - name: Build the bundle and Cleat
+        id: build
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           buck2 build //wheelhouse:wheelhouse //wheelhouse:Wheelhouse.app //cleat:cleat-bin-cleat
           echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
@@ -327,6 +385,11 @@ jobs:
           buck2 build //wheelhouse:Wheelhouse.app --out wheelhouse/build/Wheelhouse.app
           buck2 build //cleat:cleat-bin-cleat --out "$RUNNER_TEMP/cleat-target/debug/cleat"
           echo "WHEELHOUSE_CLEAT_TARGET_DIR=$RUNNER_TEMP/cleat-target" >> "$GITHUB_ENV"
+      - name: 'Timing: the build'
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       # As native/build.sh's sign_app_debug signs its build: ad hoc, with the
       # debug entitlements on the executables.
       - name: Codesign and verify the bundle
@@ -346,6 +409,14 @@ jobs:
       - name: macOS UI diagnostics
         working-directory: wheelhouse
         run: python3 ci/run-ui-diagnostics.py --os macos
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-macos
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   wheelhouse-windows:
     name: 'Buck2: Wheelhouse on Windows'
@@ -391,11 +462,18 @@ jobs:
         shell: bash
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           buck2 build //wheelhouse:wheelhouse-windows //wheelhouse:generated
           echo "Wheelhouse build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
           buck2 build //wheelhouse:wheelhouse-windows --out wheelhouse/build
           buck2 build //wheelhouse:generated --out wheelhouse/native/src
+      - name: 'Timing: the build'
+        if: ${{ !cancelled() && steps.build.outcome != 'skipped' }}
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       # Buck's generated sources, copied over native/src, against the committed
       # copies. Windows is metagen's reference platform.
       - name: Verify generated sources
@@ -405,6 +483,14 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         working-directory: wheelhouse
         run: python ci/run-windows-checks.py --only jackstay-geometry,ui-diagnostics,ui-diagnostics-preview,conpty-bundled,conpty-inbox
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-windows
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The crates each project's macOS jobs checked (buck2/platform_tests.py):
   # Clippy, and the tests a change can affect.
@@ -439,9 +525,23 @@ jobs:
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/platform_tests.py macos --base "$BASE" | tee "$RUNNER_TEMP/selection.txt"
           echo "macOS: $(wc -l < "$RUNNER_TEMP/selection.txt") selected against $BASE" >> "$GITHUB_STEP_SUMMARY"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           python3 buck2/platform_tests.py macos --base "$BASE" --run
           echo "macOS: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-rust-macos
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14
 
   # The crates each project's Windows jobs checked (buck2/platform_tests.py),
   # and the client on Windows' default main-thread stack.
@@ -504,6 +604,7 @@ jobs:
           BASE: ${{ needs.select.outputs.base }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
+          echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
           python buck2/platform_tests.py windows --base "$BASE" --run
           echo "Windows: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
@@ -552,3 +653,17 @@ jobs:
             echo "flotilla status unexpectedly succeeded without a daemon"; exit 1
           fi
           grep -q "no local daemon will be spawned" status.err || { cat status.err; exit 1; }
+      - name: 'Timing: Buck2'
+        if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
+        shell: bash
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: Upload the Buck2 event logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: buck2-event-logs-rust-windows
+          path: ${{ runner.temp }}/buck2-logs
+          if-no-files-found: ignore
+          retention-days: 14

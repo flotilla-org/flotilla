@@ -26,7 +26,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `clone-discovered-stored-default` | `crates/flotilla-provisioning/src/stored/clone.rs`, `CloneKind::STORED_DEFAULTS` | A clone row without `discovered`, read as not discovered | Every stored clone holds the column |
 | `cloud-sandbox-env-lift` | `crates/flotilla-resources/src/environment.rs`, `CloudSandboxEnvironmentSpec::deserialize` | Controls carried in `env`, lifted into typed fields | No stored cloud sandbox spec carries them |
 | `convoy-ensure-driver` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureSpec::driver_ref`; `crates/flotilla-charter/src/ops_entry.rs`, `EnsureEntry::driver` | An ensure's or ops entry's `driver`, written for builds that admitted a standing role at its driver; nothing acts on it | No host runs a build that admits at the driver, and no stored ensure or ops entry names one |
-| `convoy-ensure-status-import` | `crates/flotilla-resources/src/convoy_ensure.rs`, `ConvoyEnsureStatus` | The old stored ConvoyEnsure status, read by the first-start import | No store awaiting the import holds one |
 | `convoy-phase-anchored-cancelled-alias` | `crates/flotilla-resources/src/convoy.rs`, `ConvoyPhase` | Phases `Anchored` and `Cancelled` | No stored convoy holds them |
 | `convoy-request-role-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::role` | A convoy request stored in a Message without its role | No stored Message holds such a request |
 | `convoy-request-branches-default` | `crates/flotilla-state-machines/src/machines/convoy.rs`, `ConvoyRequest::branches` | A convoy request stored in a Message without its branches | No stored Message holds such a request |
@@ -41,7 +40,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `drop-convoy-quota-table` | `crates/flotilla-engine-store/src/lib.rs`, `drop_retired_tables`; `crates/flotilla-core/src/in_process/decided.rs` | The retired Convoy quota table and view | No store holds the table |
 | `drop-misnamed-observations` | `crates/flotilla-provisioning/src/engine/observations.rs`, `drop_misnamed` | Observation records named by an encoding of their subject | No store holds a misnamed record |
 | `environment-host-ref` | `crates/flotilla-resources/src/environment.rs`, `HostDirectEnvironmentSpec::host_ref`, `DockerEnvironmentSpec::host_ref` | The old host placement, read and never written | No stored environment spec holds it |
-| `environment-terminating-as-lost` | `crates/flotilla-resources/src/environment.rs`, environment phase | The retired, unwritten `Terminating` phase, read as Lost | No stored environment holds it |
 | `episode-head-sha-alias` | `crates/flotilla-resources/src/convoy.rs`, `TurnDeliveryEpisode::subject_revision` | The old name `head_sha` | No stored delivery episode holds it |
 | `fulfilment-cost-class-default` | `crates/flotilla-resources/src/fulfilment_kind.rs`, `FulfilmentKindSpec::cost_class` | A FulfilmentKind without a cost class, read as owned capacity | Every stored FulfilmentKind holds one |
 | `fulfilment-grant-tagged` | `crates/flotilla-resources/src/fulfilment_kind.rs`, `FulfilmentGrant::deserialize` | The old tagged grant variants | No stored FulfilmentKind holds one |
@@ -50,8 +48,7 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `host-agentless-ssh-alias` | `crates/flotilla-resources/src/host.rs`, `HostConnection::SshHost` | The old name `agentless_ssh` | No stored Host holds it |
 | `host-condition-observation-default` | `crates/flotilla-resources/src/host.rs`, `StoredHostCondition` | Host conditions without an observation decision | No stored Host condition lacks one |
 | `host-rust-crews-default` | `crates/flotilla-resources/src/host.rs`, `expected_concurrent_rust_crews` | A Host record without the field, read as the default | Every stored Host record holds it |
-| `image-build-failure-class-aliases` | `crates/flotilla-resources/src/image_build.rs`, `ImageBuildFailureClass` | `transient` and `deterministic` | No stored ImageBuild holds them |
-| `image-digest-alias` | `crates/flotilla-resources/src/vessel.rs`, `crates/flotilla-resources/src/environment.rs`, `local_image_id` | The old name `image_digest` | No stored vessel or environment status holds it |
+| `image-digest-alias` | `crates/flotilla-resources/src/vessel.rs`, `local_image_id` | The old name `image_digest` | No stored vessel status holds it |
 | `image-pin-url-sha256` | `crates/flotilla-resources/src/image_layer.rs`, `PinRecord`, `ImagePinDigest`, `legacy_artifacts`, `is_legacy_template`; `crates/flotilla-environment/src/environment/image_dockerfile.rs`; `crates/flotilla-daemon/src/runtime/access_layer/harness.rs` | A pin with `url` and `sha256` instead of `artifacts` | No stored ImageLayer or layer manifest holds one |
 | `launch-session-fallback` | `crates/flotilla-provisioning/src/engine/terminals.rs`; `crates/flotilla-provisioning/src/stored/terminal_session.rs`, `agent_session` | An agent launch declaring no session, named as the launch | No stored launch lacks one |
 | `leaf-usage-address` | `crates/flotilla-protocol/src/leaf.rs`, `Usage` | Conditions on a retired usage subject, refused at admission | No stored condition names one |
@@ -66,7 +63,6 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | `retire-host-observation-tender-instance` | `crates/flotilla-provisioning/src/stored/host.rs`, `register` | The retired `tender_instance` column, dropped on open | No store holds it |
 | `retire-host-observation-protocol-fingerprint` | `crates/flotilla-provisioning/src/stored/host.rs`, `register` | The retired `protocol_fingerprint` column, dropped on open | No store holds it |
 | `retired-cloud-sandbox-realisation` | `crates/flotilla-resources/src/fulfilment_kind.rs`, `RetiredCloudSandbox`; `crates/flotilla-provisioning/src/stored/placement.rs` | Cloud sandbox kinds from before kinds named their drydockd | No stored FulfilmentKind holds one |
-| `retired-staged-image-build` | `crates/flotilla-resources/src/image_build.rs`, `ImageBuildResourceSpec::Retired`, `RetiredImageBuildRecord` | Per-stage image build records | No stored ImageBuild holds one |
 | `selector-without-harness` | `crates/flotilla-agent/src/adapter.rs`, `AgentRequirement::of_selector` | A frozen workflow's agent selector with no harness, admitted before the weighted draw (#4783); resolved by the built-in dispatch weights' likeliest choice, as the retired seeded capability table did | No stored convoy holds a workflow frozen before #4783 |
 | `skill-source-moved-from` | `crates/flotilla-credentials/src/skill_trees.rs`, `SkillSource::moved_from` and `resolve_frozen_sources`; `ci/fleet-candidates/build-candidate.sh`, the tree layout's `moved_from` | A convoy's frozen skill selected at its source's location before the monorepo move (#4791): Flotilla's `skills/` in its own repository, Cleat's `skills/` in the Cleat repository. It validates and resolves at that former repository and path, which the generation's supply manifest names (#4847) | No stored convoy's frozen snapshot selects a skill at a former location; the supply manifest then drops `moved_from` |
 | `supervision-message-reconstruct` | `crates/flotilla-resources/src/convoy.rs`, `supervision_message` | Stall conditions without a supervision message, whose key is reconstructed | No stored stall condition lacks one |
@@ -103,17 +99,17 @@ An optional field that an older record omits is not a shim: absent stays absent.
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `claude-2-1-287-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.287 session logs | No host runs a 2.1.287 image |
+| `claude-2-1-337-session-log` | `crates/flotilla-connector-claude-code/src/lib.rs`, `session_log` | Claude Code 2.1.337 session logs | No host runs a 2.1.337 image |
 | `codex-0-160-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.160.0 session logs | No host runs a 0.160.0 image |
+| `codex-0-174-session-log` | `crates/flotilla-connector-codex/src/lib.rs`, `session_log` | Codex 0.174.0 session logs | No host runs a 0.174.0 image |
 | `codex-notify-payload` | `crates/flotilla-agent/src/hooks.rs`; `crates/flotilla-resources/src/terminal_session.rs`, `codex_native_hooks`, `codex_completed_after` | Crews and homes installed with Codex's notify hook | No crew home or running crew uses notify |
 | `pre-env-socket-vessel-identity` | `crates/flotilla-daemon/src/server/caller.rs`, `legacy_crew_identity` | Vessels that mount the main run directory instead of an environment socket | No such vessel remains |
-| `skill-source-dir` | `crates/flotilla-environment/src/environment/runner.rs`, `skill_source_dir` | Stale skill source tokens in older vessels, kept out of session capture | No such vessel remains |
 
 ## Host-local config
 
 | Shim | Where | Accepts | Retires when |
 |---|---|---|---|
 | `controller-idle-ms` | `crates/flotilla-config/src/provider_config.rs`, `TerminalPoolConfig`; `crates/flotilla-terminal/src/factories/cleat.rs` | The retired `controller_idle_ms` setting, unused | No host's config holds it |
-| `drydock-provider-table` | `crates/flotilla-config/src/drydock.rs` | Drydock's old `provider` table name | No host's drydock settings use it |
 | `manifests-binding-optional` | `crates/flotilla-config/src/lib.rs`, `ResourceManifestsConfig::binding` | Manifest config without a bound source | Every host's `daemon.toml` binds its manifests |
 | `presentation-manager-key` | `crates/flotilla-config/src/lib.rs`, `_retired_presentation_manager` | The retired `presentation_manager` key | No host's `config.toml` holds it |
 | `unrecorded-followed-bootstrap` | `crates/flotilla-admission/src/project_ops.rs`, `ProjectService::followed_checkout` | A Project registered before its host recorded the clone it follows in `project-bootstraps.toml`, resolved to the one clone of its repository among the observation roots (#4798) | Every Project registered on each host has a `project-bootstraps.toml` entry there: one registration or refresh per Project on each host |

@@ -2,8 +2,8 @@
 //!
 //! Handlers use the capability-owned port below; the composition root supplies
 //! orchestration collaborators and shares their existing state.
-use flotilla_daemon_api::action_support::empty_repo_identity;
 use std::collections::HashMap;
+use std::future::Future;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -76,8 +76,22 @@ pub trait ExecutorActionPort: Send + Sync {
         selector: &RepoSelector,
     ) -> Result<ResourceObject<Repository>, flotilla_protocol::DispatcherError>;
     fn resolve_observation_root_selector(&self, selector: &RepoSelector) -> Result<PathBuf, String>;
-    async fn resolve_repo_selector(&self, selector: &RepoSelector) -> Result<PathBuf, flotilla_protocol::DispatcherError>;
     async fn tracked_repo_identity_for_path(&self, repo_path: &Path) -> Option<RepoIdentity>;
+}
+
+/// The local checkout of the repository `selector` names, read through `port`.
+pub async fn resolve_repo_selector(
+    port: &dyn ExecutorActionPort,
+    selector: &RepoSelector,
+) -> Result<PathBuf, flotilla_protocol::DispatcherError> {
+    let repository = port.repository_for_selector(selector).await?;
+    let key = repository.spec.key();
+    port.local_checkout_for_repository(&key).await?.ok_or_else(|| {
+        flotilla_protocol::DispatcherError::new(
+            flotilla_protocol::DispatcherErrorClass::Missing,
+            format!("Repository {key} has no available checkout on this host"),
+        )
+    })
 }
 
 pub struct ExecutorActions<'a> {
@@ -98,14 +112,59 @@ impl ExecutorActions<'_> {
     async fn provisioning_namespace(&self) -> String {
         flotilla_daemon_api::action_namespace::provisioning_namespace(self.namespace)
     }
+    /// Runs one command between its Started and Finished events, about no repository. A body that
+    /// fails refuses the command before its Finished event.
+    async fn run_action(
+        &self,
+        id: u64,
+        command: &Command,
+        body: impl Future<Output = Result<CommandValue, String>>,
+    ) -> Result<u64, String> {
+        let identity = self.events.start(id, command.description().to_string());
+        let result = body.await?;
+        self.events.finish(id, identity, result);
+        Ok(id)
+    }
+
+    /// Runs one command about the repository `identity` names, checked out at `repo`, between its
+    /// Started and Finished events; the body answers with the identity its Finished event names.
+    async fn run_repo_action(
+        &self,
+        id: u64,
+        command: &Command,
+        identity: RepoIdentity,
+        repo: Option<PathBuf>,
+        body: impl Future<Output = (CommandValue, RepoIdentity)>,
+    ) -> u64 {
+        self.events.sink.emit(DaemonEvent::CommandStarted {
+            command_id: id,
+            node_id: self.events.node_id.clone(),
+            repo_identity: identity,
+            repo: repo.clone(),
+            description: command.description().to_string(),
+        });
+        let (result, repo_identity) = body.await;
+        self.events.sink.emit(DaemonEvent::CommandFinished {
+            command_id: id,
+            node_id: self.events.node_id.clone(),
+            repo_identity,
+            repo,
+            result,
+            ran_at: None,
+        });
+        id
+    }
+
     pub async fn execute_action_resource_apply(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::ResourceApply { namespace, document } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
+        let CommandAction::ResourceApply { namespace, document } = &command.action else {
+            return Err("ResourceApply action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
             // Artifact reservations and Message admission can race status writers.
             // Both mutations are replay-safe; retain a bounded conflict budget.
             let kind = document.get("kind").and_then(serde_json::Value::as_str).unwrap_or("");
             let applied = retry_resource_apply(kind, || self.port.apply_intent_document(namespace, document.clone())).await;
-            let result = match applied {
+            Ok(match applied {
                 Ok(applied) => CommandValue::ResourceObject(Box::new(ResourceJsonResponse {
                     kind: applied.kind,
                     plural: applied.plural,
@@ -114,17 +173,17 @@ impl ExecutorActions<'_> {
                     replica_origin: None,
                 })),
                 Err(error) => CommandValue::Error { message: error.to_string() },
-            };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("ResourceApply action selected the wrong handler".to_string())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_repository_remote_remove(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::RepositoryRemoteRemove { namespace, name, remote } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
-            let result = match self.resource_reads.of::<Repository>() {
+        let CommandAction::RepositoryRemoteRemove { namespace, name, remote } = &command.action else {
+            return Err("RepositoryRemoteRemove action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
+            Ok(match self.resource_reads.of::<Repository>() {
                 Err(error) => CommandValue::Error { message: error.to_string() },
                 Ok(repositories) => match repositories.get(namespace, name).await {
                     Ok(repository) => match repository.spec.clone().remove_remote(remote) {
@@ -139,50 +198,46 @@ impl ExecutorActions<'_> {
                     },
                     Err(error) => CommandValue::Error { message: error.to_string() },
                 },
-            };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("RepositoryRemoteRemove action selected the wrong handler".to_string())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_resource_manifest_resolve(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
+        let CommandAction::ResourceManifestResolve { namespace, kind, name, resolution, requested_by } = &command.action else {
+            return Err("ResourceManifestResolve action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
             let result =
                 request_manifest_resolution(self.resource_reads, self.manifest_roots, namespace, kind, name, *resolution, requested_by)
                     .await;
-            self.events.finish(
-                id,
-                empty_identity,
-                match result {
-                    Ok(root) => CommandValue::ResourceObject(Box::new(root)),
-                    Err(error) => CommandValue::Error { message: error },
-                },
-            );
-            return Ok(id);
-        }
-        Err("ResourceManifestResolve action selected the wrong handler".to_string())
+            Ok(match result {
+                Ok(root) => CommandValue::ResourceObject(Box::new(root)),
+                Err(error) => CommandValue::Error { message: error },
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_resource_reconcile_now(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::ResourceReconcileNow { namespace, kind, name } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
-            let result = match self.port.reconcile_now(namespace, kind, name).await {
+        let CommandAction::ResourceReconcileNow { namespace, kind, name } = &command.action else {
+            return Err("ResourceReconcileNow action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
+            Ok(match self.port.reconcile_now(namespace, kind, name).await {
                 Ok(message) => CommandValue::ResourceReconciled { resource_kind: kind.clone(), name: name.clone(), message },
                 Err(message) => CommandValue::Error { message },
-            };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("ResourceReconcileNow action selected the wrong handler".to_string())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_resource_status_patch(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::ResourceStatusPatch { namespace, kind, name, status } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
-            let patched = self.resource_reads.patch_status(namespace, kind, name, status.clone()).await;
-            let result = match patched {
+        let CommandAction::ResourceStatusPatch { namespace, kind, name, status } = &command.action else {
+            return Err("ResourceStatusPatch action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
+            Ok(match self.resource_reads.patch_status(namespace, kind, name, status.clone()).await {
                 Ok(patched) => CommandValue::ResourceObject(Box::new(ResourceJsonResponse {
                     kind: patched.kind,
                     plural: patched.plural,
@@ -191,43 +246,20 @@ impl ExecutorActions<'_> {
                     replica_origin: None,
                 })),
                 Err(error) => CommandValue::Error { message: error.to_string() },
-            };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("ResourceStatusPatch action selected the wrong handler".to_string())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_resource_delete(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::ResourceDelete { namespace, kind, name, replica_origin } = &command.action {
-            let empty_identity = self.events.start(id, command.description().to_string());
-            let result = if let Some(origin_root) = replica_origin {
-                let deleted = if self.port.follows_home(origin_root).await {
-                    Err(ResourceError::invalid(format!(
-                        "replica origin {origin_root} is linked; delete the authoritative resource instead"
-                    )))
-                } else {
-                    self.resource_reads.collect_replica(namespace, kind, name, origin_root).await
-                };
-                match deleted {
-                    Ok(deleted) => CommandValue::ResourceDeleted(Box::new(ResourceJsonResponse {
-                        kind: deleted.kind,
-                        plural: deleted.plural,
-                        namespace: deleted.namespace,
-                        value: deleted.value,
-                        replica_origin: replica_origin.clone(),
-                    })),
-                    Err(error) => CommandValue::Error { message: error.to_string() },
-                }
-            } else {
+        let CommandAction::ResourceDelete { namespace, kind, name, replica_origin } = &command.action else {
+            return Err("ResourceDelete action selected the wrong handler".to_string());
+        };
+        self.run_action(id, command, async {
+            let Some(origin_root) = replica_origin else {
                 // Serialize deletion and cleanup with adopted checkout writes.
                 let _reconciliation = self.observed_checkout_reconciliation.lock().await;
-                let deleted = async {
-                    let deleted = self.resource_reads.delete(namespace, kind, name).await?;
-                    Ok::<_, ResourceError>(deleted)
-                }
-                .await;
-                match deleted {
+                return Ok(match self.resource_reads.delete(namespace, kind, name).await {
                     Ok(deleted) => {
                         let response = Box::new(ResourceJsonResponse {
                             kind: deleted.object.kind,
@@ -243,35 +275,42 @@ impl ExecutorActions<'_> {
                         }
                     }
                     Err(error) => CommandValue::Error { message: error.to_string() },
-                }
+                });
             };
-            self.events.finish(id, empty_identity, result);
-            return Ok(id);
-        }
-        Err("ResourceDelete action selected the wrong handler".to_string())
+            let deleted = if self.port.follows_home(origin_root).await {
+                Err(ResourceError::invalid(format!("replica origin {origin_root} is linked; delete the authoritative resource instead")))
+            } else {
+                self.resource_reads.collect_replica(namespace, kind, name, origin_root).await
+            };
+            Ok(match deleted {
+                Ok(deleted) => CommandValue::ResourceDeleted(Box::new(ResourceJsonResponse {
+                    kind: deleted.kind,
+                    plural: deleted.plural,
+                    namespace: deleted.namespace,
+                    value: deleted.value,
+                    replica_origin: replica_origin.clone(),
+                })),
+                Err(error) => CommandValue::Error { message: error.to_string() },
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_refresh_all(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if matches!(command.action, CommandAction::Refresh { repo: None }) {
-            let repositories = self
-                .resource_reads
-                .of::<Repository>()
-                .map_err(|error| error.to_string())?
-                .listed(&self.provisioning_namespace().await)
-                .await
-                .map_err(|error| error.to_string())?;
-            let repo_identity = empty_repo_identity();
-            let description = command.description().to_string();
-            self.events.sink.emit(DaemonEvent::CommandStarted {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity: repo_identity.clone(),
-                repo: None,
-                description,
-            });
+        if !matches!(command.action, CommandAction::Refresh { repo: None }) {
+            return Err("Refresh action selected the wrong handler".to_string());
+        }
+        let repositories = self
+            .resource_reads
+            .of::<Repository>()
+            .map_err(|error| error.to_string())?
+            .listed(&self.provisioning_namespace().await)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.run_action(id, command, async {
             let mut refreshed = Vec::new();
             let mut identity_changes = Vec::new();
-            let result = match async {
+            let refreshing = async {
                 for repository in &repositories {
                     let key = repository.object.spec.key();
                     if let Some(change) = self.port.refresh(&RepoSelector::Repository(key.clone())).await? {
@@ -282,123 +321,76 @@ impl ExecutorActions<'_> {
                     }
                 }
                 Ok::<(), String>(())
-            }
-            .await
-            {
+            };
+            Ok(match refreshing.await {
                 Ok(()) => CommandValue::Refreshed { repos: refreshed, repository_count: repositories.len(), identity_changes },
                 Err(message) => CommandValue::Error { message },
-            };
-            self.events.sink.emit(DaemonEvent::CommandFinished {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity,
-                repo: None,
-                result,
-                ran_at: None,
-            });
-            return Ok(id);
-        }
-        Err("Refresh action selected the wrong handler".to_string())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_track_repo_path(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::TrackRepoPath { path } = &command.action {
-            let description = command.description().to_string();
-            let repo_path = path.clone();
-            let repo_identity = self.port.detect_repo_identity(path).await;
-            self.events.sink.emit(DaemonEvent::CommandStarted {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity: repo_identity.clone(),
-                repo: Some(repo_path.clone()),
-                description,
-            });
-            let result = match self.port.add_repo(path).await {
-                Ok(outcome) => CommandValue::RepoTracked {
-                    path: outcome.tracked_path,
-                    resolved_from: outcome.resolved_from,
-                    identity_change: outcome.identity_change,
-                },
-                Err(message) => CommandValue::Error { message },
-            };
-            self.events.sink.emit(DaemonEvent::CommandFinished {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity: self.port.tracked_repo_identity_for_path(path).await.unwrap_or(repo_identity),
-                repo: Some(repo_path),
-                result,
-                ran_at: None,
-            });
-            return Ok(id);
-        }
-        Err("TrackRepoPath action selected the wrong handler".to_string())
+        let CommandAction::TrackRepoPath { path } = &command.action else {
+            return Err("TrackRepoPath action selected the wrong handler".to_string());
+        };
+        let repo_identity = self.port.detect_repo_identity(path).await;
+        Ok(self
+            .run_repo_action(id, command, repo_identity.clone(), Some(path.clone()), async {
+                let result = match self.port.add_repo(path).await {
+                    Ok(outcome) => CommandValue::RepoTracked {
+                        path: outcome.tracked_path,
+                        resolved_from: outcome.resolved_from,
+                        identity_change: outcome.identity_change,
+                    },
+                    Err(message) => CommandValue::Error { message },
+                };
+                (result, self.port.tracked_repo_identity_for_path(path).await.unwrap_or(repo_identity))
+            })
+            .await)
     }
 
     pub async fn execute_action_untrack_repo(&self, id: u64, command: &Command) -> Result<u64, flotilla_protocol::DispatcherError> {
-        if let CommandAction::UntrackRepo { repo } = &command.action {
-            let repo_path = match self.port.resolve_repo_selector(repo).await {
-                Ok(path) => path,
-                Err(tracked_error) => self.port.resolve_observation_root_selector(repo).map_err(|_| tracked_error)?,
-            };
-            let description = command.description().to_string();
-            let repo_identity =
-                self.port.tracked_repo_identity_for_path(&repo_path).await.unwrap_or_else(|| fallback_repo_identity(&repo_path));
-            self.events.sink.emit(DaemonEvent::CommandStarted {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity: repo_identity.clone(),
-                repo: Some(repo_path.clone()),
-                description,
-            });
-            let result = match self.port.remove_repo(&repo_path).await {
-                Ok(()) => CommandValue::RepoUntracked { path: repo_path.clone() },
-                Err(message) => CommandValue::Error { message },
-            };
-            self.events.sink.emit(DaemonEvent::CommandFinished {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity,
-                repo: Some(repo_path),
-                result,
-                ran_at: None,
-            });
-            return Ok(id);
-        }
-        Err("UntrackRepo action selected the wrong handler".into())
+        let CommandAction::UntrackRepo { repo } = &command.action else {
+            return Err("UntrackRepo action selected the wrong handler".into());
+        };
+        let repo_path = match resolve_repo_selector(self.port, repo).await {
+            Ok(path) => path,
+            Err(tracked_error) => self.port.resolve_observation_root_selector(repo).map_err(|_| tracked_error)?,
+        };
+        let repo_identity =
+            self.port.tracked_repo_identity_for_path(&repo_path).await.unwrap_or_else(|| fallback_repo_identity(&repo_path));
+        Ok(self
+            .run_repo_action(id, command, repo_identity.clone(), Some(repo_path.clone()), async {
+                let result = match self.port.remove_repo(&repo_path).await {
+                    Ok(()) => CommandValue::RepoUntracked { path: repo_path.clone() },
+                    Err(message) => CommandValue::Error { message },
+                };
+                (result, repo_identity)
+            })
+            .await)
     }
 
     pub async fn execute_action_refresh_repo(&self, id: u64, command: &Command) -> Result<u64, flotilla_protocol::DispatcherError> {
-        if let CommandAction::Refresh { repo: Some(selector) } = &command.action {
-            let repository = self.port.repository_for_selector(selector).await?;
-            let repo_path = self.port.local_checkout_for_repository(&repository.spec.key()).await?;
-            let description = command.description().to_string();
-            let repo_identity = repository_event_identity(&repository.spec, repo_path.as_deref());
-            self.events.sink.emit(DaemonEvent::CommandStarted {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity: repo_identity.clone(),
-                repo: repo_path.clone(),
-                description,
-            });
-            let result = match self.port.refresh(selector).await {
-                Ok(identity_change) => CommandValue::Refreshed {
-                    repository_count: 1,
-                    repos: repo_path.clone().into_iter().collect(),
-                    identity_changes: identity_change.into_iter().collect(),
-                },
-                Err(message) => CommandValue::Error { message },
-            };
-            self.events.sink.emit(DaemonEvent::CommandFinished {
-                command_id: id,
-                node_id: self.events.node_id.clone(),
-                repo_identity,
-                repo: repo_path,
-                result,
-                ran_at: None,
-            });
-            return Ok(id);
-        }
-        Err("Refresh action selected the wrong handler".into())
+        let CommandAction::Refresh { repo: Some(selector) } = &command.action else {
+            return Err("Refresh action selected the wrong handler".into());
+        };
+        let repository = self.port.repository_for_selector(selector).await?;
+        let repo_path = self.port.local_checkout_for_repository(&repository.spec.key()).await?;
+        let repo_identity = repository_event_identity(&repository.spec, repo_path.as_deref());
+        Ok(self
+            .run_repo_action(id, command, repo_identity.clone(), repo_path.clone(), async {
+                let result = match self.port.refresh(selector).await {
+                    Ok(identity_change) => CommandValue::Refreshed {
+                        repository_count: 1,
+                        repos: repo_path.clone().into_iter().collect(),
+                        identity_changes: identity_change.into_iter().collect(),
+                    },
+                    Err(message) => CommandValue::Error { message },
+                };
+                (result, repo_identity)
+            })
+            .await)
     }
 }
 
@@ -567,29 +559,28 @@ impl ExecutorActions<'_> {
 
 impl ExecutorActions<'_> {
     pub async fn execute_action_fleet_post_install(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } = &command.action {
-            let identity = self.events.start(id, command.description().to_string());
-            let result = match self.port.post_install_cleat(cleat_bin, generation, diagnostics_dir).await {
+        let CommandAction::FleetPostInstall { cleat_bin, generation, diagnostics_dir } = &command.action else {
+            return Err("FleetPostInstall action selected the wrong handler".into());
+        };
+        self.run_action(id, command, async {
+            Ok(match self.port.post_install_cleat(cleat_bin, generation, diagnostics_dir).await {
                 Ok(report) => CommandValue::FleetPostInstall { failed: report.failed, report: report.report? },
                 Err(message) => CommandValue::Error { message },
-            };
-            self.events.finish(id, identity, result);
-            return Ok(id);
-        }
-
-        Err("FleetPostInstall action selected the wrong handler".into())
+            })
+        })
+        .await
     }
 
     pub async fn execute_action_fleet_forget_home(&self, id: u64, command: &Command) -> Result<u64, String> {
-        if let CommandAction::FleetForgetHome { home } = &command.action {
-            let identity = self.events.start(id, command.description().to_string());
-            let result = match self.port.forget_home(home).await {
+        let CommandAction::FleetForgetHome { home } = &command.action else {
+            return Err("FleetForgetHome action selected the wrong handler".into());
+        };
+        self.run_action(id, command, async {
+            Ok(match self.port.forget_home(home).await {
                 Ok(()) => CommandValue::Ok,
                 Err(message) => CommandValue::Error { message },
-            };
-            self.events.finish(id, identity, result);
-            return Ok(id);
-        }
-        Err("FleetForgetHome action selected the wrong handler".into())
+            })
+        })
+        .await
     }
 }

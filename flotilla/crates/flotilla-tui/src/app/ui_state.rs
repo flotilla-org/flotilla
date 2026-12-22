@@ -42,20 +42,6 @@ impl PendingActionContext {
     pub fn project_issue_start(target: ProjectIssueStartContext, description: String) -> Self {
         Self { description, target: PendingActionTarget::ProjectIssueStart(target) }
     }
-
-    pub fn project_issue_start_context(&self) -> Option<&ProjectIssueStartContext> {
-        match &self.target {
-            PendingActionTarget::ProjectIssueStart(context) => Some(context),
-            _ => None,
-        }
-    }
-
-    pub fn table_row_context(&self) -> Option<&PendingRowContext> {
-        match &self.target {
-            PendingActionTarget::TableRow(context) => Some(context),
-            _ => None,
-        }
-    }
 }
 
 #[derive(Clone, Debug)]

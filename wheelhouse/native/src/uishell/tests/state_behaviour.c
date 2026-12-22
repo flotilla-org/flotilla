@@ -710,11 +710,11 @@ state_check_committed(RD_WindowState *ws)
   scratch_end(scratch);
 }
 
-// The window's sidebar is committed, and is the document the core keeps:
-// the same panels, tabs by section key, Selected Views and weights, at the
-// generation the window last saw.
+// The window's sidebar is the document the core keeps: the same panels,
+// tabs by section key, Selected Views and weights, at the generation the
+// window last saw; and, when `committed`, the window committed it.
 internal void
-state_check_sidebar_committed(RD_WindowState *ws)
+state_check_sidebar(RD_WindowState *ws, B32 committed)
 {
   Temp scratch = scratch_begin(0, 0);
   UIShell_SidebarState *state = ws->sidebar;
@@ -722,12 +722,14 @@ state_check_sidebar_committed(RD_WindowState *ws)
   UIShell_SidebarDoc doc = uishell_sidebar_store_doc(scratch.arena, state, window);
   WheelhouseSidebarArrangement *stored = wheelhouse_sidebar_arrangement_get(state->core, 0);
   WheelhouseSidebarDoc ours = uishell_sidebar_store_core_doc(&doc);
-  B32 same = stored && stored->owned && state_same_doc(&stored->doc.dock, &ours.dock) &&
+  B32 same = stored && (stored->owned || !committed) && state_same_doc(&stored->doc.dock, &ours.dock) &&
     str8_match(uishell_store_setting(window, str8_lit("sidebar_generation")), push_str8f(scratch.arena, "%I64u", stored->generation), 0);
   if(!same) { fprintf(stderr, "The sidebar is not the arrangement the core keeps\n"); state_failures++; }
   wheelhouse_sidebar_arrangement_free(stored);
   scratch_end(scratch);
 }
+
+#define state_check_sidebar_committed(ws) state_check_sidebar((ws), 1)
 
 // Whether the window's docked sidebar has a leaf with no tabs.
 internal B32
@@ -1604,7 +1606,8 @@ entry_point(CmdLine *cmdline)
   }
 
   //- A divider drag reaches the core once, when it ends: no call while it
-  // is in flight, one commit after.
+  // is in flight, one commit after, which is the one call committing the
+  // workspace makes.
   {
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
@@ -1614,6 +1617,7 @@ entry_point(CmdLine *cmdline)
     RD_PanelAddress first_panel = first->address;
     F32 weight_before = state_weight(first_panel);
     U64 calls = state->store_calls, commits = state->store_commits;
+    U64 owner_calls = state->store_owner_calls;
     rd_boundary_resize_begin(ui_key_from_string(ui_key_zero(), str8_lit("state_behaviour_drag")), &mount, first, first->next);
     for(U32 step = 1; step <= 4; step++)
     {
@@ -1625,6 +1629,7 @@ entry_point(CmdLine *cmdline)
     rd_state->frame_index += 1;
     rd_boundary_resize_commit();
     state_frame(ws);
+    StateCheck(state->store_commits == commits+1 && state->store_owner_calls == owner_calls+1);
     state_frame(ws);
     StateCheck(state->store_commits == commits+1);
     StateCheck(state_weight(first_panel) != weight_before);
@@ -1786,8 +1791,8 @@ entry_point(CmdLine *cmdline)
   }
 
   //- A commit made against a generation that has moved since (here another
-  // host committed in between) is made again at the new generation: the
-  // edit is kept, whole.
+  // host committed in between) is made again at the new generation, by the
+  // core in the same call: the edit is kept, whole.
   {
     state = ws->sidebar;
     window = cfg_node_from_id(ws->cfg_id);
@@ -1814,7 +1819,7 @@ entry_point(CmdLine *cmdline)
     U64 commits = state->store_commits;
     uishell_cmd("focus_tab", .window = window->id, .panel = first_panel, .tab = rd_view_address_from_cfg(other));
     state_frame(ws);
-    StateCheck(state->store_commits == commits+2);
+    StateCheck(state->store_commits == commits+1);
     StateCheck(state_weight(first_panel) == weight && rd_view_is_selected(rd_view_address_from_cfg(other)));
     state_check_committed(ws);
   }
@@ -2171,7 +2176,9 @@ entry_point(CmdLine *cmdline)
     if(provider) { cleat_provider_close(provider); }
     WheelhouseSlots *slots = wheelhouse_slots_get(state->core, id, 0);
     WheelhouseSlot slot = {0};
-    StateCheck(uishell_store_slot_find(slots, str8_lit("u:3"), &slot) && slot.spec.argc == ArrayCount(args) && !slot.spec.command.len);
+    // Its argv kept, and the line the core gives with it is the one the View ran.
+    StateCheck(uishell_store_slot_find(slots, str8_lit("u:3"), &slot) && slot.spec.argc == ArrayCount(args) &&
+               str8_match(uishell_sidebar_string(slot.spec.command), command, 0));
     wheelhouse_slots_free(slots);
     // Kept by the user, it is still argv.
     uishell_store_keep(view);
@@ -2993,12 +3000,13 @@ entry_point(CmdLine *cmdline)
 
   //- A new Dashboard's first frame draws its sidebar before anything else
   // observes it. The core placed the container of local sections, as it
-  // does before any are published; with them published, it no longer
-  // resolves. The first observation is a section View's render, in the
-  // middle of drawing the sidebar's panel tree, and its sync drops the
-  // container's View and the panel it empties. That waits for the tree to be
-  // drawn: dropped mid-draw, the tree walks the released panel (whose links
-  // are cleared) and crashes.
+  // does before any are published; with them published, the core drops its
+  // tab and the panel that empties when it reconciles. The first
+  // observation is a section View's render, in the middle of drawing the
+  // sidebar's panel tree: it must not release a panel the tree is walking
+  // (whose links are cleared), and there is none to release. The sidebar
+  // follows the core's document, which the window has no edit of its own
+  // to commit over.
   {
     String8 dashboard_b = push_str8_copy(scratch.arena, dashboard->dir);
     state_draw_sidebar = 1;
@@ -3015,7 +3023,7 @@ entry_point(CmdLine *cmdline)
     StateCheck(container.size != 0 && uishell_sidebar_region_view(window, container) == &cfg_nil_node);
     StateCheck(uishell_sidebar_region_view(window, uishell_sidebar_local_key(scratch.arena, str8_lit("workspaces"))) != &cfg_nil_node);
     state_window_frame(ws);
-    state_check_sidebar_committed(ws);
+    state_check_sidebar(ws, 0);
     ws = state_restart(ws, &theme, dashboard_b);
   }
 

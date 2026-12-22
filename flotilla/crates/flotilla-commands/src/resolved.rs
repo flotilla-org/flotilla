@@ -81,10 +81,3 @@ impl Resolved {
         }
     }
 }
-
-/// Two-stage parsing: clap parse produces a partial type, refine produces the full type.
-/// Only needed for nouns where clap cannot express the full structure in one pass (e.g. host routing).
-pub trait Refinable {
-    type Refined;
-    fn refine(self) -> Result<Self::Refined, String>;
-}

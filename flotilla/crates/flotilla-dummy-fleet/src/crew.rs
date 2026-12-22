@@ -78,9 +78,20 @@ pub enum CrewScript {
     /// until its convoy is stopped.
     Supervisor,
     /// A task's worker (#4968): it puts a Markdown report and submits it to its `report` promise.
-    Reporter,
+    /// With a question to `ask`, it first stalls asking it, and reports the answer it is given
+    /// (#4969); dashes in the question are spaces.
+    Reporter {
+        ask: Option<String>,
+    },
+    /// A task's worker that starts a child task (#4969), a reporter asking `ask` when given,
+    /// placed as its own convoy is (#5078), and ends its turn. It answers the question its child's turn brings with `convoy.resume`, and once
+    /// its child has landed reports the turns its child's news came as.
+    Delegator {
+        ask: Option<String>,
+    },
     /// A governor that first starts convoy `name` of `workflow` in its project, titled `title`,
-    /// as `flotilla convoy start --title` does (#4959), then supervises as [`Self::Supervisor`].
+    /// as `flotilla convoy start --title` does (#4959), placed as its own convoy is (#5078), then
+    /// supervises as [`Self::Supervisor`].
     Starter {
         name: String,
         workflow: String,
@@ -147,7 +158,8 @@ impl CrewScript {
                 },
             },
             "supervisor" => Self::Supervisor,
-            "reporter" => Self::Reporter,
+            "reporter" => Self::Reporter { ask: take(&mut parameters, "ask") },
+            "delegator" => Self::Delegator { ask: take(&mut parameters, "ask") },
             "ender" => Self::Ender,
             "ledger" => Self::Ledger,
             "starter" => Self::Starter {
@@ -182,7 +194,10 @@ impl CrewScript {
             Self::Responder { reply_to } => format!("responder reply={reply_to}"),
             Self::Governor { aide, turns } => format!("governor aide={aide} turns={turns}"),
             Self::Supervisor => "supervisor".into(),
-            Self::Reporter => "reporter".into(),
+            Self::Reporter { ask: None } => "reporter".into(),
+            Self::Reporter { ask: Some(ask) } => format!("reporter ask={ask}"),
+            Self::Delegator { ask: None } => "delegator".into(),
+            Self::Delegator { ask: Some(ask) } => format!("delegator ask={ask}"),
             Self::Ender => "ender".into(),
             Self::Ledger => "ledger".into(),
             Self::Starter { name, workflow, title } => format!("starter name={name} workflow={workflow} title={title}"),
@@ -455,7 +470,8 @@ impl Crew {
                 CrewScript::Responder { reply_to } => self.respond(&reply_to).await,
                 CrewScript::Governor { aide, turns } => self.govern(&aide, turns).await,
                 CrewScript::Supervisor => self.supervise().await,
-                CrewScript::Reporter => self.report_findings().await,
+                CrewScript::Reporter { ask } => self.report_findings(ask.as_deref()).await,
+                CrewScript::Delegator { ask } => self.delegate(ask).await,
                 CrewScript::Starter { name, workflow, title } => self.start_then_supervise(&name, &workflow, &title).await,
                 CrewScript::Ender => self.end_own_convoy().await,
                 CrewScript::Ledger => self.settle_promises().await,
@@ -591,9 +607,68 @@ impl Crew {
         self.settle_promises().await
     }
 
-    /// Put the task's report and submit it; the daemon keeps the promise.
-    async fn report_findings(&mut self) -> Option<Ending> {
-        let body = format!("# Report\n\nThe dummy script for {} found what it was asked to find at `src/lib.rs:1`.\n", self.identity.role);
+    /// Put the task's report and submit it; the daemon keeps the promise. With a question to ask,
+    /// first stall asking it, and report the guidance it is given.
+    async fn report_findings(&mut self, ask: Option<&str>) -> Option<Ending> {
+        let mut answer = String::new();
+        if let Some(ask) = ask {
+            let action = CommandAction::CrewStall {
+                context: self.identity.context(),
+                reason: StallReason::Decision,
+                proposed_disposition: Some(StallProposedDisposition::Resume),
+                message: ask.replace('-', " "),
+            };
+            self.persist(action).await?;
+            let guidance = self.await_guidance().await?;
+            answer = format!("\nAsked, it was told:\n\n{guidance}\n");
+        }
+        let body =
+            format!("# Report\n\nThe dummy script for {} found what it was asked to find at `src/lib.rs:1`.\n{answer}", self.identity.role);
+        self.persist(Act::PublishReport(body)).await?;
+        self.count(Counter::CrewsCompleted);
+        self.script_finished = true;
+        Some(Ending::Completed)
+    }
+
+    /// Start a child task, answer its question, and report what its news said once it landed.
+    async fn delegate(&mut self, ask: Option<String>) -> Option<Ending> {
+        let reporter = CrewScript::Reporter { ask }.render();
+        let agent = crate::DUMMY_AGENT_ADAPTER.parse().ok()?;
+        let placement = self.own_placement().await?;
+        let intent = flotilla_protocol::ConvoyStartIntent::builder()
+            .project_ref(crate::catalog::FLEET_PROJECT.into())
+            .workflow_ref(flotilla_resources::TASK_WORKFLOW.into())
+            .instruction(format!("Find where X is decided; report file:line.\n{SCRIPT_LINE_PREFIX} {reporter}"))
+            .placement_policy(placement)
+            .agent_overrides(vec![agent])
+            .auto_attach(flotilla_protocol::ConvoyAutoAttach::Never)
+            .build();
+        let CommandValue::ConvoyStarted { name, .. } = self.persist(CommandAction::ConvoyStart { intent: Box::new(intent) }).await? else {
+            return Some(Ending::Failed);
+        };
+        let mut told = Vec::new();
+        loop {
+            let turn = self.next_turn().await?;
+            if !is_started_convoy_turn(&turn) {
+                continue;
+            }
+            told.push(turn.clone());
+            if turn.contains(" asks: ") {
+                self.persist(CommandAction::ConvoyResume {
+                    namespace: Some(self.identity.namespace.clone()),
+                    name: name.clone(),
+                    prompt: CHILD_ANSWER.into(),
+                    vessel: None,
+                    role: None,
+                    reopen: false,
+                    invocation: None,
+                })
+                .await?;
+            } else if turn.contains(" landed") {
+                break;
+            }
+        }
+        let body = format!("# Report\n\nMy child convoy {name} told me:\n\n{}\n", told.join("\n\n---\n\n"));
         self.persist(Act::PublishReport(body)).await?;
         self.count(Counter::CrewsCompleted);
         self.script_finished = true;
@@ -631,12 +706,31 @@ impl Crew {
     }
 
     async fn start_then_supervise(&mut self, name: &str, workflow: &str, title: &str) -> Option<Ending> {
-        let mut start = crate::catalog::dispatch(name, workflow, crate::catalog::DUMMY_FULFILMENT_KIND);
+        let placement = self.own_placement().await?;
+        let mut start = crate::catalog::dispatch(name, workflow, &placement);
         if let CommandAction::ConvoyStart { intent } = &mut start {
             intent.title = Some(title.to_owned());
         }
         self.persist(start).await?;
         self.supervise().await
+    }
+
+    /// The kind this crew's own vessel was placed by, as `flotilla convoy explain` on its own
+    /// convoy shows it: a convoy it starts is placed the same way, on whichever host its own runs
+    /// (#5078). A fleet's kinds are its own, so no kind is assumed.
+    async fn own_placement(&mut self) -> Option<String> {
+        let explain =
+            CommandAction::QueryExplainConvoy { namespace: Some(self.identity.namespace.clone()), name: self.identity.convoy.clone() };
+        let CommandValue::ConvoyExplanation(explanation) = self.persist(explain).await? else { return None };
+        let explanation = *explanation;
+        let decision = explanation.vessel_placements.get(&self.identity.vessel).cloned().or(explanation.placement);
+        match decision {
+            Some(decision) => Some(decision.kind),
+            None => {
+                tracing::warn!(crew = %self.identity.subject(), "dummy crew's convoy explains no placement");
+                None
+            }
+        }
     }
 
     /// Ends this crew's own convoy through its crew commands. Its end leaves nothing to report:
@@ -761,9 +855,9 @@ impl Crew {
         }
     }
 
-    /// While stalled, wait for guidance from supervision (any non-peer turn).
+    /// While stalled, wait for guidance from supervision (any non-peer turn), and answer with it.
     /// Peer tasks arriving meanwhile are held for the script.
-    async fn await_guidance(&mut self) -> Option<()> {
+    async fn await_guidance(&mut self) -> Option<String> {
         loop {
             self.mark(false).await;
             let turn = self.turns.recv().await?;
@@ -773,7 +867,7 @@ impl Crew {
                 self.held.push_back(turn);
             } else {
                 self.think().await;
-                return Some(());
+                return Some(turn);
             }
         }
     }
@@ -987,6 +1081,14 @@ fn turn_length(config: &DummyFleetConfig, session: &str, turns: usize) -> Durati
 /// Whether a turn carries a message from flotilla's turn rules, as its header names them.
 fn is_turn_rule_turn(turn: &str) -> bool {
     turn.lines().any(|line| line.starts_with("[from flotilla (system) · turn rules"))
+}
+
+/// What a delegator answers its child's question with.
+pub const CHILD_ANSWER: &str = "Look in src/lib.rs.";
+
+/// A turn telling a starter what became of a convoy it started (#4969).
+fn is_started_convoy_turn(turn: &str) -> bool {
+    turn.lines().any(|line| line.starts_with("[from flotilla (system) · started convoys"))
 }
 
 /// Delivered turns are framed `[from <sender> (<relation>)…]`; a peer's

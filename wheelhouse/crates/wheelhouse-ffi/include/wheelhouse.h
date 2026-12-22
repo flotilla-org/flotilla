@@ -276,6 +276,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Every tab of `tab` becomes `to`.
 #define WHEELHOUSE_EDIT_READDRESS 15
 
+// Closes `tab`: removed, its successor selected when it was (the rule
+// close-tab follows).
+#define WHEELHOUSE_EDIT_CLOSE_TAB 16
+
+// As WHEELHOUSE_EDIT_CLOSE_TAB, keeping its View.
+#define WHEELHOUSE_EDIT_CLOSE_TAB_KEEPING_VIEW 17
+
 // Arrangement intents (core: arrangement::Intent), by their names for the
 // Automation Endpoint (wheelhouse_arrangement_intent_name).
 // Selects `tab` (if `has_tab`; else none) in `panel`.
@@ -308,6 +315,18 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 // A boundary double-click: the boundary after `panel` evens.
 #define WHEELHOUSE_INTENT_EQUALIZE_PANEL 8
+
+// Selects the tab next to `panel`'s Selected View, going round it towards
+// `dir`: WHEELHOUSE_DIR_RIGHT the next, WHEELHOUSE_DIR_LEFT the previous.
+#define WHEELHOUSE_INTENT_CYCLE_TAB 9
+
+// Moves `tab` one place among its panel's shown tabs towards `dir` (RIGHT
+// or LEFT), wrapping round, selected there.
+#define WHEELHOUSE_INTENT_SHIFT_TAB 10
+
+// The nearest split above `panel` whose children sit side by side moves
+// its first child after its last.
+#define WHEELHOUSE_INTENT_ROTATE_COLUMNS 11
 
 // A Workspace's arrangement.
 #define WHEELHOUSE_OWNER_WORKSPACE 0
@@ -456,6 +475,10 @@ typedef struct BinnacleGrid BinnacleGrid;
 // still resolves; a commit that gives it a tab places it.
 #define WHEELHOUSE_NOTE_UNPLACED 6
 
+// A section the core placed while a commit over stale was stale, which the
+// commit, not having it, closed: the host restores it.
+#define WHEELHOUSE_NOTE_CLOSED_WHILE_STALE 7
+
 // The provider changed its hint, or the configuration the Workspace
 // Layout's template, while the user owns the document.
 #define WHEELHOUSE_ARRANGEMENT_FLAG_PROVIDER_CHANGED 1
@@ -477,6 +500,16 @@ typedef struct BinnacleGrid BinnacleGrid;
 // again, dropping ownership and soft overrides: resetting the layout. It
 // need not be PROVIDER_CHANGED.
 #define WHEELHOUSE_ARRANGEMENT_FOLLOW 1
+
+// A tab's View shows no slot's spec now, or pinning it failed: its mark
+// stays as it is.
+#define WHEELHOUSE_FOLLOWS_UNCHANGED 0
+
+// A tab's View shows its own spec.
+#define WHEELHOUSE_FOLLOWS_NO 1
+
+// A tab's View shows its provider's, or what its plan resolves.
+#define WHEELHOUSE_FOLLOWS_YES 2
 
 // The layout a workspace shows when the user chose none.
 #define WHEELHOUSE_LAYOUT_DEFAULT 1
@@ -1827,6 +1860,92 @@ typedef struct {
   size_t note_count;
 } WheelhouseWorkspaceArrangement;
 
+// What wheelhouse_workspace_sync did. Free it with
+// wheelhouse_workspace_synced_free.
+typedef struct {
+  // The document was sent to commit: no slot edit failed first.
+  uint32_t tried;
+  // It was committed, at generation.
+  uint32_t committed;
+  uint64_t generation;
+  // The core placed slots, or shows a panel with other space than the
+  // host gave it: the host follows the arrangement.
+  uint32_t follow;
+  // WHEELHOUSE_FOLLOWS_*, by tab.
+  const uint32_t *follows;
+  size_t follow_count;
+  // Errors to show, in order.
+  const WheelhouseText *errors;
+  size_t error_count;
+} WheelhouseWorkspaceSynced;
+
+// A View Spec, or a resolution's recipe (whose presentation and role are
+// unset).
+// Fields its content kind doesn't use are ignored on input and empty on
+// output. presentation is an open vocabulary ("terminal", "web", ...).
+typedef struct {
+  uint32_t content;
+  WheelhouseEntity entity;
+  WheelhouseText facet;
+  // A shell command line. On output with argv, argv as the line for the
+  // shell Cleat runs a terminal's command in; on input with argv, ignored.
+  WheelhouseText command;
+  const WheelhouseText *argv;
+  size_t argc;
+  uint32_t has_cwd;
+  WheelhouseText cwd;
+  WheelhouseText path;
+  WheelhouseText url;
+  WheelhouseText launcher;
+  WheelhouseText endpoint;
+  uint32_t has_presentation;
+  WheelhouseText presentation;
+  // What the View is for ("agent", "files", ...; open vocabulary), which
+  // Workspace Layouts arrange by.
+  uint32_t has_role;
+  WheelhouseText role;
+  // WHEELHOUSE_SLOT_CLEAT_BINDING: the publication's scope and name, the
+  // session, and (output only) the Binding's socket on this machine, empty
+  // when this machine has no Tender runtime directory to compute it from.
+  WheelhouseText cleat_scope;
+  WheelhouseText cleat_name;
+  WheelhouseText cleat_socket;
+  WheelhouseText cleat_session;
+  // Input only, for views saved before Tender publications (#789): the
+  // transport ("local" or "ssh"), host, runtime root and daemon a
+  // WHEELHOUSE_SLOT_CLEAT_BINDING with no cleat_scope names. It opens as the
+  // command that reached the session. Remove with
+  // `suggested_layout::legacy_cleat_command`.
+  WheelhouseText cleat_transport;
+  WheelhouseText cleat_host;
+  WheelhouseText cleat_runtime_root;
+  WheelhouseText cleat_daemon;
+  WheelhouseText agent_thread;
+  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
+  // ssh destination, empty when local.
+  WheelhouseText agent_transport;
+  WheelhouseText agent_host;
+  // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
+  WheelhouseText relative_to;
+  // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
+  // document's key, such as "checklist".
+  WheelhouseText document_key;
+} WheelhouseViewSpec;
+
+// One of a workspace's tabs, for wheelhouse_workspace_sync.
+typedef struct {
+  WheelhouseText key;
+  // The View shows a spec a slot can hold: spec. A placeholder shows
+  // none, and its slot keeps the spec it was made from.
+  uint32_t has_spec;
+  WheelhouseViewSpec spec;
+  // Its panel is a View Dock's.
+  uint32_t docked;
+  // The user changed what the View shows since it applied the
+  // provider's: an override, which detaches its slot.
+  uint32_t overridden;
+} WheelhouseSyncTab;
+
 // One of a workspace's Workspace Layouts.
 typedef struct {
   WheelhouseText name;
@@ -2010,6 +2129,48 @@ typedef struct {
   uint32_t zoomable;
   uint32_t fits_all;
 } WheelhouseOverviewFrame;
+
+// Native label budget and identity. Scene records remain in Rust.
+typedef struct {
+  size_t tile_count;
+  size_t branch_count;
+  uint64_t revision;
+} WheelhouseSpatialInputs;
+
+// A resolved spatial click. At most one of branch and item is set.
+// Both zero means enter the top-level group.
+typedef struct {
+  uint64_t branch;
+  uint64_t item;
+} WheelhouseDestination;
+
+typedef struct {
+  uint32_t mode;
+  float yaw;
+  float pitch;
+  float zoom;
+  float focus;
+  uint64_t target;
+  uint64_t branch;
+  uint64_t previous;
+  float blend;
+} WheelhouseSpatialPose;
+
+// Occurrence seen at a pointer edge. A replacement worker can reuse all three IDs.
+typedef struct {
+  uint64_t generation;
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+} WheelhouseSpatialPick;
+
+// A window's keyboard focus. Indexes are only valid for a single draw.
+typedef struct {
+  uint64_t group;
+  uint64_t cluster;
+  uint64_t item;
+  uint32_t active;
+} WheelhouseOverviewCursor;
 
 // One entry of the picker's dropdown.
 typedef struct {
@@ -2241,6 +2402,31 @@ typedef struct {
   size_t entry_count;
 } WheelhouseRichWindow;
 
+// A line of a Block as the host laid it out: the byte it starts at, and
+// its top from the Block's top.
+typedef struct {
+  uint32_t start;
+  float top;
+} WheelhouseRichLine;
+
+// The host's measures, which wheelhouse_rich_text_place calls during the
+// call only, with user.
+typedef struct {
+  void *user;
+  // The heights of the count entries at the current width into
+  // heights[0..count], once a pass for the whole Window; a non-finite
+  // one, for an entry the host can't lay out, leaves it as it is.
+  void (*heights)(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights);
+  // The Block's lines in order into *lines and *count, borrowed until
+  // the next call to either, and a stamp in *stamp that changes whenever
+  // the Block is laid out anew: 1, or 0 while it has none.
+  uint32_t (*lines)(void *user,
+                    uint64_t key,
+                    const WheelhouseRichLine **lines,
+                    size_t *count,
+                    uint64_t *stamp);
+} WheelhouseRichMeasure;
+
 // Fractions of the document's height.
 typedef struct {
   double start;
@@ -2271,57 +2457,6 @@ typedef struct {
   uint32_t start;
   uint32_t end;
 } WheelhouseRichMatch;
-
-// A View Spec, or a resolution's recipe (whose presentation and role are
-// unset).
-// Fields its content kind doesn't use are ignored on input and empty on
-// output. presentation is an open vocabulary ("terminal", "web", ...).
-typedef struct {
-  uint32_t content;
-  WheelhouseEntity entity;
-  WheelhouseText facet;
-  WheelhouseText command;
-  const WheelhouseText *argv;
-  size_t argc;
-  uint32_t has_cwd;
-  WheelhouseText cwd;
-  WheelhouseText path;
-  WheelhouseText url;
-  WheelhouseText launcher;
-  WheelhouseText endpoint;
-  uint32_t has_presentation;
-  WheelhouseText presentation;
-  // What the View is for ("agent", "files", ...; open vocabulary), which
-  // Workspace Layouts arrange by.
-  uint32_t has_role;
-  WheelhouseText role;
-  // WHEELHOUSE_SLOT_CLEAT_BINDING: the publication's scope and name, the
-  // session, and (output only) the Binding's socket on this machine, empty
-  // when this machine has no Tender runtime directory to compute it from.
-  WheelhouseText cleat_scope;
-  WheelhouseText cleat_name;
-  WheelhouseText cleat_socket;
-  WheelhouseText cleat_session;
-  // Input only, for views saved before Tender publications (#789): the
-  // transport ("local" or "ssh"), host, runtime root and daemon a
-  // WHEELHOUSE_SLOT_CLEAT_BINDING with no cleat_scope names. It opens as the
-  // command that reached the session. Remove with
-  // `suggested_layout::legacy_cleat_command`.
-  WheelhouseText cleat_transport;
-  WheelhouseText cleat_host;
-  WheelhouseText cleat_runtime_root;
-  WheelhouseText cleat_daemon;
-  WheelhouseText agent_thread;
-  // WHEELHOUSE_SLOT_AGENT_SESSION: "local" (or empty) or "ssh", and the
-  // ssh destination, empty when local.
-  WheelhouseText agent_transport;
-  WheelhouseText agent_host;
-  // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
-  WheelhouseText relative_to;
-  // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
-  // document's key, such as "checklist".
-  WheelhouseText document_key;
-} WheelhouseViewSpec;
 
 // One named field of a portable Target Resolution.
 typedef struct {
@@ -2619,6 +2754,33 @@ typedef struct {
   const WheelhouseStripEntry *entries;
   size_t count;
 } WheelhouseStrip;
+
+// A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
+typedef struct {
+  WheelhouseText text;
+  uint32_t align;
+} WheelhouseTableCell;
+
+// The text of a block of cells and their headers, borrowed from the
+// table until the next wheelhouse_table_window on it or
+// wheelhouse_table_free: cells holds rows_len*cols_len cells row by row,
+// row_headers and col_headers one header per item. An item without a key
+// has empty text, as does every cell in its row or column.
+typedef struct {
+  const WheelhouseTableCell *cells;
+  const WheelhouseText *row_headers;
+  const WheelhouseText *col_headers;
+  size_t rows_len;
+  size_t cols_len;
+} WheelhouseTableWindow;
+
+// One item a host shows on an axis, as its binnacle Snapshot's strip has
+// it: has_key is 0 while the Table Source has not filled its Position.
+typedef struct {
+  uint64_t key;
+  uint64_t position;
+  uint32_t has_key;
+} WheelhouseTableItem;
 
 // What the host's find bar says, as of the last wheelhouse_table_frame.
 typedef struct {
@@ -2930,6 +3092,16 @@ typedef struct {
   WhTextSegment *segments;
   size_t count;
 } WhTextSegments;
+
+
+
+
+
+
+
+
+
+
 
 
 
@@ -3527,6 +3699,15 @@ WheelhouseWorkspaceArrangement *wheelhouse_arrangement_commit(WheelhouseCore *h,
                                                               uint64_t expected_generation,
                                                               char **error_out);
 
+// As wheelhouse_arrangement_commit, but a stale commit is made once more at
+// the generation that made it stale, keeping the core's change and the
+// host's: the result is COMMITTED, or NULL with an error.
+WheelhouseWorkspaceArrangement *wheelhouse_arrangement_commit_over_stale(WheelhouseCore *h,
+                                                                         WheelhouseWorkspaceId workspace,
+                                                                         const WheelhouseArrangementDoc *doc,
+                                                                         uint64_t expected_generation,
+                                                                         char **error_out);
+
 // Settle a PROVIDER_CHANGED arrangement at expected_generation: KEEP or
 // FOLLOW. Returns WHEELHOUSE_COMMITTED, _STALE or _INVALID (with an
 // error); generation_out, when not NULL, receives the generation after.
@@ -3538,6 +3719,27 @@ uint32_t wheelhouse_arrangement_resolve(WheelhouseCore *h,
                                         char **error_out);
 
 void wheelhouse_arrangement_free(WheelhouseWorkspaceArrangement *arrangement);
+
+// Commit a changed workspace in one call: each tab's View spec to its
+// slot (a host's document out of its dock pinned; a provider's slot, or
+// one its plan resolves, left to follow unless overridden), the slots of
+// tabs in the stored document that are in seen but no longer in doc
+// removed (not in a Workspace Layout), then doc over a stale generation,
+// at expected_generation when has_expected, else the stored one. A slot
+// edit that fails stops before the commit. NULL, with an error, only for
+// a workspace the core doesn't know or input it can't read.
+WheelhouseWorkspaceSynced *wheelhouse_workspace_sync(WheelhouseCore *h,
+                                                     WheelhouseWorkspaceId workspace,
+                                                     const WheelhouseSyncTab *tabs,
+                                                     size_t tab_count,
+                                                     const WheelhouseText *seen,
+                                                     size_t seen_count,
+                                                     const WheelhouseArrangementDoc *doc,
+                                                     uint32_t has_expected,
+                                                     uint64_t expected_generation,
+                                                     char **error_out);
+
+void wheelhouse_workspace_synced_free(WheelhouseWorkspaceSynced *synced);
 
 // A workspace's layouts. Free the list with wheelhouse_layouts_free.
 WheelhouseLayoutList *wheelhouse_layouts_get(WheelhouseCore *h,
@@ -3575,6 +3777,14 @@ WheelhouseSidebarArrangement *wheelhouse_sidebar_arrangement_commit(WheelhouseCo
                                                                     const WheelhouseSidebarDoc *doc,
                                                                     uint64_t expected_generation,
                                                                     char **error_out);
+
+// As wheelhouse_sidebar_arrangement_commit, but a stale commit is made once
+// more at the generation that made it stale, noting what that closed
+// (WHEELHOUSE_NOTE_CLOSED_WHILE_STALE).
+WheelhouseSidebarArrangement *wheelhouse_sidebar_arrangement_commit_over_stale(WheelhouseCore *h,
+                                                                               const WheelhouseSidebarDoc *doc,
+                                                                               uint64_t expected_generation,
+                                                                               char **error_out);
 
 // Reopen a closed (or never placed) declared section by its hints, with an
 // equal share of its host, at expected_generation. A section with a tab is
@@ -3789,6 +3999,55 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
                                                    char **error_out);
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
+
+// Refresh the per-window scene after overview update.
+uint32_t wheelhouse_navigation_prepare(WheelhouseCore *h, WheelhouseSpatialInputs *out);
+
+// Resolve the displayed occurrence at the prepared revision. Inspect leaves the path unchanged.
+uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
+                                     uint64_t revision,
+                                     uint32_t inspect,
+                                     uint64_t group,
+                                     uint64_t cluster,
+                                     uint64_t item,
+                                     WheelhouseDestination *out);
+
+// Advance after refreshing this window's spatial inputs. Returns 2 while animating.
+uint32_t wheelhouse_spatial_camera(WheelhouseCore *h,
+                                   uint32_t mode,
+                                   uint64_t group,
+                                   double now_ms,
+                                   uint32_t motion,
+                                   WheelhouseSpatialPose *out);
+
+// Return the new pose after moving up one branch. Zero means already at the root.
+uint32_t wheelhouse_spatial_up(WheelhouseCore *h, WheelhouseSpatialPose *out);
+
+// Cancel a gesture and clear the path when leaving the view.
+uint32_t wheelhouse_spatial_reset(WheelhouseCore *h);
+
+// Multiply the lens zoom by a positive finite factor.
+uint32_t wheelhouse_spatial_zoom(WheelhouseCore *h, float factor);
+
+// Begin a gesture on the displayed occurrence. A zero generation starts an empty drag.
+uint32_t wheelhouse_spatial_begin_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
+
+// Drag by a cumulative displacement in viewport units. A drag cancels click activation.
+uint32_t wheelhouse_spatial_drag(WheelhouseCore *h, float x, float y, float width, float height);
+
+// Return one for a click on the original occurrence in the same producer generation.
+uint32_t wheelhouse_spatial_finish_pick(WheelhouseCore *h, WheelhouseSpatialPick pick);
+
+// Resolve or step a cursor using clipped tile rectangles in viewport units.
+// A zero direction only reconciles the previous occurrence. Missing targets
+// clear focus, so Return cannot activate the replacement at an old index.
+size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
+                                 const WheelhouseOverviewRect *targets,
+                                 size_t count,
+                                 WheelhouseOverviewCursor *cursor,
+                                 double aspect,
+                                 int32_t dx,
+                                 int32_t dy);
 
 // How many entries the dropdown has.
 size_t wheelhouse_picker_entry_count(void);
@@ -4033,6 +4292,18 @@ uint32_t wheelhouse_rich_text_window(WheelhouseRichText *h,
                                      WheelhouseRichWindow *out,
                                      char **error_out);
 
+// The View's Window placed for a host width wide, in one call a frame
+// (flotilla#5059): measures what the Window holds through measure until
+// the heights agree with the host's layouts, at most 8 times, then keeps
+// the Scroll Anchor on its line. out's entries are borrowed from the
+// handle until the next call on it.
+uint32_t wheelhouse_rich_text_place(WheelhouseRichText *h,
+                                    uint64_t subscription,
+                                    float width,
+                                    const WheelhouseRichMeasure *measure,
+                                    WheelhouseRichWindow *out,
+                                    char **error_out);
+
 uint32_t wheelhouse_rich_text_thumb(WheelhouseRichText *h,
                                     uint64_t subscription,
                                     WheelhouseRichThumb *out,
@@ -4254,6 +4525,11 @@ WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
                                       char **error_out);
 
 void wheelhouse_slots_free(WheelhouseSlots *slots);
+
+// Whether a slot's View follows its provider (`follows_provider`): the
+// provider's own slot, or one whose View shows what its plan resolves, so
+// its spec is not the View's to set. As wheelhouse_workspace_sync marks it.
+uint32_t wheelhouse_slot_follows_provider(const WheelhouseSlot *slot);
 
 // Add the user's own slot ("u:<id>", <id> 1 to 64 of [a-z0-9_-]; provider
 // keys never contain ':'), or edit a baseline slot: a View Spec other than
@@ -4596,6 +4872,18 @@ WheelhouseText wheelhouse_table_header(WheelhouseTable *table,
                                        uint32_t axis,
                                        uint64_t key,
                                        uint64_t position);
+
+// The text of the cells where rows_len rows cross cols_len columns, and
+// of those items' headers, in one call for a frame: read anew only when
+// the items or the table's data changed since the last call, so a frame
+// where nothing changed reads and allocates nothing. Valid until the next
+// wheelhouse_table_window on table or wheelhouse_table_free; NULL
+// arrays with zero lengths for a NULL table or NULL items.
+WheelhouseTableWindow wheelhouse_table_window(WheelhouseTable *table,
+                                              const WheelhouseTableItem *rows,
+                                              size_t rows_len,
+                                              const WheelhouseTableItem *cols,
+                                              size_t cols_len);
 
 // What the find bar says about the Find Query in force: the count, counted
 // once until the query or the data changes, and where the last step landed.

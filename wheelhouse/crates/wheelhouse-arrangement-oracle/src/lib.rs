@@ -293,6 +293,9 @@ impl Oracle {
                     oracle_equalize(h, panel.0);
                 }
                 Edit::Readdress { from, to } => out.applied = oracle_readdress(h, *from, *to) != 0,
+                // Its callers chose the successor themselves; the core's
+                // reference for them is arrangement/reference.rs.
+                Edit::CloseTab { .. } => panic!("the C had no close-tab edit"),
             }
         }
         let after = self.dump_locked();

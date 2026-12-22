@@ -760,6 +760,7 @@ mod tests {
             discovered_checkouts: discovered,
             clock,
             namespace,
+            authoring: Default::default(),
             repository_index: RepositoryIndex {
                 lifecycle_reads: &flotilla_resources::lifecycle_reads::NoLifecycleReads,
                 discovered,
@@ -767,6 +768,7 @@ mod tests {
                 host: "local-host",
             },
             operations,
+            teardown: &crate::test_support::UnexpectedTeardown,
         }
     }
 

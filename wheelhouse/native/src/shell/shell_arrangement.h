@@ -404,6 +404,11 @@ internal B32 rd_arrangement_settle(RD_Arrangement *arrangement, RD_PanelID panel
 // arrangement has it again by then. A panel it leaves while selected has no
 // Selected View until one is selected.
 internal B32 rd_arrangement_remove_tab(RD_Arrangement *arrangement, RD_ViewAddress view);
+// Closes `view`'s tab as close_tab does (the core's rule): removed, or
+// taken out keeping its View with `keep_view`, its successor becoming the
+// Selected View when it was selected: the next tab `shown` accepts, else the
+// nearest before it. `shown` 0 accepts every tab.
+internal B32 rd_arrangement_close_tab(RD_Arrangement *arrangement, RD_ViewAddress view, B32 keep_view, RD_ArrangementTabRule *shown);
 // Removes every panel and View: an emptied Floating Panel goes when it is set.
 internal void rd_arrangement_discard(RD_Arrangement *arrangement);
 // Makes `view`, one of `panel`'s tabs, its Selected View; nil selects none.

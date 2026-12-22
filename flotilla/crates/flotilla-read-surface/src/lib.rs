@@ -99,18 +99,6 @@ impl ResourceReads {
         }
     }
 
-    /// A surface over `ports`, served in `namespace` when given.
-    pub fn from_ports(namespace: Option<&str>, ports: &[KindPort]) -> Result<Self, ResourceError> {
-        let reads = Self::new();
-        if let Some(namespace) = namespace {
-            reads.serve_in(namespace);
-        }
-        for port in ports {
-            reads.install_port(port)?;
-        }
-        Ok(reads)
-    }
-
     /// `requested`, or the namespace the surface serves when none is requested: the engine's
     /// records are all in it. A surface serving none stamps no namespace.
     pub fn in_namespace(&self, requested: Option<&str>) -> String {
@@ -248,6 +236,12 @@ impl ResourceReads {
     }
 
     pub async fn get_including_replicas(&self, namespace: &str, kind: &str, name: &str) -> Result<DynamicResourceObject, ResourceError> {
+        // A kind the resource API no longer serves (#5086) holds no record on it: a command's
+        // lookup of the record's home finds none, and the verb itself refuses the kind, naming
+        // its table, as its list and its cursor do.
+        if flotilla_store::retired_resource_kind(kind).is_some() {
+            return Err(ResourceError::NotFound { name: format!("{kind}/{namespace}/{name}") });
+        }
         self.serving.dynamic(kind)?.get_read(namespace, name).await
     }
 

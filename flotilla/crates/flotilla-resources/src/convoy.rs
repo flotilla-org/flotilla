@@ -2989,17 +2989,6 @@ pub mod controller_patches {
         }
     }
 
-    pub fn fail_init(phase: ConvoyPhase, message: String, finished_at: DateTime<Utc>) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::FailInit { phase, message, finished_at }
-    }
-
-    pub fn backfill_crew_work(
-        crew_work: BTreeMap<String, BTreeMap<String, CrewWorkState>>,
-        completion_overrides: BTreeSet<String>,
-    ) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::BackfillCrewWork { crew_work, completion_overrides }
-    }
-
     pub fn advance_work_to_ready(ready: BTreeMap<String, DateTime<Utc>>) -> ConvoyStatusPatch {
         ConvoyStatusPatch::AdvanceWorkToReady { ready }
     }
@@ -3028,10 +3017,6 @@ pub mod controller_patches {
     ) -> ConvoyStatusPatch {
         ConvoyStatusPatch::Settle { disposition, target_mismatches, finished_at, evidence }
     }
-
-    pub fn roll_up_work(work: String, phase: WorkPhase, transitioned_at: DateTime<Utc>, message: Option<String>) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::RollUpWork { work, phase, transitioned_at, message }
-    }
 }
 
 pub mod provisioning_patches {
@@ -3039,10 +3024,6 @@ pub mod provisioning_patches {
 
     pub fn work_running(work: String, started_at: DateTime<Utc>, launched_roles: BTreeSet<String>) -> ConvoyStatusPatch {
         ConvoyStatusPatch::WorkRunning { work, started_at, launched_roles }
-    }
-
-    pub fn work_interrupted(work: String, roles: BTreeSet<String>, message: String) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::WorkInterrupted { work, roles, message }
     }
 }
 
@@ -3145,14 +3126,6 @@ pub mod external_patches {
 
     pub fn force_work_completed(work: String, finished_at: DateTime<Utc>, message: Option<String>) -> ConvoyStatusPatch {
         ConvoyStatusPatch::ForceWorkCompleted { work, finished_at, message }
-    }
-
-    pub fn mark_work_failed(work: String, finished_at: DateTime<Utc>, message: String) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::MarkWorkFailed { work, finished_at, message }
-    }
-
-    pub fn mark_work_cancelled(work: String, finished_at: DateTime<Utc>) -> ConvoyStatusPatch {
-        ConvoyStatusPatch::MarkWorkCancelled { work, finished_at }
     }
 
     pub fn mark_convoy_abandoned(

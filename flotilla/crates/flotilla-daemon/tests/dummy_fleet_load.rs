@@ -72,7 +72,7 @@ use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    Checkout, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository, ResourceProvenance, TerminalSession, Vessel,
+    checkout_records::Launches, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository, ResourceProvenance, TerminalSession, Vessel,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_schema_sqlite::stream::{Frame, Service};
@@ -665,12 +665,11 @@ impl FleetTarget for InProcessFleet {
                     ));
                 }
             }
-            for checkout in reads.listed::<Checkout>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
-                if let Some(convoy) = checkout.metadata.labels.get("flotilla.work/convoy").filter(|c| ended.contains(*c)) {
-                    errors.push(format!(
-                        "{convoy}: checkout {} remains: status={:?} deletion={:?} finalizers={:?}",
-                        checkout.metadata.name, checkout.status, checkout.metadata.deletion_timestamp, checkout.metadata.finalizers
-                    ));
+            // A checkout launch held for an ended convoy that has not ended itself remains.
+            let lifecycle = home.daemon.lifecycle_reads();
+            for checkout in lifecycle.checkouts()?.launches(Launches::Here)? {
+                if let Some(convoy) = checkout.convoy().filter(|convoy| ended.contains(*convoy) && !checkout.ended()) {
+                    errors.push(format!("{convoy}: checkout {} remains: reading={:?}", checkout.name, checkout.reading));
                 }
             }
         }

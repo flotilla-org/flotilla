@@ -85,52 +85,6 @@ struct RD_CellParams
 };
 
 ////////////////////////////////
-//~ rjf: Code Slice Types
-
-typedef U32 RD_CodeSliceFlags;
-enum
-{
-  RD_CodeSliceFlag_Clickable         = (1<<0),
-  RD_CodeSliceFlag_PriorityMargin    = (1<<1),
-  RD_CodeSliceFlag_CatchallMargin    = (1<<2),
-  RD_CodeSliceFlag_LineNums          = (1<<3),
-};
-
-typedef struct RD_CodeSliceParams RD_CodeSliceParams;
-struct RD_CodeSliceParams
-{
-  // rjf: content
-  RD_CodeSliceFlags flags;
-  Rng1S64 line_num_range;
-  String8 *line_text;
-  Rng1U64 *line_ranges;
-  TXT_TokenArray *line_tokens;
-  U64 *line_vaddrs;
-  TXT_TextInfo *text_info;
-  String8 text_data;
-
-  // rjf: visual parameters
-  FNT_Tag font;
-  F32 font_size;
-  F32 tab_size;
-  String8 search_query;
-  F32 line_height_px;
-  F32 priority_margin_width_px;
-  F32 catchall_margin_width_px;
-  F32 line_num_width_px;
-  F32 line_text_max_width_px;
-  F32 margin_float_off_px;
-};
-
-typedef struct RD_CodeSliceSignal RD_CodeSliceSignal;
-struct RD_CodeSliceSignal
-{
-  UI_Signal base;
-  TxtPt mouse_pt;
-  TxtRng mouse_expr_rng;
-};
-
-////////////////////////////////
 //~ rjf: UI Building Helpers
 
 #define RD_Font(slot) UI_Font(rd_font_from_slot(slot)) UI_TextRasterFlags(rd_raster_flags_from_slot((slot)))
@@ -161,10 +115,6 @@ internal UI_Signal rd_icon_buttonf(RD_IconKind kind, FuzzyMatchRangeList *matche
 
 ////////////////////////////////
 //~ rjf: UI Widgets: Text View
-
-internal UI_BOX_CUSTOM_DRAW(rd_code_slice_text_draw_extensions);
-internal RD_CodeSliceSignal rd_code_slice(RD_CodeSliceParams *params, TxtPt *cursor, TxtPt *mark, S64 *preferred_column, String8 string);
-internal RD_CodeSliceSignal rd_code_slicef(RD_CodeSliceParams *params, TxtPt *cursor, TxtPt *mark, S64 *preferred_column, char *fmt, ...);
 
 internal B32 rd_do_txt_controls(TXT_TextInfo *info, String8 data, U64 line_count_per_page, TxtPt *cursor, TxtPt *mark, S64 *preferred_column);
 

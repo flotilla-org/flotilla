@@ -239,7 +239,7 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
             let kiwi_convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("kiwi Convoy");
             let kiwi_vessels = kiwi.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("kiwi Vessels");
             let feta_vessels = feta.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("feta Vessels");
-            let feta_clones = feta.resource_reads().listed::<Clone>().local(NAMESPACE).await.expect("feta Clones");
+            let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
             let feta_terminals = feta.resource_reads().listed::<TerminalSession>().local(NAMESPACE).await.expect("feta TerminalSessions");
             let feta_environments = feta.lifecycle_reads().environments().and_then(|environments| environments.live());

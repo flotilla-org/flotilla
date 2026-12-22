@@ -30,6 +30,7 @@ use flotilla_store::{
     StoreQuery,
 };
 
+use crate::agent_draw::AccountsFor;
 use crate::random::RandomSource;
 use crate::support::{authoritative_placement_host, is_ssh_host, placement_target_host};
 
@@ -161,7 +162,19 @@ pub async fn current_alternatives(
     repositories: &[ConvoyRepositorySpec],
     workflow: &WorkflowTemplateSpec,
 ) -> Result<Vec<RequesterAlternatives>, String> {
-    let requesters = requesters(workflow)?;
+    resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters(workflow)?).await
+}
+
+/// `requesters`' alternatives as the grants stand now. A requester whose vessel the workflow does
+/// not hold (a role template's) is judged against every repository of the convoy.
+async fn resolve_alternatives(
+    reads: &AccountAccessReads,
+    namespace: &str,
+    project_ref: Option<&str>,
+    repositories: &[ConvoyRepositorySpec],
+    workflow: &WorkflowTemplateSpec,
+    requesters: Vec<Requester>,
+) -> Result<Vec<RequesterAlternatives>, String> {
     if requesters.is_empty() {
         return Ok(Vec::new());
     }
@@ -218,9 +231,11 @@ pub async fn current_alternatives(
         let provisioner = provisioners
             .for_access(&requester.access)
             .ok_or_else(|| format!("no registered implementation supplies `{}` for role `{}`", requester.access, requester.role))?;
-        let vessel = workflow.vessels.iter().find(|vessel| vessel.name == requester.vessel).expect("requester's vessel");
-        let vessel_repositories =
-            vessel.repository_refs.as_ref().map(|refs| refs.iter().cloned().collect()).unwrap_or_else(|| all_repositories.clone());
+        let vessel = workflow.vessels.iter().find(|vessel| vessel.name == requester.vessel);
+        let vessel_repositories = vessel
+            .and_then(|vessel| vessel.repository_refs.as_ref())
+            .map(|refs| refs.iter().cloned().collect())
+            .unwrap_or_else(|| all_repositories.clone());
         let repository_trust = vessel_repositories
             .iter()
             .map(|key| {
@@ -391,6 +406,96 @@ pub struct Selected {
     pub selection: Selection,
 }
 
+/// The accounts usable for this start (#5044), before any agent is drawn: for each agent role of
+/// `workflow` and each of `harnesses` that declares account access, the credentials granted to
+/// the project for that access, less any at a usage limit not yet reset at `now` (#4906). A role
+/// `pins` names (`convoy start --account`) can use only its pinned credential, so every harness
+/// that cannot use it has none usable. Placement later draws the account among these, as the
+/// chosen host holds them.
+#[allow(clippy::too_many_arguments)]
+pub async fn usable_accounts(
+    reads: &AccountAccessReads,
+    accounts: &dyn AccountRecords,
+    namespace: &str,
+    project_ref: Option<&str>,
+    repositories: &[ConvoyRepositorySpec],
+    workflow: &WorkflowTemplateSpec,
+    harnesses: &[&str],
+    pins: &BTreeMap<String, String>,
+    now: Timestamp,
+) -> Result<BTreeMap<String, BTreeMap<String, AccountsFor>>, String> {
+    let access_of = |harness: &str| flotilla_agent::account_access::declared_account_access(harness);
+    let mut roles: Vec<(String, String)> = Vec::new();
+    let vessel_crew = workflow.vessels.iter().flat_map(|vessel| vessel.crew.iter().map(move |crew| (vessel.name.as_str(), crew)));
+    for (vessel, crew) in workflow.roles.iter().map(|crew| ("", crew)).chain(vessel_crew) {
+        if !matches!(crew.source, CrewSource::Agent { .. }) {
+            continue;
+        }
+        // A role in a vessel is judged by that vessel's repositories; a role template's by all.
+        match roles.iter_mut().find(|(_, role)| *role == crew.role) {
+            Some(held) if held.0.is_empty() => held.0 = vessel.to_owned(),
+            Some(_) => {}
+            None => roles.push((vessel.to_owned(), crew.role.clone())),
+        }
+    }
+    let mut requesters = Vec::new();
+    for (vessel, role) in &roles {
+        for harness in harnesses {
+            if let Some(access) = access_of(harness) {
+                let item = (*harness).to_owned();
+                requesters.push(Requester { vessel: vessel.clone(), role: role.clone(), item, access });
+            }
+        }
+    }
+    let mut alternatives = resolve_alternatives(reads, namespace, project_ref, repositories, workflow, requesters).await?;
+    let limits = accounts.credential_limits(namespace).await?;
+    exclude_at_limit(&mut alternatives, &limits, now);
+    let mut usable: BTreeMap<String, BTreeMap<String, AccountsFor>> = BTreeMap::new();
+    for alternative in alternatives {
+        let requester = &alternative.requester;
+        let resets = alternative
+            .exclusions
+            .keys()
+            .filter_map(|credential| limits.get(credential).filter(|limit| limit.resets_at > now))
+            .map(|limit| rfc3339(limit.resets_at))
+            .min();
+        let mut accounts = AccountsFor {
+            access: requester.access.to_string(),
+            usable: alternative.usable().into_iter().map(|name| name.0.to_string()).collect(),
+            unusable: alternative.exclusions.iter().map(|(name, reason)| (name.0.to_string(), reason.clone())).collect(),
+            earliest_reset: resets,
+            refusal: None,
+        };
+        if let Some(pin) = pins.get(&requester.role) {
+            let credential = CredentialName(pin.clone().into());
+            if !alternative.candidates.contains_key(&credential) {
+                accounts.refusal = Some(format!("the role's account pin `{pin}` is not authorized for `{}`", requester.access));
+            } else if let Some(reason) = alternative.exclusions.get(&credential) {
+                accounts.refusal = Some(format!("the role's account pin `{pin}` is {reason}"));
+            }
+            accounts.usable.retain(|name| name == pin);
+        }
+        usable.entry(requester.role.clone()).or_default().insert(requester.item.clone(), accounts);
+    }
+    // A pinned role cannot run a harness that uses no account: the pin would bind nothing.
+    for (role, pin) in pins {
+        if !roles.iter().any(|(_, held)| held == role) {
+            continue;
+        }
+        for harness in harnesses.iter().filter(|harness| access_of(harness).is_none()) {
+            let refusal = format!("the role's account is pinned to `{pin}`, and {harness} uses no account");
+            let accounts = AccountsFor { refusal: Some(refusal), ..AccountsFor::default() };
+            usable.entry(role.clone()).or_default().insert((*harness).to_owned(), accounts);
+        }
+    }
+    Ok(usable)
+}
+
+/// `at` as RFC 3339 in UTC, to the second.
+fn rfc3339(at: Timestamp) -> String {
+    at.to_datetime().map_or_else(|| at.to_string(), |at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+}
+
 /// Exclude each candidate whose bindings hold a usage limit not yet reset at `now` (#4906): the
 /// harness reported it, and the credential stays unusable until the reset its notice states. The
 /// limit is the vendor's word, never a derived one; a candidate already excluded keeps its reason.
@@ -417,10 +522,7 @@ fn exclude_at_limit(alternatives: &mut [RequesterAlternatives], limits: &BTreeMa
 
 /// The exclusion reason of a credential at its usage limit, as `item`'s harness reported it.
 fn limited(item: &str, limit: &UsageLimitEntry) -> String {
-    let until = limit
-        .resets_at
-        .to_datetime()
-        .map_or_else(|| limit.resets_at.to_string(), |at| at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
+    let until = rfc3339(limit.resets_at);
     format!("at its usage limit until {until}, as {item} reported")
 }
 
@@ -564,7 +666,8 @@ async fn delivered_anywhere(accounts: &dyn AccountRecords, namespace: &str, bind
     Ok(provisions.iter().any(|provision| provision.spec.delivered.is_some()))
 }
 
-/// A requester the home pass found without a binding; it is bound under the admission lock.
+/// A requester the home pass found without a binding, such as one added after admission: a
+/// requester admission bound is never one, as its binding is written with its launch (#5052).
 pub struct Unbound {
     alternatives: RequesterAlternatives,
     /// The single subscription credential the admitted snapshot carried, which stays bound.
@@ -718,7 +821,7 @@ async fn reread(accounts: &dyn AccountRecords, namespace: &str, binding: &Bindin
         .ok_or_else(|| format!("account binding `{}` is gone", binding.name))
 }
 
-/// Bind requesters the home pass found without a binding; the caller holds the admission lock.
+/// Bind requesters the home pass found without a binding; one bound meanwhile keeps its binding.
 pub async fn bind_unbound(
     accounts: &dyn AccountRecords,
     namespace: &str,

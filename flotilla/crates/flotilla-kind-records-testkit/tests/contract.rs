@@ -6,10 +6,10 @@ use std::sync::Arc;
 use flotilla_kind_records_testkit::{
     contract::{self, Samples, Subject},
     memory_records,
-    samples::{Artifacts, Environments, Repositories},
+    samples::{Artifacts, Repositories},
     MemoryRecords, Profile,
 };
-use flotilla_resources::{engine_records::KindRecords, Artifact, Environment, Repository, Resource};
+use flotilla_resources::{engine_records::KindRecords, Artifact, Repository, Resource};
 
 struct InMemory<R: Resource, S> {
     records: Arc<MemoryRecords<R>>,
@@ -61,9 +61,4 @@ async fn a_plain_kind_in_memory_keeps_the_contract() {
 #[tokio::test]
 async fn a_kind_with_a_status_in_memory_keeps_the_contract() {
     contract::check::<Repository, _>(&InMemory::new(Repositories)).await;
-}
-
-#[tokio::test]
-async fn a_kind_the_engine_holds_in_memory_keeps_the_contract() {
-    contract::check::<Environment, _>(&InMemory::new(Environments)).await;
 }

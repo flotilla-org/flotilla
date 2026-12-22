@@ -33,6 +33,21 @@ pub(crate) fn observe_hook_attention(
     Ok(())
 }
 
+/// Terminal session `session_name`'s current launch at this home, if it has one.
+pub(crate) async fn current_launch(
+    reads: Arc<dyn LifecycleReads>,
+    session_name: &str,
+) -> Result<Option<flotilla_resources::terminal_records::TerminalRecord>, String> {
+    let session = session_name.to_owned();
+    // A store read: off the async workers.
+    tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+        let terminals = reads.terminals()?;
+        terminals.get(&session, Some(terminals.home()))
+    }))
+    .await
+    .map_err(|error| error.to_string())?
+}
+
 /// Record what a hook reports of the crew's AgentSession, the one session `session_name`'s newest
 /// launch here declares: its activity, with the harness's stop notice when it carried one, and the
 /// harness and thread the harness names. Each is
@@ -48,15 +63,9 @@ pub(crate) async fn record_agent_session(
 ) -> Result<(), String> {
     // A hook token can outlive its launch, so the launch is read rather than assumed: an
     // observation never creates an orphan record for a session with no launch here.
-    let (session, launch_reads) = (session_name.to_owned(), Arc::clone(&reads));
-    // A store read: off the async workers.
-    let launch = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let terminals = launch_reads.terminals()?;
-        terminals.get(&session, Some(terminals.home()))
-    }))
-    .await
-    .map_err(|error| error.to_string())??
-    .ok_or_else(|| format!("terminal session {session_name} has no launch here"))?;
+    let launch = current_launch(Arc::clone(&reads), session_name)
+        .await?
+        .ok_or_else(|| format!("terminal session {session_name} has no launch here"))?;
     let name = launch.crew_id().ok_or_else(|| format!("terminal launch {} is no agent's", launch.name))?.to_owned();
     let sessions = Arc::clone(primitives.sessions());
     let mut observe = None;

@@ -118,3 +118,67 @@ fn an_idle_overview_update_allocates_nothing() {
         wheelhouse_destroy(h);
     }
 }
+
+#[test]
+fn navigate_the_host_frame_without_a_renderer() {
+    use std::mem::MaybeUninit;
+    use wheelhouse_core::overview::navigation::{SpatialPick, SpatialPose};
+
+    unsafe {
+        let (h, current) = sidebar();
+        let mut error = ptr::null_mut();
+        idle(h, current, 0.);
+        assert_eq!(wheelhouse_overview_open(h, 30_000., &mut error), 1);
+        idle(h, current, 30_000.);
+        let frame = wheelhouse_overview_frame(h, 42_000., &mut error);
+        assert!(!frame.is_null());
+        assert_eq!((*frame).tile_count, 2);
+        let mut inputs = MaybeUninit::uninit();
+        let mut pose = SpatialPose::default();
+        assert_eq!(wheelhouse_spatial_camera(h, 1, 0, 42_000., 0, &mut pose), 0);
+        let busy = allocations(|| assert_eq!(wheelhouse_navigation_prepare(h, inputs.as_mut_ptr()), 1));
+        let mut inputs = inputs.assume_init();
+        assert_eq!(inputs.revision, (*frame).content_version);
+        assert_eq!(inputs.tile_count, 2);
+        let mut cursor = WheelhouseOverviewCursor::default();
+        let mut rects =
+            [WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0.4, y1: 0.8 }, WheelhouseOverviewRect { x0: 0.6, y0: 0., x1: 1., y1: 0.8 }];
+        assert_eq!(wheelhouse_overview_focus(frame, rects.as_ptr(), 2, &mut cursor, 1.6, 1, 0), 1);
+        let pick = SpatialPick { generation: 3, group: cursor.group, cluster: cursor.cluster, item: cursor.item };
+        assert_eq!(pick.item, (*(*frame).tiles.add(1)).item_id);
+        let mut dest = WheelhouseDestination::default();
+        let resolve =
+            |rev, dest: &mut WheelhouseDestination| wheelhouse_spatial_activate(h, rev, 0, pick.group, pick.cluster, pick.item, dest);
+        assert_eq!(resolve(inputs.revision, &mut dest), 0);
+        assert_eq!(wheelhouse_spatial_camera(h, 1, pick.group, 42_000., 0, &mut pose), 1);
+        assert_eq!(resolve(inputs.revision + 1, &mut dest), 0);
+        assert_eq!(wheelhouse_spatial_begin_pick(h, pick), 1);
+        assert_eq!(wheelhouse_spatial_finish_pick(h, SpatialPick { generation: 4, ..pick }), 0);
+        assert_eq!(wheelhouse_spatial_begin_pick(h, pick), 1);
+        assert_eq!(wheelhouse_spatial_drag(h, 20., 0., 800., 600.), 1);
+        assert_eq!(wheelhouse_spatial_finish_pick(h, pick), 0);
+        assert_eq!(wheelhouse_spatial_begin_pick(h, pick), 1);
+        assert_eq!(wheelhouse_spatial_finish_pick(h, pick), 1);
+        assert_eq!(resolve(inputs.revision, &mut dest), 1);
+        assert_eq!(dest.branch, pick.cluster);
+        assert_eq!(resolve(inputs.revision, &mut dest), 1);
+        assert_eq!(dest.item, pick.item);
+        assert_eq!(wheelhouse_spatial_up(h, &mut pose), 1);
+        assert_eq!(pose.branch, 0);
+        rects[1].x1 = 1.1;
+        assert_eq!(wheelhouse_overview_focus(frame, rects.as_ptr(), 2, &mut cursor, 1.6, 0, 0), usize::MAX);
+        assert_eq!(cursor.active, 0);
+        let steady = allocations(|| {
+            for i in 0..1000 {
+                assert_eq!(wheelhouse_navigation_prepare(h, &mut inputs), 1);
+                assert_eq!(wheelhouse_spatial_camera(h, 1, pick.group, 43_000. + f64::from(i), 0, &mut pose), 1);
+                assert_eq!(wheelhouse_overview_focus(frame, rects.as_ptr(), 2, &mut cursor, 1.6, -1, 0), 0);
+            }
+        });
+        eprintln!("navigation adapter first prepare {busy}, 1000 prepared camera and focus reads {steady}");
+        assert!(busy > 0);
+        assert_eq!(steady, 0);
+        wheelhouse_overview_frame_free(frame);
+        wheelhouse_destroy(h);
+    }
+}

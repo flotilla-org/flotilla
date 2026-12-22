@@ -450,6 +450,9 @@ _Avoid_: Query (for the whole), view, grouping (for the whole)
 One level of a Structure: by field, an item's values in one categorical field, or by relation, the item its Relation refers it to (its parent). Consecutive levels on one relation walk up the tree, the innermost by the parent, the next by the parent's parent; an item whose chain stops short has none there. An ancestor level counts from the other end: the item's ancestor a given depth below the root of its chain (the item itself at its own depth), so items at mixed depths group by the same level of their trees, a project and then a convoy, say. A first-of level takes the groups of the first of its alternatives that places the item: a local grouping if the item has one, else its tree. `GroupBy`.
 _Avoid_: Tier (a Header Band's), depth
 
+**Category order**:
+An optional list of values for a categorical Structure level (`GroupBy::OrderedField`). In ascending key order the listed values come first, then unlisted values in key order. Descending reverses ordinary keys. Mixed and overflow remain last. The first-value policy chooses the earliest listed value present, falling back to the source's first if none are listed. Reversing the display order does not change membership. A first-of alternative uses the list for choosing a value, while the combined level still sorts by its own keys.
+
 **Value Policy**:
 What a by-field level does with an item holding several values there, `each` (the default: a copy in the group of each value), `mixed` (one group of such items) or `first`; and with an item holding none, at any level, `overflow` (the default: an N/A group, sorted last, after the mixed group) or `hide` (in no group, counted as hidden). `Several` and `Missing`.
 _Avoid_: Multi-value mode, null handling
@@ -461,6 +464,9 @@ _Avoid_: Group Item (a grouped Grid's Summary Item), bucket, cluster
 **Narrowed Source**:
 A Group's members, as the query the response links it to: the same Structure narrowed through the group's key. Followed, it answers the next level's Groups, or past the last level a page of the group's members in the Structure's sort; members open lazily and page on their own. Clients follow these links and never build a query. `Group::members`, a `Query`.
 _Avoid_: Drill-down (a Grid cell's), child query, subquery
+
+**Membership**:
+Where one Item belongs under a Structure, as the keys of each applied level. The same item can belong to several groups at a level. A hidden child still counts in its parent. Test a Narrowed Source's path without paging in members or materialising every combination of keys. Recompute on a change of Structure or source facts. A Profile change leaves membership alone. See `binnacle_group::items::membership`.
 
 **Grouping Engine**:
 The one in-memory implementation of grouped queries (`binnacle_group::items::answer`), over any items read through `ItemRead`: `ItemStore`, a small table (`GroupedMemory::query`, which a Described Table answers through) and a host's own store. Its figures are the In-Memory Table Source's own aggregate arithmetic.

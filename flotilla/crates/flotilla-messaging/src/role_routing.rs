@@ -14,8 +14,6 @@ use crate::{
     ResourceError, TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
 };
 
-pub const FLEET_STORE_SENDER: &str = "system:fleet-store";
-
 /// A charter notice's record name: one per receiver, sender and charter revision.
 pub fn charter_notice_name(inbox: &flotilla_address::Address, sender: &flotilla_address::Address, revision: &str) -> String {
     flotilla_address::message_record_name(inbox.as_str(), sender.as_str(), &format!("charter@{revision}"))

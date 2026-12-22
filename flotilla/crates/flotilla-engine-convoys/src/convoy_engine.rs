@@ -20,6 +20,8 @@ use std::{
 
 use async_trait::async_trait;
 use flotilla_protocol::Subject;
+use flotilla_provisioning::engine::account::LaunchBindings;
+use flotilla_resources::account_access::PendingBinding;
 use flotilla_resources::{
     address::subject_address,
     convoy::engine::{
@@ -132,10 +134,27 @@ impl ConvoyEngine {
             + Send
             + 'static,
     ) -> Result<T, String> {
+        self.edit_opening(convoy, LaunchBindings::default(), plan).await
+    }
+
+    /// [`ConvoyEngine::edit`], opening `bindings` with its first edge ([`Convoys::edit_opening`]).
+    async fn edit_opening<T: Send + 'static>(
+        &self,
+        convoy: &ResourceObject<OldConvoy>,
+        bindings: LaunchBindings,
+        plan: impl FnMut(
+                &Resource<Convoy>,
+                &mut flotilla_state_machines::machines::convoy::MemoryConvoyWorld,
+            ) -> Result<(Vec<ConvoyEdge>, T), String>
+            + Send
+            + 'static,
+    ) -> Result<T, String> {
         let convoys = Arc::clone(&self.convoys);
         let name = self.target(convoy)?;
         let now = self.now();
-        let edited = tokio::task::spawn_blocking(carry(move || convoys.edit(&name, now, plan))).await.map_err(|error| error.to_string())?;
+        let edited = tokio::task::spawn_blocking(carry(move || convoys.edit_opening(&name, now, bindings, plan)))
+            .await
+            .map_err(|error| error.to_string())?;
         let applied = match &edited {
             Ok((applied, _)) => *applied,
             Err(error) => error.applied(),
@@ -290,7 +309,7 @@ impl EngineConvoys for ConvoyEngine {
             .map_err(|error| format!("reserve a launch of `{launch_of}`: {error:?}"))
     }
 
-    async fn admit_reserved(&self, convoy: &ResourceObject<OldConvoy>) -> Result<(), String> {
+    async fn admit_reserved(&self, convoy: &ResourceObject<OldConvoy>, bindings: &[PendingBinding]) -> Result<(), String> {
         let launch = convoy.metadata.name.clone();
         let request = map::request(convoy)?;
         if let Some(clash) = map::clash(&request) {
@@ -300,10 +319,11 @@ impl EngineConvoys for ConvoyEngine {
         let project = request.project.clone();
         let (convoys, now) = (Arc::clone(&self.convoys), self.now());
         let named = launch.clone();
+        let bindings = LaunchBindings::of(bindings);
         let admitted = tokio::task::spawn_blocking(carry(move || {
             // Admission read the project; the engine's gate reads that record.
             convoys.world(|world| world.projects.put(&Ref::new(project.as_str()), ()));
-            convoys.create_reserved(&named, request, rule, now)
+            convoys.create_reserved_opening(&named, request, rule, bindings, now)
         }))
         .await
         .map_err(|error| error.to_string())?;
@@ -739,7 +759,9 @@ impl EngineConvoys for ConvoyEngine {
         cause: OldCause,
         reason: &str,
         configured: Option<&ResourceObject<OldConvoy>>,
+        bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
+        let bindings = LaunchBindings::of(bindings);
         let cause = match cause {
             OldCause::Roll => RelaunchCause::Roll,
             OldCause::Failure => RelaunchCause::Failure,
@@ -750,7 +772,7 @@ impl EngineConvoys for ConvoyEngine {
         let after = crews(configured.unwrap_or(convoy));
         let works: BTreeSet<String> = works.iter().cloned().collect();
         let reason = reason.to_owned();
-        self.edit(convoy, move |current, _| {
+        self.edit_opening(convoy, bindings, move |current, _| {
             let spec = current.spec();
             let live = |name: &SeatName| spec.seat(name).is_some_and(|(_, seat)| !seat.retired);
             let configuration = request.as_ref().map(|request| relaunched_configuration(spec, request));

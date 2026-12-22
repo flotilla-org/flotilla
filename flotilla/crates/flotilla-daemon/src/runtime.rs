@@ -36,7 +36,6 @@ mod vessel_requests_controller;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 pub(crate) use terminal::{DELIVERY_CONFIRMATION_POLL, DELIVERY_CONFIRMATION_STABLE_FOR};
 
-use flotilla_admission::reconcilers::convoy_ensure::EnsureReconciler;
 use flotilla_config::ConfigStore;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, CodexCentralRefresher, CredentialStore};
@@ -87,7 +86,7 @@ use self::terminal::TerminalControllerRuntime;
 use crate::server::{change_stream::Replication, environment_sockets::EnvironmentSocketService};
 use crate::{
     blobs::TieredBlobStore,
-    kind_reads::{cascade_catalog, credential_reads, ensure_reads, receiver_catalog},
+    kind_reads::{cascade_catalog, credential_reads, receiver_catalog},
     resource_manifest::manifest_root_name,
     startup::{phase, result_phase},
     supervisor::ControllerSupervision,
@@ -250,6 +249,12 @@ impl DaemonRuntime {
             })),
         )
         .await;
+        // A started convoy's report is read from here for its starter's turn and `convoy.wait`.
+        daemon
+            .set_artifact_bodies(Arc::new(crate::artifact::BlobArtifactBodies {
+                blobs: Arc::clone(&blob_store) as Arc<dyn crate::blobs::BlobStore>,
+            }))
+            .await;
 
         // Host binary identity is a composition-root fact. Resolve the real
         // companion of this running daemon, never a fleet shell launcher whose
@@ -579,19 +584,6 @@ impl DaemonRuntime {
         let controller_metrics = Arc::new(flotilla_store::load_metrics::ControllerMetricsRegistry::default());
         let mut controller_state = None;
         let mut delivery_stop = None;
-        daemon
-            .install_convoy_ensure_reconciler(Arc::new(
-                EnsureReconciler::builder()
-                    .teardown(daemon.convoy_teardown())
-                    .reads(ensure_reads(&daemon.resource_reads()))
-                    .attentions(daemon.attentions())
-                    .home(daemon.node_id().clone())
-                    .clock(daemon.clock_for_scenarios())
-                    .manifest_roots(daemon.manifest_roots())
-                    .standing_roles(daemon.standing_roles())
-                    .build(),
-            ))
-            .await;
         if options.start_controllers {
             // ADR 0062: composed images are built by this host's build
             // service (the host's owned BuildKit builder) when a
@@ -1563,7 +1555,7 @@ fn spawn_convoy_controller(
                 daemon.crew_message_path(),
             )
             .with_forges(daemon.forge_records())
-            .with_change_requests(surface.keyed(), daemon.change_request_stale_after())
+            .with_change_requests(surface.keyed(), daemon.crew().change_request_stale_after())
             .with_artifacts(surface.keyed())
             .with_landing_evidence_stale_after(LANDING_EVIDENCE_TTL)
             .with_prepared_snapshot_gc(flotilla_store::PreparedSnapshotGarbageCollector::new(
@@ -1592,7 +1584,7 @@ fn spawn_convoy_controller(
                     Arc::clone(home.memory()),
                     daemon.host_records(),
                     daemon.crew_message_path(),
-                    daemon.reconciler_wakes(namespace_string.clone()),
+                    daemon.crew().reconciler_wakes(namespace_string.clone()),
                     daemon.convoy_wakes(),
                 )
             });

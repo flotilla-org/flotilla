@@ -5,10 +5,9 @@ use flotilla_messaging::*;
 use flotilla_protocol::NodeId;
 use flotilla_resources::{
     Convoy, ConvoySpec, CrewDefaults, FleetDesignation, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference,
-    MessageRelation, MessageSpec, MessageStatus, MessageStatusPatch, ObjectMeta, Project, ProjectSpec, ReadResourceList,
-    ReadResourceObject, ResolvedMessageReceiver, Resource, ResourceObject, ResourceProvenance, RoleDefinition, RoleSubscription,
-    StatusPatch, TerminalSession, TerminalSessionPhase, TerminalSessionStatus, CONVOY_LABEL, ENSURED_FROM_ANNOTATION, ROLE_LABEL,
-    VESSEL_LABEL, VESSEL_REF_LABEL,
+    MessageRelation, MessageSpec, MessageStatus, ObjectMeta, Project, ProjectSpec, ReadResourceList, ReadResourceObject, Resource,
+    ResourceObject, ResourceProvenance, RoleDefinition, RoleSubscription, TerminalSession, TerminalSessionPhase, TerminalSessionStatus,
+    CONVOY_LABEL, ENSURED_FROM_ANNOTATION, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
 };
 use flotilla_store::{CascadeCatalog, CascadeDeclarations, ViewSnapshot};
 use hegel::generators as gs;
@@ -27,35 +26,6 @@ fn spec(reference: Option<MessageReference>, expectation: MessageExpectation) ->
         .maybe_subject(reference)
         .expectation(expectation)
         .build()
-}
-
-// A waiting rung keeps its original since timestamp while its reason is
-// unchanged. Delivery evidence prevents a later wait or duplicate delivery
-// from revoking acceptance or changing the resolved holder.
-#[hegel::test]
-fn repeated_wait_and_delivery_preserve_evidence(tc: hegel::TestCase) {
-    let elapsed = tc.draw(gs::integers::<i64>().min_value(0).max_value(100));
-    let mut status = MessageStatus::default();
-    let wait = MessageStatusPatch::Wait { phase: MessagePhase::Deliverable, reason: "waiting for turn boundary".into(), at: at(10) };
-    wait.apply(&mut status);
-    let original = status.clone();
-    MessageStatusPatch::Wait { phase: MessagePhase::Deliverable, reason: "waiting for turn boundary".into(), at: at(10 + elapsed) }
-        .apply(&mut status);
-    assert_eq!(status, original);
-    let receiver = ResolvedMessageReceiver::builder()
-        .crew_id("crew".into())
-        .session("terminal".into())
-        .delivered_at(at(110))
-        .evidence("acknowledged".into())
-        .build();
-    let delivery = MessageStatusPatch::Delivered { receiver, at: at(110) };
-    delivery.apply(&mut status);
-    let delivered = status.clone();
-    wait.apply(&mut status);
-    delivery.apply(&mut status);
-    assert_eq!(status, delivered);
-    Message::validate_status_update(Some(&original), &status).expect("valid delivery");
-    assert!(Message::validate_status_update(Some(&delivered), &original).is_err());
 }
 
 // Status writes require a reason on every waiting rung and a resolved holder

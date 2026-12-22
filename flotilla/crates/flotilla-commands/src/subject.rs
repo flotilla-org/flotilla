@@ -78,16 +78,6 @@ impl SubjectArgs {
             (None, None) => Ok(None),
         }
     }
-
-    pub(crate) fn write(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        if let Some(subject) = &self.subject {
-            write!(f, " {}", quote_value(subject))?;
-        }
-        if let Some(subject) = &self.explicit_subject {
-            write!(f, " --subject {}", quote_value(subject))?;
-        }
-        Ok(())
-    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

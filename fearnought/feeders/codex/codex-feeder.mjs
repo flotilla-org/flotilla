@@ -90,6 +90,13 @@ const setStatus = (thread, value) => {
   publish(thread, 'status', 'application/json', value);
 };
 
+// What the app-server reports of the account's usage windows, as it wrote it: the
+// `account/rateLimits/read` result, then each `account/rateLimits/updated`'s params.
+// They are the account's, not a thread's, so the served thread carries them.
+const publishRateLimits = (reported) => {
+  if (main && reported?.rateLimits) publish(main, 'rate-limits', 'application/json', reported);
+};
+
 const route = (thread, ...parts) => ['', 'threads', thread.id, ...parts].map(encodeURIComponent).join('/');
 
 // A thread's declaration: what its watchers may do and what lists it. A
@@ -330,6 +337,7 @@ const TURN_ENDS = { completed: 'completed', interrupted: 'cancelled', failed: 'f
 
 function onNotification(m, p) {
   if (m === 'skills/changed') { publishCommands(true); return; }
+  if (m === 'account/rateLimits/updated') { publishRateLimits(p); return; }
   const thread = threads.get(p?.threadId);
   if (!thread) {
     if (!p?.threadId || !main) return;
@@ -731,6 +739,9 @@ ws.addEventListener('open', async () => {
   }
   await listTitles();
   await publishCommands();
+  // Once, when the thread is served: later figures arrive as updates. A login with no
+  // ChatGPT plan has none to read.
+  await request('account/rateLimits/read', {}).then(publishRateLimits, () => {});
   say(`thread ${main.id}: ${turns} turns of history\n`);
   controls();
 });

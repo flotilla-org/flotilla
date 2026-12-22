@@ -6,8 +6,6 @@
 
 pub mod environment;
 pub mod native_process;
-#[cfg(target_os = "linux")]
-pub mod native_terminal;
 
 use std::{
     collections::HashMap,
@@ -158,11 +156,6 @@ impl DiscoveryMockRunner {
     pub fn saw_cwd(&self, cwd: &Path) -> bool {
         self.seen_cwds.lock().expect("lock poisoned").iter().any(|p| p == cwd)
     }
-
-    #[allow(dead_code)]
-    pub fn exists_call_count(&self, cmd: &str) -> usize {
-        self.exists_calls.lock().expect("lock poisoned").iter().filter(|(called, _)| called == cmd).count()
-    }
 }
 
 pub fn init_git_repo(path: &Path) {
@@ -208,11 +201,6 @@ pub struct FakeDiscoveryProviders {
 impl FakeDiscoveryProviders {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    pub fn with_checkout_manager(mut self, provider: Arc<dyn Vcs>) -> Self {
-        self.checkout_manager = Some(provider);
-        self
     }
 
     pub fn with_change_request(mut self, provider: Arc<dyn ChangeRequestTracker>) -> Self {
@@ -659,21 +647,8 @@ impl FakeVcsStateBuilder {
         self
     }
 
-    pub fn remote_branch(mut self, name: impl Into<String>) -> Self {
-        self.remote_branches.push(name.into());
-        self
-    }
-
     pub fn checkout(self, branch: impl Into<String>) -> CheckoutBuilder {
         CheckoutBuilder::new(self, branch.into())
-    }
-
-    /// Add a [`Checkout`] directly without going through the builder DSL.
-    ///
-    /// Useful when a test needs full control over the checkout fixture.
-    pub fn checkout_raw(mut self, path: impl Into<PathBuf>, checkout: Checkout) -> Self {
-        self.checkouts.push((path.into(), checkout));
-        self
     }
 
     pub fn commit(mut self, info: CommitInfo) -> Self {
@@ -828,12 +803,6 @@ impl FakeCheckoutManager {
     pub fn from_state(state: Arc<RwLock<FakeVcsState>>) -> Self {
         Self { state }
     }
-
-    /// Pre-seed the checkout store. Compatible with tests that build
-    /// [`Checkout`] structs directly.
-    pub async fn add_checkouts(&self, checkouts: Vec<(PathBuf, Checkout)>) {
-        self.state.write().expect("FakeCheckoutManager state poisoned").checkouts.extend(checkouts);
-    }
 }
 
 #[async_trait::async_trait]
@@ -940,10 +909,6 @@ impl FakeTerminalPool {
 
     pub async fn remove_session(&self, session_name: &str) {
         self.sessions.lock().await.retain(|session| session.session_name != session_name);
-    }
-
-    pub async fn set_liveness_override(&self, result: Result<TerminalSessionLiveness, String>) {
-        *self.liveness_override.lock().await = Some(result);
     }
 
     pub async fn set_captured_screen(&self, session_name: &str, screen: &str) {
@@ -1256,42 +1221,6 @@ impl Factory for FakeTerminalPoolFactory {
     }
 }
 
-/// Build a `DiscoveryRuntime` with fake providers injected.
-///
-/// The returned runtime has no host/repo detectors (environment assertions
-/// are irrelevant since the fake factories always succeed). Suitable for
-/// integration tests and RL environments where you want deterministic
-/// provider data without probing the real filesystem.
-pub fn fake_discovery_with_providers(
-    checkout_manager: Option<Arc<dyn Vcs>>,
-    change_request: Option<Arc<dyn ChangeRequestTracker>>,
-    issue_tracker: Option<Arc<dyn IssueProvider>>,
-) -> DiscoveryRuntime {
-    fake_discovery_with_provider_set(
-        FakeDiscoveryProviders::new()
-            .with_checkout_manager_opt(checkout_manager)
-            .with_change_request_opt(change_request)
-            .with_issue_tracker_opt(issue_tracker),
-    )
-}
-
-impl FakeDiscoveryProviders {
-    fn with_checkout_manager_opt(mut self, provider: Option<Arc<dyn Vcs>>) -> Self {
-        self.checkout_manager = provider;
-        self
-    }
-
-    fn with_change_request_opt(mut self, provider: Option<Arc<dyn ChangeRequestTracker>>) -> Self {
-        self.change_request = provider;
-        self
-    }
-
-    fn with_issue_tracker_opt(mut self, provider: Option<Arc<dyn IssueProvider>>) -> Self {
-        self.issue_tracker = provider;
-        self
-    }
-}
-
 /// Internal factory that wraps a pre-built `Arc<dyn Vcs>`.
 /// Used by `fake_discovery_with_provider_set` when a caller supplies an
 /// `Arc<dyn Vcs>` directly (e.g. from existing tests).
@@ -1374,17 +1303,6 @@ fn fixed_available_space_probe() -> Arc<dyn flotilla_provider_runtime::available
     }
 
     Arc::new(FixedAvailableSpaceProbe)
-}
-
-/// Build a [`DiscoveryRuntime`] with [`FakeCheckoutManager`]
-/// both backed by the given [`FakeVcsState`].
-///
-/// This is the preferred way to set up a minimal runtime for tests that need
-/// VCS and checkout data without running real git processes.
-pub fn fake_vcs_discovery(state: Arc<RwLock<FakeVcsState>>) -> DiscoveryRuntime {
-    let mut runtime = fake_discovery(false);
-    runtime.factories.vcs = vec![Box::new(FakeVcsFactory::new(state))];
-    runtime
 }
 
 // The contract lives beside the trait; this crate's fake and the provider

@@ -321,19 +321,20 @@ async fn a_stalled_crew_resumes_on_supervision_and_lands() {
 // creation wakes keeps it.
 #[tokio::test(start_paused = true)]
 async fn access_deliveries_go_when_their_convoy_or_place_ends_and_the_convoy_retires() {
-    use flotilla_resources::{access_delivery::access_key, AccessDelivery, AccessDeliverySpec, Environment};
+    use flotilla_resources::{access_delivery::access_key, AccessDelivery, AccessDeliverySpec};
 
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("a supervisable stall", stalled(&name)).await;
     let launch_of = flotilla_resources::convoy::launch_of(&name).to_owned();
     let environment = fleet
-        .wait("the crew's environment", |environment: &ResourceObject<Environment>| {
-            environment.metadata.name.starts_with(&format!("env-{launch_of}-"))
+        .wait_row("the crew's environment", "environment", "", |row| {
+            row["resource.name"].as_str().is_some_and(|name| name.starts_with(&format!("env-{launch_of}-")))
         })
-        .await
-        .metadata
-        .name;
+        .await["resource.name"]
+        .as_str()
+        .expect("its name")
+        .to_owned();
     // `env-<convoy>-<work>-<n>`: the coder's work, whose crew the access is delivered to.
     let work = environment
         .strip_prefix(&format!("env-{launch_of}-"))
@@ -1074,8 +1075,6 @@ async fn the_standing_governor_resumes_a_stalled_coder() {
 // no `:` or `/`, which Docker refuses with "too many colons".
 #[tokio::test(start_paused = true)]
 async fn a_standing_roles_environment_takes_a_docker_safe_name() {
-    use flotilla_resources::Environment;
-
     let fleet = TestDaemon::builder().start().await;
     for catalog::CatalogDocument { kind, name, document } in
         catalog::standing_governor_documents(&catalog_forge_url(&fleet).await).expect("governor documents")
@@ -1093,11 +1092,12 @@ async fn a_standing_roles_environment_takes_a_docker_safe_name() {
     assert!(governor.contains(':') && governor.contains('/'), "a standing launch is named in address form: {governor}");
     fleet.wait("the governor Active", in_phase(&governor, ConvoyPhase::Active)).await;
     fleet
-        .wait("the governor's vessel's environment", |environment: &ResourceObject<Environment>| {
-            environment.metadata.name.contains("governor")
+        .wait_row("the governor's vessel's environment", "environment", "", |row| {
+            row["resource.name"].as_str().is_some_and(|name| name.contains("governor"))
         })
         .await;
-    let environments: Vec<String> = fleet.list::<Environment>().await.into_iter().map(|environment| environment.metadata.name).collect();
+    let environments: Vec<String> =
+        fleet.rows("environment", "").await.into_iter().filter_map(|row| row["resource.name"].as_str().map(str::to_owned)).collect();
     // Docker's container name rule, which also keeps the name one path component.
     for name in &environments {
         let mut chars = name.chars();
@@ -1654,6 +1654,16 @@ async fn a_failing_standing_crew_relaunches_in_its_convoy_until_held_and_resumes
     let CommandValue::ConvoyExplanation(explained) = fleet.execute(explain.clone()).await else { panic!("an explanation") };
     assert_eq!(explained.launches.len(), 3, "the hold holds until a person acknowledges it");
 
+    // The standing role hears no replies: an answer is refused with why, and the hold still waits
+    // (#5060).
+    let answered = fleet
+        .execute(CommandAction::PersonAnswer { namespace: Some(NAMESPACE.into()), message: item.message.clone(), body: "ok".into() })
+        .await;
+    let CommandValue::Error { message: refused } = answered else { panic!("an answer to the standing role is refused: {answered:?}") };
+    assert!(refused.contains("the fleet's `standing` role, which hears no replies"), "{refused}");
+    let CommandValue::PersonInbox(listing) = fleet.execute(inbox.clone()).await else { panic!("a person inbox") };
+    assert!(listing.items.iter().any(|left| left.message == item.message), "a refused answer leaves the hold waiting");
+
     fleet.vendor().refuse_provisioning(false);
     let acknowledged =
         fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() }).await;
@@ -1984,24 +1994,21 @@ macro_rules! replication_kinds {
     };
 }
 
-// Each kind the stalled crew and the fixtures make. Clone and Environment are home-local by
-// design (ReplicationClass::None): checked to stay home. Not here, as no stalled dummy crew makes
-// them: AccountBinding and AccountProvision (written only by the account controllers),
-// ManifestRoot (only by a home's manifest reconciler), and Checkout and ImageBuild, whose engine
-// records the resource commands do not yet read. Message's log following is engine_only's
+// Each kind the stalled crew and the fixtures make. Not here, as no stalled dummy crew makes
+// them: AccountBinding and AccountProvision (written only by the account controllers) and
+// ManifestRoot (only by a home's manifest reconciler); nor Clone, Environment, Checkout and
+// ImageBuild, which the resource commands no longer serve: they are the engine's tables (#5086). Message's log following is engine_only's
 // `messages_reach_a_peer_by_log_following`; a build demanded at another home is provisioning's
 // `a_build_demanded_at_another_home_is_built_and_read_at_its_builder`.
 replication_kinds!(
     AccessDelivery,
     Artifact,
     ChangeRequest,
-    Clone,
     Convoy,
     ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
     CrewDefaults,
-    Environment,
     FleetDesignation,
     Forge,
     FulfilmentKind,
