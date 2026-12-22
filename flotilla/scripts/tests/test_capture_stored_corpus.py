@@ -311,7 +311,7 @@ class StoreReplayTest(unittest.TestCase):
         self.assertEqual(calls[first:], [False, True, True])
         self.assertGreater(first, 3)
         self.assertEqual(lines_seen[0], "store/Message: 2 resources")
-        self.assertIn("2 shapes, 1 searched, 1 kept", lines_seen[-1])
+        self.assertTrue(lines_seen[-1].endswith(f"2 shapes, 1 searched, 1 kept, {len(calls)} replays"), lines_seen[-1])
 
     def test_a_feed_that_replays_masked_keeps_nothing(self):
         ((_, (documents, _, kept)),) = capture.capture_store(self.lines, self.masker, lambda feed: True).items()

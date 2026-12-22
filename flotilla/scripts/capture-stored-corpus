@@ -464,10 +464,8 @@ class Replay:
     def __init__(self, command, root):
         self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.error = None
-        self.calls = 0
 
     def __call__(self, feed):
-        self.calls += 1
         self.process.stdin.write(json.dumps(feed) + "\n")
         self.process.stdin.flush()
         verdict = self.process.stdout.readline().strip()
@@ -526,6 +524,13 @@ def capture_store(lines, masker, replay, progress=lambda line: None):
     def masking(keep=frozenset()):
         return FeedMasker(store_masker(masker.salt, keep))
 
+    calls = 0
+
+    def check(feed):
+        nonlocal calls
+        calls += 1
+        return replay(feed)
+
     feeds = {}
     for line in lines:
         if line.strip():
@@ -544,12 +549,12 @@ def capture_store(lines, masker, replay, progress=lambda line: None):
             if shape(masked) in seen:
                 continue
             seen.add(shape(masked))
-            if not replay(masked):
+            if not check(masked):
                 # Every piece masking acts on, and every key whole, so a string masked in one
                 # place and kept in another (a field name, a variant's name) can be kept.
                 units = sorted({atom for text in set(strings(original)) for atom in Masker.atoms(text)} | set(keys(original)))
                 def replays(keep):
-                    return replay(masking(keep).feed(original))
+                    return check(masking(keep).feed(original))
                 if not replays(units):
                     raise RuntimeError(f"{kind}: a captured resource does not replay even unmasked: {replay.error}")
                 given = kept & set(units)
@@ -561,7 +566,7 @@ def capture_store(lines, masker, replay, progress=lambda line: None):
             documents.append(masked)
             progress(
                 f"store/{kind}: resource {number}/{len(originals)}, {len(seen)} shapes, {searched} searched, "
-                f"{len(kept)} kept, {getattr(replay, 'calls', 0)} replays"
+                f"{len(kept)} kept, {calls} replays"
             )
         captured[kind] = (distinct(documents), len(originals), sorted(kept))
     return captured
