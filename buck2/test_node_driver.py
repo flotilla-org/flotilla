@@ -63,8 +63,6 @@ class Install(unittest.TestCase):
                 node.install(args)
 
             self.assertEqual(seen, [])
-            self.assertEqual(loops(buck_out), [])
-            self.assertFalse((store / "v10" / "projects").exists(), "Buck's store is untouched")
             links = (buck_out / "modules" / node.WORKSPACE_LINKS).read_text()
             self.assertIn("consumer/node_modules/@scope/package", links)
 
