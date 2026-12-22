@@ -450,9 +450,11 @@ pub trait AccountRecords: Send + Sync {
     async fn regrant(&self, namespace: &str, binding: &BindingRecord, grants: BTreeMap<GrantName, GrantScope>) -> Result<(), String>;
     /// Appends the credential's next authorisation epoch to an open binding.
     async fn observe_epoch(&self, namespace: &str, binding: &BindingRecord, epoch: EpochEntry) -> Result<(), String>;
-    /// The usage limit a requester's harness reports now (#4906), by role, for `convoy`'s
-    /// requesters: the stop notice its AgentSession holds with the reset time the notice states.
-    async fn reported_limits(&self, namespace: &str, convoy: &str) -> Result<BTreeMap<String, UsageLimitEntry>, String>;
+    /// The usage limit a harness running on `binding`'s credential reports now (#4906): the stop
+    /// notice its AgentSession holds with the reset time the notice states. A session reports of
+    /// the credential its launch was given, so one launched on an earlier binding's says nothing
+    /// of this one, whenever its report arrives (#5139).
+    async fn reported_limit(&self, namespace: &str, binding: &BindingRecord) -> Result<Option<UsageLimitEntry>, String>;
     /// Appends a usage limit the requester's harness reported to an open binding, answering
     /// whether it did: the latest one again, or one reported before the binding opened, records
     /// nothing.
