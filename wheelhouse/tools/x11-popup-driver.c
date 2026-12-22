@@ -73,7 +73,11 @@ main(int argc, char **argv)
 {
   assert(argc >= 2);
   Display *display = XOpenDisplay(NULL);
-  assert(display != NULL);
+  if(display == NULL)
+  {
+    fprintf(stderr, "x11-popup-driver %s: cannot connect to the X server at %s\n", argv[1], XDisplayName(NULL));
+    return 1;
+  }
   Window root = DefaultRootWindow(display);
   char name[64];
   snprintf(name, sizeof(name), "_NET_WM_CM_S%d", DefaultScreen(display));
