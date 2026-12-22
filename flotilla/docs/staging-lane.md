@@ -16,8 +16,8 @@ forge; its pass or fail is the lane's health signal. The scripts are in
 | `setup-driver` | the build host, once | installs the driver's scripts and its `systemctl --user` timer |
 | `publish` | a machine that reaches every step's host (below) | refreshes the lane's scripts, uploads the generation to the package store, then commits `channels/staging.json` (or, with a local channel, copies the generation to each host and moves each host's channel file) |
 | `upload-generation` | (run by `publish` where the package write token is) | fetches the generation from the relay host, checks it against its `generation.json`, and uploads it |
-| `setup-host` | each lane host, once | writes `daemon.toml` (`fleet = "staging"`, so a lane host never follows a lab host its Tender trusts, a `[dummy_fleet]` and its shared forge, no real credential), `fleet-follow.json` (`after_install`) and `~/staging-lane/lane.json` |
-| `setup-drydock` | each lane host, run by `setup-host` and by `publish` before each install | declares this user's rootless Docker Engine to drydockd: it reads the engine's `/info` and refuses unless it is rootless and uses the systemd cgroup driver (drydock's `docker_engine` refuses a sized launch on an engine that does not enforce memory and CPU limits), then writes `~/.config/drydock/drydock.toml` (one `docker_engine` instance, `<name>-docker`) and names drydockd's socket under `daemon.toml`'s `[drydock]` |
+| `setup-host` | each lane host, once | describes the host to [`setup-fleet-host`](host-setup.md), which writes its configuration as for any fleet's host, and writes the lane's own `~/staging-lane/lane.json`. What it adds is the lane's: `fleet = "staging"` (so a lane host never follows a lab host its Tender trusts), a `[dummy_fleet]` with its shared forge and no real credential, and the scenario as `after_install` |
+| `setup-drydock` | each lane host, by `publish` before each install | the lane's one drydock instance, `<name>-docker`, on this user's rootless Docker Engine: `setup-fleet-host --drydockd-only` checks that engine, running a container with limits, and brings `drydock.toml` up to date |
 | `scenario` | each lane host | the health check, below |
 | `after-install` | (the follower's `after_install`) | waits (up to 10 minutes, following the peer's follower journal) for the peer to report the same generation installed, since one channel commit wakes both hosts, then runs `scenario` for it |
 
@@ -49,7 +49,8 @@ scripts/staging-lane/publish --config ~/.config/flotilla/staging-lane-publish.js
 `publish` reads where each step runs from its configuration (the format is in the
 script's help):
 
-1. it refreshes `~/staging-lane/bin` on each lane host from the checkout it runs in,
+1. it refreshes `~/staging-lane/bin` on each lane host from the checkout it runs in
+   (`setup-fleet-host` and `fleet-install` go in its `installer/`),
    runs `setup-drydock` there, so the install that follows starts drydockd on the host's
    Docker Engine, and copies the generation's `dummy-fleet-catalog` to
    `~/staging-lane/catalog/<generation>/`;
