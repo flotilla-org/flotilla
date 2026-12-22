@@ -202,53 +202,91 @@ model are separate axes: `--agent claude-code:opus` and
 ### Weighted model and harness draw
 
 With no `--agent` for its capability, admission draws each agent role's model
-and harness (#4783) from the fleet's `DispatchWeights` record named `fleet`, or
-the built-in weights when the fleet holds none. The built-in weights choose what
-the retired seeded table did: `code` and `coding` run `codex` on its default
-model, `review` and `code-review` run `claude-code` on `opus`, and `governor`
-runs `claude-code` on `fable`. Every weight shape is provisional.
+family, harness and version (#4783, #5044) from the fleet's `DispatchWeights`
+record named `fleet`, or the built-in weights when the fleet holds none. The
+built-in weights choose what the retired seeded table did: `code` and `coding`
+run `codex` on its default model, `review` and `code-review` run `claude-code`
+on `opus`, and `governor` runs `claude-code` on `fable`. Every weight shape is
+provisional.
 
 ```yaml
 apiVersion: flotilla.work/v1
 kind: DispatchWeights
 metadata: { name: fleet }
 spec:
-  models:            # capability -> neutral model -> base weight
+  models:            # capability -> model family -> base weight
     code: { codex-default: 1, claude-opus: 3 }
-  features:          # feature -> neutral model -> multiplier (0 excludes)
-    ui: { codex-default: 0 }
-  harnesses:         # harness -> its weight and how it spells each model it runs
+  features:          # feature -> when it applies, and family -> multiplier (0 excludes)
+    ui:
+      applies_when: The task changes what a person sees in the TUI or a web page.
+      multipliers: { codex-default: 0 }
+  harnesses:         # harness -> its weight and its own names for each family it runs
     codex: { weight: 1, models: { codex-default: "" } }
-    claude-code: { weight: 1, models: { claude-opus: opus } }
+    claude-code:
+      weight: 1
+      models:
+        claude-opus: { opus: 9, claude-opus-5-5: 1 }   # weighted versions
+        claude-fable: fable                            # one name
   surface_default: cli
 ```
 
-The draw:
+Base rows and features name model families, never a harness's own names. Under
+each harness a family is that harness's one name for it, or a weighted set of
+its names, aliases or exact versions. Going back to an old version, or running a
+mixture, is an edit there; it touches neither the base rows nor the features. An
+empty name runs the harness's default model. A feature row is bare multipliers,
+or `applies_when` (the sentence saying when a task carries the feature) beside
+`multipliers`. A family with one name and a feature row with no sentence are
+written in the shape older builds read.
 
-1. drops each harness that has no shape running in the surface (`--surface`, or
-   `surface_default`): `cli` is the terminal (`tui`), `agent-view` any shape
-   but `tui`, and `any` either;
-2. drops each model no harness left runs;
-3. draws the model from the capability's base row times each feature's
+The draw checks accounts before the model:
+
+1. finds the accounts usable for this start: for each harness that declares
+   account access (Claude Code's `claude:subscription`), the credentials a
+   `CredentialGrant` grants the project and role, less any at a usage limit its
+   harness reported that has not reset. A role pinned with `--account` can use
+   only that credential;
+2. drops each harness no usable account can run, naming each account and why
+   (with its reset), and each harness that has no shape running in the surface
+   (`--surface`, or the workflow's own, or `surface_default`): `cli` is the
+   terminal (`tui`), `agent-view` any shape but `tui`, and `any` either. A
+   harness that declares no account access (Codex) is never dropped for want of
+   an account, except for a role pinned with `--account`;
+3. drops each family no harness left runs;
+4. draws the family from the capability's base row times each feature's
    multiplier, normalised;
-4. draws a harness, by weight, among those running that model.
+5. draws a harness, by weight, among those running that family;
+6. draws the version: one of that harness's names for the family, by weight. A
+   family with one name draws nothing here.
 
-A convoy's features are its issues' labels at dispatch and each `--feature`
-it is started with; `convoy explain` lists them with their source. The role's
-agent, model and shape are recorded in the convoy's cascade at layer `sampled`
-with the probability each was drawn with and the weights' version
-(`fleet@<revision>`, or `builtin`), and `convoy explain` prints each drawn
-setting with them. The working (the base row, the multipliers, what was dropped
-and why, both distributions, and the seed) is the `dispatch.draw` span. A choice
-the workflow or a role definition fixes is a pin the draw keeps, and
-`--agent` skips the draw for its capability. A standing convoy draws again at
-each re-admission. A role with nothing left to draw is refused at admission.
+Placement then places the work, and the account is drawn among the usable ones
+the chosen host holds. When nothing is left to draw, the start is refused with
+each reason a harness or family was dropped and the earliest account reset.
+
+A feature belongs to the dispatched task: each `--feature` a convoy is started
+with, and its issues' labels at dispatch, one source of them; a convoy with no
+issue draws with its `--feature`s alone. No feature or label name is known to
+the code: a new convention is a new feature row. `convoy explain` lists a
+convoy's features with their source. The role's agent, model family, version and
+shape are recorded in the convoy's cascade at layer `sampled` with the
+probability each was drawn with and the weights' version (`fleet@<revision>`, or
+`builtin`), as `roles.<role>.agent`, `.model` (the family), `.version` (the
+harness's name drawn) and `.shape`; `convoy explain` prints each drawn setting
+with them. The working (the base row, the multipliers and each applied feature's
+sentence, the usable accounts per harness, what was dropped and why, the
+distributions, and the seed) is the `dispatch.draw` span. A choice the workflow
+or a role definition fixes is a pin the draw keeps, and `--agent` skips the draw
+for its capability. A `--account` pin is recorded as `roles.<role>.account` at
+the dispatch layer. A standing convoy draws again at each re-admission. A role
+with nothing left to draw is refused at admission.
 
 Edit the fleet's record through the `dispatchweights` table's verbs (`fleet`
-subject): `fleet.weigh` sets a base weight, a feature multiplier or a
-harness's weight; `fleet.spell` names how a harness spells a model it runs;
-`fleet.drop` removes a cell or a row; and `fleet.surface` sets the default
-surface. Create the first record with `flotilla resource apply`.
+subject): `fleet.weigh` sets a base weight, a feature multiplier, a feature's
+`applies_when` sentence or a harness's weight; `fleet.spell` names how a harness
+runs a family, and with a `weight` adds one of its names to the family's
+weighted versions; `fleet.drop` removes a cell, one version (`spelling`) or a
+row; and `fleet.surface` sets the default surface. Create the first record with
+`flotilla resource apply`.
 
 ## Convoy placement admission
 

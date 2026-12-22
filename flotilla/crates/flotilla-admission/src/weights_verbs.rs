@@ -1,11 +1,14 @@
 //! The fleet's dispatch weights edited through binnacle's general table and verb surface (#4783):
 //! the `fleet` subject is the fleet's DispatchWeights record (see `flotilla_store::register_subjects`),
 //! and each verb here rewrites one cell of it, presented by `verbs/fleet.yaml`. Every weight shape
-//! is provisional; the verbs edit whatever the record holds.
+//! is provisional; the verbs edit whatever the record holds, including a family's weighted
+//! versions and the sentence saying when a feature applies (#5044).
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use flotilla_resources::{DispatchSurface, DispatchWeights, DispatchWeightsSpec, HarnessWeights, InputMeta, ResourceError, Weight};
+use flotilla_resources::{
+    DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, HarnessWeights, InputMeta, ResourceError, Weight,
+};
 use flotilla_store::kind_ports::KindKeyed;
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
@@ -21,34 +24,43 @@ pub fn register_verbs(registry: &mut VerbRegistry, weights: Arc<dyn KindKeyed<Di
     registry.present(flotilla_verbs::presentations(VERBS))
 }
 
-/// Sets one weight: a capability's base weight for a model (`models`), a feature's multiplier
-/// for a model (`features`), or a harness's own weight (`harnesses`, no model). Setting a weight
-/// it already holds changes nothing.
+/// Sets one weight: a capability's base weight for a model family (`models`), a feature's
+/// multiplier for a family (`features`), or a harness's own weight (`harnesses`, no model). A
+/// feature row also takes the sentence saying when the feature applies, with or without a
+/// multiplier; a feature not yet named is added. Setting what it already holds changes nothing.
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "fleet.weigh", subject = "fleet", effect = "write", idempotent)]
-struct WeighParams {
+pub(crate) struct WeighParams {
     /// `models`, `features` or `harnesses`.
     #[param(options("models", "features", "harnesses"))]
     table: String,
     /// The capability, the feature or the harness.
     row: String,
-    /// The model; none for a harness's own weight.
+    /// The model family; none for a harness's own weight or a feature's sentence alone.
     model: Option<String>,
-    /// A finite number of at least 0. 0 excludes the model (or the harness).
-    weight: f64,
+    /// A finite number of at least 0. 0 excludes the family (or the harness). Required except
+    /// for a feature's sentence alone.
+    weight: Option<f64>,
+    /// For a feature: when a task carries it, in one sentence.
+    applies_when: Option<String>,
 }
 
-/// Sets how a harness spells a model it runs, adding the model to those it runs; an empty
-/// spelling runs the harness's default. A harness not yet named is added at weight 1.
+/// Sets how a harness names a model family it runs, adding the family to those it runs; an empty
+/// name runs the harness's default. Without a weight the family is that one name; with one, the
+/// name joins the family's weighted versions at that weight, a family's single name joining at
+/// weight 1. A harness not yet named is added at weight 1.
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "fleet.spell", subject = "fleet", effect = "write", idempotent)]
 struct SpellParams {
     harness: String,
     model: String,
     spelling: Option<String>,
+    /// The name's weight among the family's versions: a finite number of at least 0.
+    weight: Option<f64>,
 }
 
-/// Removes one cell, or a whole row when no model is given.
+/// Removes one cell, or a whole row when no model is given. With a spelling, removes only that
+/// version of a harness's family, the family going with its last version.
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "fleet.drop", subject = "fleet", effect = "destructive", idempotent)]
 struct DropParams {
@@ -56,6 +68,8 @@ struct DropParams {
     table: String,
     row: String,
     model: Option<String>,
+    /// One version of the harness's family `model`.
+    spelling: Option<String>,
 }
 
 /// Sets the surface a convoy started without `--surface` runs in.
@@ -66,8 +80,8 @@ struct SurfaceParams {
     surface: String,
 }
 
-struct Weigh {
-    weights: Arc<dyn KindKeyed<DispatchWeights>>,
+pub(crate) struct Weigh {
+    pub(crate) weights: Arc<dyn KindKeyed<DispatchWeights>>,
 }
 
 struct Spell {
@@ -116,21 +130,31 @@ fn cell<'a>(
 ) -> Result<&'a mut std::collections::BTreeMap<String, Weight>, String> {
     match table {
         "models" => Ok(spec.models.entry(row.to_owned()).or_default()),
-        "features" => Ok(spec.features.entry(row.to_owned()).or_default()),
+        "features" => Ok(&mut spec.features.entry(row.to_owned()).or_default().multipliers),
         other => Err(format!("`{other}` holds no model weights")),
     }
 }
 
-/// The weights with `row` of `table`, or its `model` cell, removed. A missing one changes nothing.
-fn remove(spec: &mut DispatchWeightsSpec, table: &str, row: &str, model: Option<&str>) -> Result<(), String> {
-    match (table, model) {
-        ("models", None) => drop(spec.models.remove(row)),
-        ("features", None) => drop(spec.features.remove(row)),
-        ("harnesses", None) => drop(spec.harnesses.remove(row)),
-        ("models", Some(model)) => drop(spec.models.get_mut(row).and_then(|row| row.remove(model))),
-        ("features", Some(model)) => drop(spec.features.get_mut(row).and_then(|row| row.remove(model))),
-        ("harnesses", Some(model)) => drop(spec.harnesses.get_mut(row).and_then(|harness| harness.models.remove(model))),
-        (other, _) => return Err(format!("no weights table `{other}`")),
+/// The weights with `row` of `table`, its `model` cell, or one `spelling` of a harness's family
+/// `model` removed. A missing one changes nothing.
+fn remove(spec: &mut DispatchWeightsSpec, table: &str, row: &str, model: Option<&str>, spelling: Option<&str>) -> Result<(), String> {
+    match (table, model, spelling) {
+        ("harnesses", Some(model), Some(spelling)) => {
+            let Some(harness) = spec.harnesses.get_mut(row) else { return Ok(()) };
+            match harness.models.get(model).map(|names| names.without(spelling)) {
+                Some(Some(left)) => drop(harness.models.insert(model.to_owned(), left)),
+                Some(None) => drop(harness.models.remove(model)),
+                None => {}
+            }
+        }
+        (_, _, Some(_)) => return Err("a spelling is a version of a harness's family: give `harnesses`, the harness and the model".into()),
+        ("models", None, None) => drop(spec.models.remove(row)),
+        ("features", None, None) => drop(spec.features.remove(row)),
+        ("harnesses", None, None) => drop(spec.harnesses.remove(row)),
+        ("models", Some(model), None) => drop(spec.models.get_mut(row).and_then(|row| row.remove(model))),
+        ("features", Some(model), None) => drop(spec.features.get_mut(row).and_then(|row| row.multipliers.remove(model))),
+        ("harnesses", Some(model), None) => drop(spec.harnesses.get_mut(row).and_then(|harness| harness.models.remove(model))),
+        (other, _, _) => return Err(format!("no weights table `{other}`")),
     }
     Ok(())
 }
@@ -141,7 +165,16 @@ impl NativeVerb for Weigh {
 
     async fn run(&self, call: Call<'_>, params: &WeighParams) -> Result<Option<Value>, Failure> {
         let edit = |spec: &mut DispatchWeightsSpec| {
-            let weight = Weight(params.weight);
+            if let Some(sentence) = &params.applies_when {
+                if params.table != "features" {
+                    return Err("only a feature row says when it applies".to_owned());
+                }
+                spec.features.entry(params.row.clone()).or_default().applies_when = Some(sentence.clone());
+                if params.model.is_none() && params.weight.is_none() {
+                    return Ok(());
+                }
+            }
+            let weight = Weight(params.weight.ok_or_else(|| format!("a `{}` cell needs a weight", params.table))?);
             match (params.table.as_str(), params.model.as_deref()) {
                 ("harnesses", None) => {
                     let harness = spec
@@ -172,7 +205,17 @@ impl NativeVerb for Spell {
                 .harnesses
                 .entry(params.harness.clone())
                 .or_insert_with(|| HarnessWeights { weight: Weight(1.0), models: Default::default() });
-            harness.models.insert(params.model.clone(), params.spelling.clone().unwrap_or_default());
+            let spelling = params.spelling.clone().unwrap_or_default();
+            match params.weight {
+                None => drop(harness.models.insert(params.model.clone(), FamilyNames::One(spelling))),
+                Some(weight) => match harness.models.get_mut(&params.model) {
+                    Some(names) => names.weigh(&spelling, Weight(weight)),
+                    None => {
+                        let names = FamilyNames::Weighted(std::collections::BTreeMap::from([(spelling, Weight(weight))]));
+                        harness.models.insert(params.model.clone(), names);
+                    }
+                },
+            }
             Ok(())
         };
         rewrite(&*self.weights, &call, &edit).await
@@ -184,7 +227,8 @@ impl NativeVerb for Drop {
     type Params = DropParams;
 
     async fn run(&self, call: Call<'_>, params: &DropParams) -> Result<Option<Value>, Failure> {
-        let edit = |spec: &mut DispatchWeightsSpec| remove(spec, &params.table, &params.row, params.model.as_deref());
+        let edit =
+            |spec: &mut DispatchWeightsSpec| remove(spec, &params.table, &params.row, params.model.as_deref(), params.spelling.as_deref());
         rewrite(&*self.weights, &call, &edit).await
     }
 }

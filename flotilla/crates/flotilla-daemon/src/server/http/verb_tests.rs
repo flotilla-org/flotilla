@@ -799,6 +799,11 @@ async fn the_fleet_weights_verbs_edit_the_fleets_dispatch_weights() {
         ("fleet.weigh", json!({"table": "models", "row": "code", "model": "claude-opus", "weight": 3.0})),
         ("fleet.weigh", json!({"table": "features", "row": "ui", "model": "codex-default", "weight": 0.0})),
         ("fleet.spell", json!({"harness": "claude-code", "model": "claude-sonnet", "spelling": "sonnet"})),
+        // A family's weighted versions and a feature's sentence (#5044).
+        ("fleet.spell", json!({"harness": "claude-code", "model": "claude-opus", "spelling": "claude-opus-5-5", "weight": 1.0})),
+        ("fleet.weigh", json!({"table": "features", "row": "wire", "applies_when": "The task changes bytes another build reads."})),
+        ("fleet.spell", json!({"harness": "claude-code", "model": "claude-fable", "spelling": "fable-old", "weight": 1.0})),
+        ("fleet.drop", json!({"table": "harnesses", "row": "claude-code", "model": "claude-fable", "spelling": "fable-old"})),
         ("fleet.weigh", json!({"table": "harnesses", "row": "codex", "weight": 2.0})),
         ("fleet.drop", json!({"table": "models", "row": "governor"})),
         ("fleet.surface", json!({"surface": "agent-view"})),
@@ -813,8 +818,15 @@ async fn the_fleet_weights_verbs_edit_the_fleets_dispatch_weights() {
     let spec = weights.get(&namespace, flotilla_resources::dispatch_weights::FLEET_WEIGHTS).await.expect("weights").spec;
     use flotilla_resources::Weight;
     assert_eq!(spec.models["code"]["claude-opus"], Weight(3.0));
-    assert_eq!(spec.features["ui"]["codex-default"], Weight(0.0));
+    assert_eq!(spec.features["ui"].multipliers["codex-default"], Weight(0.0));
     assert_eq!(spec.harnesses["claude-code"].models["claude-sonnet"], "sonnet");
+    let versions = BTreeMap::from([("opus".to_owned(), Weight(1.0)), ("claude-opus-5-5".to_owned(), Weight(1.0))]);
+    assert_eq!(spec.harnesses["claude-code"].models["claude-opus"], flotilla_resources::FamilyNames::Weighted(versions));
+    assert_eq!(
+        spec.harnesses["claude-code"].models["claude-fable"],
+        flotilla_resources::FamilyNames::Weighted([("fable".to_owned(), Weight(1.0))].into())
+    );
+    assert_eq!(spec.features["wire"].applies_when.as_deref(), Some("The task changes bytes another build reads."));
     assert_eq!(spec.harnesses["codex"].weight, Weight(2.0));
     assert!(!spec.models.contains_key("governor"));
     assert_eq!(spec.surface_default, flotilla_resources::DispatchSurface::AgentView);

@@ -57,7 +57,8 @@ pub mod delivery_hold;
 pub mod digest;
 pub mod dispatch_weights;
 pub use dispatch_weights::{
-    convoy_features, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FeatureSource, HarnessWeights, Weight,
+    convoy_features, ConvoyFeature, DispatchSurface, DispatchWeights, DispatchWeightsSpec, FamilyNames, FeatureRow, FeatureSource,
+    HarnessWeights, Weight,
 };
 pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
