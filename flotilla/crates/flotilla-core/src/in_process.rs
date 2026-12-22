@@ -2649,10 +2649,9 @@ impl InProcessDaemon {
         self.lifecycle_reads.install(Arc::clone(&reads))?;
         // A convoy's change request stays demanded until the checkouts it holds are released.
         self.change_request_observer.install_lifecycle_reads(Arc::clone(&reads))?;
-        // The Clone, Environment, Checkout, ImageBuild, TerminalSession, Vessel and Convoy reads of
-        // every reader are served from the engine's records.
-        let views: [Arc<dyn flotilla_store::ServesKinds>; 4] = [
-            Arc::new(flotilla_store::LifecycleViews::new(Arc::clone(&reads))),
+        // The TerminalSession, Vessel and Convoy reads of every reader are served from the engine's
+        // records.
+        let views: [Arc<dyn flotilla_store::ServesKinds>; 3] = [
             Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
             Arc::new(flotilla_store::VesselViews::new(self.listed::<ResourceConvoy>(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
             Arc::new(flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),

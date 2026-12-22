@@ -6,10 +6,10 @@ use serde_json::Value;
 use crate::{
     host::HostStatus,
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
-    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Checkout, Clone as CloneResource, Convoy, ConvoyEnsure,
-    CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, Environment, FleetDesignation, Forge, FulfilmentKind, Host, ImageBuild,
-    ImageLayer, Issue, ManifestRoot, Message, OwnerReference, Project, ReplicationClass, Repository, Resource, ResourceError,
-    ResourceObject, ResourceProvenance, TerminalSession, Vessel, WorkflowTemplate,
+    AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec,
+    CrewDefaults, DispatchWeights, FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Issue, ManifestRoot, Message, OwnerReference,
+    Project, ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel,
+    WorkflowTemplate,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,20 +26,16 @@ enum RegisteredResource {
     Artifact,
     ChangeRequest,
     Issue,
-    Checkout,
-    Clone,
     Convoy,
     ConvoyEnsure,
     CredentialGrant,
     CredentialSpec,
     CrewDefaults,
     DispatchWeights,
-    ImageBuild,
     ImageLayer,
     AccountBinding,
     AccountProvision,
     AccessDelivery,
-    Environment,
     FleetDesignation,
     Forge,
     FulfilmentKind,
@@ -57,8 +53,6 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     kind::<Artifact>(RegisteredResource::Artifact, &[]),
     kind::<ChangeRequest>(RegisteredResource::ChangeRequest, &["cr", "change_request", "change-request"]),
     kind::<Issue>(RegisteredResource::Issue, &[]),
-    kind::<Checkout>(RegisteredResource::Checkout, &[]),
-    kind::<CloneResource>(RegisteredResource::Clone, &[]),
     kind::<Convoy>(RegisteredResource::Convoy, &[]),
     kind::<ConvoyEnsure>(RegisteredResource::ConvoyEnsure, &["convoyensure", "convoy_ensure", "convoy-ensure"]),
     kind::<CredentialGrant>(
@@ -71,12 +65,10 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     ),
     kind::<CrewDefaults>(RegisteredResource::CrewDefaults, &["crew-defaults"]),
     kind::<DispatchWeights>(RegisteredResource::DispatchWeights, &["dispatch-weights", "dispatch_weights", "weights"]),
-    kind::<ImageBuild>(RegisteredResource::ImageBuild, &["image-build"]),
     kind::<ImageLayer>(RegisteredResource::ImageLayer, &["image-layer"]),
     kind::<AccountBinding>(RegisteredResource::AccountBinding, &["account-binding"]),
     kind::<AccountProvision>(RegisteredResource::AccountProvision, &["account-provision"]),
     kind::<AccessDelivery>(RegisteredResource::AccessDelivery, &["access-delivery"]),
-    kind::<Environment>(RegisteredResource::Environment, &[]),
     kind::<FleetDesignation>(RegisteredResource::FleetDesignation, &["fleet-designation"]),
     kind::<Forge>(RegisteredResource::Forge, &[]),
     kind::<FulfilmentKind>(
@@ -99,6 +91,36 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     ),
 ];
 
+/// A kind the resource API served once and no longer does: the engine holds its records, and
+/// operators read them as tables (#5086). Asking the resource API, `resource list` or
+/// `resource get` for one is refused, naming its table, and a candidate's `resource validate`
+/// skips it when an older daemon still lists it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RetiredResourceKind {
+    pub kind: &'static str,
+    pub plural: &'static str,
+    aliases: &'static [&'static str],
+    /// The root table that serves its records: `flotilla table <table>`.
+    pub table: &'static str,
+}
+
+pub const RETIRED_RESOURCE_KINDS: &[RetiredResourceKind] = &[
+    RetiredResourceKind { kind: "Checkout", plural: "checkouts", aliases: &[], table: "checkout" },
+    RetiredResourceKind { kind: "Clone", plural: "clones", aliases: &[], table: "clone" },
+    RetiredResourceKind { kind: "Environment", plural: "environments", aliases: &[], table: "environment" },
+    RetiredResourceKind { kind: "ImageBuild", plural: "imagebuilds", aliases: &["image-build"], table: "image_build" },
+];
+
+/// The retired kind `kind` names, by its kind, plural or an alias, ignoring case.
+pub fn retired_resource_kind(kind: &str) -> Option<&'static RetiredResourceKind> {
+    let normalized = kind.trim();
+    RETIRED_RESOURCE_KINDS.iter().find(|entry| {
+        normalized.eq_ignore_ascii_case(entry.kind)
+            || normalized.eq_ignore_ascii_case(entry.plural)
+            || entry.aliases.iter().any(|alias| normalized.eq_ignore_ascii_case(alias))
+    })
+}
+
 const fn kind<T: Resource>(resource: RegisteredResource, aliases: &'static [&'static str]) -> RegisteredResourceKind {
     RegisteredResourceKind {
         kind: T::API_PATHS.kind,
@@ -114,8 +136,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>(),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>(),
-            RegisteredResource::Checkout => $body::<Checkout>(),
-            RegisteredResource::Clone => $body::<CloneResource>(),
             RegisteredResource::Convoy => $body::<Convoy>(),
             RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>(),
@@ -125,12 +145,10 @@ macro_rules! dispatch_resource_kind {
             RegisteredResource::AccountBinding => $body::<AccountBinding>(),
             RegisteredResource::AccountProvision => $body::<AccountProvision>(),
             RegisteredResource::AccessDelivery => $body::<AccessDelivery>(),
-            RegisteredResource::Environment => $body::<Environment>(),
             RegisteredResource::FleetDesignation => $body::<FleetDesignation>(),
             RegisteredResource::Forge => $body::<Forge>(),
             RegisteredResource::FulfilmentKind => $body::<FulfilmentKind>(),
             RegisteredResource::Host => $body::<Host>(),
-            RegisteredResource::ImageBuild => $body::<ImageBuild>(),
             RegisteredResource::ImageLayer => $body::<ImageLayer>(),
             RegisteredResource::Issue => $body::<Issue>(),
             RegisteredResource::ManifestRoot => $body::<ManifestRoot>(),
@@ -146,8 +164,6 @@ macro_rules! dispatch_resource_kind {
         match $resource {
             RegisteredResource::Artifact => $body::<Artifact>($($arg),*),
             RegisteredResource::ChangeRequest => $body::<ChangeRequest>($($arg),*),
-            RegisteredResource::Checkout => $body::<Checkout>($($arg),*),
-            RegisteredResource::Clone => $body::<CloneResource>($($arg),*),
             RegisteredResource::Convoy => $body::<Convoy>($($arg),*),
             RegisteredResource::ConvoyEnsure => $body::<ConvoyEnsure>($($arg),*),
             RegisteredResource::CredentialGrant => $body::<CredentialGrant>($($arg),*),
@@ -157,12 +173,10 @@ macro_rules! dispatch_resource_kind {
             RegisteredResource::AccountBinding => $body::<AccountBinding>($($arg),*),
             RegisteredResource::AccountProvision => $body::<AccountProvision>($($arg),*),
             RegisteredResource::AccessDelivery => $body::<AccessDelivery>($($arg),*),
-            RegisteredResource::Environment => $body::<Environment>($($arg),*),
             RegisteredResource::FleetDesignation => $body::<FleetDesignation>($($arg),*),
             RegisteredResource::Forge => $body::<Forge>($($arg),*),
             RegisteredResource::FulfilmentKind => $body::<FulfilmentKind>($($arg),*),
             RegisteredResource::Host => $body::<Host>($($arg),*),
-            RegisteredResource::ImageBuild => $body::<ImageBuild>($($arg),*),
             RegisteredResource::ImageLayer => $body::<ImageLayer>($($arg),*),
             RegisteredResource::Issue => $body::<Issue>($($arg),*),
             RegisteredResource::ManifestRoot => $body::<ManifestRoot>($($arg),*),
@@ -197,8 +211,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
         .map(|registered| match registered.resource {
             RegisteredResource::Artifact => crate::ResourceKind::of::<Artifact>(),
             RegisteredResource::ChangeRequest => crate::ResourceKind::of::<ChangeRequest>(),
-            RegisteredResource::Checkout => crate::ResourceKind::of::<Checkout>(),
-            RegisteredResource::Clone => crate::ResourceKind::of::<CloneResource>(),
             RegisteredResource::Convoy => crate::ResourceKind::of::<Convoy>(),
             RegisteredResource::ConvoyEnsure => crate::ResourceKind::of::<ConvoyEnsure>(),
             RegisteredResource::CredentialGrant => crate::ResourceKind::of::<CredentialGrant>(),
@@ -208,12 +220,10 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
             RegisteredResource::AccountBinding => crate::ResourceKind::of::<AccountBinding>(),
             RegisteredResource::AccountProvision => crate::ResourceKind::of::<AccountProvision>(),
             RegisteredResource::AccessDelivery => crate::ResourceKind::of::<AccessDelivery>(),
-            RegisteredResource::Environment => crate::ResourceKind::of::<Environment>(),
             RegisteredResource::FleetDesignation => crate::ResourceKind::of::<FleetDesignation>(),
             RegisteredResource::Forge => crate::ResourceKind::of::<Forge>(),
             RegisteredResource::FulfilmentKind => crate::ResourceKind::of::<FulfilmentKind>(),
             RegisteredResource::Host => crate::ResourceKind::of::<Host>(),
-            RegisteredResource::ImageBuild => crate::ResourceKind::of::<ImageBuild>(),
             RegisteredResource::ImageLayer => crate::ResourceKind::of::<ImageLayer>(),
             RegisteredResource::Issue => crate::ResourceKind::of::<Issue>(),
             RegisteredResource::ManifestRoot => crate::ResourceKind::of::<ManifestRoot>(),
@@ -426,6 +436,13 @@ struct DynamicApplyMetadata {
 }
 
 fn unknown_kind(kind: &str) -> ResourceError {
+    // Worded as any unknown kind is, so a client that matches "unknown resource kind" treats it alike.
+    if let Some(retired) = retired_resource_kind(kind) {
+        return ResourceError::invalid(format!(
+            "unknown resource kind '{kind}': the resource API no longer serves {}; read them with `flotilla table {}`",
+            retired.plural, retired.table
+        ));
+    }
     let supported = REGISTERED_RESOURCE_KINDS.iter().map(|entry| entry.plural).collect::<Vec<_>>().join(", ");
     ResourceError::invalid(format!("unknown resource kind '{kind}' (supported: {supported})"))
 }
@@ -516,6 +533,26 @@ mod tests {
             assert_eq!(validate_resource_document(&document).is_ok(), valid);
             if !document["status"]["conditions"][0].as_object().unwrap().contains_key("blocks_forge_observation") {
                 assert!(decode_stored_resource_document(&document).is_ok(), "legacy stored conditions must decode");
+            }
+        }
+    }
+
+    // Each retired kind, by any of its names, is refused naming the table that serves it, and no
+    // registered kind shares a name with one.
+    #[test]
+    fn retired_kinds_are_refused_naming_their_table() {
+        for retired in RETIRED_RESOURCE_KINDS {
+            for name in [retired.kind, retired.plural].into_iter().chain(retired.aliases.iter().copied()) {
+                for spelling in [name.to_owned(), name.to_ascii_uppercase()] {
+                    let message = canonical_resource_kind(&spelling).expect_err("a retired kind is refused").to_string();
+                    assert!(message.contains("unknown resource kind"), "{message}");
+                    assert!(message.contains(&format!("`flotilla table {}`", retired.table)), "{message}");
+                }
+            }
+        }
+        for registered in REGISTERED_RESOURCE_KINDS {
+            for name in [registered.kind, registered.plural].into_iter().chain(registered.aliases.iter().copied()) {
+                assert!(retired_resource_kind(name).is_none(), "{name} is both registered and retired");
             }
         }
     }

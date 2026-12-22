@@ -2,14 +2,14 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{resource::define_resource, status_patch::StatusPatch, ReplicationClass, RepositoryCheckoutKind, RepositoryKey};
+use crate::{resource::define_resource, status_patch::NoStatusPatch, ReplicationClass, RepositoryCheckoutKind, RepositoryKey};
 
 define_resource!(
     Checkout,
     "checkouts",
     CheckoutSpec,
     CheckoutStatus,
-    CheckoutStatusPatch,
+    NoStatusPatch,
     replication = ReplicationClass::HomeBoundRuntime,
     queryable =
         &["metadata.name", "status.phase", "spec.repo_ref", "spec.env_ref", "spec.host_ref", "metadata.labels.\"flotilla.work/convoy\""]
@@ -250,63 +250,6 @@ pub enum ChangeRequestMergeability {
     Unknown,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum CheckoutStatusPatch {
-    ObserveDegradation { message: Option<String> },
-    ObserveValidation { message: Option<String> },
-    MarkReady { path: String, commit: Option<String>, branch_provenance: CheckoutBranchProvenance },
-    MarkFailed { message: String },
-    MarkGone,
-    UpdateIntegration { integration: Box<CheckoutIntegrationStatus> },
-}
-
-pub fn latch_evidence_backed_integration(existing: &CheckoutIntegrationStatus, observed: &mut CheckoutIntegrationStatus) {
-    if existing.landed.value != ConditionValue::True
-        || existing.landed_evidence.is_none()
-        || observed.landed.value != ConditionValue::Unknown
-    {
-        return;
-    }
-    observed.landed.value = ConditionValue::True;
-    if observed.landed_evidence.is_none() {
-        observed.landed_evidence = existing.landed_evidence.clone();
-    }
-    if observed.change_request.is_none() {
-        observed.change_request = existing.change_request.clone().filter(|change_request| change_request.state != ChangeRequestState::Open);
-    }
-}
-
-impl StatusPatch<CheckoutStatus> for CheckoutStatusPatch {
-    fn apply(&self, status: &mut CheckoutStatus) {
-        match self {
-            Self::ObserveDegradation { message } => status.degraded = message.clone(),
-            Self::ObserveValidation { message } => status.message = message.clone(),
-            Self::MarkReady { path, commit, branch_provenance } => {
-                status.phase = CheckoutPhase::Ready;
-                status.path = Some(path.clone());
-                status.commit = commit.clone();
-                status.branch_provenance = *branch_provenance;
-                status.message = None;
-            }
-            Self::MarkFailed { message } => {
-                status.phase = CheckoutPhase::Failed;
-                status.message = Some(message.clone());
-            }
-            Self::MarkGone => {
-                status.phase = CheckoutPhase::Gone;
-                status.message = Some("worktree absent on its host".to_string());
-            }
-            Self::UpdateIntegration { integration } => {
-                // The shared patch is the authority-side latch point for every
-                // integration writer: only Unknown yields to prior evidence.
-                let mut observed = integration.as_ref().clone();
-                latch_evidence_backed_integration(&status.integration, &mut observed);
-                status.integration = observed;
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -326,40 +269,5 @@ mod tests {
         let status: CheckoutStatus = serde_json::from_value(stored).expect("decodes");
         assert_eq!(status, CheckoutStatus { message: Some("waiting for clone".into()), ..Default::default() });
         assert!(serde_json::to_value(&status).expect("encodes").get("clone_retry").is_none(), "written in the new shape only");
-    }
-
-    fn condition(value: ConditionValue) -> IntegrationCondition {
-        IntegrationCondition::builder().value(value).observed_at("2026-07-27T00:00:00Z".to_string()).build()
-    }
-
-    fn integration(landed: ConditionValue, landed_evidence: Option<LandedEvidence>) -> CheckoutIntegrationStatus {
-        CheckoutIntegrationStatus {
-            head_revision: None,
-            clean: condition(ConditionValue::True),
-            pushed: condition(ConditionValue::True),
-            landed: condition(landed),
-            landed_evidence,
-            change_request: None,
-            remote_refs: BTreeMap::new(),
-        }
-    }
-
-    #[test]
-    fn vacuous_landed_true_yields_to_fresh_false_observation() {
-        // A True recorded with no landed evidence ("nothing to land yet" on an
-        // untouched branch) is not a landing fact; a later observation that
-        // finds an open change request must lower it (#1163).
-        let mut status = CheckoutStatus { integration: integration(ConditionValue::True, None), ..Default::default() };
-        CheckoutStatusPatch::UpdateIntegration { integration: Box::new(integration(ConditionValue::False, None)) }.apply(&mut status);
-        assert_eq!(status.integration.landed.value, ConditionValue::False);
-    }
-
-    #[test]
-    fn evidence_backed_landed_true_yields_to_fresh_false_observation() {
-        let evidence = LandedEvidence::builder().change_request_id("1162".to_string()).build();
-        let mut status = CheckoutStatus { integration: integration(ConditionValue::True, Some(evidence)), ..Default::default() };
-        CheckoutStatusPatch::UpdateIntegration { integration: Box::new(integration(ConditionValue::False, None)) }.apply(&mut status);
-        assert_eq!(status.integration.landed.value, ConditionValue::False);
-        assert_eq!(status.integration.landed_evidence, None);
     }
 }

@@ -2,8 +2,8 @@ use flotilla_resources::ResumeIntent;
 use std::collections::BTreeMap;
 
 use flotilla_resources::{
-    CheckoutPhase, ConvoyPhase, ConvoyStatus, ConvoyStatusPatch, CrewWorkPhase, CrewWorkState, EnvironmentPhase, EnvironmentStatus,
-    EnvironmentStatusPatch, StatusPatch, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRung, VesselPhase, WorkPhase, WorkState,
+    CheckoutPhase, ConvoyPhase, ConvoyStatus, ConvoyStatusPatch, CrewWorkPhase, CrewWorkState, StatusPatch, TurnDeliveryEpisode,
+    TurnDeliveryOutcome, TurnDeliveryRung, VesselPhase, WorkPhase, WorkState,
 };
 use hegel::generators as gs;
 
@@ -19,30 +19,8 @@ fn retired_phases_decode_but_are_never_written() {
     decodes("Anchored", ConvoyPhase::Landing, "Landing");
     decodes("Cancelled", ConvoyPhase::Abandoned, "Abandoned");
     decodes("TearingDown", VesselPhase::Interrupted, "Interrupted");
-    decodes("Terminating", EnvironmentPhase::Lost, "Lost");
     decodes("Preparing", CheckoutPhase::Pending, "Pending");
     decodes("Terminating", CheckoutPhase::Gone, "Gone");
-}
-
-// A lost environment retains its identity and evidence, becomes unavailable,
-// and is distinct from a failed provisioning attempt. Duplicate loss is harmless. (A vessel's
-// loss is its launch's Vanish on the engine since #3108; nothing patches its status.)
-#[hegel::test]
-fn loss_preserves_recorded_identity(tc: hegel::TestCase) {
-    let reason = if tc.draw(gs::booleans()) { "host reboot" } else { "container gone" };
-    let mut environment = EnvironmentStatus {
-        phase: EnvironmentPhase::Ready,
-        ready: true,
-        docker_container_id: Some("retained-container".into()),
-        ..Default::default()
-    };
-    for _ in 0..2 {
-        EnvironmentStatusPatch::MarkLost { message: reason.into() }.apply(&mut environment);
-        assert_eq!(environment.phase, EnvironmentPhase::Lost);
-        assert!(!environment.ready);
-        assert_eq!(environment.docker_container_id.as_deref(), Some("retained-container"));
-        assert_eq!(environment.message.as_deref(), Some(reason));
-    }
 }
 
 // Resume and turn delivery cannot silently reopen any terminal convoy, even
