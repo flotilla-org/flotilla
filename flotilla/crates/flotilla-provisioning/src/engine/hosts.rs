@@ -18,7 +18,6 @@ use std::{collections::BTreeMap, sync::Arc};
 
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::{
-    follow::Followed,
     plain::{PendingChange, PlainError, PlainLog},
     views::ViewRead,
 };
@@ -359,10 +358,7 @@ impl EngineHosts {
                 watch.woken().await;
                 let Some(hosts) = hosts.upgrade() else { return };
                 for followed in watch.take() {
-                    let change = match followed {
-                        Followed::Changed(identity) => RecordChange::Changed { name: identity.name, home: identity.home },
-                        Followed::Rescan(_) => RecordChange::Rescanned,
-                    };
+                    let change = super::record_feed::written(followed);
                     // No follower is no reason to keep them: one may subscribe later.
                     drop(hosts.host_changes.send(change));
                 }

@@ -1,12 +1,10 @@
 //! A launch's name, `<of>#<n>`: each launch of a lifecycle kind is a resource of its own, named
 //! for what it is a launch of and numbered by its home.
 
-use std::fmt;
-
 /// A launch's name read whole: what it is a launch of and its number. A name is a launch's only
 /// when it ends in `#` and one or more decimal digits; it splits at that last `#`, so an `of`
 /// holding a `#` of its own is kept whole.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LaunchName<'a> {
     /// What it is a launch of.
     pub of: &'a str,
@@ -36,18 +34,11 @@ impl<'a> LaunchName<'a> {
     }
 }
 
-impl fmt::Display for LaunchName<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{}#{}", self.of, self.number)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::LaunchName;
 
-    // Behaviour: a name is a launch's only when its last `#` is followed by decimal digits, and a
-    // launch's name reads back as written.
+    // Behaviour: a name is a launch's only when its last `#` is followed by decimal digits.
     #[test]
     fn a_launch_name_is_its_of_and_a_decimal_number() {
         for (name, parsed) in [
@@ -61,7 +52,6 @@ mod tests {
         ] {
             let launch = LaunchName::parse(name);
             assert_eq!(launch.map(|launch| (launch.of, launch.number)), parsed, "{name}");
-            assert_eq!(launch.map(|launch| launch.to_string()), parsed.map(|_| name.to_owned()), "{name}");
             assert_eq!(LaunchName::launch_of(name), parsed.map_or(name, |(of, _)| of), "{name}");
             assert_eq!(LaunchName::number_of(name), parsed.map_or(0, |(_, number)| number), "{name}");
         }
