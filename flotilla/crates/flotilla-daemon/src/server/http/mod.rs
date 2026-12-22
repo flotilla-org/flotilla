@@ -14,6 +14,7 @@ mod hook_tests;
 pub(in crate::server) mod hooks;
 mod login;
 pub(in crate::server) mod metrics;
+mod process_memory;
 mod resource_api;
 mod root;
 mod surface;

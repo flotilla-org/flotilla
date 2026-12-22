@@ -39,8 +39,11 @@ impl FactoryRegistry {
     pub fn with_http_client(http: Arc<dyn HttpClient>) -> Self {
         Self {
             vcs: vcs_factories(),
-            change_requests: vec![Box::new(GitHubChangeRequestFactory), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&http)))],
-            issue_trackers: vec![Box::new(GitHubIssueProviderFactory), Box::new(ForgejoIssueProviderFactory::new(http))],
+            change_requests: vec![
+                Box::new(GitHubChangeRequestFactory::default()),
+                Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&http))),
+            ],
+            issue_trackers: vec![Box::new(GitHubIssueProviderFactory::default()), Box::new(ForgejoIssueProviderFactory::new(http))],
             cloud_agents: vec![Box::new(ClaudeCodingAgentFactory), Box::new(CursorCodingAgentFactory), Box::new(CodexCodingAgentFactory)],
             ai_utilities: vec![Box::new(ClaudeApiAiUtilityFactory), Box::new(ClaudeCliAiUtilityFactory)],
             terminal_pools: terminal_pool_factories(),

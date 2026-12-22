@@ -12,7 +12,7 @@ use axum::{
 use flotilla_core::in_process::local_host::LocalHostReading;
 use flotilla_store::load_metrics::{callers, ControllerMetricsRegistry, HistogramSnapshot, ReadCounts, ReplicationLoadMetrics};
 
-use super::RouterState;
+use super::{process_memory::ProcessMemory, RouterState};
 
 #[derive(Default)]
 pub(in crate::server) struct LoadMetrics {
@@ -92,6 +92,10 @@ impl Exposition {
             "flotilla_admission_free_space_floor_bytes" => "The free space below which this host admits no convoy, in bytes.",
             "flotilla_daemon_info" => "This daemon's version, as a label; always 1.",
             "flotilla_daemon_start_time_seconds" => "When this daemon started, in Unix seconds.",
+            "flotilla_heap_in_use_bytes" => "Bytes this daemon has allocated from its heap and not freed.",
+            "flotilla_heap_free_bytes" => "Bytes the allocator holds that this daemon has freed, for it to allocate again.",
+            "flotilla_memory_resident_bytes" => "Bytes of this daemon's memory in RAM.",
+            "flotilla_memory_swapped_bytes" => "Bytes of this daemon's memory in swap.",
             "flotilla_blob_sync_pending" => "Blobs written locally that the fleet tiers do not hold yet.",
             "flotilla_blob_sync_failing" => "1 while the last blob sync pass failed; the error is logged when it changes.",
             "flotilla_account_usage_used_percent" => {
@@ -162,6 +166,17 @@ fn render(
     }
     if let Some(started_at) = local.daemon_started_at {
         out.number("flotilla_daemon_start_time_seconds", "gauge", "", started_at.timestamp());
+    }
+    let memory = ProcessMemory::read();
+    for (name, bytes) in [
+        ("flotilla_heap_in_use_bytes", memory.heap_in_use),
+        ("flotilla_heap_free_bytes", memory.heap_free),
+        ("flotilla_memory_resident_bytes", memory.resident),
+        ("flotilla_memory_swapped_bytes", memory.swapped),
+    ] {
+        if let Some(bytes) = bytes {
+            out.number(name, "gauge", "", bytes);
+        }
     }
     if let Some(sync) = &local.blob_sync {
         out.number("flotilla_blob_sync_pending", "gauge", "", sync.pending_count);
@@ -629,6 +644,15 @@ mod tests {
             assert!(text.lines().any(|line| line == sample), "missing {sample}");
         }
         assert!(!text.contains("fleet unreachable"), "the sync error text is not a label");
+        // The daemon's own memory (#5149): every figure where the platform gives it, none elsewhere.
+        for (name, given) in [
+            ("flotilla_heap_in_use_bytes", cfg!(all(target_os = "linux", target_env = "gnu"))),
+            ("flotilla_heap_free_bytes", cfg!(all(target_os = "linux", target_env = "gnu"))),
+            ("flotilla_memory_resident_bytes", cfg!(target_os = "linux")),
+            ("flotilla_memory_swapped_bytes", cfg!(target_os = "linux")),
+        ] {
+            assert_eq!(text.lines().any(|line| line.starts_with(&format!("{name}{{"))), given, "{name}");
+        }
     }
 
     // Behaviour (#5045): a running Claude Code crew's status line, as Claude Code 2.1.337 sent it on

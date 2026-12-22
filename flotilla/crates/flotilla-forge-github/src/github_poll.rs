@@ -1,101 +1,275 @@
-//! Durable collection cursors and revision-keyed details for GitHub observers.
+//! Poll state for GitHub observers: loaded once, held, and written only when it changed.
+//!
+//! The pull request poll and the dispatch boards share all three here, and share forgetting:
+//! [`Collection::forget`] drops what is finished, [`Collection::forget_unasked`] what nothing
+//! follows any more.
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::Duration,
 };
 
 use flotilla_provider_runtime::gh_api_channel_label;
-use serde::{Deserialize, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use serde_json::Value;
-use sha2::{Digest, Sha256};
-use tokio::sync::Mutex;
+use tokio::{sync::OwnedMutexGuard, time::Instant};
 
-use crate::github::GhApi;
+use crate::{cache_directory::CacheDirectory, github::GhApi};
 
-pub fn persist(path: &Path, value: &impl Serialize) -> Result<(), String> {
-    let parent = path.parent().ok_or("poll cache has no parent")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    use std::{
-        io::Write,
-        sync::atomic::{AtomicU64, Ordering},
-    };
-    static SERIAL: AtomicU64 = AtomicU64::new(0);
-    let temporary = parent.join(format!(".poll-{}-{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
-    let result = (|| {
-        let mut options = std::fs::OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut file = options.open(&temporary).map_err(|e| e.to_string())?;
-        let bytes = serde_json::to_vec(value).map_err(|e| e.to_string())?;
-        file.write_all(&bytes).map_err(|e| e.to_string())?;
-        file.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&temporary, path).map_err(|e| e.to_string())
-    })();
-    if result.is_err() {
-        let _ = std::fs::remove_file(temporary);
-    }
-    result?;
-    Ok(())
+/// Observers that alternate between subjects each still follow them; an hour outlasts every
+/// observer's cadence. A subject followed again after it costs one fetch.
+const FORGOTTEN_AFTER: Duration = Duration::from_secs(60 * 60);
+
+/// The first page a collection's changes were last read from. While GitHub still answers 304 to
+/// it, nothing in the collection has changed.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct Probe {
+    endpoint: String,
+    etag: String,
 }
 
+/// What changed in a collection, each item reduced to what is kept of it. Hand the probe to
+/// [`Collection::settle`] once every item is recorded.
+#[derive(Default)]
+pub struct Changes {
+    pub items: Vec<Value>,
+    pub probe: Option<Probe>,
+}
+
+/// One followed set of issues or pull requests, by number. Every write goes through a method
+/// that notes whether it changed anything.
 #[derive(Clone, Default, Serialize, Deserialize)]
 pub struct Collection {
-    pub cursor: Option<String>,
-    pub revisions: BTreeMap<String, String>,
-    pub details: BTreeMap<String, Value>,
+    cursor: Option<String>,
+    revisions: BTreeMap<String, String>,
+    details: BTreeMap<String, Value>,
     #[serde(default)]
-    pub items: BTreeMap<String, Value>,
+    items: BTreeMap<String, Value>,
     #[serde(default)]
-    pub check_revisions: BTreeMap<String, String>,
+    check_revisions: BTreeMap<String, String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    probe: Option<Probe>,
+    #[serde(skip)]
+    asked_for: BTreeMap<String, Instant>,
+    #[serde(skip)]
+    changed: bool,
 }
 
-/// Validate a stable first-page URI before moving the issue delta cursor:
-/// query-specific ETags otherwise make a quiet pass cost another 200. PRs do
-/// not support `since`, so their durable cursor bounds updated-order paging.
+fn put<T: PartialEq>(map: &mut BTreeMap<String, T>, id: &str, value: T) -> bool {
+    if map.get(id) == Some(&value) {
+        return false;
+    }
+    map.insert(id.to_owned(), value);
+    true
+}
+
+fn item_id(item: &Value) -> Result<String, String> {
+    Ok(item["number"].as_u64().ok_or("poll item lacks number")?.to_string())
+}
+
+fn item_revision(item: &Value) -> Result<&str, String> {
+    item["updated_at"].as_str().ok_or_else(|| "poll item lacks updated_at".into())
+}
+
 impl Collection {
-    pub async fn changes(&self, api: &dyn GhApi, root: &Path, scope: &str, kind: &str) -> Result<Vec<Value>, String> {
-        self.changes_with_initial_state(api, root, scope, kind, "all").await
+    pub fn cursor(&self) -> Option<&str> {
+        self.cursor.as_deref()
+    }
+    pub fn revision(&self, id: &str) -> Option<&str> {
+        self.revisions.get(id).map(String::as_str)
+    }
+    pub fn check_revision(&self, id: &str) -> Option<&str> {
+        self.check_revisions.get(id).map(String::as_str)
+    }
+    pub fn detail(&self, id: &str) -> Option<&Value> {
+        self.details.get(id)
+    }
+    /// A detail as the type it was recorded from.
+    pub fn decode_detail<T: DeserializeOwned>(&self, id: &str) -> Option<Result<T, String>> {
+        self.details.get(id).map(|detail| T::deserialize(detail).map_err(|error| error.to_string()))
+    }
+    pub fn details(&self) -> impl Iterator<Item = &Value> {
+        self.details.values()
+    }
+    pub fn item(&self, id: &str) -> Option<&Value> {
+        self.items.get(id)
     }
 
-    pub async fn board_changes(&self, api: &dyn GhApi, root: &Path, scope: &str, kind: &str) -> Result<Vec<Value>, String> {
-        self.changes_with_initial_state(api, root, scope, kind, "open").await
+    /// The held items that are closed.
+    pub fn closed(&self) -> Vec<String> {
+        self.items.iter().filter(|(_, item)| item["state"] == "closed").map(|(id, _)| id.clone()).collect()
     }
 
-    async fn changes_with_initial_state(
+    /// Whether some detail has no item, as in a cache older than items.
+    pub fn lacks_items(&self) -> bool {
+        self.details.keys().any(|id| !self.items.contains_key(id))
+    }
+
+    pub fn advance(&mut self, revision: &str) {
+        if self.cursor.as_deref().is_none_or(|prior| prior < revision) {
+            self.cursor = Some(revision.to_owned());
+            self.changed = true;
+        }
+    }
+
+    /// Keep `detail`, read at `revision`.
+    pub fn record(&mut self, id: &str, revision: String, detail: Value) {
+        self.changed |= put(&mut self.revisions, id, revision);
+        self.changed |= put(&mut self.details, id, detail);
+    }
+
+    pub fn record_check_revision(&mut self, id: &str, revision: String) {
+        self.changed |= put(&mut self.check_revisions, id, revision);
+    }
+
+    /// Keep an item whose detail is still to be read: the cursor waits for that.
+    pub fn record_item(&mut self, item: &Value) -> Result<(), String> {
+        self.changed |= put(&mut self.items, &item_id(item)?, item.clone());
+        Ok(())
+    }
+
+    /// Keep an item with the detail read for it, or with the one already held.
+    pub fn commit(&mut self, item: &Value, detail: Option<Value>) -> Result<(), String> {
+        let (id, revision) = (item_id(item)?, item_revision(item)?);
+        self.record_item(item)?;
+        self.advance(revision);
+        self.changed |= put(&mut self.revisions, &id, revision.to_owned());
+        if let Some(detail) = detail {
+            self.changed |= put(&mut self.details, &id, detail);
+        }
+        Ok(())
+    }
+
+    /// Drop what is finished.
+    pub fn forget(&mut self, id: &str) {
+        self.asked_for.remove(id);
+        self.changed |= self.revisions.remove(id).is_some();
+        self.changed |= self.details.remove(id).is_some();
+        self.changed |= self.items.remove(id).is_some();
+        self.changed |= self.check_revisions.remove(id).is_some();
+    }
+
+    /// Drop what nothing has asked for in an hour. What a file held counts as asked for when it
+    /// is loaded.
+    pub fn forget_unasked(&mut self, asked: impl IntoIterator<Item = String>) {
+        let now = Instant::now();
+        self.asked_for.extend(asked.into_iter().map(|id| (id, now)));
+        for id in self.details.keys() {
+            if !self.asked_for.contains_key(id) {
+                self.asked_for.insert(id.clone(), now);
+            }
+        }
+        let unasked = self.asked_for.iter().filter(|(_, at)| now.duration_since(**at) >= FORGOTTEN_AFTER);
+        for id in unasked.map(|(id, _)| id.clone()).collect::<Vec<_>>() {
+            self.forget(&id);
+        }
+    }
+
+    /// Start the inventory again from `open`, keeping the details of what is still open.
+    pub fn restart(&mut self, open: &BTreeSet<String>) {
+        for id in self.details.keys().chain(self.revisions.keys()).filter(|id| !open.contains(*id)).cloned().collect::<Vec<_>>() {
+            self.forget(&id);
+        }
+        self.items.clear();
+        self.cursor = None;
+        self.probe = None;
+        self.changed = true;
+    }
+
+    /// The changes read with `probe` are all recorded.
+    pub fn settle(&mut self, probe: Option<Probe>) {
+        if self.probe != probe {
+            self.probe = probe;
+            self.changed = true;
+        }
+    }
+
+    /// Reduce what an older build stored to what this one keeps. An item `keep` cannot read goes,
+    /// and is read again.
+    pub fn upgrade(
+        &mut self,
+        revision: impl Fn(&str) -> String,
+        check_revision: impl Fn(&str) -> String,
+        item: impl Fn(&Value) -> Result<Value, String>,
+        detail: impl Fn(&mut Value),
+    ) {
+        for (stored, upgraded) in self
+            .revisions
+            .values_mut()
+            .map(|stored| (upgraded_text(stored, &revision), stored))
+            .chain(self.check_revisions.values_mut().map(|stored| (upgraded_text(stored, &check_revision), stored)))
+            .filter_map(|(upgraded, stored)| Some((stored, upgraded?)))
+        {
+            *stored = upgraded;
+            self.changed = true;
+        }
+        let prior = std::mem::take(&mut self.items);
+        for (id, stored) in prior {
+            let kept = item(&stored).ok();
+            self.changed |= kept.as_ref() != Some(&stored);
+            if let Some(kept) = kept {
+                self.items.insert(id, kept);
+            }
+        }
+        for stored in self.details.values_mut() {
+            let before = stored.clone();
+            detail(stored);
+            self.changed |= before != *stored;
+        }
+    }
+
+    /// The items that changed since the cursor, newest first, each reduced by `keep`.
+    ///
+    /// One conditional first page answers a quiet pass: a 304 to the page the held state came
+    /// from means nothing changed. Issues then move to a `since` page, whose URI would otherwise
+    /// change with the cursor and cost another 200; pull requests have no `since`, so the cursor
+    /// bounds the pages read. A new collection starts from what is open.
+    pub async fn changes(
         &self,
         api: &dyn GhApi,
         root: &Path,
         scope: &str,
         kind: &str,
-        initial: &str,
-    ) -> Result<Vec<Value>, String> {
-        let state = if self.cursor.is_none() { initial } else { "all" };
-        let mut changed = Vec::new();
+        keep: impl Fn(&Value) -> Result<Value, String>,
+    ) -> Result<Changes, String> {
+        let state = if self.cursor.is_none() { "open" } else { "all" };
+        let mut changes = Changes::default();
         let mut since = None;
         for page in 1..=100 {
             let endpoint = format!("repos/{scope}/{kind}?state={state}&sort=updated&direction=desc&per_page=100&page={page}");
             let endpoint = since.as_ref().map_or_else(|| endpoint.clone(), |since| format!("{endpoint}&since={since}"));
-            let mut response = api.get_with_headers(&endpoint, root, &gh_api_channel_label("GET", &endpoint)).await?;
-            if page == 1 && kind == "issues" && response.status != 304 {
-                if let Some(cursor) = &self.cursor {
+            let held = self.probe.as_ref().filter(|probe| page == 1 && probe.endpoint == endpoint);
+            let held_etag = held.map(|probe| probe.etag.as_str());
+            let mut response = api
+                .get_if_changed(&endpoint, root, &gh_api_channel_label("GET", &endpoint), held_etag)
+                .await
+                .map_err(|failure| failure.legacy_message())?;
+            if page == 1 {
+                if response.unchanged_since(held_etag) {
+                    changes.probe = held.cloned();
+                    return Ok(changes);
+                }
+                changes.probe = response.etag.take().map(|etag| Probe { endpoint: endpoint.clone(), etag });
+                if let Some(cursor) = self.cursor.as_ref().filter(|_| kind == "issues") {
                     // GitHub's `since` is strictly after, while our local cursor
                     // is inclusive. Overlap one second, then deduplicate revisions.
                     let cursor = chrono::DateTime::parse_from_rfc3339(cursor).map_err(|e| e.to_string())?;
                     let cursor = cursor.checked_sub_signed(chrono::Duration::seconds(1)).ok_or("issue cursor underflow")?;
-                    since = Some(urlencoding::encode(&cursor.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).into_owned());
-                    let endpoint = format!("{endpoint}&since={}", since.as_ref().expect("delta cursor"));
-                    response = api.get_with_headers(&endpoint, root, &gh_api_channel_label("GET", &endpoint)).await?;
+                    let cursor = urlencoding::encode(&cursor.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)).into_owned();
+                    let endpoint = format!("{endpoint}&since={cursor}");
+                    since = Some(cursor);
+                    response = api
+                        .get_if_changed(&endpoint, root, &gh_api_channel_label("GET", &endpoint), None)
+                        .await
+                        .map_err(|failure| failure.legacy_message())?;
                 }
             }
             let items: Vec<Value> = serde_json::from_str(&response.body).map_err(|e| e.to_string())?;
             let mut older = false;
-            for item in items {
-                let revision = item["updated_at"].as_str().ok_or("poll item lacks updated_at")?;
+            for item in &items {
+                let revision = item_revision(item)?;
                 if self.cursor.as_deref().is_some_and(|cursor| revision < cursor) {
                     older = true;
                     break;
@@ -104,41 +278,35 @@ impl Collection {
                 if kind == "issues" && item.get("pull_request").is_some() {
                     continue;
                 }
-                let id = item["number"].as_u64().ok_or("poll item lacks number")?.to_string();
-                if self.revisions.get(&id).is_none_or(|prior| prior != revision) || self.items.get(&id).is_none_or(|prior| prior != &item) {
-                    changed.push(item);
+                let id = item_id(item)?;
+                let kept = keep(item)?;
+                if self.revision(&id) != Some(revision) || self.item(&id) != Some(&kept) {
+                    changes.items.push(kept);
                 }
             }
             if older || !response.has_next_page {
-                return Ok(changed);
+                return Ok(changes);
             }
         }
         Err("incremental collection exceeds 10,000 items; cursor was not advanced".into())
     }
-
-    pub fn commit(&mut self, item: &Value, detail: Value) -> Result<(), String> {
-        let revision = item["updated_at"].as_str().ok_or("poll item lacks updated_at")?.to_string();
-        let id = item["number"].as_u64().ok_or("poll item lacks number")?.to_string();
-        if self.cursor.as_ref().is_none_or(|prior| prior < &revision) {
-            self.cursor = Some(revision.clone());
-        }
-        self.revisions.insert(id.clone(), revision);
-        self.items.insert(id.clone(), item.clone());
-        self.details.insert(id, detail);
-        Ok(())
-    }
 }
 
-#[derive(Clone, Default, Serialize, Deserialize, bon::Builder)]
-pub struct BoardState {
+fn upgraded_text(stored: &str, upgrade: impl Fn(&str) -> String) -> Option<String> {
+    let upgraded = upgrade(stored);
+    (upgraded != stored).then_some(upgraded)
+}
+
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct PollState {
     // Older forge-cache records lack this field; an older cache also holds a `retry_at`, which
     // decoding ignores.
     #[serde(default)]
-    pub pending: Option<PendingBoard>,
-    #[builder(default)]
+    pending: Option<PendingBoard>,
     pub issues: Collection,
-    #[builder(default)]
     pub pulls: Collection,
+    #[serde(skip)]
+    pending_changed: bool,
 }
 
 /// An inventory is durable before detail work begins. Cursors may advance as
@@ -149,38 +317,129 @@ pub struct PendingBoard {
     pub pulls: Vec<Value>,
 }
 
+impl PendingBoard {
+    pub fn is_empty(&self) -> bool {
+        self.issues.is_empty() && self.pulls.is_empty()
+    }
+}
+
+impl PollState {
+    pub fn pending(&self) -> Option<&PendingBoard> {
+        self.pending.as_ref()
+    }
+
+    /// The inventory left to read; an empty one is none.
+    pub fn set_pending(&mut self, pending: PendingBoard) {
+        let pending = Some(pending).filter(|pending| !pending.is_empty());
+        self.pending_changed |= pending.is_some() || self.pending.is_some();
+        self.pending = pending;
+    }
+
+    fn changed(&self) -> bool {
+        self.pending_changed || self.issues.changed || self.pulls.changed
+    }
+
+    fn saved(&mut self) {
+        self.pending_changed = false;
+        self.issues.changed = false;
+        self.pulls.changed = false;
+    }
+}
+
+struct Slot {
+    /// None until its first poll has loaded it.
+    state: Arc<tokio::sync::Mutex<Option<PollState>>>,
+    opened: Instant,
+}
+
+/// The poll states of one host, each loaded once and held. Clones share them: a provider is
+/// rebuilt for each observation, so its factory holds this for the daemon's life.
+#[derive(Clone, Default)]
 pub struct PollCache {
-    directory: Option<PathBuf>,
-    pub state: Arc<Mutex<BTreeMap<String, BoardState>>>,
+    directory: Option<CacheDirectory>,
+    held: Arc<Mutex<BTreeMap<String, Slot>>>,
 }
-impl Default for PollCache {
-    fn default() -> Self {
-        Self { directory: None, state: Arc::new(Mutex::new(BTreeMap::new())) }
+
+impl From<PathBuf> for PollCache {
+    fn from(directory: PathBuf) -> Self {
+        Self { directory: Some(directory.into()), held: Arc::default() }
     }
 }
+
 impl PollCache {
-    pub fn with_directory(mut self, directory: PathBuf) -> Self {
-        self.directory = Some(directory);
-        self
-    }
-    fn path(&self, scope: &str) -> Option<PathBuf> {
-        self.directory.as_ref().map(|dir| dir.join(format!("{:x}.json", Sha256::digest(scope.as_bytes()))))
-    }
-    pub fn load(&self, scope: &str) -> Result<BoardState, String> {
-        let Some(path) = self.path(scope) else {
-            return Ok(BoardState::default());
+    /// `key`'s state, for one poll at a time. The first poll loads it and passes it through
+    /// `upgrade`. A key nothing opened in an hour is let go; its file stays for the sweep.
+    pub async fn open(&self, key: &str, upgrade: impl FnOnce(&mut PollState)) -> Result<OpenPoll, String> {
+        let state = {
+            let mut held = self.held.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now = Instant::now();
+            held.retain(|_, slot| Arc::strong_count(&slot.state) > 1 || now.duration_since(slot.opened) < FORGOTTEN_AFTER);
+            let slot = held.entry(key.to_owned()).or_insert_with(|| Slot { state: Arc::default(), opened: now });
+            slot.opened = now;
+            Arc::clone(&slot.state)
         };
-        match std::fs::read(path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| format!("decode durable poll cursor: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(BoardState::default()),
-            Err(e) => Err(e.to_string()),
+        let mut state = state.lock_owned().await;
+        if state.is_none() {
+            let mut loaded = match &self.directory {
+                Some(directory) => {
+                    directory.read::<PollState>(key).map_err(|error| format!("read durable poll cursor: {error}"))?.unwrap_or_default()
+                }
+                None => PollState::default(),
+            };
+            upgrade(&mut loaded);
+            *state = Some(loaded);
         }
+        Ok(OpenPoll { directory: self.directory.clone(), key: key.to_owned(), state })
     }
-    pub fn save(&self, scope: &str, state: &BoardState) -> Result<(), String> {
-        if let Some(path) = self.path(scope) {
-            persist(&path, state)?;
+}
+
+/// One key's state while its poll runs.
+pub struct OpenPoll {
+    directory: Option<CacheDirectory>,
+    key: String,
+    state: OwnedMutexGuard<Option<PollState>>,
+}
+
+impl OpenPoll {
+    /// Write what changed since the last write that succeeded; nothing where nothing did.
+    pub fn save(&mut self) -> Result<(), String> {
+        if let Some(directory) = &self.directory {
+            if self.changed() {
+                directory.write(&self.key, &**self)?;
+            } else {
+                directory.used(&self.key);
+            }
         }
+        self.saved();
         Ok(())
+    }
+}
+
+impl Deref for OpenPoll {
+    type Target = PollState;
+    fn deref(&self) -> &PollState {
+        self.state.as_ref().expect("an open poll is loaded")
+    }
+}
+
+impl DerefMut for OpenPoll {
+    fn deref_mut(&mut self) -> &mut PollState {
+        self.state.as_mut().expect("an open poll is loaded")
+    }
+}
+
+/// What a provider factory holds for the daemon's life: the REST replies every GitHub provider
+/// shares on disk, and its own poll states.
+pub struct ForgeCache {
+    pub rest: CacheDirectory,
+    pub polls: PollCache,
+}
+
+impl ForgeCache {
+    /// `polls` names the poll states' directory.
+    pub fn under(state_dir: &Path, polls: &str) -> Self {
+        let github = state_dir.join("forge-cache/github");
+        Self { rest: github.join("rest").into(), polls: github.join(polls).into() }
     }
 }
 
@@ -219,6 +478,10 @@ mod tests {
         }
     }
 
+    fn whole(item: &Value) -> Result<Value, String> {
+        Ok(item.clone())
+    }
+
     #[tokio::test]
     async fn updated_cursor_stops_paging_and_keeps_equal_timestamp_updates() {
         let page = serde_json::json!([
@@ -229,7 +492,7 @@ mod tests {
             Arc::new(MockRunner::new(vec![Ok(format!("HTTP/2 200 OK\r\nETag: page\r\nLink: <next>; rel=\"next\"\r\n\r\n{page}"))]));
         let api = GhApiClient::new(runner.clone());
         let collection = Collection { cursor: Some("2026-10-07T12:00:00Z".into()), ..Default::default() };
-        let changed = collection.changes(&api, Path::new("/"), "team/repo", "pulls").await.expect("incremental page");
+        let changed = collection.changes(&api, Path::new("/"), "team/repo", "pulls", whole).await.expect("incremental page").items;
         assert_eq!(changed.len(), 1);
         assert_eq!(changed[0]["number"], 2);
         assert_eq!(runner.calls().len(), 1, "older item prevents fetching the next page");
@@ -248,14 +511,18 @@ mod tests {
         let delta = format!("{probe}&since=2026-10-07T11%3A59%3A59Z");
         let runner = Arc::new(ContractRunner {
             inner: MockRunner::new(vec![
+                Ok(response("open", &initial)),
                 Ok(response("first", &initial)),
+                Ok(response("delta", &initial)),
                 Ok("HTTP/2 304 Not Modified\r\n\r\n".into()),
                 Ok(response("changed", &updated)),
                 Ok(response("delta", &updated)),
             ]),
             requests: StdMutex::new(
                 [
+                    vec!["api", "--include", &probe.replace("state=all", "state=open")],
                     vec!["api", "--include", probe],
+                    vec!["api", "--include", &delta],
                     vec!["api", "--include", probe, "-H", "If-None-Match: first"],
                     vec!["api", "--include", probe, "-H", "If-None-Match: first"],
                     vec!["api", "--include", &delta],
@@ -267,18 +534,41 @@ mod tests {
         });
         let api = GhApiClient::new(runner.clone());
         let mut collection = Collection::default();
-        for item in collection.changes(&api, Path::new("/"), "team/repo", "issues").await.expect("initial") {
-            collection.commit(&item, item.clone()).expect("commit");
+        // The first inventory is of open issues; the probe that follows it has its own URI.
+        let first = collection.changes(&api, Path::new("/"), "team/repo", "issues", whole).await.expect("initial");
+        for item in &first.items {
+            collection.commit(item, Some(item.clone())).expect("commit");
         }
-        assert!(collection.changes(&api, Path::new("/"), "team/repo", "issues").await.expect("quiet").is_empty());
-        let delta = collection.changes(&api, Path::new("/"), "team/repo", "issues").await.expect("changed");
-        assert_eq!(delta, vec![updated[0].clone()]);
+        collection.settle(first.probe);
+        let settled = collection.changes(&api, Path::new("/"), "team/repo", "issues", whole).await.expect("settled");
+        assert!(settled.items.is_empty());
+        collection.settle(settled.probe);
+        let quiet = collection.changes(&api, Path::new("/"), "team/repo", "issues", whole).await.expect("quiet");
+        assert!(quiet.items.is_empty());
+        collection.settle(quiet.probe);
+        let delta = collection.changes(&api, Path::new("/"), "team/repo", "issues", whole).await.expect("changed");
+        assert_eq!(delta.items, vec![updated[0].clone()]);
         let calls = runner.inner.calls();
-        assert_eq!(calls.len(), 4);
-        assert_eq!(calls[0].1[2], calls[1].1[2]);
-        assert!(calls[1].1.contains(&"If-None-Match: first".into()));
-        assert!(calls[3].1[2].contains("since=2026-10-07T11%3A59%3A59Z"));
+        assert_eq!(calls.len(), 6);
         assert_eq!(runner.inner.remaining(), 0);
         assert!(runner.requests.lock().expect("request contract").is_empty());
+    }
+
+    // #5149: a change whose write failed is written by the next save, without another change; and
+    // one key's poll does not wait for another's.
+    #[tokio::test]
+    async fn a_write_that_failed_is_made_by_the_next_save() {
+        let root = tempfile::tempdir().expect("directory");
+        let directory = root.path().join("polls");
+        let cache = PollCache::from(directory.clone());
+        let mut poll = cache.open("first", |_| ()).await.expect("nothing stored yet");
+        std::fs::write(&directory, "in the way").expect("a file where the directory goes");
+        poll.pulls.advance("2026-12-20T00:00:00Z");
+        poll.save().expect_err("nowhere to write");
+        std::fs::remove_file(&directory).expect("cleared");
+        cache.open("second", |_| ()).await.expect("served while the first is polled");
+        poll.save().expect("written");
+        let stored = PollCache::from(directory).open("first", |_| ()).await.expect("stored");
+        assert_eq!(stored.pulls.cursor(), Some("2026-12-20T00:00:00Z"));
     }
 }
