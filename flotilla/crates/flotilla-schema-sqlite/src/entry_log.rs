@@ -881,8 +881,6 @@ impl Writer {
         let Some(meta) = metas.get(log).copied() else { return Ok(()) };
         let positions: Vec<i64> =
             self.conn.prepare_cached(SNAPSHOT_LIST)?.query_map([meta.id], |row| row.get(0))?.collect::<Result<_, _>>()?;
-        // Once entries are removed the log can start only from a snapshot: the newest stays.
-        let keep = if meta.floor > 0 { keep.max(1) } else { keep };
         for position in positions.into_iter().skip(keep) {
             self.conn.prepare_cached(SNAPSHOT_DELETE)?.execute(params![meta.id, position])?;
         }

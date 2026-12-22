@@ -322,8 +322,7 @@ pub trait EntryLog: Send + Sync {
     /// The snapshot of `log` at `position`, refused when a part is missing or damaged.
     fn load_snapshot(&self, log: &str, position: u64) -> Result<SavedSnapshot, LogError>;
 
-    /// Drops all but the newest `keep` snapshots of `log`; the newest stays once the log's floor is
-    /// above 0, since the log then starts only from a snapshot.
+    /// Drops all but the newest `keep` snapshots of `log`.
     fn retain_snapshots(&self, log: &str, keep: usize) -> Result<(), LogError>;
 
     /// Removes an archived record's entries and raises the floor past them; returns how many.
