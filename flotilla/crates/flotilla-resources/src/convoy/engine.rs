@@ -21,6 +21,7 @@ use std::{
 use async_trait::async_trait;
 
 use super::{promises::PromiseOperation, Convoy};
+use crate::account_access::PendingBinding;
 use crate::{ReadResourceObject, ResourceObject, ResourceProvenance};
 
 /// Who makes a promise write, which the engine's authority rules read.
@@ -134,8 +135,11 @@ pub trait EngineConvoys: Send + Sync {
 
     /// Admits `convoy`, named by a launch [`EngineConvoys::reserve`] returned, as admission froze
     /// it: its spec, the status admission seeds (workflow snapshot, placement, ensure, naming) and
-    /// the annotations naming what admission wrote for it. The machine's refusal is the `Err`.
-    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>) -> Result<(), String>;
+    /// the annotations naming what admission wrote for it. The account `bindings` admission chose
+    /// for its requesters open in the launch's own write (#5052), so no reader sees the launch
+    /// without them; a requester already holding an open binding refuses the launch. The
+    /// machine's refusal is the `Err`.
+    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>, bindings: &[PendingBinding]) -> Result<(), String>;
 
     /// One promise operation by `(vessel, role)`'s seat, as the old patch
     /// would have carried it. Refusals come back as `Err`.
@@ -253,7 +257,9 @@ pub trait EngineConvoys: Send + Sync {
     /// replaces the works' vessel launches. A roll passes `configured`, the convoy as admission
     /// froze it again under its own name: its workflow, kinds and admission replace the convoy's,
     /// its new seats are added fresh and the seats it no longer names retire, and the works it
-    /// continues relaunch. Returns each relaunched work's crew launch now (`<work>#<n>`).
+    /// continues relaunch. The account `bindings` admission chose open in the relaunch's own
+    /// write (#5052); a requester already holding an open binding keeps it. Returns each
+    /// relaunched work's crew launch now (`<work>#<n>`).
     async fn relaunch(
         &self,
         convoy: &ResourceObject<Convoy>,
@@ -261,8 +267,9 @@ pub trait EngineConvoys: Send + Sync {
         cause: RelaunchCause,
         reason: &str,
         configured: Option<&ResourceObject<Convoy>>,
+        bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
-        let _ = (works, cause, reason, configured);
+        let _ = (works, cause, reason, configured, bindings);
         Err(format!("convoy `{}`: this engine relaunches no crew in place", convoy.metadata.name))
     }
 
@@ -530,7 +537,7 @@ mod tests {
         async fn reserve(&self, launch_of: &str) -> Result<String, String> {
             Ok(format!("{launch_of}#1"))
         }
-        async fn admit_reserved(&self, _: &ResourceObject<Convoy>) -> Result<(), String> {
+        async fn admit_reserved(&self, _: &ResourceObject<Convoy>, _: &[PendingBinding]) -> Result<(), String> {
             Ok(())
         }
         async fn promise(&self, _: &ResourceObject<Convoy>, _: &str, _: &str, _: &PromiseOperation, _: Actor) -> Result<(), String> {

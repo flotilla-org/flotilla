@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use flotilla_protocol::ConvoyStartIntent;
-use flotilla_resources::account_access::{BindingRecord, Selection};
+use flotilla_resources::account_access::{BindingRecord, PendingBinding, Selection};
 use flotilla_resources::convoy::engine::{
     Actor, ConvoyEnder, CrewRelaunch, Delivery, EngineConvoyPath, EngineConvoys, OldPromises, RelaunchCause, SettlementEvidence,
     VerdictScope,
@@ -54,8 +54,8 @@ impl EngineConvoys for Interleaved {
     async fn reserve(&self, launch_of: &str) -> Result<String, String> {
         self.inner.reserve(launch_of).await
     }
-    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>) -> Result<(), String> {
-        self.inner.admit_reserved(convoy).await?;
+    async fn admit_reserved(&self, convoy: &ResourceObject<Convoy>, bindings: &[PendingBinding]) -> Result<(), String> {
+        self.inner.admit_reserved(convoy, bindings).await?;
         self.hold(&convoy.metadata.name).await;
         Ok(())
     }
@@ -111,7 +111,14 @@ impl EngineConvoys for Interleaved {
     async fn fail(&self, convoy: &ResourceObject<Convoy>, principal: &str, reason: &str) -> Result<(), String> {
         self.inner.fail(convoy, principal, reason).await
     }
-    async fn fail_seat(&self, convoy: &ResourceObject<Convoy>, vessel: &str, role: &str, principal: &str, reason: &str) -> Result<(), String> {
+    async fn fail_seat(
+        &self,
+        convoy: &ResourceObject<Convoy>,
+        vessel: &str,
+        role: &str,
+        principal: &str,
+        reason: &str,
+    ) -> Result<(), String> {
         self.inner.fail_seat(convoy, vessel, role, principal, reason).await
     }
     async fn link(
@@ -142,8 +149,9 @@ impl EngineConvoys for Interleaved {
         cause: RelaunchCause,
         reason: &str,
         configured: Option<&ResourceObject<Convoy>>,
+        bindings: &[PendingBinding],
     ) -> Result<Vec<String>, String> {
-        self.inner.relaunch(convoy, works, cause, reason, configured).await
+        self.inner.relaunch(convoy, works, cause, reason, configured, bindings).await
     }
     fn relaunches(&self, convoy: &ResourceObject<Convoy>, home: Option<&str>) -> Result<Vec<CrewRelaunch>, String> {
         self.inner.relaunches(convoy, home)
@@ -182,7 +190,11 @@ async fn fixture(
             placement: CredentialPlacementRequirements::default(),
             authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
         };
-        reads.keyed::<CredentialSpec>().create("flotilla", &InputMeta::builder().name(name.into()).build(), spec).await.expect("credential");
+        reads
+            .keyed::<CredentialSpec>()
+            .create("flotilla", &InputMeta::builder().name(name.into()).build(), spec)
+            .await
+            .expect("credential");
     }
     let grant = CredentialGrantSpec::builder()
         .selector(CredentialGrantSelector::builder().projects(BTreeSet::from(["project".to_owned()])).build())

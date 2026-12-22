@@ -17,6 +17,7 @@ use flotilla_engine_store::{
     views::{ViewRead, Views},
     StoreLog,
 };
+use flotilla_provisioning::engine::account::LaunchBindings;
 use flotilla_resources::{
     convoy::engine::{Delivery, SettlementEvidence},
     convoy_records::ConvoyMemory,
@@ -26,11 +27,11 @@ use flotilla_schema_sqlite::stream::Service;
 use flotilla_state_machines::{
     launch_name,
     machines::convoy::{Convoy, ConvoyEdge, ConvoyLabel, ConvoyRefusal, ConvoyRequest, ConvoySpec, Deliver, MemoryConvoyWorld, Retire},
-    Edge as _, Home, Ref, Resource, Version, WriteError,
+    Edge as _, Home, Log, Ref, Resource, Version, WriteError,
 };
 
 use super::{
-    admitting::{AdmittingLog, Rules, Uniqueness},
+    admitting::{Admitting, AdmittingLog, OpeningLog, Rules, Uniqueness},
     delivery::ConvoyLog,
     holds::holds,
 };
@@ -173,12 +174,26 @@ impl Convoys {
         rule: Uniqueness,
         now: Timestamp,
     ) -> Result<(), WriteError<Convoy>> {
+        self.create_reserved_opening(launch, request, rule, LaunchBindings::default(), now)
+    }
+
+    /// [`Convoys::create_reserved`], opening `bindings` in the launch's own write (#5052): the
+    /// launch and its account bindings commit together or not at all. A requester already holding
+    /// an open binding refuses the launch.
+    pub fn create_reserved_opening(
+        &self,
+        launch: &str,
+        request: ConvoyRequest,
+        rule: Uniqueness,
+        bindings: LaunchBindings,
+        now: Timestamp,
+    ) -> Result<(), WriteError<Convoy>> {
         let n = launch
             .strip_prefix(request.launch_of.as_str())
             .and_then(|rest| rest.strip_prefix('#'))
             .and_then(|n| n.parse().ok())
             .ok_or_else(|| WriteError::Unreserved(request.launch_of.clone(), 0))?;
-        let _armed = self.rules.arm(n, rule);
+        let _armed = self.rules.arm(n, Admitting { uniqueness: rule, bindings });
         self.home.create_launch(request, &self.world_now(), now, n)?;
         Ok(())
     }
@@ -212,11 +227,47 @@ impl Convoys {
         &self,
         name: &str,
         now: Timestamp,
+        plan: impl FnMut(&Resource<Convoy>, &mut MemoryConvoyWorld) -> Result<(Vec<ConvoyEdge>, T), String>,
+    ) -> Result<(usize, T), EditError> {
+        self.edit_on(&self.home, name, now, plan)
+    }
+
+    /// [`Convoys::edit`], opening `bindings` in the transaction of the first edge it applies
+    /// (#5052): a roll's new requesters are bound by the edge that adds them, so no reader sees
+    /// them unbound. A requester already holding an open binding keeps it. An edit that applies
+    /// no edge opens nothing and is refused, as admission's bindings would be lost.
+    pub fn edit_opening<T>(
+        &self,
+        name: &str,
+        now: Timestamp,
+        bindings: LaunchBindings,
+        plan: impl FnMut(&Resource<Convoy>, &mut MemoryConvoyWorld) -> Result<(Vec<ConvoyEdge>, T), String>,
+    ) -> Result<(usize, T), EditError> {
+        if bindings.is_empty() {
+            return self.edit(name, now, plan);
+        }
+        let log = OpeningLog::new(StoreLog::new(self.service.store()), bindings);
+        let opening = Home::with_log(self.home_name.as_str(), log)
+            .map_err(|error| EditError::Write { error: format!("Convoy home: {error:?}"), applied: 0 })?;
+        let (applied, output) = self.edit_on(&opening, name, now, plan)?;
+        if !opening.log().opened() {
+            let error = format!("convoy `{name}`: the edit applied no edge, so its account bindings were not opened");
+            return Err(EditError::Write { error, applied });
+        }
+        Ok((applied, output))
+    }
+
+    /// [`Convoys::edit`] through `home`'s log.
+    fn edit_on<T, L: Log<Convoy>>(
+        &self,
+        home: &Home<Convoy, L>,
+        name: &str,
+        now: Timestamp,
         mut plan: impl FnMut(&Resource<Convoy>, &mut MemoryConvoyWorld) -> Result<(Vec<ConvoyEdge>, T), String>,
     ) -> Result<(usize, T), EditError> {
         let mut applied = 0;
         let result = loop {
-            match self.plan_and_apply(name, now, &mut plan, &mut applied) {
+            match self.plan_and_apply(home, name, now, &mut plan, &mut applied) {
                 Ok(Some(output)) => break Ok((applied, output)),
                 Ok(None) => continue,
                 Err(error) => break Err(error),
@@ -230,8 +281,9 @@ impl Convoys {
     }
 
     /// One round of [`Convoys::edit`]: none when an edge was refused because what it read moved.
-    fn plan_and_apply<T>(
+    fn plan_and_apply<T, L: Log<Convoy>>(
         &self,
+        home: &Home<Convoy, L>,
         name: &str,
         now: Timestamp,
         plan: &mut impl FnMut(&Resource<Convoy>, &mut MemoryConvoyWorld) -> Result<(Vec<ConvoyEdge>, T), String>,
@@ -244,7 +296,7 @@ impl Convoys {
         let mut current = Resource::clone(&launch);
         for edge in edges {
             let kind = format!("{:?}", edge.kind());
-            current = match self.home.apply_to(&current, edge, &world, now) {
+            current = match home.apply_to(&current, edge, &world, now) {
                 Ok((written, _)) => written,
                 Err(WriteError::Log(error)) if error.moved().is_some() => return Ok(None),
                 Err(WriteError::Refused(refusal)) => return Err(EditError::Refused { edge: kind, refusal, applied: *applied }),

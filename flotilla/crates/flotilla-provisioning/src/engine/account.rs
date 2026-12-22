@@ -29,7 +29,7 @@ use flotilla_resources::engine_records::{KindRecords, LogPosition, Record, Since
 use flotilla_resources::ownership::{OwnerRule, Ownership};
 use flotilla_resources::CONVOY_LABEL;
 use flotilla_schema::{Identity, Kind, KindCode, NewChange, Records, Ref, State, Text, Timestamp};
-use flotilla_schema_sqlite::{stream::Service, Write};
+use flotilla_schema_sqlite::{stream::Service, ChangeId, Write};
 use flotilla_state_machines::machines::agent_session::{AgentSession, AgentSessionSpec};
 use flotilla_state_machines::{EdgeEventOf, Home, InputRead, Log, LogError, Machine, Resource, StoredState, Version, WriteError};
 use futures::stream::BoxStream;
@@ -213,6 +213,62 @@ impl Log<AccountBinding> for BindingLog {
         })?;
         *self.opened.lock().unwrap_or_else(PoisonError::into_inner) = opened;
         Ok(version)
+    }
+}
+
+/// The account bindings a convoy's launch opens in the launch's own write (#5052): admission
+/// chooses them, and they commit with the launch or not at all, so the home's binding pass,
+/// woken by the launch, never finds its requesters unbound and draws over admission's choice.
+#[derive(Clone, Debug, Default)]
+pub struct LaunchBindings(Vec<Resource<AccountBinding>>);
+
+/// What a launch's write does with a requester that already holds an open binding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HeldBinding {
+    /// It keeps it, as a relaunch's continuing seats do (#3882).
+    Kept,
+    /// The write is refused, naming it: a new launch's requesters hold none, so admission's
+    /// choice would not be the one bound.
+    Refused,
+}
+
+impl LaunchBindings {
+    /// The bindings admission chose, each named by its opening.
+    pub fn of(pending: &[PendingBinding]) -> Self {
+        Self(
+            pending
+                .iter()
+                .map(|pending| {
+                    let spec = binding_spec(&pending.spec);
+                    let name = engine_binding_name(&pending.name, spec.opened_at);
+                    Resource::stored(name, spec, State::new(BindingState::Open, pending.spec.opened_at), Version(0))
+                })
+                .collect(),
+        )
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Opens each binding in `write`'s transaction, as part of `change`.
+    pub fn open_in(&self, write: &mut Write<'_>, change: ChangeId, held: HeldBinding) -> Result<(), LogError> {
+        for opening in &self.0 {
+            if let Some(other) = open_binding_written(write, opening)? {
+                match held {
+                    HeldBinding::Kept => continue,
+                    HeldBinding::Refused => {
+                        return Err(LogError::new(format!(
+                            "requester `{}` already holds open account binding `{other}`, so `{}` would not be bound",
+                            opening.spec().requester,
+                            opening.name()
+                        )));
+                    }
+                }
+            }
+            write.insert(opening.name(), opening, change).map_err(LogError::new)?;
+        }
+        Ok(())
     }
 }
 

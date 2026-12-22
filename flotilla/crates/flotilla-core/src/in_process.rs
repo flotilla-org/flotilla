@@ -1004,7 +1004,7 @@ impl ConvoyEnsureAdmission for InProcessDaemon {
     ) -> Result<Vec<String>, String> {
         let engine = flotilla_resources::convoy::engine::deciding(&self.convoy_engine_path, convoy)
             .ok_or_else(|| format!("convoy `{}` is not held at this home", convoy.metadata.name))?;
-        engine.relaunch(convoy, works, cause, reason, None).await
+        engine.relaunch(convoy, works, cause, reason, None, &[]).await
     }
     async fn crew_launches(
         &self,
