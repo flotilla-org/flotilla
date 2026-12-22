@@ -491,6 +491,19 @@ entry_point(CmdLine *cmd_line)
         if(run_sidebar_diagnostics)
         {
           RD_WindowState *ws = rd_state->first_window_state;
+          // These build UI after the last frame is done. Settings are read where
+          // the registers point, and evaluated in a context that outlives it.
+          uishell_regs()->window = ws->cfg_id;
+          E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT, .space_gen = rd_eval_space_gen, .space_read = rd_eval_space_read, .space_write = rd_eval_space_write};
+          e_select_base_ctx(&base_ctx);
+          E_String2ExprMap macros = e_string2expr_map_make(rd_state->arena, 16);
+          E_Expr *raw = e_push_expr(rd_state->arena, E_ExprKind_LeafOffset, r1u64(0, 0));
+          raw->type_key = e_type_key_cons(.kind = E_TypeKind_LensSpec, .name = str8_lit("raw"));
+          e_string2expr_map_insert(rd_state->arena, &macros, str8_lit("raw"), raw);
+          E_IRCtx ir_ctx = {.macro_map = &macros};
+          e_select_ir_ctx(&ir_ctx);
+          E_InterpretCtx interpret_ctx = {0};
+          e_select_interpret_ctx(&interpret_ctx);
           B32 ok = ws != &rd_nil_window_state && uishell_sidebar_diagnostics(cfg_node_from_id(ws->cfg_id));
           ok = ws != &rd_nil_window_state && uishell_workspace_lifecycle_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
           ok = ws != &rd_nil_window_state && uishell_local_groups_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;

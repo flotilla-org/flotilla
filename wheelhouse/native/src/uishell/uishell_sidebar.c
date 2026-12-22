@@ -5774,6 +5774,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   F32 saved_rate = rd_state->menu_animation_rate;
   ui_select_state(test_ui);
+  F32 row_height = floor_f32(11*2.2f) + uishell_look_row_pad(11);
   F32 child_heights[8] = {0}, group_heights[8] = {0}, content_heights[8] = {0};
   B32 ok = 1;
   for(U64 frame = 0; frame < ArrayCount(child_heights); frame++)
@@ -5816,7 +5817,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
     if(frame == 2)
     {
       ok &= !!(children->flags & UI_BoxFlag_Clip);
-      ok &= !ui_box_is_nil(children->first) && dim_2f32(children->first->rect).y == floor_f32(11.f*2.2f);
+      ok &= !ui_box_is_nil(children->first) && dim_2f32(children->first->rect).y == row_height;
       U64 disabled_buttons = 0;
       // The project's first row is the line down to its open workspace: it
       // stays, and stays live, while the rows off it fold away.
@@ -5843,7 +5844,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   ok &= child_heights[0] > 0 && child_heights[2] > 0 && child_heights[2] < child_heights[0];
   ok &= child_heights[3] > 0 && child_heights[3] < child_heights[2] && child_heights[4] > child_heights[3];
   // Closed, it keeps the line down to its open workspace: one row.
-  ok &= child_heights[5] == child_heights[0] && child_heights[6] == floor_f32(11.f*2.2f) && child_heights[7] == child_heights[0];
+  ok &= child_heights[5] == child_heights[0] && child_heights[6] == row_height && child_heights[7] == child_heights[0];
   // The header does not shrink, and the section's scroll extent follows the clip.
   ok &= abs_f32((group_heights[0]-child_heights[0])-(group_heights[2]-child_heights[2])) < 1.f;
   ok &= abs_f32((content_heights[0]-content_heights[2])-(child_heights[0]-child_heights[2])) < 1.f;
