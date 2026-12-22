@@ -4715,6 +4715,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flotilla-cbor",
  "flotilla-engine-store",
  "flotilla-environment",
  "flotilla-observation",
@@ -4731,6 +4732,7 @@ dependencies = [
  "futures",
  "reqwest 0.13.5",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

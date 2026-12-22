@@ -38,6 +38,7 @@ mod standing_rolls;
 mod standing_two_homes;
 mod start_preview;
 mod started_convoys;
+mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;

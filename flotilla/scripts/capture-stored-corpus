@@ -1,26 +1,40 @@
 #!/usr/bin/env python3
-"""Capture the deployed generation's stored-record corpus (ADR 0047) from a running daemon.
+"""Capture the deployed generation's stored-record corpus (ADR 0047) from a running daemon and a
+copy of its decided store.
 
-Run on a fleet host after a roll, against its own daemon:
+Run on a fleet host after a roll, from a checkout of the rolled build, against its own daemon:
 
-    scripts/capture-stored-corpus r1144
+    sqlite3 STATE_DIR/decided.sqlite ".backup /tmp/decided-copy.sqlite"   # flotillad's --state-dir
+    scripts/capture-stored-corpus r1144 --store /tmp/decided-copy.sqlite
 
-It asks the daemon which kinds it serves, lists each kind's records in every namespace, and keeps
-each record's `apiVersion`, `kind`, `spec` and `status`. The repository is public, so before
-anything is written each document is masked and only one document per distinct shape is kept:
+It writes two parts, each masked and kept as one document per distinct shape:
+
+- `<generation>/<Kind>.json`, the served documents: it asks the daemon which kinds it serves,
+  lists each kind's records in every namespace, and keeps each record's `apiVersion`, `kind`,
+  `spec` and `status`.
+- `<generation>/store/<Kind>.json`, the decided store's resources: `capture-store-feeds` (built
+  from this checkout with Cargo, at most 8 jobs) reads the copy, never the live store, and prints
+  each resource as the replication feed a follower receives (its snapshot, entries and changes,
+  with every frozen, inline and edge-argument CBOR document as JSON).
+
+The repository is public, so before anything is written:
 
 - A string a decoder needs as written is kept only where this script lists it: the value of a key
   in `KEPT_KEYS` (phases, states and closed vocabularies), anything under a key in `KEPT_TREES`
-  (condition tables), or a public name in `KEPT_VALUES`.
+  (condition tables), or a public name in `KEPT_VALUES`. These lists describe served documents;
+  the store part keeps no value for its key, and instead keeps only the pieces its replay through
+  this build (`capture-store-feeds --replay`) needs verbatim, each wherever it appears, as few as
+  it needs, listing them for review.
 - Every other string is replaced with one of the same syntax that still parses: a timestamp, a
   digest, a UUID, a URL, an image reference or an address keeps its form and loses its content;
-  anything else has each `/`-separated segment replaced with `m<hash>`. Equal strings mask
-  equally within one capture, under a random salt the capture does not keep.
-- A map key is kept only where it is a field name (`FIELD_WORDS`, or a name with an underscore);
-  any other key is masked like a string.
+  anything else has each `/`-separated segment replaced with `m<hash>`. Equal strings and pieces
+  mask equally within one capture, in both parts, under a random salt the capture does not keep.
+- A map key is kept only where it is a field name (`FIELD_WORDS`, or a name with an underscore)
+  or an enum variant's name (`VARIANT`, as a stored CBOR document writes one); any other key is
+  masked like a string.
 
-Review every file before committing it, and never refresh a corpus to make a schema-changing PR
-pass: fix the decoder instead.
+Review every file and the strings the store part kept before committing, and never refresh a
+corpus to make a schema-changing PR pass: fix the decoder instead.
 """
 
 import argparse
@@ -32,6 +46,7 @@ import pathlib
 import re
 import secrets
 import socket
+import subprocess
 import sys
 
 API = "/apis/flotilla.work/v1"
@@ -54,7 +69,7 @@ KEPT_KEYS = frozenset({
 KEPT_TREES = frozenset({"exit"})
 
 # Values kept wherever they appear: public names that carry no fleet detail.
-KEPT_VALUES = frozenset({"github.com", "ghcr.io", "docker.io", "codeberg.org", "true", "false"})
+KEPT_VALUES = frozenset({"github.com", "ghcr.io", "docker.io", "codeberg.org", "github", "true", "false"})
 
 PUBLIC_HOSTS = frozenset({"github.com", "api.github.com", "ghcr.io", "docker.io", "registry-1.docker.io", "codeberg.org"})
 
@@ -81,6 +96,8 @@ FIELD_WORDS = frozenset({
     "vessels",
 })
 FIELD_NAME = re.compile(r"[a-z][a-z0-9]*(?:_[a-z0-9]+)+")
+# A serde enum variant's name, which a stored CBOR document writes as a map key.
+VARIANT = re.compile(r"[A-Z][a-z0-9]+(?:[A-Z][a-z0-9]+)*")
 TIMESTAMP = re.compile(r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})")
 DATE = re.compile(r"\d{4}-\d{2}-\d{2}")
 HEX = re.compile(r"[0-9a-f]{7,128}")
@@ -89,10 +106,11 @@ PREFIXED_DIGEST = re.compile(r"(sha256|sha512|sha1|blake3):([0-9a-f]{16,128})")
 UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 URL = re.compile(r"([a-z][a-z0-9+.-]*)://([^/?#\s]*)([^?#\s]*)(\?[^#\s]*)?(#\S*)?")
 IMAGE = re.compile(r"([a-z0-9.-]+(?::[0-9]+)?/)?([a-z0-9._/-]+)(?::([A-Za-z0-9._-]+))?(?:@(sha256:[0-9a-f]{64}))?")
-# The ADR 0066 address segment kinds, and the message address kinds.
+# The ADR 0066 address segment kinds, the artifact subject token `of`, and the message address
+# kinds.
 ADDRESS_KINDS = "|".join((
     "account", "artifact", "checkout", "comment", "commit", "convoy", "cr", "fleet", "forge", "host", "issue",
-    "message", "project", "provider", "ref", "repo", "role", "session", "terminal", "usage", "vessel",
+    "message", "project", "provider", "ref", "repo", "role", "session", "terminal", "usage", "vessel", "of",
     "principal", "system", "person", "service",
 ))
 ADDRESS = re.compile(rf"(?:{ADDRESS_KINDS}):[^/\s]*(?:/(?:{ADDRESS_KINDS}):[^/\s]*)*")
@@ -102,10 +120,15 @@ FIXED_TIME = "2026-01-01T00:00:00Z"
 
 
 class Masker:
-    """Masks documents under one salt, so equal strings mask equally within a capture."""
+    """Masks documents under one salt, so equal strings mask equally within a capture. A string
+    in `keep` is kept wherever it appears, as a value or a key: the store part's replay check
+    finds those a decoder needs verbatim (`capture_store`)."""
 
-    def __init__(self, salt=None):
+    def __init__(self, salt=None, keep=frozenset(), kept_keys=KEPT_KEYS, kept_trees=KEPT_TREES):
         self.salt = salt if salt is not None else secrets.token_bytes(16)
+        self.keep = frozenset(keep)
+        self.kept_keys = kept_keys
+        self.kept_trees = kept_trees
 
     def token(self, text, length=10):
         return hashlib.sha256(self.salt + text.encode()).hexdigest()[:length]
@@ -118,47 +141,79 @@ class Masker:
             counter += 1
         return out[: len(text)]
 
+    def bytes(self, hexed):
+        """A byte string, as hex: the same length, masked."""
+        return hexed if hexed in self.keep else self.hex_like(hexed)
+
     def segment(self, text):
         """One path segment or bare word, masked the same wherever it appears."""
-        return f"m{self.token(text, 8)}" if text else text
+        return f"m{self.token(text, 8)}" if text and text not in self.keep else text
 
     def base32(self, text):
         alphabet = "0123456789abcdefghijklmnopqrstuv"
         return "".join(alphabet[int(ch, 16) * 2 % 32] for ch in self.hex_like("0" * len(text) + text)[-len(text):])
 
+    def host(self, host):
+        """A host, the same however it appears (a URL's, an image's registry, a bare remote's)."""
+        if not host or host in PUBLIC_HOSTS or host in self.keep:
+            return host
+        return f"host-{self.token(host, 8)}.example.invalid"
+
+    def hexed(self, text):
+        """Hex text: the same length and alphabet."""
+        return text if text in self.keep else self.hex_like(text)
+
     def url(self, match):
         scheme, host, path, query, fragment = match.groups()
-        if host not in PUBLIC_HOSTS:
-            host = f"host-{self.token(host, 8)}.example.invalid" if host else host
-        parts = path.split("/")
         masked = []
-        for part in parts:
+        for part in path.split("/"):
             suffix = ".git" if part.endswith(".git") else ""
             stem = part[: -len(suffix)] if suffix else part
             masked.append(self.segment(stem) + suffix if stem else part)
-        return f"{scheme}://{host}{'/'.join(masked)}{'?masked' if query else ''}{'#masked' if fragment else ''}"
+        return f"{scheme}://{self.host(host)}{'/'.join(masked)}{'?masked' if query else ''}{'#masked' if fragment else ''}"
+
+    @staticmethod
+    def address_value(kind, value):
+        """How an address segment's value masks: kept, as hex, or as `%2F`-separated pieces."""
+        if NUMBER.fullmatch(value) or (kind == "forge" and value in KEPT_VALUES):
+            return "kept"
+        return "hex" if HEX.fullmatch(value) else "pieces"
 
     def address(self, text):
+        """An ADR 0066 address with each segment's kind kept and its value masked, as canonical as
+        before: numbers stay (a change request's, an issue's), a commit stays full lowercase hex,
+        a repository stays `owner%2Fname`, and the built-in `github` forge is kept."""
         segments = []
         for part in text.split("/"):
             kind, _, value = part.partition(":")
-            segments.append(f"{kind}:{self.segment(value)}")
+            how = self.address_value(kind, value)
+            if how == "kept":
+                masked = value
+            elif how == "hex":
+                masked = self.hexed(value)
+            else:
+                masked = "%2F".join(self.segment(piece) for piece in value.split("%2F"))
+            segments.append(f"{kind}:{masked}")
         return "/".join(segments)
 
     def image(self, match):
         registry, repository, tag, digest = match.groups()
-        if registry and registry.rstrip("/") not in PUBLIC_HOSTS:
-            registry = f"registry-{self.token(registry, 8)}.example.invalid/"
-        repository = "/".join(self.segment(part) for part in repository.split("/"))
-        text = (registry or "") + repository
+        text = f"{self.host(registry.rstrip('/'))}/" if registry else ""
+        text += "/".join(self.segment(part) for part in repository.split("/"))
         if tag:
             text += ":" + self.segment(tag)
         if digest:
-            text += "@sha256:" + self.hex_like(digest[7:])
+            text += "@sha256:" + self.hexed(digest[7:])
         return text
 
+    @staticmethod
+    def is_image(value):
+        return ("@sha256:" in value or ("/" in value and ":" not in value.split("/")[0] and "." in value.split("/")[0])) and bool(
+            IMAGE.fullmatch(value)
+        )
+
     def string(self, value):
-        if value in KEPT_VALUES or value == "":
+        if value in KEPT_VALUES or value == "" or value in self.keep:
             return value
         if TIMESTAMP.fullmatch(value):
             return FIXED_TIME
@@ -170,36 +225,72 @@ class Masker:
             hexed = self.hex_like(value.replace("-", ""))
             return f"{hexed[:8]}-{hexed[8:12]}-{hexed[12:16]}-{hexed[16:20]}-{hexed[20:32]}"
         if match := PREFIXED_DIGEST.fullmatch(value):
-            return f"{match.group(1)}:{self.hex_like(match.group(2))}"
+            return f"{match.group(1)}:{self.hexed(match.group(2))}"
         if HEX.fullmatch(value):
             return self.hex_like(value)
         if BASE32_KEY.fullmatch(value):
             return self.base32(value)
         if match := URL.fullmatch(value):
             return self.url(match)
-        if ("@sha256:" in value or ("/" in value and ":" not in value.split("/")[0] and "." in value.split("/")[0])) and (
-            match := IMAGE.fullmatch(value)
-        ):
-            return self.image(match)
+        if self.is_image(value):
+            return self.image(IMAGE.fullmatch(value))
         if ADDRESS.fullmatch(value) and not value.startswith(("http:", "https:")):
             return self.address(value)
         # Anything else: each `/`-separated segment masked as a URL path segment is, so an
         # `owner/name` and the URL naming it stay consistent.
         return "/".join(self.segment(part) for part in value.split("/"))
 
+    @classmethod
+    def atoms(cls, value):
+        """The pieces `string` masks `value` by, each masked the same wherever it appears: a
+        segment, a host, a key or digest whole. Keeping one keeps it everywhere, so a name is
+        never kept in one place and masked in another."""
+        if value in KEPT_VALUES or value == "" or NUMBER.fullmatch(value) or VERSION.fullmatch(value):
+            return []
+        if match := PREFIXED_DIGEST.fullmatch(value):
+            return [match.group(2)]
+        if any(pattern.fullmatch(value) for pattern in (TIMESTAMP, DATE, UUID, HEX, BASE32_KEY)):
+            return [value]
+        if match := URL.fullmatch(value):
+            _, host, path, _, _ = match.groups()
+            stems = [part[:-4] if part.endswith(".git") else part for part in path.split("/")]
+            return [host] + [stem for stem in stems if stem]
+        if cls.is_image(value):
+            registry, repository, tag, digest = IMAGE.fullmatch(value).groups()
+            pieces = [registry.rstrip("/")] if registry else []
+            pieces += repository.split("/") + ([tag] if tag else []) + ([digest[7:]] if digest else [])
+            return pieces
+        if ADDRESS.fullmatch(value) and not value.startswith(("http:", "https:")):
+            pieces = []
+            for part in value.split("/"):
+                kind, _, inner = part.partition(":")
+                how = cls.address_value(kind, inner)
+                pieces += [] if how == "kept" else [inner] if how == "hex" else inner.split("%2F")
+            return pieces
+        return value.split("/")
+
     def key(self, key):
-        kept = key == "apiVersion" or key in FIELD_WORDS or (FIELD_NAME.fullmatch(key) and not BASE32_KEY.fullmatch(key))
+        kept = (
+            key in self.keep
+            or key == "apiVersion"
+            or key in FIELD_WORDS
+            or (FIELD_NAME.fullmatch(key) and not BASE32_KEY.fullmatch(key))
+            or VARIANT.fullmatch(key)
+        )
         return key if kept else self.string(key)
 
     def document(self, value, key=""):
-        if key in KEPT_TREES:
+        if key in self.kept_trees:
             return value
+        if isinstance(value, dict) and list(value) == ["$bytes"]:
+            # A CBOR byte string, from a stored document: same length, masked.
+            return {"$bytes": self.bytes(value["$bytes"])}
         if isinstance(value, dict):
             return {self.key(k): self.document(v, k) for k, v in value.items()}
         if isinstance(value, list):
             return [self.document(v, key) for v in value]
         if isinstance(value, str):
-            return value if key in KEPT_KEYS else self.string(value)
+            return value if key in self.kept_keys else self.string(value)
         return value
 
 
@@ -229,6 +320,234 @@ def distinct(documents):
             seen.add(key)
             kept.append(document)
     return kept
+
+
+class FeedMasker:
+    """Masks one decided-store feed (`capture-store-feeds`; the tagged JSON of
+    `flotilla_provisioning_testkit::store_corpus`) with a `Masker`: names, homes, writers and
+    revisions are masked strings; codes, numbers, and the table, column and field names a store
+    reads by are kept; each value by its tag, with its column's name as its key; and every
+    CBOR document (inline, frozen, an edge's arguments) masked as a served document is."""
+
+    def __init__(self, masker):
+        self.masker = masker
+
+    def string(self, value):
+        return value if value is None else self.masker.string(value)
+
+    def reference(self, identity):
+        if identity is None:
+            return None
+        return {"kind": identity["kind"], "name": self.string(identity["name"]), "home": self.string(identity["home"])}
+
+    def value(self, value, column):
+        if isinstance(value, str):
+            return self.masker.document(value, column)
+        if not isinstance(value, dict):
+            return value
+        ((tag, inner),) = value.items()
+        if tag == "$code":
+            return value
+        if tag == "$address":
+            return {tag: self.masker.address(inner)}
+        if tag == "$str":
+            return {tag: self.value(inner, column)}
+        if tag == "$ref":
+            return {tag: self.reference(inner)}
+        if tag in ("$cbor", "$object"):
+            return {tag: self.masker.document(inner, column)}
+        if tag == "$bytes":
+            return {tag: self.masker.bytes(inner)}
+        raise ValueError(f"unknown tag {tag}")
+
+    def named(self, named):
+        return {column: self.value(value, column) for column, value in named.items()}
+
+    def change(self, change):
+        if change is None:
+            return None
+        items = [{"record": self.reference(item["record"]), "revision": self.string(item["revision"])} for item in change["items"]]
+        return {**change, "home": self.string(change["home"]), "writer": self.string(change["writer"]), "items": items}
+
+    def event(self, event):
+        effect = event["effect"]
+        changes = []
+        for change in effect["changes"]:
+            ((verb, body),) = change.items()
+            body = dict(body)
+            body["row"] = [{"field": step["field"], "key": self.named(step["key"])} for step in body["row"]]
+            for part in ("key", "values"):
+                if part in body:
+                    body[part] = self.named(body[part])
+            changes.append({verb: body})
+        arguments = event["arguments"]
+        return {
+            **event,
+            "name": self.string(event["name"]),
+            "home": self.string(event["home"]),
+            "about": self.reference(event["about"]),
+            "arguments": None if arguments is None else self.masker.document(arguments),
+            "effect": {**effect, "changes": changes, "expunged": self.reference(effect["expunged"])},
+        }
+
+    def snapshot(self, snapshot):
+        if snapshot is None:
+            return None
+        tables = []
+        for table in snapshot["tables"]:
+            rows = [
+                {
+                    "key": [self.value(value, column) for value, column in zip(row["key"], table["key"])],
+                    "values": [self.value(value, column) for value, column in zip(row["values"], table["columns"])],
+                }
+                for row in table["rows"]
+            ]
+            tables.append({**table, "rows": rows})
+        return {
+            **snapshot,
+            "name": self.string(snapshot["name"]),
+            "home": self.string(snapshot["home"]),
+            "cause": self.change(snapshot["cause"]),
+            "tables": tables,
+            "entries": [{"event": self.event(entry["event"]), "change": self.change(entry["change"])} for entry in snapshot["entries"]],
+        }
+
+    def feed(self, feed):
+        return {
+            "kind": feed["kind"],
+            "identity": self.reference(feed["identity"]),
+            "snapshot": self.snapshot(feed["snapshot"]),
+            "events": [self.event(event) for event in feed["events"]],
+            "changes": [self.change(change) for change in feed["changes"]],
+        }
+
+
+# `capture-store-feeds`, built from this checkout.
+STORE_FEEDS = ["cargo", "run", "--locked", "--quiet", "--jobs", "8", "-p", "flotilla-provisioning-testkit", "--bin", "capture-store-feeds", "--"]
+
+
+def store_feeds(store, root):
+    """The unmasked feeds of the decided store copied at `store`, as `capture-store-feeds` prints
+    them."""
+    output = subprocess.run(STORE_FEEDS + [str(store)], cwd=root, check=True, stdout=subprocess.PIPE).stdout
+    return output.decode().splitlines()
+
+
+def strings(value):
+    """Every string in a JSON value, keys included."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from strings(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from strings(inner)
+    elif isinstance(value, str):
+        yield value
+
+
+def keys(value):
+    """Every map key in a JSON value."""
+    if isinstance(value, dict):
+        for key, inner in value.items():
+            yield key
+            yield from keys(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from keys(inner)
+
+
+class Replay:
+    """`capture-store-feeds --replay`: whether a feed replays through this build."""
+
+    def __init__(self, command, root):
+        self.process = subprocess.Popen(command, cwd=root, stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.error = None
+
+    def __call__(self, feed):
+        self.process.stdin.write(json.dumps(feed) + "\n")
+        self.process.stdin.flush()
+        verdict = self.process.stdout.readline().strip()
+        if not verdict:
+            raise RuntimeError("capture-store-feeds --replay stopped")
+        self.error = None if verdict == "ok" else verdict
+        return verdict == "ok"
+
+    def close(self):
+        self.process.stdin.close()
+        self.process.wait()
+
+
+def needed(units, replays):
+    """The fewest of `units` (strings, each kept wherever it appears) `replays` still needs kept:
+    starting from all of them, it masks ever smaller runs of them while the feed replays."""
+    keep = list(units)
+    run = max(len(keep) // 2, 1)
+    while True:
+        at = 0
+        while at < len(keep):
+            trial = keep[:at] + keep[at + run:]
+            if replays(trial):
+                keep = trial
+            else:
+                at += run
+        if run == 1:
+            return keep
+        run = max(run // 2, 1)
+
+
+def store_masker(salt, keep=frozenset()):
+    """The masker of the store part: a served document's, keeping no value for its key, since
+    `KEPT_KEYS` and `KEPT_TREES` describe served documents (a stored edge's `authority` is a
+    name, a served one a closed vocabulary). The replay check keeps what the store needs."""
+    return Masker(salt, keep, kept_keys=frozenset(), kept_trees=frozenset())
+
+
+def capture_store(lines, masker, replay):
+    """Each kind's masked feeds, one per distinct shape, how many resources it held, and the
+    strings kept because the build needed them verbatim.
+
+    A feed is masked as a served document is, except that no value is kept for its key
+    (`KEPT_KEYS`, `KEPT_TREES` describe served documents): when the masked feed does not replay
+    through this build (`replay`), strings are kept back, each wherever it appears, as few as
+    the replay needs. So only what a decoder reads verbatim, such as an enum variant's name, is
+    ever kept, and never part of a name. Feeds are taken smallest first, so each shape is kept
+    as the smallest feed that has it, and a feed whose shape, masked, is already kept is not
+    checked again."""
+
+    def masking(keep=frozenset()):
+        return FeedMasker(store_masker(masker.salt, keep))
+
+    feeds = {}
+    for line in lines:
+        if line.strip():
+            entry = json.loads(line)
+            feeds.setdefault(entry["kind"], []).append(entry["feed"])
+    captured = {}
+    for kind, originals in feeds.items():
+        originals.sort(key=lambda feed: len(json.dumps(feed)))
+        seen = set()
+        documents = []
+        kept = set()
+        for original in originals:
+            masked = masking().feed(original)
+            if shape(masked) in seen:
+                continue
+            seen.add(shape(masked))
+            if not replay(masked):
+                # Every piece masking acts on, and every key whole, so a string masked in one
+                # place and kept in another (a field name, a variant's name) can be kept.
+                units = sorted({atom for text in set(strings(original)) for atom in Masker.atoms(text)} | set(keys(original)))
+                def replays(keep):
+                    return replay(masking(keep).feed(original))
+                if not replays(units):
+                    raise RuntimeError(f"{kind}: a captured resource does not replay even unmasked: {replay.error}")
+                keep = needed(units, replays)
+                kept.update(keep)
+                masked = masking(keep).feed(original)
+            documents.append(masked)
+        captured[kind] = (distinct(documents), len(originals), sorted(kept))
+    return captured
 
 
 def stored_document(item, kind):
@@ -294,17 +613,43 @@ def main():
         type=pathlib.Path,
         default=pathlib.Path(__file__).resolve().parents[1] / "crates/flotilla-store-testkit/tests/fixtures/stored-records",
     )
+    store = parser.add_mutually_exclusive_group(required=True)
+    store.add_argument(
+        "--store",
+        type=pathlib.Path,
+        help="a copy of this host's decided store (sqlite3 decided.sqlite \".backup COPY\"), read by capture-store-feeds",
+    )
+    store.add_argument("--store-feeds", type=pathlib.Path, help="capture-store-feeds output already taken from such a copy")
+    parser.add_argument(
+        "--replay-command",
+        type=json.loads,
+        default=STORE_FEEDS + ["--replay"],
+        help="the replay check, as a JSON list (default: capture-store-feeds --replay, built from this checkout)",
+    )
     args = parser.parse_args()
     if not re.fullmatch(r"r[0-9]+", args.generation):
         parser.error("generation must be a release label such as r1144")
     destination = args.output / args.generation
     if destination.exists():
         parser.error(f"{destination} already exists; never overwrite a corpus")
-    captured = capture(args.socket, Masker())
+    root = pathlib.Path(__file__).resolve().parents[1]
+    lines = args.store_feeds.read_text().splitlines() if args.store_feeds else store_feeds(args.store.resolve(), root)
+    # One masker for both parts, so a name masks the same in a served record and a stored one.
+    masker = Masker()
+    captured = capture(args.socket, masker)
+    replay = Replay(args.replay_command, root)
+    try:
+        stored = capture_store(lines, masker, replay)
+    finally:
+        replay.close()
     destination.mkdir(parents=True)
+    (destination / "store").mkdir()
     for kind, (documents, records) in sorted(captured.items()):
         (destination / f"{kind}.json").write_text(json.dumps(documents, indent=2, sort_keys=True) + "\n")
         print(f"{kind}: {len(documents)} shapes of {records} records", file=sys.stderr)
+    for kind, (documents, records, kept) in sorted(stored.items()):
+        (destination / "store" / f"{kind}.json").write_text(json.dumps(documents, indent=2, sort_keys=True) + "\n")
+        print(f"store/{kind}: {len(documents)} shapes of {records} resources; kept for decoding: {kept}", file=sys.stderr)
     print(f"Wrote {destination}; review every file before committing", file=sys.stderr)
 
 
