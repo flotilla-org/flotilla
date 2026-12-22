@@ -83,7 +83,7 @@ pub(super) struct ControllerRuntimeState {
     /// Serialises a launch's delivery of an account with the provision controller's withdrawal of
     /// one (#3910 review), keyed by the place and the material directory both write: a rebound
     /// requester's bindings share it (#5169).
-    pub(super) account_deliveries: StdMutex<HashMap<(String, String), Arc<Mutex<()>>>>,
+    pub(super) account_deliveries: StdMutex<AccountDeliveryLocks>,
     pub(super) exit_receipts: ExitReceiptObserver,
     pub(super) checkout_removal_concurrency: NonZeroUsize,
     pub(super) checkout_removals: Semaphore,
@@ -119,6 +119,9 @@ pub(super) struct ControllerRuntimeState {
     /// launch rebuilds its harness home from. Unset or empty where this host ships none.
     pub(super) session_log_stores: std::sync::OnceLock<super::session_logs::Stores>,
 }
+
+/// The locks of the account deliveries here, by place and material directory.
+type AccountDeliveryLocks = HashMap<(String, String), Arc<Mutex<()>>>;
 
 impl ControllerRuntimeState {
     /// The lock every delivery into and withdrawal from material directory `dir` at `place` share.

@@ -1308,6 +1308,8 @@ async fn a_rebound_requester_loses_its_old_copy_and_session() {
     reconcile_place_provisions(&runtime.state, NAMESPACE).await.expect("place pass");
 
     assert_eq!(host.entry(format!("{}/.flotilla-oauth-token", bound_material(&runtime.convoy))), None);
+    let landed = format!("{}/{}", bound_material(&runtime.convoy), flotilla_vessel_delivery::DELIVERY_RECORD);
+    assert_eq!(host.entry(landed), None, "the vessel's record of the copy goes with it");
     // A rebind closes the old binding and opens a new one under its own name, so the old
     // binding's provision goes with its copy; a relaunch records the new binding's afresh.
     assert_eq!(provision(&runtime.daemon).await, None, "the closed binding's provision is removed");
