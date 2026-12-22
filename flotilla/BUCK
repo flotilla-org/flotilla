@@ -1596,7 +1596,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "memory",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-agent-connector",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-agent-connector.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4707,7 +4707,7 @@ rust_test(
     env = {
         "CARGO_BIN_EXE_flotilla-vessel": "$(location :flotilla-cli-bin-flotilla-vessel)",
         "CARGO_CRATE_NAME": "completion",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-cli",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-cli.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -14099,7 +14099,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "poll_memory",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-github-providers",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-github-providers.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -20321,7 +20321,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "rebuild",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-session-log-shipper",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-session-log-shipper.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
