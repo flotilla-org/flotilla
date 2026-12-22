@@ -99,26 +99,14 @@ struct State {
     value: Rc<Value>,
 }
 
-/// The values of a graph being read, each held once.
+/// The values of a graph being read, each held once by its canonical text ([`normalise`]).
 #[derive(Default)]
-struct Values {
-    /// By a value's text as exported.
-    held: HashMap<String, State>,
-    /// By its canonical text ([`normalise`]).
-    ids: HashMap<String, usize>,
-}
+struct Values(HashMap<String, State>);
 
 impl Values {
     fn hold(&mut self, value: &Value) -> State {
-        let text = value.to_string();
-        if let Some(held) = self.held.get(&text) {
-            return held.clone();
-        }
-        let next = self.ids.len();
-        let id = *self.ids.entry(normalise(value).to_string()).or_insert(next);
-        let state = State { id, value: Rc::new(value.clone()) };
-        self.held.insert(text, state.clone());
-        state
+        let id = self.0.len();
+        self.0.entry(normalise(value).to_string()).or_insert_with(|| State { id, value: Rc::new(value.clone()) }).clone()
     }
 }
 
