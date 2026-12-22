@@ -14,8 +14,10 @@ fn builtin<T>(then: impl FnOnce(&AgentDraw<'_>) -> T) -> T {
         version: "builtin".into(),
         features: &[],
         surface: None,
+        surface_requested: false,
         accounts: &Default::default(),
-        random: &random,
+        pick: flotilla_admission::agent_draw::Pick::Random(&random),
+        supposed: &Default::default(),
     })
 }
 
@@ -56,7 +58,7 @@ fn an_override_wins_then_the_workflow_then_the_role_and_omissions_stay_empty(tc:
     let overridden = tc.draw(gs::booleans());
     let choice = AgentOverride {
         capability: "code".into(),
-        adapter: "claude-code".into(),
+        adapter: Some("claude-code".into()),
         model: tc.draw(some_of(&["opus-5"])),
         shape: tc.draw(some_of(&["tui", "sdk"])),
     };
