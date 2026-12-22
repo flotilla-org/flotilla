@@ -7,6 +7,7 @@ use wheelhouse_core::suggested_layout::{
     legacy_cleat_command, CleatTransport, CommandLine, Content, Facet, LocalRecipe, RebindPolicy, ViewSpec,
 };
 use wheelhouse_core::target_resolution::SavedResolution;
+use wheelhouse_core::workspace_sync::follows_provider;
 
 /// A View Spec's content: a local command (argv when argc is nonzero, else
 /// the shell line in command; optional cwd).
@@ -78,6 +79,8 @@ pub struct ViewSpecView {
     pub content: u32,
     pub entity: EntityView,
     pub facet: Text,
+    /// A shell command line. On output with argv, argv as the line for the
+    /// shell Cleat runs a terminal's command in; on input with argv, ignored.
     pub command: Text,
     pub argv: *const Text,
     pub argc: usize,
@@ -156,7 +159,7 @@ impl ViewSpecView {
         }
     }
 
-    unsafe fn read(&self) -> Result<ViewSpec, String> {
+    pub(crate) unsafe fn read(&self) -> Result<ViewSpec, String> {
         let content = match self.content {
             WHEELHOUSE_SLOT_FACET => Content::ProviderFacet { entity: self.entity.read()?, facet: self.facet.read()? },
             WHEELHOUSE_SLOT_COMMAND => {
@@ -216,11 +219,12 @@ impl ViewSpecView {
     }
 }
 
-/// Output text a ViewSpecView borrows: argv as a Text array, and a computed
-/// Binding socket.
+/// Output text a ViewSpecView borrows: argv as a Text array and as the line
+/// the shell runs, and a computed Binding socket.
 #[derive(Default)]
 pub(crate) struct SpecStorage {
     argv: Vec<Text>,
+    line: String,
     socket: String,
 }
 
@@ -229,7 +233,7 @@ pub(crate) struct SpecStorage {
 /// or a pipe name on Windows. None where there is no Tender runtime directory
 /// to compute it under.
 #[cfg(any(unix, windows))]
-fn binding_socket(scope: &str, name: &str) -> Option<String> {
+pub(crate) fn binding_socket(scope: &str, name: &str) -> Option<String> {
     let runtime = tender_types::paths::runtime_dir_from_env().ok()?;
     let path = tender_types::paths::binding_path(&runtime, &tender_types::PublicationId::new(scope, name));
     // Tender hashes a name that would not fit an endpoint, but a runtime
@@ -238,7 +242,7 @@ fn binding_socket(scope: &str, name: &str) -> Option<String> {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn binding_socket(_scope: &str, _name: &str) -> Option<String> {
+pub(crate) fn binding_socket(_scope: &str, _name: &str) -> Option<String> {
     None
 }
 
@@ -251,6 +255,8 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
                 CommandLine::Shell(shell) => out.command = Text::borrowed(shell),
                 CommandLine::Argv(argv) => {
                     storage.argv = argv.iter().map(|arg| Text::borrowed(arg)).collect();
+                    storage.line = line.shell_line();
+                    out.command = Text::borrowed(&storage.line);
                 }
             }
             out.has_cwd = cwd.is_some() as u32;
@@ -435,6 +441,24 @@ pub unsafe extern "C" fn wheelhouse_slots_get(
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_slots_free(slots: *mut SlotListView) {
     take::<_, SlotsKeep>(slots)
+}
+
+/// Whether a slot's View follows its provider (`follows_provider`): the
+/// provider's own slot, or one whose View shows what its plan resolves, so
+/// its spec is not the View's to set. As wheelhouse_workspace_sync marks it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_slot_follows_provider(slot: *const SlotView) -> u32 {
+    let Some(slot) = slot.as_ref() else { return 0 };
+    let Ok(spec) = slot.spec.read() else { return 0 };
+    let info = SlotInfo {
+        key: String::new(),
+        spec,
+        rebind: RebindPolicy::Replace,
+        in_baseline: slot.in_baseline != 0,
+        detached: slot.detached != 0,
+        flags: slot.flags,
+    };
+    follows_provider(&info) as u32
 }
 
 /// Add the user's own slot ("u:<id>", <id> 1 to 64 of [a-z0-9_-]; provider

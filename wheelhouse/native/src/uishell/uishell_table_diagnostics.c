@@ -910,7 +910,33 @@ uishell_table_diagnostics(RD_WindowState *ws)
           // The name column, the second.
           size_t c = 1;
           B32 complete = 0;
-          F32 fit = uishell_table_fit_width(state, &d->snap, c, &complete);
+          WheelhouseTableWindow window = uishell_table_window(scratch.arena, state->table, &d->snap);
+          F32 fit = uishell_table_fit_width(state, &d->snap, &window, c, &complete);
+          // The window says what each cell and header says alone (flotilla#5059).
+          {
+            BinnacleAxisSnapshot *rows = &d->snap.axes[BINNACLE_ROWS], *cols = &d->snap.axes[BINNACLE_COLS];
+            B32 same = window.rows_len == rows->strip_len && window.cols_len == cols->strip_len && rows->strip_len != 0;
+            for(size_t r = 0; same && r < rows->strip_len; r += 1)
+            {
+              for(size_t cc = 0; same && cc < cols->strip_len; cc += 1)
+              {
+                if(!rows->strip[r].has_key || !cols->strip[cc].has_key) { continue; }
+                WheelhouseTableCell *wc = &window.cells[r*window.cols_len + cc];
+                String8 got = push_str8_copy(scratch.arena, uishell_table_text(wc->text));
+                U32 align = 0;
+                String8 want = uishell_table_text(wheelhouse_table_cell(state->table, rows->strip[r].key, cols->strip[cc].key, &align));
+                same = str8_match(got, want, 0) && align == wc->align;
+              }
+            }
+            for(size_t cc = 0; same && cc < cols->strip_len; cc += 1)
+            {
+              if(!cols->strip[cc].has_key) { continue; }
+              String8 got = push_str8_copy(scratch.arena, uishell_table_text(window.col_headers[cc]));
+              String8 want = uishell_table_text(wheelhouse_table_header(state->table, BINNACLE_COLS, cols->strip[cc].key, cols->strip[cc].position));
+              same = str8_match(got, want, 0);
+            }
+            TableCheck(same, "a table's window holds the text of each cell and header it shows");
+          }
           F32 start = ceil_f32(Clamp(UISHELL_TABLE_FIT_MIN_DIGITS*state->digit, fit, UISHELL_TABLE_FIT_MAX_DIGITS*state->digit));
           TableCheck(complete && d->snap.axes[BINNACLE_COLS].strip[c].size == start && start != 14.f*state->digit,
                      "a records table's columns start fitted to their first values");
@@ -952,7 +978,8 @@ uishell_table_diagnostics(RD_WindowState *ws)
           }
           for(U32 frame = 0; frame < 2; frame += 1) { grid_box = uishell_table_diag_view_frame(ws, view, UI_ScrollBarStyle_Classic, none, away, UIShell_TableDiagBar_Thumb, &part); }
           d = (UIShell_TableDraw *)grid_box->custom_draw_user_data;
-          fit = uishell_table_fit_width(state, &d->snap, c, &complete);
+          window = uishell_table_window(scratch.arena, state->table, &d->snap);
+          fit = uishell_table_fit_width(state, &d->snap, &window, c, &complete);
           TableCheck(d->snap.axes[BINNACLE_COLS].strip[c].key == key && d->snap.axes[BINNACLE_COLS].strip[c].size == fit,
                      "a double-click on a column's border fits it to its header and values");
           // A row made taller goes back to a line.
@@ -999,10 +1026,11 @@ uishell_table_diagnostics(RD_WindowState *ws)
           d = (UIShell_TableDraw *)grid_box->custom_draw_user_data;
           rows = &d->snap.axes[BINNACLE_ROWS];
           F32 widest = 0;
+          window = uishell_table_window(scratch.arena, state->table, &d->snap);
           for(size_t i = 0; i < rows->headers_len; i += 1)
           {
             if(!rows->headers[i].has_key) { continue; }
-            String8 label = uishell_table_header_label(scratch.arena, state->table, BINNACLE_ROWS, &rows->headers[i]);
+            String8 label = uishell_table_header_label(scratch.arena, uishell_table_text(window.row_headers[i]), &rows->headers[i]);
             widest = Max(widest, uishell_rt_table_cell_width(state->cell_text, label, 1));
           }
           TableCheck(widest > 6.f && d->snap.axes[BINNACLE_COLS].header == widest, "a double-click on the row numbers' edge fits their labels");

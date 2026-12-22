@@ -59,26 +59,10 @@ pub fn parse_palette_local(input: &str) -> Option<PaletteLocalResult<'_>> {
     }
 }
 
-/// Get completions for palette-local argument commands at the current input position.
-pub fn palette_local_completions(input: &str) -> Vec<&'static str> {
-    let (cmd, rest) = input.split_once(' ').unwrap_or((input, ""));
-    if rest.is_empty() && !input.ends_with(' ') {
-        // Still completing the command name — handled by root completions.
-        return vec![];
-    }
-    match cmd {
-        "open" => VIEW_KIND_PREFIXES.iter().filter(|v| match_rank(v, rest.trim()).is_some()).copied().collect(),
-        _ => vec![],
-    }
-}
-
 /// Whether input has entered the address argument of the local `open` command.
 pub fn is_open_address_completion(input: &str) -> bool {
     matches!(input.split_once(' '), Some(("open", _)))
 }
-
-/// View-address kind prefixes offered as `open` completions (ADR 0013).
-pub const VIEW_KIND_PREFIXES: &[&str] = &["overview", "convoys/", "convoy/", "vessel/", "project/", "issues", "checkouts"];
 
 /// Result of parsing palette input text.
 #[derive(Debug)]

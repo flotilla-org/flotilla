@@ -170,12 +170,6 @@ impl ConvoyReconciler {
         Ok(until)
     }
 
-    /// Why `obj` waits for capacity on a host its placement chose, if it does: the host is not
-    /// ready, or is asleep. A host's cap holds its vessel's lease at the host's home instead.
-    pub async fn capacity_wait(&self, obj: &ResourceObject<Convoy>) -> Result<Option<String>, ResourceError> {
-        Ok(self.capacity(obj).await?.map(|wait| wait.reason))
-    }
-
     /// The capacity `obj` waits for, if it does. Host, vessel, environment and convoy changes wake
     /// it; a sleeping host also by the time it sleeps until.
     async fn capacity(&self, obj: &ResourceObject<Convoy>) -> Result<Option<CapacityWait>, ResourceError> {

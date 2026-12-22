@@ -143,12 +143,13 @@ struct UIShell_StoreEntry
   U64 version;
   U64 specs;
   U64 generation;
-  // That document's slot keys, hashed: the tabs this device has seen. A tab
-  // the stored document has and this one lacks was closed here only if it is
+  // That document's slot keys: the tabs this device has seen. A tab the
+  // stored document has and this one lacks was closed here only if it is
   // among them; otherwise it arrived since and this device never showed it.
-  U64 *seen;
+  // In `seen_arena`, cleared each time.
+  Arena *seen_arena;
+  WheelhouseText *seen;
   U64 seen_count;
-  U64 seen_capacity;
   // What the core says of its Workspace Overlay, as last read
   // (uishell_store_read_overlay): the flags of each flagged Slot, the keys
   // tombstones hide, and the arrangement's flags.
@@ -268,14 +269,6 @@ uishell_store_mark_follows(CFG_Node *view, B32 follows)
   CFG_Node *mark = cfg_node_child_from_string(view, str8_lit("follows_provider"));
   if(follows && mark == &cfg_nil_node) { cfg_node_new(rd_state->cfg, view, str8_lit("follows_provider")); }
   if(!follows && mark != &cfg_nil_node) { cfg_node_release(rd_state->cfg, mark); }
-}
-
-// Whether a slot's content is resolved for it, by its plan, so its View's
-// spec is never the slot's: a facet, and a host's state document.
-internal B32
-uishell_store_resolved_elsewhere(U32 content)
-{
-  return content == WHEELHOUSE_SLOT_FACET || content == WHEELHOUSE_SLOT_HOST_DOCUMENT;
 }
 
 internal B32
@@ -578,86 +571,6 @@ uishell_store_view_slot(Arena *arena, CFG_Node *view, WH_SlotAddress *slot, UISh
   if(uishell_store_spec_from_view(arena, view, view_spec, taken, &taken_count)) { *spec = view_spec; }
 }
 
-internal B32
-uishell_store_char_in(U8 c, String8 set)
-{
-  for(U64 i = 0; i < set.size; i++) { if(set.str[i] == c) { return 1; } }
-  return 0;
-}
-
-// `argv` as a command line for the shell Cleat runs a terminal's command
-// in, each argument reaching the program as it is. Cleat takes a command
-// line, not argv: `$SHELL -lc <line>` on POSIX, so an argument that needs
-// it is single-quoted (a ' inside as '\''; sh, bash, zsh and fish read it
-// alike, though fish also unescapes \\ inside); `cmd.exe /D /C <line>` on
-// Windows, so an argument that needs it is quoted as the C runtime parses
-// argv, and every cmd.exe metacharacter, quotes included, is escaped with ^
-// so that cmd.exe passes the quoting through. (Cleat itself quotes that line
-// for cmd.exe as if for the C runtime, \" for each quote, which cmd.exe
-// doesn't undo: until it passes the line as is, a Windows argument that
-// needs quoting doesn't arrive intact.)
-internal String8
-uishell_store_command_line(Arena *arena, String8 *argv, U64 argc)
-{
-  String8List parts = {0};
-  for(U64 i = 0; i < argc; i++)
-  {
-    String8 arg = argv[i];
-    String8List out = {0};
-#if OS_WINDOWS
-    B32 quote = arg.size == 0;
-    for(U64 j = 0; j < arg.size; j++) { quote = quote || arg.str[j] == ' ' || arg.str[j] == '\t' || arg.str[j] == '"'; }
-    String8List quoted = {0};
-    if(quote) { str8_list_push(arena, &quoted, str8_lit("\"")); }
-    U64 backslashes = 0;
-    for(U64 j = 0; j < arg.size; j++)
-    {
-      U8 c = arg.str[j];
-      if(c == '\\') { backslashes++; continue; }
-      // Backslashes before a quote are doubled, and the quote escaped.
-      U64 n = c == '"' ? backslashes*2+1 : backslashes;
-      for(U64 k = 0; k < n; k++) { str8_list_push(arena, &quoted, str8_lit("\\")); }
-      str8_list_push(arena, &quoted, push_str8_copy(arena, str8(&arg.str[j], 1)));
-      backslashes = 0;
-    }
-    // ... as are those before the closing quote.
-    for(U64 k = 0; k < (quote ? backslashes*2 : backslashes); k++) { str8_list_push(arena, &quoted, str8_lit("\\")); }
-    if(quote) { str8_list_push(arena, &quoted, str8_lit("\"")); }
-    String8 text = str8_list_join(arena, &quoted, 0);
-    for(U64 j = 0; j < text.size; j++)
-    {
-      U8 c = text.str[j];
-      if(uishell_store_char_in(c, str8_lit("()%!^\"<>&|"))) { str8_list_push(arena, &out, str8_lit("^")); }
-      str8_list_push(arena, &out, str8(&text.str[j], 1));
-    }
-#else
-    B32 plain = arg.size != 0;
-    for(U64 j = 0; j < arg.size; j++)
-    {
-      U8 c = arg.str[j];
-      plain = plain && (char_is_alpha(c) || char_is_digit(c, 10) || uishell_store_char_in(c, str8_lit("_-+=@%:,./")));
-    }
-    if(plain) { str8_list_push(arena, &out, arg); }
-    else
-    {
-      str8_list_push(arena, &out, str8_lit("'"));
-      U64 start = 0;
-      for(U64 j = 0; j <= arg.size; j++)
-      {
-        if(j < arg.size && arg.str[j] != '\'') { continue; }
-        str8_list_push(arena, &out, str8_substr(arg, r1u64(start, j)));
-        if(j < arg.size) { str8_list_push(arena, &out, str8_lit("'\\''")); }
-        start = j+1;
-      }
-      str8_list_push(arena, &out, str8_lit("'"));
-    }
-#endif
-    str8_list_push(arena, &parts, str8_list_join(arena, &out, 0));
-  }
-  StringJoin join = {.sep = str8_lit(" ")};
-  return str8_list_join(arena, &parts, &join);
-}
-
 internal UIShell_ViewSpec
 uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
 {
@@ -673,7 +586,6 @@ uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
     spec.argv = push_array(arena, String8, s->argc);
     spec.argc = s->argc;
     for(U64 i = 0; i < s->argc; i++) { spec.argv[i] = push_str8_copy(arena, uishell_sidebar_string(s->argv[i])); }
-    spec.command = uishell_store_command_line(arena, spec.argv, spec.argc);
   }
   spec.has_cwd = s->has_cwd != 0;
   spec.cwd = uishell_sidebar_string(s->cwd);
@@ -696,29 +608,16 @@ uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
   return spec;
 }
 
-// `spec` as the core takes it. A View holds only the command line it runs:
-// when that is still the line of `was`'s argv (the slot's spec, if any), the
-// slot keeps its argv rather than becoming this host's shell line.
+// `spec` as the core takes it. A command goes as the line the View runs:
+// the core keeps a slot's argv while that is still its line.
 internal WheelhouseViewSpec
-uishell_store_core_spec(Arena *arena, UIShell_ViewSpec *spec, WheelhouseViewSpec *was)
+uishell_store_core_spec(UIShell_ViewSpec *spec)
 {
   WheelhouseViewSpec s = {0};
   s.content = spec->content;
   s.entity = uishell_sidebar_entity(spec->provider, spec->kind, spec->id);
   s.facet = uishell_sidebar_text(spec->facet);
   s.command = uishell_sidebar_text(spec->command);
-  if(spec->content == WHEELHOUSE_SLOT_COMMAND && was && was->content == WHEELHOUSE_SLOT_COMMAND && was->argc)
-  {
-    UIShell_ViewSpec prior = uishell_store_spec_from_core(arena, was);
-    if(str8_match(prior.command, spec->command, 0))
-    {
-      WheelhouseText *argv = push_array(arena, WheelhouseText, prior.argc);
-      for(U64 i = 0; i < prior.argc; i++) { argv[i] = uishell_sidebar_text(prior.argv[i]); }
-      s.command = (WheelhouseText){0};
-      s.argv = argv;
-      s.argc = prior.argc;
-    }
-  }
   s.has_cwd = spec->has_cwd;
   s.cwd = uishell_sidebar_text(spec->cwd);
   s.path = uishell_sidebar_text(spec->path);
@@ -1591,7 +1490,7 @@ uishell_store_tab_view(Arena *arena, CFG_Node *owner, CFG_Node *device, Wheelhou
   }
   // Whether it follows its provider, as committing would mark it.
   if(known && !str8_match(view->string, str8_lit("placeholder"), 0))
-  { uishell_store_mark_follows(view, (slot.in_baseline && !slot.detached) || uishell_store_resolved_elsewhere(slot.spec.content)); }
+  { uishell_store_mark_follows(view, wheelhouse_slot_follows_provider(&slot)); }
   return view;
 }
 
@@ -2074,13 +1973,7 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
       CFG_Node *older = rd_cfg_from_view(previous);
       if(older != &cfg_nil_node && older != view)
       {
-        RD_ArrangementPanel *older_panel = rd_arrangement_panel_from_view(a, previous);
-        if(rd_view_address_match(older_panel->selected, previous))
-        {
-          RD_ArrangementTab *t = rd_arrangement_tab_from_view(older_panel, previous);
-          rd_arrangement_select(a, older_panel->id, t->prev ? t->prev->view : t->next ? t->next->view : rd_nil_view_address);
-        }
-        rd_arrangement_detach_tab(a, previous);
+        rd_arrangement_close_tab(a, previous, 1, rd_tab_is_shown);
         rd_view_states_release_view(previous);
         rd_view_presentation_release(previous);
         cfg_node_release(rd_state->cfg, older);
@@ -2362,8 +2255,7 @@ uishell_store_release_previous(CFG_Node *view)
     {
       next = t->next;
       if(!str8_match(uishell_store_previous_of(rd_cfg_from_view(t->view)), key, 0)) { continue; }
-      if(rd_view_address_match(p->selected, t->view)) { rd_arrangement_select(a, p->id, t->prev ? t->prev->view : next ? next->view : rd_nil_view_address); }
-      rd_arrangement_remove_tab(a, t->view);
+      rd_arrangement_close_tab(a, t->view, 0, rd_tab_is_shown);
     }
   }
   rd_arrangement_set(a);
@@ -2808,17 +2700,8 @@ uishell_store_show_slot(CFG_Node *owner, RD_PanelID panel, String8 key)
     U64 expected = marked && entry->generation ? entry->generation : stored->generation;
     WheelhouseArrangementDoc commit = uishell_store_doc_out(&doc);
     char *error = 0;
-    WheelhouseWorkspaceArrangement *after = 0;
-    // Stale, as in uishell_store_sync_owner: committing at the new
-    // generation reconciles the core's change again, keeping both.
-    for(U32 attempt = 0; attempt < 2; attempt++)
-    {
-      wheelhouse_arrangement_free(after);
-      after = UIShell_StoreCall(state, wheelhouse_arrangement_commit(state->core, workspace, &commit, expected, &error));
-      state->store_commits += 1;
-      if(!after || after->status != WHEELHOUSE_STALE) { break; }
-      expected = after->generation;
-    }
+    WheelhouseWorkspaceArrangement *after = UIShell_StoreCall(state, wheelhouse_arrangement_commit_over_stale(state->core, workspace, &commit, expected, &error));
+    state->store_commits += 1;
     if(after && after->status == WHEELHOUSE_COMMITTED)
     {
       entry->generation = after->generation;
@@ -3070,7 +2953,7 @@ uishell_store_keep(CFG_Node *view)
     WheelhouseSlot slot = {0};
     B32 exists = uishell_store_slot_find(slots, key, &slot);
     U32 rebind = exists ? slot.rebind : WHEELHOUSE_REBIND_REPLACE;
-    WheelhouseViewSpec out = uishell_store_core_spec(scratch.arena, &spec, exists ? &slot.spec : 0);
+    WheelhouseViewSpec out = uishell_store_core_spec(&spec);
     char *error = 0;
     uishell_sidebar_result(state, UIShell_StoreCall(state, wheelhouse_slot_set(state->core, workspace, uishell_sidebar_text(key), &out, rebind, &error)), error);
     wheelhouse_slots_free(slots);
@@ -3305,12 +3188,10 @@ uishell_store_saw(UIShell_SidebarState *state, UIShell_StoreEntry *entry, CFG_No
 {
   entry->version = uishell_store_version(owner);
   entry->specs = uishell_store_specs(doc);
-  if(doc->tab_count > entry->seen_capacity)
-  {
-    entry->seen_capacity = Max(16, doc->tab_count*2);
-    entry->seen = push_array_no_zero(state->store_arena, U64, entry->seen_capacity);
-  }
-  for(U64 i = 0; i < doc->tab_count; i++) { entry->seen[i] = uishell_sidebar_hash_text(5381, doc->keys[i]); }
+  if(!entry->seen_arena) { entry->seen_arena = arena_alloc(.reserve_size = MB(1), .commit_size = KB(4)); }
+  arena_clear(entry->seen_arena);
+  entry->seen = push_array_no_zero(entry->seen_arena, WheelhouseText, doc->tab_count);
+  for(U64 i = 0; i < doc->tab_count; i++) { entry->seen[i] = uishell_sidebar_text(push_str8_copy(entry->seen_arena, doc->keys[i])); }
   entry->seen_count = doc->tab_count;
 }
 
@@ -3322,14 +3203,6 @@ uishell_store_saw_live(UIShell_SidebarState *state, UIShell_StoreEntry *entry, C
   UIShell_StoreDoc doc = uishell_store_doc(scratch.arena, rd_arrangement_live(uishell_store_owner(owner)));
   uishell_store_saw(state, entry, owner, &doc);
   scratch_end(scratch);
-}
-
-internal B32
-uishell_store_has_seen(UIShell_StoreEntry *entry, String8 key)
-{
-  U64 hash = uishell_sidebar_hash_text(5381, key);
-  for(U64 i = 0; i < entry->seen_count; i++) { if(entry->seen[i] == hash) { return 1; } }
-  return 0;
 }
 
 // The window's workspaces with an arrangement: its own layout once it is
@@ -3382,15 +3255,24 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   // An empty workspace never committed has nothing to keep.
   if(changed && !marked && doc.panel_count == 0) { changed = 0; uishell_store_saw(state, entry, owner, &doc); }
   if(!changed && !revision_moved) { scratch_end(scratch); return; }
-  WheelhouseSlots *slots = UIShell_StoreCall(state, wheelhouse_slots_get(state->core, workspace, 0));
-  WheelhouseWorkspaceArrangement *stored = slots ? UIShell_StoreCall(state, wheelhouse_arrangement_get(state->core, workspace, 0)) : 0;
-  // A workspace the core doesn't know yet (a subject's registers once it
-  // has opened) is committed when it does.
-  if(!stored)
+  // A fresh workspace, one whose document the core may have moved, and new
+  // Views' keys read what the core has first; a changed workspace is
+  // otherwise committed in one call.
+  CFG_Node *fresh = cfg_node_child_from_string(owner, str8_lit("arrangement_fresh"));
+  WheelhouseSlots *slots = 0;
+  WheelhouseWorkspaceArrangement *stored = 0;
+  if(fresh != &cfg_nil_node || !changed || !keyed)
   {
-    wheelhouse_slots_free(slots);
-    scratch_end(scratch);
-    return;
+    slots = UIShell_StoreCall(state, wheelhouse_slots_get(state->core, workspace, 0));
+    stored = slots ? UIShell_StoreCall(state, wheelhouse_arrangement_get(state->core, workspace, 0)) : 0;
+    // A workspace the core doesn't know yet (a subject's registers once it
+    // has opened) is committed when it does.
+    if(!stored)
+    {
+      wheelhouse_slots_free(slots);
+      scratch_end(scratch);
+      return;
+    }
   }
   // A workspace just opened on its subject (`arrangement_fresh`) takes the
   // arrangement its Suggested Layout suggests, keeping the View it opened
@@ -3398,7 +3280,6 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
   // baseline of the primary alone (every workspace subject has one) suggests
   // nothing, but a Workspace Layout arranges even that, unless the workspace
   // opened with more than its primary.
-  CFG_Node *fresh = cfg_node_child_from_string(owner, str8_lit("arrangement_fresh"));
   if(fresh != &cfg_nil_node)
   {
     cfg_node_release(rd_state->cfg, fresh);
@@ -3430,115 +3311,61 @@ uishell_store_sync_owner(UIShell_SidebarState *state, CFG_Node *owner, B32 revis
     return;
   }
   if(uishell_store_assign_keys(arena, owner, &doc, slots)) { uishell_store_doc_set(&doc); }
+  wheelhouse_arrangement_free(stored);
+  wheelhouse_slots_free(slots);
 
-  // New and changed slots. A slot following its provider is the provider's,
-  // and a placeholder's keeps the spec it was made from.
-  B32 ok = 1;
-  for(U64 i = 0; i < doc.tab_count && ok; i++)
+  // Each View's spec to its slot, the slots of tabs closed here removed, and
+  // the document, at the generation this device last saw. A placeholder's
+  // slot keeps the spec it was made from.
+  WheelhouseSyncTab *tabs = push_array(arena, WheelhouseSyncTab, doc.tab_count);
+  for(U64 i = 0; i < doc.tab_count; i++)
   {
+    CFG_Node *view = doc.views[i];
+    tabs[i].key = doc.tabs[i];
     UIShell_ViewSpec spec = {0};
     String8 taken[UISHELL_STORE_TAKEN_MAX];
     U64 taken_count = 0;
-    if(!uishell_store_spec_from_view(arena, doc.views[i], &spec, taken, &taken_count)) { continue; }
-    WheelhouseSlot slot = {0};
-    B32 exists = uishell_store_slot_find(slots, doc.keys[i], &slot);
-    // A host's document dragged out of its dock is pinned (D2): it keeps the
-    // thread it shows now and stops following the host.
-    if(exists && slot.spec.content == WHEELHOUSE_SLOT_HOST_DOCUMENT && rd_panel_from_cfg(doc.views[i]).owner.kind != RD_PanelOwnerKind_Dock)
+    if(uishell_store_spec_from_view(arena, view, &spec, taken, &taken_count))
     {
-      char *pin_error = 0;
-      B32 pinned = UIShell_StoreCall(state, wheelhouse_slot_pin(state->core, workspace, uishell_sidebar_text(doc.keys[i]), &pin_error));
-      if(uishell_sidebar_result(state, pinned, pin_error)) { uishell_store_mark_follows(doc.views[i], 0); }
-      continue;
+      tabs[i].has_spec = 1;
+      tabs[i].spec = uishell_store_core_spec(&spec);
     }
-    // The provider's own, or a facet's, whose View shows what its plan
-    // resolved: the slot's spec is not the View's to set.
-    B32 follows = exists && ((slot.in_baseline && !slot.detached) || uishell_store_resolved_elsewhere(slot.spec.content));
-    // Unless the user changed what it showed since it applied the provider's:
-    // that is an override, which detaches it.
-    String8 applied_spec = uishell_store_setting(doc.views[i], str8_lit("applied_spec"));
-    if(follows && applied_spec.size &&
-       !str8_match(applied_spec, push_str8f(arena, "%I64x", uishell_store_view_spec_hash(doc.views[i])), 0)) { follows = 0; }
-    uishell_store_mark_follows(doc.views[i], follows);
-    if(follows) { continue; }
-    UIShell_ViewSpec current = exists ? uishell_store_spec_from_core(arena, &slot.spec) : (UIShell_ViewSpec){0};
-    if(exists && uishell_store_spec_match(&spec, &current)) { continue; }
-    // An override keeps the provider's rebind policy: changing the content
-    // isn't changing the policy.
-    WheelhouseViewSpec out = uishell_store_core_spec(arena, &spec, exists ? &slot.spec : 0);
-    char *error = 0;
-    ok = uishell_sidebar_result(state, UIShell_StoreCall(state, wheelhouse_slot_set(state->core, workspace, uishell_sidebar_text(doc.keys[i]),
-                                                                                    &out, exists ? slot.rebind : WHEELHOUSE_REBIND_REPLACE, &error)), error);
+    tabs[i].docked = rd_panel_from_cfg(view).owner.kind == RD_PanelOwnerKind_Dock;
+    String8 applied_spec = uishell_store_setting(view, str8_lit("applied_spec"));
+    tabs[i].overridden = applied_spec.size && !str8_match(applied_spec, push_str8f(arena, "%I64x", uishell_store_view_spec_hash(view)), 0);
   }
-
-  // Slots whose tabs the user closed go first, so the document no longer
-  // names them: the user's own are removed, and a provider's is tombstoned,
-  // hidden, while its provider keeps it (ADR 0013). They must go before the
-  // commit, or its reconcile would place them again. A slot the stored
-  // document tabs that this device never saw (placed since) stays. In a
-  // Workspace Layout closing a tab only unplaces its slot: the commit
-  // without the tab says so, and "Show …" places it again.
-  String8List stored_keys = {0};
-  for(U64 i = 0; i < stored->doc.panel_count && !stored->has_layout; i++)
-  {
-    WheelhouseDocPanel *p = &stored->doc.panels[i];
-    for(U64 t = 0; t < p->tab_count; t++) { str8_list_push(arena, &stored_keys, push_str8_copy(arena, uishell_sidebar_string(p->tabs[t]))); }
-  }
-  for(String8Node *n = stored_keys.first; ok && n; n = n->next)
-  {
-    String8 key = n->string;
-    if(!uishell_store_has_seen(entry, key)) { continue; }
-    if(uishell_store_key_in(key, doc.keys, doc.tab_count) || !uishell_store_slot_find(slots, key, 0)) { continue; }
-    char *remove_error = 0;
-    uishell_sidebar_result(state, UIShell_StoreCall(state, wheelhouse_slot_remove(state->core, workspace, uishell_sidebar_text(key), &remove_error)), remove_error);
-  }
-
-  // The document, at the generation this device last saw.
-  U64 expected = marked && entry->generation ? entry->generation : stored->generation;
-  wheelhouse_arrangement_free(stored);
   WheelhouseArrangementDoc out = uishell_store_doc_out(&doc);
-  WheelhouseWorkspaceArrangement *after = 0;
   char *error = 0;
-  for(U32 attempt = 0; ok && attempt < 2; attempt++)
-  {
-    error = 0;
-    wheelhouse_arrangement_free(after);
-    after = UIShell_StoreCall(state, wheelhouse_arrangement_commit(state->core, workspace, &out, expected, &error));
-    state->store_commits += 1;
-    if(!after || after->status != WHEELHOUSE_STALE) { break; }
-    // Stale: the core reconciled a provider's change since. Committing at
-    // the new generation reconciles it again, keeping both.
-    expected = after->generation;
-  }
-  B32 committed = ok && after && after->status == WHEELHOUSE_COMMITTED;
-  if(ok && !committed)
-  { uishell_sidebar_set_error(state, error ? str8_cstring(error) : str8_lit("The workspace's arrangement was not committed")); }
+  WheelhouseWorkspaceSynced *synced = UIShell_StoreCall(state, wheelhouse_workspace_sync(state->core, workspace, tabs, doc.tab_count, entry->seen, entry->seen_count,
+                                                                                       &out, marked && entry->generation, entry->generation, &error));
   wheelhouse_string_free(error);
-  wheelhouse_slots_free(slots);
+  // A workspace the core doesn't know yet is committed when it does.
+  if(!synced)
+  {
+    scratch_end(scratch);
+    return;
+  }
+  for(U64 i = 0; i < synced->follow_count; i++)
+  { if(synced->follows[i] != WHEELHOUSE_FOLLOWS_UNCHANGED) { uishell_store_mark_follows(doc.views[i], synced->follows[i] == WHEELHOUSE_FOLLOWS_YES); } }
+  for(U64 i = 0; i < synced->error_count; i++) { uishell_sidebar_set_error(state, uishell_sidebar_string(synced->errors[i])); }
+  state->store_commits += synced->tried;
   // Tried: not tried again until it changes.
   entry->version = uishell_store_version(owner);
   entry->specs = uishell_store_specs(&doc);
-  if(committed)
+  if(synced->committed)
   {
     uishell_store_saw(state, entry, owner, &doc);
-    entry->generation = after->generation;
-    uishell_store_set_setting(owner, str8_lit("arrangement_generation"), push_str8f(arena, "%I64u", after->generation));
-    // Anything the core placed (slots the document had no tab for) joins
-    // the arrangement.
-    B32 placed = 0;
-    for(U64 i = 0; i < after->note_count; i++) { placed |= after->notes[i].kind == WHEELHOUSE_NOTE_PLACED; }
-    // So does the space the core shows a panel with: none for a layout's
-    // panel left empty, its weight back for one committed at none.
-    placed |= after->doc.panel_count != out.panel_count;
-    for(U64 i = 0; !placed && i < out.panel_count; i++)
-    { placed |= (after->doc.panels[i].weight > 0) != (out.panels[i].weight > 0); }
-    if(placed)
+    entry->generation = synced->generation;
+    uishell_store_set_setting(owner, str8_lit("arrangement_generation"), push_str8f(arena, "%I64u", synced->generation));
+    // Anything the core placed (slots the document had no tab for), or the
+    // space it shows a panel with, joins the arrangement.
+    if(synced->follow)
     {
       uishell_store_follow(state, owner, id, &entry->generation);
       uishell_store_saw_live(state, entry, owner);
     }
   }
-  wheelhouse_arrangement_free(after);
+  wheelhouse_workspace_synced_free(synced);
   scratch_end(scratch);
 }
 
@@ -3574,7 +3401,9 @@ uishell_workspace_store_sync(UIShell_SidebarState *state, CFG_Node *window, B32 
   U64 names = UIShell_StoreCall(state, wheelhouse_workspace_name_generation(state->core, 0));
   B32 names_moved = names != state->store_name_generation;
   state->store_name_generation = names;
+  U64 calls = state->store_calls;
   for(CFG_NodePtrNode *n = owners.first; n; n = n->next) { uishell_store_sync_owner(state, n->v, revision_moved); }
+  state->store_owner_calls += state->store_calls - calls;
   uishell_store_read_overlay(state, window, names_moved);
   // Kept workspaces aren't materialized: their Slots wait until they open.
   for(CFG_NodePtrNode *n = owners.first; n; n = n->next)
@@ -3627,6 +3456,8 @@ uishell_workspace_store_load(UIShell_SidebarState *state, CFG_Node *window)
 internal void
 uishell_workspace_store_release(UIShell_SidebarState *state)
 {
+  for(U64 i = 0; i < state->store_entry_count; i++)
+  { if(state->store_entries[i].seen_arena) { arena_release(state->store_entries[i].seen_arena); } }
   if(state->store_arena) { arena_release(state->store_arena); }
   if(state->store_overlay_arena) { arena_release(state->store_overlay_arena); }
   state->store_arena = state->store_overlay_arena = 0;

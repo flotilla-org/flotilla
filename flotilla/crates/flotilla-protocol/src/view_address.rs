@@ -58,10 +58,6 @@ impl ViewAddress {
         Self::Repo { identity, repository_key: None }
     }
 
-    pub fn repo_with_key(identity: RepoIdentity, repository_key: RepositoryKey) -> Self {
-        Self::Repo { identity, repository_key: Some(repository_key) }
-    }
-
     /// The frozen kind token this address starts with.
     pub fn kind_name(&self) -> &'static str {
         match self {

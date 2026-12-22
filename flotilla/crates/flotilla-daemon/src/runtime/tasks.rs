@@ -450,7 +450,7 @@ pub(super) fn spawn_manifest_reconciler_task(
                     daemon.local_vcs_for_checkout(&manifests.dir).await
                 }
                 .map_err(ResourceError::other)?;
-                ResourceManifestReconciler::new(daemon.resource_reads(), roots, namespace, manifests.dir)
+                ResourceManifestReconciler::new(daemon.resource_reads(), roots, daemon.charter_authoring(), namespace, manifests.dir)
                     .with_declared_source(manifests.source, manifests.reconciler_root)
                     .with_binding(manifests.binding)
                     .with_vcs(vcs)

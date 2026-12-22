@@ -23,7 +23,7 @@ pins:
         unpack: file
 probe: |
   set -eu
-  claude --version | grep -E '(^|[^0-9])2\.1\.337([^0-9.]|$)'
+  claude --version | grep -E '(^|[^0-9])2\.1\.354([^0-9.]|$)'
   test "$(command -v claude)" = /opt/flotilla/harnesses/claude-code/2.1.354/bin/claude
   test "$DISABLE_AUTOUPDATER" = 1
 context_files: []

@@ -30,6 +30,15 @@ and the same commit built on the build host and in the lab gives the same binari
 `build-candidate.sh` rewrites the paths a build embeds (the Cargo home, the sources
 and the target directory) to fixed names.
 
+A commit that builds with Buck2 reuses what earlier builds made: its Buck actions are
+looked up in an action cache kept in the work directory (`buck2-cache/`, served from
+inside the build's container by the commit's `buck2/cache.sh`), so an unchanged or
+slightly changed commit builds warm although each container starts a new Buck daemon.
+Each build's log ends with the critical path and slowest actions of its Buck commands
+(`buck2/timing.py`), and the driver keeps their event logs beside it
+(`~/.local/state/staging-lane-driver/logs/build-<commit>-<time>.buck2/`). See
+`buck2/README.md`, "Timing and the action cache".
+
 ```sh
 # on the build host (feta), with Docker: a work directory under /srv/scratch, kept between builds
 scripts/staging-lane/build-generation --commit "$(git rev-parse origin/staging)" --work /srv/scratch/<dir>/w

@@ -48,28 +48,6 @@ pub enum Action {
 }
 
 impl Action {
-    /// Returns true if the action is global — handled before the widget stack.
-    ///
-    /// Global actions are those that affect app-level state (tabs, theme, layout,
-    /// host filter, debug panel, status bar keys, refresh) and should not flow
-    /// through the widget stack.
-    pub fn is_global(&self) -> bool {
-        matches!(
-            self,
-            Action::PrevTab
-                | Action::NextTab
-                | Action::MoveTabLeft
-                | Action::MoveTabRight
-                | Action::CloseTab
-                | Action::CycleTheme
-                | Action::CycleHost
-                | Action::ToggleDebug
-                | Action::ToggleStatusBarKeys
-                | Action::ToggleNotifications
-                | Action::Refresh
-        )
-    }
-
     /// Parse an action from its snake_case config string representation.
     ///
     pub fn from_config_str(s: &str) -> Option<Action> {
@@ -107,44 +85,6 @@ impl Action {
             _ => return None,
         };
         Some(action)
-    }
-
-    /// Convert the action to its snake_case config string representation.
-    ///
-    /// This is the inverse of `from_config_str`.
-    pub fn as_config_str(&self) -> &'static str {
-        match self {
-            Action::SelectNext => "select_next",
-            Action::SelectPrev => "select_prev",
-            Action::NextPanel => "next_panel",
-            Action::PrevPanel => "prev_panel",
-            Action::Confirm => "confirm",
-            Action::Dismiss => "dismiss",
-            Action::Quit => "quit",
-            Action::Refresh => "refresh",
-            Action::PrevTab => "prev_tab",
-            Action::NextTab => "next_tab",
-            Action::MoveTabLeft => "move_tab_left",
-            Action::MoveTabRight => "move_tab_right",
-            Action::CloseTab => "close_tab",
-            Action::ToggleHelp => "toggle_help",
-            Action::ToggleMultiSelect => "toggle_multi_select",
-            Action::ToggleDebug => "toggle_debug",
-            Action::ToggleStatusBarKeys => "toggle_status_bar_keys",
-            Action::ToggleNotifications => "toggle_notifications",
-            Action::ClearSelectedNotification => "clear_selected_notification",
-            Action::ClearAllNotifications => "clear_all_notifications",
-            Action::CycleHost => "cycle_host",
-            Action::CycleTheme => "cycle_theme",
-            Action::OpenActionMenu => "open_action_menu",
-            Action::OpenFind => "open_find",
-            Action::FetchMore => "fetch_more",
-            Action::OpenFilePicker => "open_file_picker",
-            Action::OpenCommandPalette => "open_command_palette",
-            Action::OpenContextualPalette => "open_contextual_palette",
-            Action::Describe => "describe",
-            Action::FillSelected => "fill_selected",
-        }
     }
 
     /// Human-readable description of the action, suitable for help screen display.

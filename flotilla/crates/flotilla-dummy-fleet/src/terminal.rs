@@ -751,7 +751,7 @@ mod tests {
             CrewScript::Supervisor | CrewScript::Starter { .. } | CrewScript::Ender | CrewScript::Ledger => {
                 unreachable!("the property draws the scripts that hand off and then settle")
             }
-            CrewScript::Reporter => {
+            CrewScript::Reporter { .. } | CrewScript::Delegator { .. } => {
                 unreachable!("a reporter puts a report the fake daemon does not keep; the property draws scripts it does")
             }
         }

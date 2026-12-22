@@ -29,8 +29,10 @@ flotilla_verbs::baked!();
 
 mod crew;
 mod message;
+mod wait;
 
 pub use message::{answered, sent, MessageCall, MessageSend};
+pub use wait::WaitReads;
 
 /// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
 #[async_trait]
@@ -44,6 +46,11 @@ pub trait ConvoyCommands: Send + Sync {
     async fn artifact(&self, caller: &CommandCaller, call: ArtifactCall) -> Result<flotilla_protocol::Response, String> {
         let _ = (caller, call);
         Err("no artifacts are served here".into())
+    }
+
+    /// The convoys, their artifacts and the artifacts' bodies, read here, for `convoy.wait`.
+    async fn wait_reads(&self) -> Result<WaitReads, String> {
+        Err("no convoys are read here".into())
     }
 
     /// What a message verb came to, run as `caller` here (#5002): its answer, or its refusal.
@@ -95,6 +102,7 @@ pub fn register_verbs(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComma
     registry.register(RenameConvoy { commands: Arc::clone(&commands) })?;
     registry.register(ResumeConvoy { commands: Arc::clone(&commands) })?;
     registry.register(StartConvoy { commands: Arc::clone(&commands) })?;
+    registry.register(wait::WaitConvoys { commands: Arc::clone(&commands) })?;
     crew::register(registry, Arc::clone(&commands))?;
     message::register(registry, commands)?;
     registry.present(flotilla_verbs::presentations(VERBS))

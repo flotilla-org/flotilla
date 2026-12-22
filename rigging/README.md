@@ -47,6 +47,15 @@ jackstay, wheelhouse, binnacle and the rest. The rules and their reasons are in
 | `rigging-relay-protocol` | Webhook relay wire types: stream frames, the consumer ack, admin bodies and per-source configuration; serde only, builds for wasm32 |
 | `rigging-replay-testkit` | Dev-only record/replay sessions, masks, YAML fixtures, mock runners and axum HTTP stand-ins |
 
+## Tender.app
+
+[`apps/macos/Tender`](apps/macos/Tender) bundles the `tender` daemon for Macs as a
+headless app, one per account, that runs it as an `SMAppService` LaunchAgent.
+Wheelhouse.app and Porthole.app install it when it is missing or too old
+(flotilla-org/flotilla#4989). It is Swift and a build script, not a Cargo
+package, so neither Buck2 nor the Linux gates build it. On a Mac, run
+`swift test --package-path apps/macos/Tender` and `apps/macos/Tender/build.sh --adhoc`.
+
 ## Application paths and companions
 
 `rigging_paths::PathPolicy::from_env("drydock", &env)` resolves `DRYDOCK_ROOT`
@@ -154,6 +163,8 @@ cargo test -p rigging-http-client --no-default-features --locked
 ```
 
 `rigging-ssh`'s contract tests start a loopback `sshd`, so they need OpenSSH's server installed.
+
+On a Mac, also run `swift test --package-path apps/macos/Tender` (see [Tender.app](#tenderapp)).
 
 ## License
 

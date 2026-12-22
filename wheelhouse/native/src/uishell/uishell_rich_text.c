@@ -1794,11 +1794,6 @@ struct UIShell_RichTextState
   U64 match_current;
   Arena *match_arena;
   B32 find_pending_step;
-  // The anchor as of the last frame, and the layout it was on: a new
-  // layout of its Block keeps its line in place.
-  WheelhouseRichAnchor last_anchor;
-  B32 has_last_anchor;
-  U64 anchor_layout_stamp;
   // Presses, for double and triple clicks.
   U64 last_press_us;
   Vec2F32 last_press_pos;
@@ -4120,35 +4115,63 @@ uishell_rt_find_move(UIShell_RichTextState *s, B32 forward)
 ////////////////////////////////
 //~ Placing the Window's Blocks (#541; #544, decision 8)
 
-internal F32
-uishell_rt_line_top_for_byte(UIShell_RtPlaced *p, U32 byte, U32 *line_start_out)
+// What wheelhouse_rich_text_place asks: the View and an arena for the
+// lines it is given.
+typedef struct UIShell_RtMeasure UIShell_RtMeasure;
+struct UIShell_RtMeasure
 {
-  WhTextLayout *l = &p->layout->layout->text;
-  U32 line_index = 0;
-  for(U64 i = 0; i < l->line_count; i += 1)
+  UIShell_RichTextState *s;
+  Arena *arena;
+};
+
+// The entries' heights as placed below, once a pass; one with no node
+// can't be laid out.
+internal void
+uishell_rt_measure_heights(void *user, const WheelhouseRichWindowEntry *entries, size_t count, float *heights)
+{
+  UIShell_RichTextState *s = ((UIShell_RtMeasure *)user)->s;
+  for(size_t i = 0; i < count; i += 1)
   {
-    if(l->lines[i].text_start <= byte) { line_index = (U32)i; }
+    const WheelhouseRichWindowEntry *e = &entries[i];
+    UIShell_RtNode *n = uishell_rt_node(&s->model, e->key);
+    if(n == 0) { heights[i] = inf32(); continue; }
+    if(e->part == WHEELHOUSE_RICH_PART_BLOCK)
+    {
+      heights[i] = uishell_rt_block_height(s, n, dim_1f32(uishell_rt_column(s, n)), 0);
+      continue;
+    }
+    UIShell_RtContainerStyle *st = uishell_rt_container_style(s->styles, n);
+    heights[i] = e->part == WHEELHOUSE_RICH_PART_HEADER ? uishell_rt_header_height(&s->theme, st) : uishell_rt_footer_height(&s->theme, st);
   }
-  if(line_start_out) { *line_start_out = l->line_count ? l->lines[line_index].text_start : 0; }
-  return uishell_rt_text_origin(p).y + (l->line_count ? l->lines[line_index].y : 0);
 }
 
-internal F32
-uishell_rt_line_top_at_depth(UIShell_RtPlaced *p, F32 depth, U32 *line_start_out)
+// A Block's lines, laid out as placed below, their tops from the Block's
+// top; the layout's stamp changes when it is laid out anew.
+internal uint32_t
+uishell_rt_measure_lines(void *user, uint64_t key, const WheelhouseRichLine **lines_out, size_t *count_out, uint64_t *stamp_out)
 {
-  WhTextLayout *l = &p->layout->layout->text;
-  F32 origin = uishell_rt_text_origin(p).y;
-  U32 line_index = 0;
-  for(U64 i = 0; i < l->line_count; i += 1)
-  {
-    if(origin + l->lines[i].y <= depth) { line_index = (U32)i; }
-  }
-  *line_start_out = l->line_count ? l->lines[line_index].text_start : 0;
-  return origin + (l->line_count ? l->lines[line_index].y : 0);
+  UIShell_RtMeasure *m = (UIShell_RtMeasure *)user;
+  UIShell_RichTextState *s = m->s;
+  UIShell_RtNode *n = uishell_rt_node(&s->model, key);
+  if(n == 0) { return 0; }
+  UIShell_RtPlaced p = {0};
+  p.node = n;
+  p.frame = uishell_rt_frame(m->arena, &s->model, &s->theme, s->styles, n);
+  uishell_rt_block_height(s, n, dim_1f32(uishell_rt_column(s, n)), &p.layout);
+  if(p.layout == 0 || p.layout->layout->text.line_count == 0) { return 0; }
+  WhTextLayout *l = &p.layout->layout->text;
+  F32 origin = uishell_rt_text_origin(&p).y;
+  WheelhouseRichLine *lines = push_array_no_zero(m->arena, WheelhouseRichLine, l->line_count);
+  for(U64 i = 0; i < l->line_count; i += 1) { lines[i] = (WheelhouseRichLine){l->lines[i].text_start, origin + l->lines[i].y}; }
+  *lines_out = lines;
+  *count_out = l->line_count;
+  *stamp_out = p.layout->stamp;
+  return 1;
 }
 
-// Measures what the Window holds until the core's heights agree with the
-// layouts, keeps the Scroll Anchor on its line, and places the Blocks.
+// The core places the Window, measuring through the layouts here and
+// keeping the Scroll Anchor on its line (flotilla#5059), and the Blocks
+// are laid out where it put them.
 internal UIShell_RtPlacement
 uishell_rt_place(Arena *arena, UIShell_RichTextState *s, F32 content_x, F32 content_width)
 {
@@ -4157,40 +4180,14 @@ uishell_rt_place(Arena *arena, UIShell_RichTextState *s, F32 content_x, F32 cont
   pl.content_width = content_width;
   char *error = 0;
   U64 layouts_before = s->layouts.layouts, layout_us_before = s->layouts.layout_us;
-  WheelhouseRichWindowEntry *entries = 0;
-  U64 entry_count = 0;
+  UIShell_RtMeasure m = {s, arena};
+  WheelhouseRichMeasure measure = {&m, uishell_rt_measure_heights, uishell_rt_measure_lines};
   WheelhouseRichWindow w = {0};
-  for(U32 pass = 0; pass < 8; pass += 1)
-  {
-    if(!wheelhouse_rich_text_window(s->doc, s->sub, &w, &error)) { uishell_rt_error(&error); return pl; }
-    // Borrowed until the next call on the handle: set_height is one.
-    entry_count = w.entry_count;
-    entries = push_array_no_zero(arena, WheelhouseRichWindowEntry, Max(entry_count, 1));
-    MemoryCopy(entries, w.entries, sizeof(*entries)*entry_count);
-    B32 changed = 0;
-    for(U64 i = 0; i < entry_count; i += 1)
-    {
-      WheelhouseRichWindowEntry *e = &entries[i];
-      F32 height = 0;
-      UIShell_RtNode *n = uishell_rt_node(&s->model, e->key);
-      if(n == 0) { continue; }
-      if(e->part == WHEELHOUSE_RICH_PART_BLOCK)
-      {
-        height = uishell_rt_block_height(s, n, dim_1f32(uishell_rt_column(s, n)), 0);
-      }
-      else
-      {
-        UIShell_RtContainerStyle *st = uishell_rt_container_style(s->styles, n);
-        height = e->part == WHEELHOUSE_RICH_PART_HEADER ? uishell_rt_header_height(&s->theme, st) : uishell_rt_footer_height(&s->theme, st);
-      }
-      if(!e->measured || abs_f32(height - e->height) > 0.25f)
-      {
-        changed |= wheelhouse_rich_text_set_height(s->doc, s->sub, e->key, e->part, height, content_width, &error);
-        uishell_rt_error(&error);
-      }
-    }
-    if(!changed) { break; }
-  }
+  if(!wheelhouse_rich_text_place(s->doc, s->sub, content_width, &measure, &w, &error)) { uishell_rt_error(&error); return pl; }
+  // Borrowed until the next call on the handle.
+  U64 entry_count = w.entry_count;
+  WheelhouseRichWindowEntry *entries = push_array_no_zero(arena, WheelhouseRichWindowEntry, Max(entry_count, 1));
+  MemoryCopy(entries, w.entries, sizeof(*entries)*entry_count);
   pl.top = w.top;
   pl.total = w.total;
   pl.viewport = w.viewport;
@@ -4230,39 +4227,6 @@ uishell_rt_place(Arena *arena, UIShell_RichTextState *s, F32 content_x, F32 cont
     p->cap = uishell_rt_cap(s, p->node, &p->frame, dim_1f32(x));
     uishell_rt_block_height(s, p->node, dim_1f32(x), &p->layout);
   }
-  // The anchor holds its line: after the anchored Block is laid out anew,
-  // the line its byte starts goes where the anchor says; otherwise the
-  // core learns which line the viewport's top falls in.
-  WheelhouseRichAnchor anchor = {0};
-  if(wheelhouse_rich_text_anchor(s->doc, s->sub, &anchor, &error) && anchor.position == WHEELHOUSE_RICH_POSITION_TEXT)
-  {
-    UIShell_RtPlaced *p = uishell_rt_placed(&pl, anchor.key);
-    if(p && p->layout && p->layout->layout->text.line_count)
-    {
-      B32 same = s->has_last_anchor && s->last_anchor.key == anchor.key && s->last_anchor.byte == anchor.byte;
-      if(same && s->anchor_layout_stamp != p->layout->stamp)
-      {
-        wheelhouse_rich_text_relayout_anchor(s->doc, s->sub, uishell_rt_line_top_for_byte(p, anchor.byte, 0), &error);
-      }
-      else
-      {
-        F32 depth = (F32)(pl.top + anchor.viewport_offset - p->top);
-        U32 line_start = 0;
-        F32 line_top = uishell_rt_line_top_at_depth(p, depth, &line_start);
-        F32 core_line_top = depth - anchor.line_offset;
-        if(line_start != anchor.byte || abs_f32(core_line_top - line_top) > 0.25f)
-        {
-          wheelhouse_rich_text_set_anchor_text(s->doc, s->sub, line_start, line_top, &error);
-        }
-      }
-      uishell_rt_error(&error);
-      wheelhouse_rich_text_anchor(s->doc, s->sub, &anchor, &error);
-      s->anchor_layout_stamp = p->layout->stamp;
-    }
-  }
-  uishell_rt_error(&error);
-  s->last_anchor = anchor;
-  s->has_last_anchor = anchor.key != 0;
   s->stats.frame_layouts += s->layouts.layouts - layouts_before;
   s->stats.frame_layout_us += s->layouts.layout_us - layout_us_before;
   return pl;

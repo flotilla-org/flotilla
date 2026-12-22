@@ -24,6 +24,7 @@ pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
 pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
 
 use std::borrow::Cow;
+use std::fmt::Write;
 use std::ops::Range;
 use std::time::Duration;
 
@@ -258,6 +259,12 @@ pub struct Table {
     /// The text of the last copy, until the host takes it.
     copied: Option<String>,
     note: Option<Note>,
+    /// Bumped whenever a cell's or header's text may have changed: the host
+    /// keeps the text it read until this moves.
+    revision: u64,
+    /// When the table said, at its last tick, that it would change by
+    /// itself (a live table's tick, a relative date).
+    due: Option<Duration>,
 }
 
 /// How long the status line says a copy failed.
@@ -423,7 +430,7 @@ fn records_source(rows: &[Record]) -> MemorySource<Record> {
 
 impl Table {
     fn new(kind: Kind, metrics: Metrics) -> Table {
-        Table { kind, metrics, find: Find::default(), quick: None, menu: None, copied: None, note: None }
+        Table { kind, metrics, find: Find::default(), quick: None, menu: None, copied: None, note: None, revision: 0, due: None }
     }
 
     /// The table named `name` (one of [`NAMES`]) and a Grid set up for it,
@@ -571,6 +578,10 @@ impl Table {
     /// changes again by itself, or `None` if it never does.
     /// A described table takes in what came from its server.
     pub fn tick(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
+        if self.due.is_some_and(|due| due <= now) {
+            self.revision += 1;
+            self.due = None;
+        }
         let note = self.note.as_mut().and_then(|note| {
             let until = *note.until.get_or_insert(now + NOTE);
             until.checked_sub(now).filter(|left| !left.is_zero())
@@ -579,10 +590,22 @@ impl Table {
             self.note = None;
         }
         let wake = self.tick_kind(grid, now);
+        // A time already said stands: frames in between don't put it off.
+        self.due = match (self.due, wake.map(|wake| now + wake)) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
+        };
         match (note, wake) {
             (Some(a), Some(b)) => Some(a.min(b)),
             (a, b) => a.or(b),
         }
+    }
+
+    /// Moves whenever a cell's or header's text may have changed since it
+    /// last read the same: data came, an Effect was answered, or the table
+    /// reached a time it said it would change by itself.
+    pub fn revision(&self) -> u64 {
+        self.revision
     }
 
     fn tick_kind(&mut self, grid: &mut Grid, now: Duration) -> Option<Duration> {
@@ -593,6 +616,7 @@ impl Table {
                 let (wake, changed) = d.tick(grid);
                 if changed {
                     self.find.count = None;
+                    self.revision += 1;
                 }
                 return wake;
             }
@@ -608,6 +632,7 @@ impl Table {
             live.tick(grid);
             live.next += TICK;
             self.find.count = None;
+            self.revision += 1;
         }
         Some(live.next - now)
     }
@@ -623,30 +648,34 @@ impl Table {
         let quick = &mut self.quick;
         let mut copy = None;
         let mut invoked = Vec::new();
+        let mut effects = 0u64;
         // The last step answered, unless a new query came after it.
         let step = std::cell::Cell::new(None);
-        let mut seen = |_: &mut Grid, stamped: Stamped| match &stamped.effect {
-            // A View Spec can change which cells are shown: count again.
-            Effect::ViewRequested { spec, .. } => {
-                find.count = None;
-                *quick = spec.rows.filter.quick.clone();
+        let mut seen = |_: &mut Grid, stamped: Stamped| {
+            effects += 1;
+            match &stamped.effect {
+                // A View Spec can change which cells are shown: count again.
+                Effect::ViewRequested { spec, .. } => {
+                    find.count = None;
+                    *quick = spec.rows.filter.quick.clone();
+                }
+                Effect::Locate { .. } | Effect::MoveRequested { .. } | Effect::FindStepRequested { .. } => {}
+                Effect::CopyRequested { rows, cols, row_labels, .. } => {
+                    // The last of a pump's copies stands, as the last the user asked for.
+                    copy = Some(Copy { rows: rows.clone(), cols: cols.clone(), row_labels: *row_labels });
+                }
+                Effect::FindRequested { query } => {
+                    *find = Find { query: query.clone(), step: None, count: None };
+                    step.set(None);
+                    pass_on(stamped);
+                }
+                // A verb runs here; the host sees every action run all the same.
+                Effect::ActionInvoked { action, rows, values } => {
+                    invoked.push((action.clone(), rows.clone(), values.clone()));
+                    pass_on(stamped);
+                }
+                _ => pass_on(stamped),
             }
-            Effect::Locate { .. } | Effect::MoveRequested { .. } | Effect::FindStepRequested { .. } => {}
-            Effect::CopyRequested { rows, cols, row_labels, .. } => {
-                // The last of a pump's copies stands, as the last the user asked for.
-                copy = Some(Copy { rows: rows.clone(), cols: cols.clone(), row_labels: *row_labels });
-            }
-            Effect::FindRequested { query } => {
-                *find = Find { query: query.clone(), step: None, count: None };
-                step.set(None);
-                pass_on(stamped);
-            }
-            // A verb runs here; the host sees every action run all the same.
-            Effect::ActionInvoked { action, rows, values } => {
-                invoked.push((action.clone(), rows.clone(), values.clone()));
-                pass_on(stamped);
-            }
-            _ => pass_on(stamped),
         };
         let recording = |source: &mut dyn PumpSource, grid: &mut Grid, seen: &mut dyn FnMut(&mut Grid, Stamped)| {
             pump(grid, &mut Recording { source, step: &step }, seen)
@@ -663,6 +692,11 @@ impl Table {
                 }
                 d.serve();
             }
+        }
+        // An answered Effect can change what the source holds (a move, a
+        // verb run): the text is read again.
+        if effects != 0 {
+            self.revision += 1;
         }
         if let Some(step) = step.get() {
             self.find.step = Some(step);
@@ -767,36 +801,87 @@ impl Table {
 
     /// The cell at `row` and `col`, by their Keys.
     pub fn cell(&self, row: Key, col: Key) -> Cell {
-        let right = |text: String| Cell { text, align: Align::Right };
-        let left = |text: String| Cell { text, align: Align::Left };
+        let mut text = String::new();
+        let align = self.cell_into(row, col, &mut text);
+        Cell { text, align }
+    }
+
+    /// Appends the text of the cell at `row` and `col` to `out`, as
+    /// [`Table::cell`] has it, and returns how it aligns: a host's window
+    /// reuses one buffer for every cell.
+    pub fn cell_into(&self, row: Key, col: Key, out: &mut String) -> Align {
+        // Writing to a String cannot fail.
         match &self.kind {
             Kind::Records { rows, .. } => {
                 let Some(r) = rows.get(row.0 as usize) else {
-                    return left(String::new());
+                    return Align::Left;
                 };
                 match col.0 {
-                    0 => right(r.id.to_string()),
-                    1 => left(r.name.clone()),
-                    2 => right(r.weight.map_or_else(|| "-".into(), |w| format!("{w:.1}"))),
-                    3 => right(r.crew.to_string()),
-                    4 => left(r.port.unwrap_or_default().to_string()),
-                    _ => left(r.shipped.map(|d| Scalar::Date(d).to_string()).unwrap_or_default()),
+                    0 => {
+                        let _ = write!(out, "{}", r.id);
+                        Align::Right
+                    }
+                    1 => {
+                        out.push_str(&r.name);
+                        Align::Left
+                    }
+                    2 => {
+                        match r.weight {
+                            Some(w) => {
+                                let _ = write!(out, "{w:.1}");
+                            }
+                            None => out.push('-'),
+                        }
+                        Align::Right
+                    }
+                    3 => {
+                        let _ = write!(out, "{}", r.crew);
+                        Align::Right
+                    }
+                    4 => {
+                        out.push_str(r.port.unwrap_or_default());
+                        Align::Left
+                    }
+                    _ => {
+                        if let Some(d) = r.shipped {
+                            let _ = write!(out, "{}", Scalar::Date(d));
+                        }
+                        Align::Left
+                    }
                 }
             }
             Kind::Cells(cells) => {
-                let text = cells.rows.get(row.0 as usize).and_then(|r| r.get(col.0 as usize)).cloned().unwrap_or_default();
-                Cell { text, align: if cells.right.get(col.0 as usize) == Some(&true) { Align::Right } else { Align::Left } }
+                if let Some(text) = cells.rows.get(row.0 as usize).and_then(|r| r.get(col.0 as usize)) {
+                    out.push_str(text);
+                }
+                if cells.right.get(col.0 as usize) == Some(&true) {
+                    Align::Right
+                } else {
+                    Align::Left
+                }
             }
-            Kind::Huge(_) => right(format!("r{}c{}", row.0, col.0)),
-            Kind::Described(d) => d.cell(row, col),
+            Kind::Huge(_) => {
+                let _ = write!(out, "r{}c{}", row.0, col.0);
+                Align::Right
+            }
+            Kind::Described(d) => d.cell_into(row, col, out),
             Kind::Live(live) => {
                 let Some(t) = live.rows.get(row.0 as usize) else {
-                    return left(String::new());
+                    return Align::Left;
                 };
                 match col.0 {
-                    0 => left(t.name.clone()),
-                    1 => right(format!("{:.2}", t.price)),
-                    _ => right(format!("{:.0}%", t.load * 100.0)),
+                    0 => {
+                        out.push_str(&t.name);
+                        Align::Left
+                    }
+                    1 => {
+                        let _ = write!(out, "{:.2}", t.price);
+                        Align::Right
+                    }
+                    _ => {
+                        let _ = write!(out, "{:.0}%", t.load * 100.0);
+                        Align::Right
+                    }
                 }
             }
         }
@@ -805,14 +890,27 @@ impl Table {
     /// The header of the item with `key` at `position` on `axis`: a column's
     /// name, or a row's number.
     pub fn header(&self, axis: Axis, key: Key, position: u64) -> String {
+        let mut text = String::new();
+        self.header_into(axis, key, position, &mut text);
+        text
+    }
+
+    /// Appends [`Table::header`]'s text to `out`.
+    pub fn header_into(&self, axis: Axis, key: Key, position: u64, out: &mut String) {
         match (axis, &self.kind) {
-            (_, Kind::Described(d)) => d.header(axis, key, position),
-            (Axis::Cols, Kind::Cells(cells)) => cells.header.get(key.0 as usize).cloned().unwrap_or_default(),
-            (Axis::Cols, Kind::Records { .. }) => HEADERS.get(key.0 as usize).copied().unwrap_or_default().into(),
-            (Axis::Cols, Kind::Huge(_)) => format!("col {}", key.0),
-            (Axis::Cols, Kind::Live(_)) => TICKER_HEADERS.get(key.0 as usize).copied().unwrap_or_default().into(),
-            (Axis::Rows, Kind::Huge(_)) => position.saturating_add(1).to_string(),
-            (Axis::Rows, _) => key.0.to_string(),
+            (_, Kind::Described(d)) => d.header_into(axis, key, position, out),
+            (Axis::Cols, Kind::Cells(cells)) => out.push_str(cells.header.get(key.0 as usize).map_or("", String::as_str)),
+            (Axis::Cols, Kind::Records { .. }) => out.push_str(HEADERS.get(key.0 as usize).copied().unwrap_or_default()),
+            (Axis::Cols, Kind::Huge(_)) => {
+                let _ = write!(out, "col {}", key.0);
+            }
+            (Axis::Cols, Kind::Live(_)) => out.push_str(TICKER_HEADERS.get(key.0 as usize).copied().unwrap_or_default()),
+            (Axis::Rows, Kind::Huge(_)) => {
+                let _ = write!(out, "{}", position.saturating_add(1));
+            }
+            (Axis::Rows, _) => {
+                let _ = write!(out, "{}", key.0);
+            }
         }
     }
 }

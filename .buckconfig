@@ -27,7 +27,8 @@ commit_hash = 7547a6bb9c369e3bfb4cafc2b33be7e9b70a4506
 target_platform_detector_spec = target:root//...->prelude//platforms:default target:toolchains//...->prelude//platforms:default
 
 [build]
-execution_platforms = prelude//platforms:default
+# The prelude's host platform, with buck2/cache.sh's action cache when on.
+execution_platforms = root//buck2/platforms:host
 
 [rust]
 default_edition = 2021

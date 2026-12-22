@@ -1,0 +1,253 @@
+//! A crew runs where its vessel is placed, which need not be its convoy's home (#5078). It calls
+//! its verbs at the host it runs on, which holds its convoy as a copy of the home's record, and is
+//! reached there through each grant as at the home: what its project lets it start, what its seat
+//! started, and what it supervises; and refused there as at the home. Each test is two hosts on
+//! virtual time: `there`, the Fleet project's home, where every convoy is admitted, and `here`,
+//! where the convoys' vessels are placed, as on b3 and b5. Crews call through their vessel's
+//! forward, as themselves.
+use std::{collections::BTreeMap, time::Duration};
+
+use flotilla_client::crew_verbs;
+use flotilla_daemon_testkit::{
+    daemon::{TestDaemon, NAMESPACE},
+    front_door::invoke_verb,
+};
+use flotilla_dummy_fleet::{
+    catalog::{self, DUMMY_FULFILMENT_KIND},
+    SCRIPT_LINE_PREFIX,
+};
+use flotilla_protocol::{
+    verbs::{Invocation, Invoked, Status},
+    CommandAction, CommandValue,
+};
+use flotilla_resources::{Convoy, ConvoyPhase, FulfilmentKind, Host, ResourceObject, TerminalSession, TerminalSessionSource};
+use serde_json::{json, Value};
+
+/// The kind `here` declares for its own host, through which `there` places vessels on `here`.
+const ON_HERE: &str = "on-here";
+
+/// The two hosts, trusting each other, `here`'s kind probed at `there`, and an operator's socket
+/// at `there`.
+struct Away {
+    here: TestDaemon,
+    there: TestDaemon,
+    socket: std::path::PathBuf,
+    _serving: flotilla_daemon_testkit::daemon::MainSocket,
+    _directory: tempfile::TempDir,
+}
+
+async fn away() -> Away {
+    let there = TestDaemon::builder().settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
+    TestDaemon::trust(&here, &there).await;
+    here.at_least(&there.written()).await;
+    there.at_least(&here.written()).await;
+    let own = here.get::<FulfilmentKind>(DUMMY_FULFILMENT_KIND).await.expect("here's own kind");
+    here.apply::<FulfilmentKind>(ON_HERE, catalog::fulfilment_kind(&own.spec.host_ref)).await;
+    there
+        .wait("here's host probed for its kind", |host: &ResourceObject<Host>| {
+            host.metadata.name == own.spec.host_ref
+                && host
+                    .status
+                    .as_ref()
+                    .and_then(|status| status.fulfilment_facts.get(ON_HERE))
+                    .is_some_and(|facts| !facts.harnesses.is_empty())
+        })
+        .await;
+    let directory = tempfile::Builder::new().prefix("ca-").tempdir_in("/tmp").expect("socket directory");
+    let socket = directory.path().join("flotilla.sock");
+    let serving = there.serve_socket(&socket);
+    Away { here, there, socket, _serving: serving, _directory: directory }
+}
+
+impl Away {
+    /// Starts task `name` whose worker runs `script` on `here`, as an operator at the project's
+    /// home, and answers with its record's name.
+    async fn start(&self, name: &str, script: &str) -> String {
+        let project = format!("project:{}", catalog::FLEET_PROJECT);
+        let (status, answer) = invoke_verb(&self.socket, "convoy.start", &project, task(name, script)).await;
+        assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "convoy.start: {answer}");
+        self.record(name).await
+    }
+
+    /// The record name of task `name`, as `there` holds it.
+    async fn record(&self, name: &str) -> String {
+        let convoys = self.there.list::<Convoy>().await;
+        convoys.into_iter().find(|convoy| convoy.spec.role == name).unwrap_or_else(|| panic!("no convoy {name}")).metadata.name
+    }
+
+    /// The crew of `role` in convoy `convoy`, once its session runs on `here`.
+    async fn crew(&self, convoy: &str, role: &str) -> Crew {
+        let ours = |session: &ResourceObject<TerminalSession>| {
+            session.spec.role == role
+                && matches!(&session.spec.source, TerminalSessionSource::Agent { context, .. } if context.convoy == convoy)
+                && session.status.as_ref().is_some_and(|status| status.crew.is_some())
+        };
+        let session = self.here.wait("the crew's session", ours).await;
+        let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { unreachable!("an agent session") };
+        let socket = self.here.vendor().forward_target(&session.spec.env_ref).expect("the crew's vessel runs on here");
+        let crew_id = session.status.as_ref().and_then(|status| status.crew.as_ref()).expect("its crew").id.clone();
+        let claims = BTreeMap::from([
+            ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
+            ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
+            ("FLOTILLA_VESSEL".to_string(), context.vessel_ref.clone()),
+            ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
+            ("FLOTILLA_CREW_ID".to_string(), crew_id),
+            ("FLOTILLA_TERMINAL_SESSION".to_string(), session.metadata.name.clone()),
+        ]);
+        Crew { socket, claims }
+    }
+}
+
+/// `convoy.start`'s parameters for task `name`, its worker running `script` on `here`.
+fn task(name: &str, script: &str) -> Value {
+    json!({
+        "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "placement": ON_HERE,
+        "name": name,
+    })
+}
+
+/// A crew on `here`: its vessel's forward and the claims it states.
+struct Crew {
+    socket: std::path::PathBuf,
+    claims: BTreeMap<String, String>,
+}
+
+impl Crew {
+    /// Calls `verb` on `subject` as this crew, as `flotilla` in its vessel does: the result of its
+    /// one outcome, or the refusal.
+    async fn call(&self, verb: &str, subject: &str, params: Value) -> Result<Value, String> {
+        let stream = flotilla_transport::traffic::connect_unix(&self.socket).await.expect("the vessel's forward");
+        let Value::Object(params) = params else { panic!("parameters are an object") };
+        let invocation = Invocation { invocation: uuid::Uuid::new_v4().to_string(), subjects: vec![subject.to_owned()], params };
+        let Invoked { outcomes, .. } = crew_verbs::post(stream, verb, &invocation, &self.claims).await?;
+        let [outcome] = <[_; 1]>::try_from(outcomes).unwrap_or_else(|outcomes| panic!("{verb}: one outcome: {outcomes:?}"));
+        match outcome.status {
+            Status::Done => Ok(outcome.result.unwrap_or(Value::Null)),
+            status => Err(format!("{status:?}: {}", outcome.reason.or(outcome.error).unwrap_or_default())),
+        }
+    }
+
+    /// Calls `verb`, which must be done.
+    async fn done(&self, verb: &str, subject: &str, params: Value) -> Value {
+        self.call(verb, subject, params).await.unwrap_or_else(|error| panic!("{verb} on {subject}: {error}"))
+    }
+
+    /// Calls `verb`, which must be refused naming `reason`.
+    async fn refused(&self, verb: &str, subject: &str, params: Value, reason: &str) {
+        let refused = self.call(verb, subject, params).await.expect_err(verb);
+        assert!(refused.contains("403 unauthorized") && refused.contains(reason), "{verb} on {subject}: {refused}");
+    }
+}
+
+fn convoy_address(record: &str) -> String {
+    flotilla_address::Address::root(flotilla_address::Kind::Convoy, record).expect("a convoy address").to_string()
+}
+
+fn in_phase(name: &str, phase: ConvoyPhase) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
+    move |convoy| convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == phase)
+}
+
+// Behaviour (#5078): a crew on a host away from its convoy's home starts a child task in its
+// project, placed as its own convoy is, so on its own host too; it is told its child's question,
+// answers it with `convoy.resume`, and is told the child's report, with no command refused.
+#[tokio::test(start_paused = true)]
+async fn a_crew_away_from_its_convoys_home_starts_a_child_answers_it_and_is_told_its_report() {
+    let away = away().await;
+    let parent = away.start("parent", "delegator ask=Which-file-decides-X?").await;
+    away.there.wait("the starter Landed", in_phase(&parent, ConvoyPhase::Landed)).await;
+    assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
+    let child =
+        away.there.every::<Convoy>().await.into_iter().find(|convoy| convoy.metadata.name != parent && convoy.spec.started_by.is_some());
+    let child = child.expect("the child the starter started");
+    assert_eq!(child.spec.project_ref, catalog::FLEET_PROJECT);
+    assert_eq!(child.spec.placement_policy.as_deref(), Some(ON_HERE), "placed as its starter's own convoy is");
+    assert_eq!(away.there.counts().sessions_launched, 0, "both crews ran on here");
+}
+
+// Behaviour (#5078): a crew on a host away from its convoy's home reaches, at that host, its
+// project to start a convoy, the convoy it started to wait on, message, resume and abandon, and
+// a convoy that one started; it is refused another project, a convoy it did not start, its
+// project's supervision, and a convoy the host holds no copy of, each naming why.
+#[tokio::test(start_paused = true)]
+async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more() {
+    let away = away().await;
+    // A worker that asks a question no one answers keeps its seat while the test acts as it.
+    let own = away.start("own", "reporter ask=Hold-on?").await;
+    let other = away.start("other", "reporter ask=Hold-on?").await;
+    let crew = away.crew(&own, "worker").await;
+    let fleet = format!("project:{}", catalog::FLEET_PROJECT);
+
+    let started = crew.done("convoy.start", &fleet, task("child", "reporter ask=Which-file?")).await;
+    let child = started["convoy"].as_str().expect("the started convoy's address").to_owned();
+    // Admitted at the project's home, the child is reached here once here holds its copy.
+    away.here.wait("the child's copy here", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "child").await;
+    let waited = crew.done("convoy.wait", &child, json!({ "timeout": "1" })).await;
+    assert!(waited["convoys"][0]["error"].is_null(), "{waited}");
+    crew.done("message.send", &child, json!({ "text": "Look under src/." })).await;
+    crew.done("convoy.resume", &child, json!({ "prompt": "It is in src/lib.rs." })).await;
+    crew.done("convoy.abandon", &child, json!({ "reason": "done with it" })).await;
+    let record = away.record("child").await;
+    away.there.wait("the child abandoned at its home", in_phase(&record, ConvoyPhase::Abandoned)).await;
+
+    // What its child starts it reaches too: the walk up the starters reads the child's copy here.
+    crew.done("convoy.start", &fleet, task("middle", "delegator ask=Which-line?")).await;
+    let middle = away.record("middle").await;
+    let started_by_middle = |convoy: &ResourceObject<Convoy>| {
+        convoy.spec.started_by.as_ref().is_some_and(|starter| starter.session.contains(&convoy_address(&middle)))
+    };
+    let grandchild = away.here.wait("the middle's child's copy here", started_by_middle).await.metadata.name;
+    crew.done("convoy.explain", &convoy_address(&grandchild), json!({})).await;
+
+    crew.refused("convoy.start", "project:elsewhere", task("stray", "reporter"), "not this crew's project").await;
+    crew.refused("convoy.abandon", &convoy_address(&other), json!({ "reason": "not mine" }), "not started by this crew").await;
+    crew.refused("convoy.resume", &convoy_address(&other), json!({ "prompt": "not mine" }), "not started by this crew").await;
+    crew.refused("project.explain", &fleet, json!({}), "not the project's current supervisor").await;
+    crew.refused("convoy.abandon", "convoy:nowhere", json!({ "reason": "gone" }), "no such convoy held here").await;
+    assert!(
+        away.there
+            .get::<Convoy>(&other)
+            .await
+            .is_some_and(|convoy| convoy.status.is_some_and(|status| status.phase != ConvoyPhase::Abandoned)),
+        "the refused abandon left the other convoy as it was"
+    );
+}
+
+// Behaviour (#5078): the project's standing governor, its vessel placed on a host away from its
+// convoy's home, supervises from there: it reads its project, and resumes a stalled worker's
+// question with `convoy.supervise`, so the worker lands; no supervisor verb is refused.
+#[tokio::test(start_paused = true)]
+async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
+    let away = away().await;
+    let forge = away.there.get::<flotilla_resources::Forge>(catalog::DUMMY_FORGE_ID).await.expect("the dummy forge");
+    for catalog::CatalogDocument { kind, name, mut document } in
+        catalog::standing_governor_documents(&forge.spec.https_url).expect("governor documents")
+    {
+        if kind == "ConvoyEnsure" {
+            document["spec"]["placement_policy"] = json!(ON_HERE);
+        }
+        let applied = away.there.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+        assert!(matches!(applied, CommandValue::ResourceObject(_)), "apply {kind} {name}: {applied:?}");
+    }
+    let governor = away
+        .there
+        .wait("the standing governor's generation", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).map(String::as_str) == Some(catalog::GOVERNOR_ROLE)
+        })
+        .await
+        .metadata
+        .name;
+    let supervisor = away.crew(&governor, catalog::GOVERNOR_ROLE).await;
+    let fleet = format!("project:{}", catalog::FLEET_PROJECT);
+    supervisor.done("project.explain", &fleet, json!({})).await;
+    supervisor.refused("project.explain", "project:elsewhere", json!({}), "not this crew's project").await;
+
+    let asker = away.start("asker", "reporter ask=Which-file?").await;
+    away.there.wait("the asker Landed once its supervisor resumed it", in_phase(&asker, ConvoyPhase::Landed)).await;
+    supervisor.done("convoy.explain", &convoy_address(&asker), json!({})).await;
+    assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
+    assert_eq!(away.there.counts().sessions_launched, 0, "every crew ran on here");
+}

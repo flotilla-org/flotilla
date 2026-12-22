@@ -859,6 +859,7 @@ pub struct InProcessDaemon {
     /// What this daemon has seen of its crews' progress beside their AgentSessions: in memory
     /// only, for its stall check and delivery confirmation (#3108).
     crew_progress: Arc<flotilla_resources::agent_activity::ProgressFacts>,
+    account_usage: Arc<flotilla_resources::account_usage::AccountUsage>,
     /// The engine's Convoys (#3587 layer 6), as crew code and the convoy reconciler reach them.
     convoy_engine_path: flotilla_resources::convoy::engine::EngineConvoyPath,
     /// The engine Convoys behind that path, for readers of its records and its home's memory.
@@ -898,6 +899,9 @@ pub struct InProcessDaemon {
     repository_inspector: RwLock<Option<Arc<dyn RepositoryInspector>>>,
     /// The heads of the charter sources this host's reconciliation reads.
     charter_heads: Arc<flotilla_charter::charter_heads::CharterHeads>,
+    /// The locks this daemon's charter authors (project registration and refresh, and manifest
+    /// reconciliation) share; another daemon in the process holds its own (#4807).
+    charter_authoring: flotilla_charter::charter_store::AuthoringLocks,
     operator_reconciler: RwLock<Option<Arc<dyn OperatorReconciler>>>,
     /// The convoy launches an operator asks the Convoy controller to reconcile now: a launch is
     /// admitted on the engine, not written, so the wake is its name, sent here (#3108).
@@ -1765,6 +1769,7 @@ impl InProcessDaemon {
             message_receivers: projection_ports::MessageReceivers(Arc::clone(&messages)),
             messages,
             crew_progress: Arc::new(flotilla_resources::agent_activity::ProgressFacts::new(clock.now())),
+            account_usage: Arc::default(),
             convoy_engine_path,
             engine_convoys: convoys,
             convoy_records,
@@ -1816,6 +1821,7 @@ impl InProcessDaemon {
             )),
             repository_inspector: RwLock::new(None),
             charter_heads: Arc::default(),
+            charter_authoring: Default::default(),
             operator_reconciler: RwLock::new(None),
             convoy_wakes: tokio::sync::broadcast::channel(64).0,
             ssh_host_vessels: std::sync::RwLock::new(None),
@@ -2000,6 +2006,16 @@ impl InProcessDaemon {
 
     pub async fn set_work_credential_reconciler(&self, reconciler: Arc<dyn WorkCredentialReconciler>) {
         self.crew.set_work_credential_reconciler(reconciler).await;
+    }
+
+    /// Where started convoys' report bodies are read (#4969).
+    pub async fn set_artifact_bodies(&self, bodies: Arc<dyn flotilla_crew::children::ArtifactBodies>) {
+        self.crew.set_artifact_bodies(bodies).await;
+    }
+
+    /// Where started convoys' report bodies are read: [`Self::set_artifact_bodies`]'s, or none.
+    pub async fn artifact_bodies(&self) -> Arc<dyn flotilla_crew::children::ArtifactBodies> {
+        self.crew.artifact_bodies().await
     }
 
     pub async fn set_vessel_suspension(&self, suspension: Arc<dyn flotilla_crew::ports::VesselSuspension>) {
@@ -2796,6 +2812,11 @@ impl InProcessDaemon {
     /// The engine's Convoys.
     pub fn convoy_engine_path(&self) -> flotilla_resources::convoy::engine::EngineConvoyPath {
         Arc::clone(&self.convoy_engine_path)
+    }
+
+    /// What this daemon's crews last reported of their accounts' usage windows (#5045).
+    pub fn account_usage(&self) -> Arc<flotilla_resources::account_usage::AccountUsage> {
+        Arc::clone(&self.account_usage)
     }
 
     /// What this daemon has seen of its crews' progress beside their AgentSessions.
@@ -4168,6 +4189,7 @@ impl InProcessDaemon {
             discovered_checkouts: &self.discovered_checkouts,
             clock: &self.clock,
             namespace: &self.provisioning_namespace,
+            authoring: self.charter_authoring.clone(),
             repository_index: RepositoryIndex {
                 lifecycle_reads: self.lifecycle_reads.as_ref(),
                 discovered: &self.discovered_checkouts,
@@ -4189,6 +4211,12 @@ impl InProcessDaemon {
 
     async fn project_register(&self, target: &str) -> Result<flotilla_admission::project_ops::ProjectRegistration, String> {
         self.project_service().project_register(target).await
+    }
+
+    /// The locks this daemon's charter authors share: a manifest reconciler of this daemon takes
+    /// them with its project registration and refresh.
+    pub fn charter_authoring(&self) -> flotilla_charter::charter_store::AuthoringLocks {
+        self.charter_authoring.clone()
     }
 
     fn charter_cache(&self) -> PathBuf {

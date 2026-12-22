@@ -73,10 +73,6 @@ impl<'a> InteractionContext<'a> {
         }
     }
 
-    pub fn has_selection(self) -> bool {
-        self.selection.is_some()
-    }
-
     pub fn selection(self) -> Option<InteractionSelection<'a>> {
         self.selection
     }

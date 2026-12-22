@@ -1,5 +1,3 @@
-use std::fmt;
-
 use clap::Subcommand;
 
 use crate::{
@@ -45,25 +43,6 @@ impl NounCommand {
             NounCommand::WorkflowTemplate(noun) => noun.resolve(),
             NounCommand::Project(noun) => noun.resolve(),
             NounCommand::Fulfilment(noun) => noun.resolve(),
-        }
-    }
-}
-
-impl fmt::Display for NounCommand {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            NounCommand::Repo(noun) => write!(f, "{noun}"),
-            NounCommand::Environment(noun) => write!(f, "{noun}"),
-            NounCommand::Checkout(noun) => write!(f, "{noun}"),
-            NounCommand::Convoy(noun) => write!(f, "{noun}"),
-            NounCommand::Dispatch(noun) => write!(f, "{noun}"),
-            NounCommand::Crew(noun) => write!(f, "{noun}"),
-            NounCommand::Cr(noun) => write!(f, "{noun}"),
-            NounCommand::Issue(noun) => write!(f, "{noun}"),
-            NounCommand::Agent(noun) => write!(f, "{noun}"),
-            NounCommand::WorkflowTemplate(noun) => write!(f, "{noun}"),
-            NounCommand::Project(noun) => write!(f, "{noun}"),
-            NounCommand::Fulfilment(noun) => write!(f, "{noun}"),
         }
     }
 }

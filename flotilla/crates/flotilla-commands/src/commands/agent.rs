@@ -47,20 +47,6 @@ impl AgentNoun {
     }
 }
 
-impl std::fmt::Display for AgentNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "agent")?;
-        if let Some(subject) = &self.subject {
-            write!(f, " {subject}")?;
-        }
-        match &self.verb {
-            Some(AgentVerb::Archive) => write!(f, " archive")?,
-            None => {}
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
 
@@ -68,10 +54,7 @@ mod tests {
     use flotilla_protocol::CommandAction;
 
     use super::AgentNoun;
-    use crate::{
-        resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
-    };
+    use crate::resolved::{HostResolution, RepoContext};
 
     fn parse(args: &[&str]) -> AgentNoun {
         AgentNoun::try_parse_from(args).expect("should parse")
@@ -92,10 +75,5 @@ mod tests {
             RepoContext::Inferred,
             HostResolution::ProviderHost,
         );
-    }
-
-    #[test]
-    fn round_trip_archive() {
-        assert_round_trip::<AgentNoun>(&["agent", "claude-1", "archive"]);
     }
 }

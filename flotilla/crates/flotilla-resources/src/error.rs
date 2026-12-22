@@ -118,12 +118,6 @@ impl ResourceError {
     pub fn is_store_busy(&self) -> bool {
         matches!(self, Self::Other { message } if message.contains(Self::STORE_BUSY_READ_DEADLINE_MESSAGE))
     }
-
-    /// Reconcilers requeue both optimistic concurrency conflicts and ownership
-    /// enforcement failures from a fresh read.
-    pub fn is_stale_view(&self) -> bool {
-        matches!(self, Self::Conflict { .. } | Self::FieldOwnership { .. })
-    }
 }
 
 impl fmt::Display for ResourceError {

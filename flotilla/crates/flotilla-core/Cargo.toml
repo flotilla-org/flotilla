@@ -59,7 +59,6 @@ indexmap = {workspace = true}
 reqwest = {workspace = true, features = ["rustls-no-provider", "charset", "http2", "json", "system-proxy"]}
 http = {workspace = true}
 bytes = {workspace = true}
-minijinja.workspace = true
 serde_yml = {workspace = true}
 futures.workspace = true
 url = {workspace = true}

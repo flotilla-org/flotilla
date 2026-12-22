@@ -10,13 +10,14 @@
 //! Every call that can fail is guarded by `run`. The plain reads, of a
 //! handle's generation and a delta's fields, can't panic and aren't guarded.
 use super::*;
+use std::ffi::c_void;
 use std::time::Duration;
 
 use conversation_events::STATUS_REQUIRES_ACTION;
 use wheelhouse_rich_text::{
-    copy_block, Alert, Align, Anchor, Attr, Color, CopyAction, Delta, Detail, FindOptions, FindStatus, Format, Input, Key, ListOp, Match,
-    Metrics, NodeContent, Op, Part, Pending, Point, Position, RichText, Role, SectionKind, SubscriptionId, SurfaceKind, SurfaceVariant,
-    ToolKind, ToolStatus, Tree, View, Window, BACKFILL_BUDGET, MATCH_LIMIT, NO_STRING,
+    copy_block, Alert, Align, Anchor, Attr, Color, CopyAction, Delta, Detail, FindOptions, FindStatus, Format, Input, Key, Line, ListOp,
+    Match, Measure, Metrics, NodeContent, Op, Part, Pending, Point, Position, RichText, Role, SectionKind, SubscriptionId, SurfaceKind,
+    SurfaceVariant, ToolKind, ToolStatus, Tree, View, Window, BACKFILL_BUDGET, MATCH_LIMIT, NO_STRING,
 };
 
 /// A node's content, new or changed: read it with wheelhouse_rich_delta_node.
@@ -768,11 +769,16 @@ pub struct WheelhouseRichText {
     poisoned: bool,
     /// What the last window points into.
     window: Vec<WheelhouseRichWindowEntry>,
+    /// The last Window read, kept for its entries' buffer.
+    read: Window,
+    /// The last lines the host gave wheelhouse_rich_text_place.
+    lines: Vec<Line>,
 }
 
 impl WheelhouseRichText {
     pub(crate) fn new(rich: RichText) -> WheelhouseRichText {
-        WheelhouseRichText { rich, poisoned: false, window: vec![] }
+        let read = Window { top: 0.0, viewport: 0.0, total: 0.0, at_end: false, new: 0, entries: vec![] };
+        WheelhouseRichText { rich, poisoned: false, window: vec![], read, lines: vec![] }
     }
 }
 
@@ -1360,27 +1366,117 @@ pub unsafe extern "C" fn wheelhouse_rich_text_window(
 ) -> u32 {
     run(h, error_out, |h| {
         let out = out.as_mut().ok_or("null output")?;
-        let window: Window = h.rich.view(SubscriptionId(subscription)).map_err(|e| e.to_string())?.window(h.rich.doc());
-        h.window = window
-            .entries
-            .iter()
-            .map(|e| WheelhouseRichWindowEntry {
-                key: e.key.0,
-                part: e.part as u32,
-                measured: u32::from(e.measured),
-                top: e.top,
-                height: e.height,
-            })
-            .collect();
-        *out = WheelhouseRichWindow {
-            top: window.top,
-            viewport: window.viewport,
-            total: window.total,
-            at_end: u32::from(window.at_end),
-            new_count: window.new,
-            entries: range(&h.window, (0, h.window.len())),
-            entry_count: h.window.len(),
-        };
+        let WheelhouseRichText { rich, window, read, .. } = h;
+        rich.view(SubscriptionId(subscription)).map_err(|e| e.to_string())?.window_into(rich.doc(), read);
+        *out = window_out(window, read);
+        Ok(())
+    })
+    .is_some() as u32
+}
+
+/// `read`'s entries into `entries`, reused, and the Window over them.
+fn window_out(entries: &mut Vec<WheelhouseRichWindowEntry>, read: &Window) -> WheelhouseRichWindow {
+    entries.clear();
+    entries.extend(read.entries.iter().map(|e| WheelhouseRichWindowEntry {
+        key: e.key.0,
+        part: e.part as u32,
+        measured: u32::from(e.measured),
+        top: e.top,
+        height: e.height,
+    }));
+    WheelhouseRichWindow {
+        top: read.top,
+        viewport: read.viewport,
+        total: read.total,
+        at_end: u32::from(read.at_end),
+        new_count: read.new,
+        entries: range(entries, (0, entries.len())),
+        entry_count: entries.len(),
+    }
+}
+
+/// A line of a Block as the host laid it out: the byte it starts at, and
+/// its top from the Block's top.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseRichLine {
+    pub start: u32,
+    pub top: f32,
+}
+
+/// The host's measures, which wheelhouse_rich_text_place calls during the
+/// call only, with user.
+#[repr(C)]
+pub struct WheelhouseRichMeasure {
+    pub user: *mut c_void,
+    /// The heights of the count entries at the current width into
+    /// heights[0..count], once a pass for the whole Window; a non-finite
+    /// one, for an entry the host can't lay out, leaves it as it is.
+    pub heights:
+        Option<unsafe extern "C" fn(user: *mut c_void, entries: *const WheelhouseRichWindowEntry, count: usize, heights: *mut f32)>,
+    /// The Block's lines in order into *lines and *count, borrowed until
+    /// the next call to either, and a stamp in *stamp that changes whenever
+    /// the Block is laid out anew: 1, or 0 while it has none.
+    pub lines: Option<
+        unsafe extern "C" fn(user: *mut c_void, key: u64, lines: *mut *const WheelhouseRichLine, count: *mut usize, stamp: *mut u64) -> u32,
+    >,
+}
+
+struct HostMeasure<'a> {
+    host: &'a WheelhouseRichMeasure,
+    heights: unsafe extern "C" fn(*mut c_void, *const WheelhouseRichWindowEntry, usize, *mut f32),
+    lines_of: unsafe extern "C" fn(*mut c_void, u64, *mut *const WheelhouseRichLine, *mut usize, *mut u64) -> u32,
+    /// The entries as the host reads them.
+    entries: &'a mut Vec<WheelhouseRichWindowEntry>,
+    lines: &'a mut Vec<Line>,
+}
+
+impl Measure for HostMeasure<'_> {
+    fn heights(&mut self, window: &Window, heights: &mut [f32]) {
+        window_out(self.entries, window);
+        // SAFETY: the caller of wheelhouse_rich_text_place's contract; the
+        // buffers are as long as count says.
+        unsafe { (self.heights)(self.host.user, range(self.entries, (0, self.entries.len())), self.entries.len(), heights.as_mut_ptr()) }
+    }
+
+    fn lines(&mut self, key: Key) -> Option<(u64, &[Line])> {
+        let (mut data, mut count, mut stamp) = (ptr::null(), 0, 0);
+        // SAFETY: the caller of wheelhouse_rich_text_place's contract.
+        if unsafe { (self.lines_of)(self.host.user, key.0, &mut data, &mut count, &mut stamp) } == 0 {
+            return None;
+        }
+        // SAFETY: as the callback's contract says, until the next callback.
+        let given: &[WheelhouseRichLine] = unsafe { slice(data, count) }.ok()?;
+        self.lines.clear();
+        self.lines.extend(given.iter().map(|l| Line { start: l.start, top: l.top }));
+        Some((stamp, self.lines))
+    }
+}
+
+/// The View's Window placed for a host width wide, in one call a frame
+/// (flotilla#5059): measures what the Window holds through measure until
+/// the heights agree with the host's layouts, at most 8 times, then keeps
+/// the Scroll Anchor on its line. out's entries are borrowed from the
+/// handle until the next call on it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_rich_text_place(
+    h: *mut WheelhouseRichText,
+    subscription: u64,
+    width: f32,
+    measure: *const WheelhouseRichMeasure,
+    out: *mut WheelhouseRichWindow,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    run(h, error_out, |h| {
+        let out = out.as_mut().ok_or("null output")?;
+        let host = measure.as_ref().ok_or("null measure")?;
+        let heights = host.heights.ok_or("no heights to measure with")?;
+        let lines_of = host.lines.ok_or("no lines to hold the anchor with")?;
+        finite(&[width.into()])?;
+        let WheelhouseRichText { rich, window, read, lines, .. } = h;
+        let (doc, view) = rich.view_mut(SubscriptionId(subscription)).map_err(|e| e.to_string())?;
+        view.place(doc, width, &mut HostMeasure { host, heights, lines_of, entries: window, lines }, read)?;
+        *out = window_out(window, read);
         Ok(())
     })
     .is_some() as u32

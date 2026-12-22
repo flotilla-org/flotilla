@@ -4,7 +4,6 @@ use clap::{Parser, Subcommand};
 use flotilla_protocol::{Command, CommandAction};
 
 use crate::{
-    quote::quote_value,
     resolved::{HostResolution, RepoContext},
     Resolved,
 };
@@ -49,26 +48,13 @@ impl WorkflowTemplateNoun {
     }
 }
 
-impl std::fmt::Display for WorkflowTemplateNoun {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "workflow-template {}", quote_value(&self.subject))?;
-        match &self.verb {
-            WorkflowTemplateVerb::Apply { file } => write!(f, " apply --file {}", quote_value(&file.display().to_string()))?,
-        }
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use clap::Parser;
     use flotilla_protocol::CommandAction;
 
     use super::WorkflowTemplateNoun;
-    use crate::{
-        resolved::{HostResolution, RepoContext},
-        test_utils::assert_round_trip,
-    };
+    use crate::resolved::{HostResolution, RepoContext};
 
     fn parse(args: &[&str]) -> WorkflowTemplateNoun {
         WorkflowTemplateNoun::try_parse_from(args).expect("should parse")
@@ -95,18 +81,5 @@ mod tests {
             .resolve()
             .expect_err("should fail");
         assert!(err.contains("read"));
-    }
-
-    // Display quoting must preserve whitespace-bearing values when re-parsed.
-    #[test]
-    fn round_trip_apply() {
-        assert_round_trip::<WorkflowTemplateNoun>(&["workflow-template", "my workflow", "apply", "--file", "/tmp/my workflow.yaml"]);
-    }
-
-    #[test]
-    fn apply_display_quotes_path_with_whitespace() {
-        let parsed = parse(&["workflow-template", "scratch", "apply", "--file", "/tmp/my dir/template.yaml"]);
-        let displayed = parsed.to_string();
-        assert!(displayed.contains("--file \"/tmp/my dir/template.yaml\""), "expected quoted file path in {displayed:?}");
     }
 }

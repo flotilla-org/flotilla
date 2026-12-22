@@ -1,0 +1,54 @@
+{
+  "id": 6,
+  "result": {
+    "rateLimits": {
+      "limitId": "codex",
+      "limitName": null,
+      "primary": {
+        "usedPercent": 25,
+        "windowDurationMins": 15,
+        "resetsAt": 1730947200
+      },
+      "secondary": null,
+      "rateLimitReachedType": null
+    },
+    "rateLimitsByLimitId": {
+      "codex": {
+        "limitId": "codex",
+        "limitName": null,
+        "primary": {
+          "usedPercent": 25,
+          "windowDurationMins": 15,
+          "resetsAt": 1730947200
+        },
+        "secondary": null,
+        "rateLimitReachedType": null
+      },
+      "codex_other": {
+        "limitId": "codex_other",
+        "limitName": "codex_other",
+        "primary": {
+          "usedPercent": 42,
+          "windowDurationMins": 60,
+          "resetsAt": 1730950800
+        },
+        "secondary": null,
+        "rateLimitReachedType": null
+      }
+    },
+    "rateLimitResetCredits": {
+      "availableCount": 2,
+      "credits": [
+        {
+          "id": "RateLimitResetCredit_1",
+          "resetType": "codexRateLimits",
+          "status": "available",
+          "grantedAt": 1781654400,
+          "expiresAt": 1784246400,
+          "title": "Rate-limit reset",
+          "description": "Reset an eligible Codex rate-limit window."
+        }
+      ]
+    }
+  }
+}

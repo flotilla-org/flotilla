@@ -1,16 +1,11 @@
 //! Pure checkout integration identity and evidence helpers.
-use crate::{CheckoutIntegrationStatus, Convoy, ResourceObject};
+use crate::{Convoy, ResourceObject};
 use std::collections::BTreeSet;
 
 /// Evidence detail used when the checkout cannot establish its convoy association.
 /// VCS inspection produces this detail and resource helpers consume it; both
 /// crates must agree on this value to recognize incomplete association evidence.
 pub const CONVOY_ASSOCIATION_UNAVAILABLE: &str = "no change request exists for the checkout ref, but convoy association was not available";
-
-/// Whether landing evidence is incomplete because convoy association was unavailable.
-pub fn checkout_observation_lacks_convoy_association(status: &CheckoutIntegrationStatus) -> bool {
-    status.landed.details.iter().any(|detail| detail == CONVOY_ASSOCIATION_UNAVAILABLE)
-}
 
 /// The change request a convoy associates with its branch in repository `repo_ref`, as its
 /// checkout there was labelled with when it was made: the one it is bound to there, else the one

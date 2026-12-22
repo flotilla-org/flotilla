@@ -69,6 +69,7 @@ mod descriptor;
 pub mod reads;
 pub use describe::{Describe, DescribeChild, DescribeElement, DescribedRow, RowWriter};
 mod edge;
+pub mod engine;
 mod event;
 mod filter;
 mod frozen;

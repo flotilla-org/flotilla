@@ -63,6 +63,25 @@ impl From<&str> for CommitError {
     }
 }
 
+/// Commits a host's edit at `expected`, and when that is stale, once more
+/// at the generation that made it so: the core reconciled a provider's
+/// change since, and committing again reconciles it again, keeping both.
+/// Nothing runs between the two but `stale`, so the second is never stale.
+pub fn commit_over_stale<S, R>(
+    state: &mut S,
+    expected: u64,
+    mut commit: impl FnMut(&mut S, u64) -> Result<R, CommitError>,
+    stale: impl FnOnce(&mut S),
+) -> Result<R, CommitError> {
+    match commit(state, expected) {
+        Err(CommitError::Stale { current }) => {
+            stale(state);
+            commit(state, current)
+        }
+        done => done,
+    }
+}
+
 /// A value and the generation it last changed at; 0 until it first does.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Versioned<T> {
@@ -175,5 +194,28 @@ mod tests {
         assert!(a.follow(&mut clock, |value| *value = 4));
         assert!(!a.follow(&mut clock, |value| *value = 4));
         assert_eq!(a.generation(), 3);
+    }
+
+    /// A stale commit is made once more at the current generation, after
+    /// `stale`; a current or invalid one is made once.
+    #[test]
+    fn a_stale_commit_is_made_again_at_the_current_generation() {
+        let mut clock = Clock::default();
+        let mut a = Versioned::from(0);
+        a.update(None, &mut clock, set(1)).unwrap();
+        let seen = vec![];
+        let commit = |(a, clock, seen): &mut (Versioned<i32>, Clock, Vec<u64>), expected| {
+            seen.push(expected);
+            a.update(Some(expected), clock, set(2))
+        };
+        let mut state = (a, clock, seen);
+        let mut stale_runs = 0;
+        assert_eq!(commit_over_stale(&mut state, 0, commit, |_| stale_runs += 1), Ok((2, ())));
+        assert_eq!((state.2.as_slice(), stale_runs), (&[0, 1][..], 1));
+        state.2.clear();
+        assert_eq!(commit_over_stale(&mut state, 2, commit, |_| unreachable!("current")), Ok((2, ())));
+        assert_eq!(state.2, [2]);
+        let invalid = |_: &mut (Versioned<i32>, Clock, Vec<u64>), _| -> Result<(), CommitError> { Err("no".into()) };
+        assert_eq!(commit_over_stale(&mut state, 0, invalid, |_| unreachable!("invalid")), Err(CommitError::Invalid("no".into())));
     }
 }

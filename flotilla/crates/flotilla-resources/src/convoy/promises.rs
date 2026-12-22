@@ -31,22 +31,6 @@ impl PromiseKind {
             Self::Unknown => "unknown",
         }
     }
-
-    /// The kind defines readiness; declarations never author their own checks.
-    /// Crew completion applies this rule to selected PR declarations and to
-    /// stock deliverers' discovered PRs. An explicit PR exclusion disables it.
-    /// Keeping a PR still requires a merge; readiness alone does not keep it.
-    pub fn readiness_condition(self) -> Option<crate::CompletionCondition> {
-        match self {
-            Self::Pr => Some(crate::CompletionCondition::ChangeRequest {
-                field_path: ".ready".into(),
-                operator: flotilla_protocol::LeafOperator::Equal,
-                literal: "true".into(),
-                optional_when_absent: true,
-            }),
-            Self::DecisionLedger | Self::Report | Self::Unknown => None,
-        }
-    }
 }
 
 impl std::str::FromStr for PromiseKind {
