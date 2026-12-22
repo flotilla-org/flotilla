@@ -239,3 +239,27 @@ async fn a_count_read_once_the_views_hold_a_write_counts_it() {
         assert!(counted.current() > before, "write {n} is held but not counted");
     }
 }
+
+// Behaviour (#5187): a subscriber that has waited for a write takes it. The materialiser places a
+// partition, then tells its subscribers, on its own thread: a delivery pass that found the write
+// placed took no change, and typed no turn. Each write is waited for the moment it is placed.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_subscriber_that_waited_for_a_write_takes_it() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let service = service(&dir, "alpha");
+    let views = views(&service);
+    let mut subscription = views.subscribe([<Resource<AgentSession> as Kind>::CODE]);
+    let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
+    for n in 0..200 {
+        let version = sessions
+            .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
+            .expect("session")
+            .resource
+            .version();
+        while views.partition("alpha").is_none_or(|partition| partition.watermark() < version.0) {
+            std::hint::spin_loop();
+        }
+        views.at_least(&Tokens::from_iter([Token::new("alpha", version.0)])).await;
+        assert!(subscription.take().changed.values().any(|at| *at == version.0), "write {n} is held but was not told");
+    }
+}
