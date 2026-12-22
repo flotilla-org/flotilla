@@ -475,23 +475,17 @@ pub mod meter;
 #[cfg(feature = "soundstage")]
 pub mod observatory;
 #[cfg(test)]
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
-    loop {
-        if let std::task::Poll::Ready(v) = f
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-        {
-            return v;
-        }
-        std::thread::yield_now();
-    }
-}
+mod support;
+#[cfg(test)]
+use support::block_on;
 mod livery;
 #[cfg(all(test, feature = "performance"))]
 mod optics;
 mod rail;
 pub use livery::{Grade, Livery, Panel};
+mod options;
+pub use options::{GeometryPolicy, MeterScope, RendererOptions};
+pub use render::DepthPolicy;
 mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;

@@ -9,7 +9,7 @@ pub(super) struct Adaptive {
     policy: Policy,
     limit: u32,
     trace: bool,
-    meter_only: Option<String>,
+    meter_only: Option<crate::MeterScope>,
     latest: Option<(u64, f32, u32)>,
 }
 
@@ -76,20 +76,20 @@ impl Policy {
 }
 
 impl Adaptive {
-    pub(super) fn new(d: &Device, q: &Queue, hz: u32) -> Option<Self> {
+    pub(super) fn new(
+        d: &Device,
+        q: &Queue,
+        hz: u32,
+        options: crate::RendererOptions,
+    ) -> Option<Self> {
         Some(Self {
             sealed: false,
             meter: GpuMeter::new(d, q)?,
             policy: Policy::new(hz),
             limit: d.limits().max_texture_dimension_2d,
             latest: None,
-            meter_only: std::env::var("ORBIT_PRISM_METER_ONLY").ok().filter(|s| {
-                matches!(
-                    s.as_str(),
-                    "1" | "primary" | "world" | "reflection" | "gravel"
-                )
-            }),
-            trace: std::env::var_os("ORBIT_PRISM_BUDGET_TRACE").is_some(),
+            meter_only: options.meter_only,
+            trace: options.trace_budget,
         })
     }
 
@@ -114,7 +114,7 @@ impl Adaptive {
     /// A held snapshot still renders its lenses. Only the full diagnostic
     /// meter samples it. Keep resolution feedback on simulation ticks.
     pub(super) fn begin_held(&mut self, d: &Device, e: &mut CommandEncoder) {
-        if self.sealed && self.meter_only.as_deref() == Some("1") {
+        if self.sealed && self.meter_only == Some(crate::MeterScope::All) {
             self.begin(d, e);
         }
     }
@@ -140,15 +140,15 @@ impl Adaptive {
         label: &str,
         secondary: bool,
     ) -> Option<RenderPassTimestampWrites<'_>> {
-        if label == "Prism composite" && self.meter_only.as_deref() != Some("1") {
+        if label == "Prism composite" && self.meter_only != Some(crate::MeterScope::All) {
             return None;
         }
         if self.sealed
-            || match self.meter_only.as_deref() {
-                Some("gravel") => label != "Prism gravel",
-                Some("primary") => secondary,
-                Some("reflection") => secondary || label != "Prism reflection",
-                Some("world") => secondary || label != "Prism world",
+            || match self.meter_only {
+                Some(crate::MeterScope::Gravel) => label != "Prism gravel",
+                Some(crate::MeterScope::Primary) => secondary,
+                Some(crate::MeterScope::Reflection) => secondary || label != "Prism reflection",
+                Some(crate::MeterScope::World) => secondary || label != "Prism world",
                 _ => false,
             }
         {

@@ -2,9 +2,6 @@
 set -eu
 cd "$(dirname "$0")"
 compiler=${SLANGC:-slangc}
-if [[ -z ${SLANGC:-} && -x ../../rig-models/private/slang/bin/slangc ]]; then
-  compiler=../../rig-models/private/slang/bin/slangc
-fi
 for variant in world plain display-world display-plain; do
   equipment=0
   if [[ $variant == *world ]]; then equipment=1; fi

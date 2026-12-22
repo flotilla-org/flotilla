@@ -93,6 +93,8 @@ use plan::{Step, WaterTargets};
 mod adaptive;
 mod composite;
 mod depth;
+use crate::RendererOptions;
+pub use depth::Policy as DepthPolicy;
 use shadows::bindings;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -224,7 +226,7 @@ struct Resident {
     indices: Buffer,
 }
 impl Resident {
-    fn upload(device: &Device, mesh: &std::sync::Arc<Mesh>) -> Self {
+    fn upload(device: &Device, mesh: &std::sync::Arc<Mesh>, trace: bool) -> Self {
         use wgpu::util::DeviceExt;
         let create = |label, usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -250,7 +252,7 @@ impl Resident {
             controls: mesh
                 .articulation
                 .as_deref()
-                .map(|a| pose::Controls::upload(device, a)),
+                .map(|a| pose::Controls::upload(device, a, trace)),
             source: mesh.clone(),
             vertices: create(
                 "Prism static vertices",
@@ -448,6 +450,7 @@ struct Sampling {
 }
 
 pub struct Renderer {
+    options: RendererOptions,
     depth: depth::Policy,
     trace_depth: [bool; 2],
     grit: Option<grit::Grit>,
@@ -710,7 +713,7 @@ impl Renderer {
     pub fn set_budget(&mut self, device: &Device, queue: &Queue, hz: Option<u32>) -> bool {
         self.adaptive = hz
             .filter(|v| (15..=240).contains(v))
-            .and_then(|hz| adaptive::Adaptive::new(device, queue, hz));
+            .and_then(|hz| adaptive::Adaptive::new(device, queue, hz, self.options));
         self.adaptive.is_some()
     }
 
@@ -796,16 +799,17 @@ impl Renderer {
                 d,
                 &lights,
                 self.depth != depth::Policy::Forward,
+                self.options.raw_splats,
             ));
         }
     }
 
     pub fn new(device: &Device, format: TextureFormat) -> Self {
-        Self::with_depth(device, format, depth::Policy::configured())
+        Self::with_options(device, format, RendererOptions::default())
     }
 
-    fn with_depth(device: &Device, format: TextureFormat, depth: depth::Policy) -> Self {
-        Self::build_with_display(device, format, depth, None)
+    pub fn with_options(device: &Device, format: TextureFormat, options: RendererOptions) -> Self {
+        Self::build_with_display(device, format, options, None)
     }
 
     /// Bind a filterable 2D colour texture to all display vertices. The host owns
@@ -813,7 +817,16 @@ impl Renderer {
     /// and call [Self::display_changed] after writing or clearing it.
     #[cfg(feature = "surface-map")]
     pub fn with_display(device: &Device, format: TextureFormat, view: TextureView) -> Self {
-        Self::build_with_display(device, format, depth::Policy::configured(), Some(view))
+        Self::with_display_options(device, format, view, RendererOptions::default())
+    }
+    #[cfg(feature = "surface-map")]
+    pub fn with_display_options(
+        device: &Device,
+        format: TextureFormat,
+        view: TextureView,
+        options: RendererOptions,
+    ) -> Self {
+        Self::build_with_display(device, format, options, Some(view))
     }
 
     /// Call once after a surface upload (including revocation), before the
@@ -827,9 +840,10 @@ impl Renderer {
     fn build_with_display(
         device: &Device,
         format: TextureFormat,
-        depth: depth::Policy,
+        options: RendererOptions,
         display: Option<TextureView>,
     ) -> Self {
+        let depth = options.depth;
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Prism world"),
             source: ShaderSource::Wgsl(world_shader!("").into()),
@@ -1044,7 +1058,7 @@ impl Renderer {
             }
         };
         let surface = pass("projectWorld", Some("shade"), true, &bindings, AA, HDR);
-        let cel = std::env::var("ORBIT_PRISM_CEL").as_deref() == Ok("1");
+        let cel = options.cel;
         let reveal = pass(
             "screen",
             Some(if cel { "revealCel" } else { "reveal" }),
@@ -1065,8 +1079,8 @@ impl Renderer {
             #[cfg(feature = "pass-timing")]
             timing: None,
             finishes: Default::default(),
-            livery: crate::Livery::configured(),
-            grade: crate::Grade::configured(),
+            livery: options.livery,
+            grade: options.grade,
             panels: [None; 2],
             grading: None,
             equipment_finish: [0.; 4],
@@ -1084,10 +1098,10 @@ impl Renderer {
             surfels: None,
             vertex_count: 0,
             topology: Vec::new(),
-            partial_indices: cfg!(feature = "prefix-topology-probe")
-                || std::env::var("ORBIT_PRISM_PREFIX").as_deref() == Ok("1"),
+            partial_indices:options.partial_indices,
+            options,
             depth,
-            trace_depth: [std::env::var("ORBIT_PRISM_DEPTH_TRACE").as_deref() == Ok("1"); 2],
+            trace_depth: [options.trace_depth; 2],
             first_lens_pending: false,
             prepared: None,
             audience: None,
@@ -1169,8 +1183,8 @@ impl Renderer {
             frame,
             map,
             composite: None,
-            contour: std::env::var("ORBIT_PRISM_CONTOUR").as_deref() == Ok("1"),
-            water_filter: std::env::var("ORBIT_PRISM_WATER").as_deref() == Ok("1"),
+            contour: options.contour,
+            water_filter: options.water_filter,
             visibility: Default::default(),
             submitted: [0; 2],
             control_calls: 0,
@@ -1502,6 +1516,7 @@ impl Renderer {
             &mesh.indices,
             self.indices.size(),
             self.partial_indices,
+            self.options.topology_limit.unwrap_or(512 * 1024),
         );
         let indices = &mesh.indices[index_offset..];
         let index_offset = (index_offset * size_of::<u32>()) as u64;
@@ -1557,8 +1572,8 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.source))
             {
-                self.resident = Some(Resident::upload(d, source));
-                self.visibility = visibility::Visibility::upload(d, source);
+                self.resident = Some(Resident::upload(d, source, self.options.trace_geometry));
+                self.visibility = visibility::Visibility::upload(d, source, self.options.geometry);
             }
             self.placements
                 .extend(mesh.placements.iter().copied().map(Vec3::from));

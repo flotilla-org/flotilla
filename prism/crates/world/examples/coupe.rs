@@ -3,18 +3,9 @@ use glam::Vec3;
 use prism_world::{Camera, Mesh, Renderer, Sun};
 use std::{fs, path::Path};
 use wgpu::*;
-fn block_on<F: std::future::Future>(f: F) -> F::Output {
-    let mut f = std::pin::pin!(f);
-    loop {
-        if let std::task::Poll::Ready(v) = f
-            .as_mut()
-            .poll(&mut std::task::Context::from_waker(std::task::Waker::noop()))
-        {
-            return v;
-        }
-        std::thread::yield_now();
-    }
-}
+#[path = "../src/support.rs"]
+mod support;
+use support::block_on;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let output = std::env::args_os().nth(1).expect("output directory");

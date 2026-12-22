@@ -52,23 +52,32 @@ impl Geometry {
     /// Shared by passes of one Stage. Recreate the Stage when its device changes.
     /// wgpu device IDs can repeat across instances, so never use them as cache keys.
     pub fn buffer(&self, d: &Device) -> Buffer {
+        self.buffer_traced(d, false)
+    }
+    pub fn buffer_traced(&self, d: &Device, trace: bool) -> Buffer {
         if let Some(b) = self.0.gpu.get() {
-            if std::env::var_os("ORBIT_TRACE_GEOMETRY").is_some() {
+            if trace {
                 eprintln!("Resident reuse {} bytes", b.size());
             }
             return b.clone();
         }
-        self.0.gpu.get_or_init(|| self.upload(d)).clone()
+        self.0
+            .gpu
+            .get_or_init(|| self.upload_traced(d, trace))
+            .clone()
     }
 
     /// Private engines can reopen the same CPU scene on unrelated devices.
     pub fn upload(&self, d: &Device) -> Buffer {
+        self.upload_traced(d, false)
+    }
+    pub fn upload_traced(&self, d: &Device, trace: bool) -> Buffer {
         let b = d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Part-local triangles"),
             contents: bytemuck::cast_slice(&self.0.vertices),
             usage: BufferUsages::VERTEX | BufferUsages::STORAGE,
         });
-        if std::env::var_os("ORBIT_TRACE_GEOMETRY").is_some() {
+        if trace {
             eprintln!(
                 "Resident upload {} bytes, binding limit {}",
                 b.size(),

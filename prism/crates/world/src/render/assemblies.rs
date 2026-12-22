@@ -91,7 +91,10 @@ impl Renderer {
                             .as_ref()
                             .filter(|r| Arc::ptr_eq(&r.source, &pose.source))
                     })
-                    .map_or_else(|| Resident::upload(d, &pose.source), |r| r.fork(d));
+                    .map_or_else(
+                        || Resident::upload(d, &pose.source, self.options.trace_geometry),
+                        |r| r.fork(d),
+                    );
                 self.assemblies.insert(
                     i,
                     Mounted {

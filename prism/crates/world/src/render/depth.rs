@@ -1,8 +1,9 @@
 //! Lens-local depth. Never change the light map, facing atlas or study cameras.
 use super::*;
 
-#[derive(Clone, Copy, PartialEq)]
-pub(super) enum Policy {
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
+pub enum Policy {
+    #[default]
     Forward,
     Primary,
     Observers,
@@ -10,15 +11,6 @@ pub(super) enum Policy {
 }
 
 impl Policy {
-    pub fn configured() -> Self {
-        match std::env::var("ORBIT_PRISM_DEPTH").as_deref() {
-            Ok("primary") => Self::Primary,
-            Ok("observers") => Self::Observers,
-            Ok("all") => Self::All,
-            _ => Self::Forward,
-        }
-    }
-
     pub fn reversed(self, role: ViewRole) -> bool {
         matches!(
             (self, role),
@@ -150,7 +142,20 @@ mod tests {
         let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
         let (d, q) = block_on(adapter.request_device(&Default::default()))?;
         let format = TextureFormat::Rgba8UnormSrgb;
-        let mut renderer = Renderer::with_depth(&d, format, Policy::Primary);
+        let mut renderer = Renderer::with_options(
+            &d,
+            format,
+            RendererOptions {
+                depth: Policy::Primary,
+                partial_indices: true,
+                ..Default::default()
+            },
+        );
+        let other = Renderer::new(&d, format);
+        assert!(renderer.partial_indices && !other.partial_indices);
+        assert_eq!(other.depth, Policy::Forward);
+        assert_eq!(renderer.depth, Policy::Primary);
+        drop(other);
         let size = Extent3d {
             width: 64,
             height: 64,

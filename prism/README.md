@@ -36,3 +36,19 @@ bindings together.
 ```sh
 cargo test --locked -p prism-world --features performance,surface-map,lakeside-shaders --lib render:: -- --ignored --test-threads=1
 ```
+
+## Host ownership
+
+Use `Renderer::new` for stock rendering. Use `Renderer::with_options`
+for explicit depth, geometry selection, diagnostic scope, optics and
+index retention. A display producer can pass the same options to
+`Renderer::with_display_options`. Set a validated refresh target with
+`set_budget` when the host has a queue. Neither crate reads application
+environment switches. Renderers on one device can use distinct policies.
+The optional optics comparison reads external clay.rgba and lattice.rgba
+from PRISM_REFERENCE_DIR. Each file contains nine frames of 576 × 1024
+RGBA8 in order, sampled at beats 7.5 through 9.5 in quarter-beat steps.
+
+The out-of-tree Orbit application consumes the core camera, detail,
+signal, spatial, scheduling and object APIs. Keep the CPU-only parts
+available to consumers without a rendering device.

@@ -2,31 +2,16 @@
 //! on macOS. Set PRISM_OPTICS_DIR to save 576×1024 RGBA comparisons.
 use super::block_on;
 use crate::{clay, Mesh, Renderer, Sun};
-use std::io::Write;
-use std::process::{Command, Stdio};
 use wgpu::*;
 fn reference(name: &str) -> std::io::Result<Vec<u8>> {
-    let reference = std::env::var_os("PRISM_REFERENCE_DIR")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| std::path::PathBuf::from(".."));
-    let mut child = Command::new("swift")
-        .arg(reference.join("Worlds.swift"))
-        .arg(reference.join("Worlds.metal"))
-        .args([name, "576"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()?;
-    let mut input = child.stdin.take().unwrap();
-    for i in 0..9 {
-        for f in [7.5 + i as f32 * 0.25, 0.65, 0.24, 0.33] {
-            input.write_all(&f.to_ne_bytes())?;
-        }
-    }
-    drop(input);
-    let out = child.wait_with_output()?;
-    assert!(out.status.success(), "Swift reference failed in {reference:?}. Set PRISM_REFERENCE_DIR to the Orbit tools/prism directory.");
-    assert_eq!(out.stdout.len(), 9 * 576 * 1024 * 4);
-    Ok(out.stdout)
+    let dir = std::env::var_os("PRISM_REFERENCE_DIR").ok_or_else(|| {
+        std::io::Error::other(
+            "set PRISM_REFERENCE_DIR to the directory containing clay.rgba and lattice.rgba",
+        )
+    })?;
+    let data = std::fs::read(std::path::PathBuf::from(dir).join(format!("{name}.rgba")))?;
+    assert_eq!(data.len(), 9 * 576 * 1024 * 4);
+    Ok(data)
 }
 
 type Check<T> = Result<T, Box<dyn std::error::Error>>;
@@ -103,7 +88,7 @@ fn capture(
     })
 }
 #[test]
-#[ignore = "requires Metal and Swift"]
+#[ignore = "requires Metal and external RGBA references"]
 fn metal_studies() -> Result<(), Box<dyn std::error::Error>> {
     let mut render = capture(576, 1024, true)?;
     let dir = std::env::var_os("PRISM_OPTICS_DIR").map(std::path::PathBuf::from);

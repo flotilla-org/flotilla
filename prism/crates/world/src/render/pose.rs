@@ -17,7 +17,7 @@ pub(super) struct Controls {
 }
 
 impl Controls {
-    pub(super) fn upload(d: &Device, mesh: &Articulation) -> Self {
+    pub(super) fn upload(d: &Device, mesh: &Articulation, trace: bool) -> Self {
         let init = |label, usage, contents: &[u8]| {
             d.create_buffer_init(&util::BufferInitDescriptor {
                 label: Some(label),
@@ -33,7 +33,12 @@ impl Controls {
             .filter(|s| s.geometry.len() as u64 * 48 <= d.limits().max_storage_buffer_binding_size);
         let (raw, bind, scale, origin) = if let Some(s) = source {
             assert_eq!(mesh.source_vertices.len(), mesh.vertices.len());
-            (s.geometry.buffer(d), s.bind.as_slice(), s.scale, s.origin)
+            (
+                s.geometry.buffer_traced(d, trace),
+                s.bind.as_slice(),
+                s.scale,
+                s.origin,
+            )
         } else {
             // Already instanced geometry (e.g. the second deck), or a device
             // whose storage limit is smaller than the full booth stream.
@@ -287,7 +292,7 @@ fn controls_follow_palette_without_accumulating_motion() -> Result<(), Box<dyn s
         joint_count: 2,
         ..Default::default()
     };
-    let controls = Controls::upload(&device, &mesh);
+    let controls = Controls::upload(&device, &mesh, false);
     let read = buffer(&device, controls.vertices.size(), BufferUsages::MAP_READ);
     let rest = JointPose {
         transform: Mat4::IDENTITY.to_cols_array_2d(),

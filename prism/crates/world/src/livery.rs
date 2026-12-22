@@ -40,18 +40,6 @@ impl std::str::FromStr for Livery {
     }
 }
 
-impl Livery {
-    pub(crate) fn configured() -> Self {
-        let Ok(s) = std::env::var("ORBIT_LIVERY") else {
-            return Self::default();
-        };
-        s.parse().unwrap_or_else(|err| {
-            eprintln!("ORBIT_LIVERY: {err}, using stock paint");
-            Self::default()
-        })
-    }
-}
-
 #[test]
 fn independent_paints() {
     let p = "stock,#ff8000/matte".parse::<Livery>().unwrap();
@@ -74,19 +62,6 @@ pub enum Grade {
 }
 
 impl Grade {
-    pub(crate) fn configured() -> Self {
-        match std::env::var("ORBIT_GRADE").as_deref() {
-            Ok("slate") => Self::Slate,
-            Ok("sepia") => Self::Sepia,
-            Ok("silver") => Self::Silver,
-            Err(_) | Ok("stock") => Self::Stock,
-            _ => {
-                eprintln!("Unknown ORBIT_GRADE, using stock");
-                Self::Stock
-            }
-        }
-    }
-
     pub fn uniform(self) -> [f32; 4] {
         match self {
             Self::Stock => [1.; 4],

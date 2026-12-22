@@ -11,24 +11,21 @@ pub(super) struct Visibility {
 }
 
 impl Visibility {
-    pub fn upload(device: &Device, mesh: &Mesh) -> Self {
-        let mode = std::env::var("ORBIT_PRISM_GEOMETRY").unwrap_or_default();
+    pub fn upload(device: &Device, mesh: &Mesh, mode: crate::GeometryPolicy) -> Self {
+        use crate::GeometryPolicy::*;
         let mut result = Self::default();
         let parts = mesh.articulation.as_deref();
-        if mode == "shared" {
+        if mode == Shared {
             result.selection = parts.map(Selection::new).map(Selection::shared);
-        } else if matches!(
-            mode.as_str(),
-            "adaptive" | "coalesced" | "both" | "exact-both"
-        ) {
+        } else if matches!(mode, Adaptive | Coalesced | Both | ExactBoth) {
             result.selection = parts.map(Selection::new);
-            if mode == "coalesced" {
+            if mode == Coalesced {
                 result.selection = result.selection.map(Selection::coalesce);
             }
         }
-        let limit = match mode.as_str() {
-            "exact" | "exact-both" => 0.,
-            "reflection" | "both" => 0.001,
+        let limit = match mode {
+            Exact | ExactBoth => 0.,
+            Reflection | Both => 0.001,
             _ => return result,
         };
         let compact = |vertices: &[Vertex], indices: &[u32], joints: Option<&[u32]>| {

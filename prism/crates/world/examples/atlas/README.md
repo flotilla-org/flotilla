@@ -3,7 +3,7 @@
 From the repository root on macOS with Metal and the supplemental Arial fonts installed, allow 1.5 GB for intermediate frames.
 
 ```sh
-world=orbit/tools/prism/world
+world=prism/crates/world
 out=.local-evidence/atlas/cluster
 cargo test --release --locked --manifest-path "$world/Cargo.toml" --example atlas
 cargo run --release --locked --manifest-path "$world/Cargo.toml" --example atlas -- "$out"
@@ -14,11 +14,11 @@ Review `atlas.mp4` (12 seconds at 24 fps), `workspace.png`, `engine.png` and `sc
 
 Each island represents a project, each smaller disc a workstream, each tower a terminal. Packets move along six directed relationships. The gold terminal stays selected on the trip into Engine, Scheduler and back. Pulsing windows represent simulated traffic. Tower heights are illustrative. The Rust fixture builds one layout, then updates prebound vertex ranges and a scripted camera. Prism renders all geometry. Pillow adds screen-space captions from projected anchors during export. Only the selected branch has detailed labels.
 
-This is an offline design study. It uses a fixed fixture, synchronous readback and scripted semantic zoom. Mesh updates send a packed suffix after the first frame. Set ATLAS_FULL_UPLOADS=1 to compare full uploads. It has no live source, picking, adaptive demand, terminal text or packaged client integration. For mouse navigation and regrouping, see [the standalone viewer](../../../viewer/atlas/README.md). The separate workspace example exercises regrouping and duplicated terminal rasters.
+This is an offline design study. It uses a fixed fixture, synchronous readback and scripted semantic zoom. Mesh updates send a packed suffix after the first frame. Set ATLAS_FULL_UPLOADS=1 to compare full uploads. It has no live source, picking, adaptive demand, terminal text or packaged client integration. The separate workspace example exercises regrouping and duplicated terminal rasters.
 
 ### Dry scene pass comparison
 
-On macOS, run from `orbit/tools/prism/world` with the GPU idle.
+On macOS, run from `prism/crates/world` with the GPU idle.
 
 ```sh
 cargo test --locked --offline --release --no-default-features --example atlas dry_view_cost -- --ignored --nocapture

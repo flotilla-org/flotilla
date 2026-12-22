@@ -1,6 +1,6 @@
 # Workspace replay
 
-Run from orbit/tools/prism/world on a Metal host.
+Run from prism/crates/world on a Metal host.
 
 ```sh
 cargo run --release --locked --example workspace -- /tmp/prism-workspace

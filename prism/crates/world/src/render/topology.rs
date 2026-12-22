@@ -5,6 +5,7 @@ pub(super) fn dirty_start(
     indices: &[u32],
     capacity_bytes: u64,
     partial: bool,
+    limit: usize,
 ) -> usize {
     let fits = std::mem::size_of_val(indices) as u64 <= capacity_bytes;
     if fits && shadow.starts_with(indices) {
@@ -20,12 +21,7 @@ pub(super) fn dirty_start(
     } else {
         0
     };
-    let limit = if cfg!(feature = "wide-topology-probe") {
-        640
-    } else {
-        512
-    };
-    if indices.len() <= limit * 1024 {
+    if indices.len() <= limit {
         shadow.truncate(start);
         shadow.reserve_exact(indices.len() - start);
         shadow.extend_from_slice(&indices[start..]);
@@ -42,7 +38,13 @@ fn growth_shrink_and_boundary_edits_reconstruct_exactly() {
         let mut buffer = Vec::<u32>::new();
         let mut current = vec![1; 3072];
         let mut send = |v: &[u32]| {
-            let first = dirty_start(&mut shadow, v, (4 * buffer.len()) as u64, partial);
+            let first = dirty_start(
+                &mut shadow,
+                v,
+                (4 * buffer.len()) as u64,
+                partial,
+                512 * 1024,
+            );
             if v.len() > buffer.len() {
                 assert_eq!(first, 0);
                 buffer = vec![0; v.len()];

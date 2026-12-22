@@ -9,14 +9,6 @@ use std::{
 };
 use wgpu::*;
 
-pub fn requested_budget() -> Option<u32> {
-    std::env::var("ORBIT_PRISM_BUDGET_HZ")
-        .ok()?
-        .parse::<u32>()
-        .ok()
-        .filter(|v| (15..=240).contains(v))
-}
-
 pub fn features(available: Features) -> Features {
     available & Features::TIMESTAMP_QUERY
 }

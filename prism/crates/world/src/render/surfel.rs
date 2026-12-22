@@ -24,9 +24,9 @@ struct Scratch {
 }
 
 impl Resolver {
-    pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool) -> Self {
+    pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool, raw: bool) -> Self {
         let code = device.create_shader_module(include_wgsl!("surfel.wgsl"));
-        let raw = std::env::var("ORBIT_PRISM_SPLATS").as_deref() == Ok("raw");
+
         let flags = [("raw", if raw { 1. } else { 0. })];
         let kernels = ["depth", "owner", "reconstruct"].map(|entry| {
             device.create_compute_pipeline(&ComputePipelineDescriptor {
