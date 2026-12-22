@@ -77,16 +77,12 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
     let events = match call.command.action {
         CommandAction::InvokeVerb { namespace, verb, invocation } => {
             let Some(verbs) = state.verbs.as_ref() else { return refuse(StatusCode::SERVICE_UNAVAILABLE, "verb service is unavailable") };
-            // What the verb commits is named in its outcome, as a command's is (#5113).
-            let written = flotilla_schema::reads::Written::new();
-            let invoked = written.collecting(verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation)).instrument(span).await;
-            let result = match invoked {
+            let result = match verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation).instrument(span).await {
                 Ok(invoked) => CommandValue::VerbInvoked { invoked },
                 Err(refusal) => CommandValue::Error { message: refusal.to_string() },
             };
-            let written = written.tokens().iter().map(|token| (token.home, token.position)).collect();
             let (events, receiver) = tokio::sync::mpsc::channel(1);
-            let _ = events.try_send(CallEvent::Finished { result, written });
+            let _ = events.try_send(CallEvent::finished(result));
             receiver
         }
         _ => match commands.router().run_called(call.command, caller).instrument(span).await {

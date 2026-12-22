@@ -12,7 +12,5 @@ pub trait Reached: Send + Sync {
 
     /// Whether reads here hold any of `home`'s writes: this home's own, or a home this host
     /// follows. [`Self::at_least`] a home that is not held never resolves.
-    fn holds(&self, _home: &str) -> bool {
-        true
-    }
+    fn holds(&self, home: &str) -> bool;
 }

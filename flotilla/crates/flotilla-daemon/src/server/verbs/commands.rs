@@ -114,7 +114,7 @@ impl Homes for HomeCalls {
         let on_behalf_of = self.daemon.on_behalf_of(caller).await;
         let call = CommandCall { command: Command::builder().action(action).build(), on_behalf_of: Some(on_behalf_of) };
         match calls.call(home, call, &mut |_| {}).await {
-            Called::Answered(value) => match *value {
+            Called::Answered(value, _) => match *value {
                 CommandValue::VerbInvoked { invoked } => Ok(invoked),
                 CommandValue::Error { message } => Err(NotRun::Refused(message)),
                 value => Err(NotRun::Refused(format!("the home answered with no outcome: {value:?}"))),
