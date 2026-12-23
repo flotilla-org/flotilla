@@ -256,10 +256,11 @@ fn a_bare_build_is_no_bundle_and_a_bundle_says_what_it_lacks() {
 fn the_bundles_programs_come_first_on_the_path_once() {
     let mac = Mac::new("3", "4");
     let programs = mac.contents().join("MacOS").display().to_string();
-    let path = mac.bundle().search_path(Some("/usr/bin:/bin".into()));
-    assert_eq!(path.to_str().unwrap(), format!("{programs}:/usr/bin:/bin"));
-    assert_eq!(mac.bundle().search_path(Some(path.clone())), path);
-    assert_eq!(mac.bundle().search_path(None).to_str().unwrap(), programs);
+    let ours = format!("{programs}:{}", mac.installed().join("Contents/MacOS").display());
+    let path = mac.bundle().search_path(Some("/usr/bin:/bin".into()), &mac.home());
+    assert_eq!(path.to_str().unwrap(), format!("{ours}:/usr/bin:/bin"));
+    assert_eq!(mac.bundle().search_path(Some(path.clone()), &mac.home()), path);
+    assert_eq!(mac.bundle().search_path(None, &mac.home()).to_str().unwrap(), ours);
 }
 
 #[test]

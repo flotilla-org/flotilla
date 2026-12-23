@@ -71,7 +71,7 @@ pub unsafe extern "C" fn wheelhouse_suite_start(command_link: Text, wake: Option
         eprintln!("Wheelhouse.app has no home directory to set up Tender in");
         return ptr::null_mut();
     };
-    env::set_var("PATH", bundle.search_path(env::var_os("PATH")));
+    env::set_var("PATH", bundle.search_path(env::var_os("PATH"), &home));
     // Finder starts an app at / with no locale; a terminal starts neither way.
     if env::current_dir().is_ok_and(|dir| dir == Path::new("/")) {
         let _ = env::set_current_dir(&home);

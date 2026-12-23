@@ -32,7 +32,7 @@ checkout, sets nothing up and takes the launcher's flags as before.
 `crates/wheelhouse-suite` does the work, `crates/wheelhouse-ffi/src/suite.rs` is
 its C ABI and `native/src/uishell/uishell_suite.c` the host's side.
 
-1. **Fills in what Finder leaves out.** `PATH` gets the bundle's programs first, the
+1. **Fills in what Finder leaves out.** `PATH` gets the bundle's programs and Tender's first, the
    working directory is the home directory rather than `/`, and `LANG` is UTF-8
    if no locale is set. The sidebar is live without `--andamento_socket`, with the
    configuration built in and the default endpoint. No git watcher runs: `git` on
