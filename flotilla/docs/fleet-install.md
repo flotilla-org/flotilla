@@ -12,7 +12,9 @@ the refusal. `status` reports the current generation, what the followed channel
 names, and each host's interface versions.
 
 `scripts/setup-fleet-host` writes a new host's configuration first
-([Setting up a fleet's host](host-setup.md)).
+([Setting up a fleet's host](host-setup.md)). On macOS, write `fleet = "<its fleet>"` at the top
+of `~/.config/flotilla/daemon.toml` yourself. An install on a host whose `daemon.toml` names no
+fleet is refused, naming the missing key, before any generation is switched.
 
 ## Release channels
 

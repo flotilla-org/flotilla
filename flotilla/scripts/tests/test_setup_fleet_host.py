@@ -36,6 +36,10 @@ if "daemon-reload" in args:
 elif "show" not in args:
     with open(home / "systemctl.log", "a") as log:
         log.write(" ".join(args) + "\\n")
+elif "ExecStart" in args:
+    # The user's systemd reads ~/.config, whatever a caller's XDG_CONFIG_HOME says.
+    unit = home / ".config/systemd/user" / args[-1]
+    print("ExecStart=" + "".join(f"{{ path=x ; argv[]={line} ; }}" for line in re.findall("ExecStart=(.*)", unit.read_text() if unit.exists() else "")))
 elif "Id" in args:
     limits = json.loads((home / "limits.json").read_text())
     shown = [unit for unit in args if unit.endswith((".slice", ".service"))]
@@ -171,6 +175,16 @@ class Host(unittest.TestCase):
         self.engines.append(engine)
         self.addCleanup(engine.close)
         return engine
+
+    def live_drydockd(self):
+        """This user's drydockd service, as fleet-install writes it, on ~/.config."""
+        unit = self.home / ".config/systemd/user/drydockd.service"
+        unit.parent.mkdir(parents=True, exist_ok=True)
+        unit.write_text(f"[Service]\nExecStart=/opt/drydockd --config={self.home}/.config/drydock/drydock.toml --socket={self.home}/drydock.sock\n")
+
+    def reloads(self):
+        log = self.home / "systemctl.log"
+        return log.read_text().count("try-reload-or-restart drydockd.service") if log.exists() else 0
 
     def box(self, name, memory_gib=16, limits=None, **engine):
         home = self.boxes / name
@@ -416,6 +430,22 @@ class SetupFleetHost(Host):
                 self.refuse(others, f"{path} is in the way")
                 path.unlink()
 
+    # The user has one drydockd, on ~/.config. A run that writes elsewhere, for a second fleet or to
+    # look at the result, leaves it alone; one that writes its configuration reloads it.
+    def test_only_the_drydockd_whose_configuration_was_written_is_reloaded(self):
+        self.engine()
+        self.live_drydockd()
+        description = self.host(drydockd={"engine": {"here": self.engine_entry()}})
+        self.config = self.home / "scratch"
+        self.accept(description)
+        self.assertTrue((self.config / "drydock/drydock.toml").exists())
+        self.assertEqual(self.reloads(), 0)
+        self.config = self.home / ".config"
+        self.accept(description)
+        self.assertEqual(self.reloads(), 1)
+        self.accept(description)
+        self.assertEqual(self.reloads(), 1)
+
     # What the operator adds beside the script's tables survives a change of description; an
     # instance that would go is refused, since environments may still be on it.
     def test_tables_it_does_not_manage_stay(self):
@@ -494,19 +524,43 @@ endpoint = "unix://{self.runtime}/docker.sock"
                                     f'[[drydock.drydockd]]\nsocket = "{self.config}/drydock/run/drydock.sock"\n')
         (self.home / "staging-lane").mkdir()
         (self.home / "staging-lane/lane.json").write_text('{"name": "staging-b3", "peer": "b5"}')
+        self.live_drydockd()
         before = self.files()
         done = self.run_script(LANE / "setup-drydock")
         self.assertEqual(done.returncode, 0, done.stderr)
         self.assertEqual(self.files(), before)
-        self.assertFalse((self.home / "systemctl.log").exists())
+        self.assertEqual(self.reloads(), 0)
 
         self.drydock_toml.unlink()
         self.assertEqual(self.run_script(LANE / "setup-drydock").returncode, 0)
-        self.assertIn("try-reload-or-restart drydockd.service", (self.home / "systemctl.log").read_text())
+        self.assertEqual(self.reloads(), 1)
         self.daemon_toml.write_text('fleet = "staging"\n')
         done = self.run_script(LANE / "setup-drydock")
         self.assertNotEqual(done.returncode, 0)
         self.assertIn("set up the whole host first", done.stderr)
+
+    # b3 and b5 before their move (#5278): fleet-install had named them `lab`. Both of the lane's
+    # scripts refuse, naming the file, and change nothing. With the files moved aside, as
+    # docs/staging-lane.md says, the host is written as one of staging, and publish's step passes.
+    def test_a_host_named_lab_is_refused_until_its_files_are_moved_aside(self):
+        self.engine()
+        self.lane(*self.shared())
+        for path in (self.daemon_toml, self.drydock_toml):
+            path.write_text(path.read_text().replace("staging\n", "lab\n").replace('fleet = "staging"', 'fleet = "lab"'))
+        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["fleet"], "lab")
+        before = self.files()
+        setup_host = (LANE / "setup-host", "--name", "staging-b3", "--peer", "b5", *self.shared())
+        for command, stated in ((setup_host, f"{self.daemon_toml} is in the way"), ((LANE / "setup-drydock",), f"{self.daemon_toml} does not name fleet staging")):
+            done = self.run_script(*command)
+            self.assertNotEqual(done.returncode, 0, done.stdout)
+            self.assertIn(stated, done.stderr)
+            self.assertEqual(self.files(), before)
+        for path in (self.daemon_toml, self.drydock_toml):
+            path.rename(self.home / path.name)
+        self.lane(*self.shared())
+        self.assertEqual(tomllib.loads(self.daemon_toml.read_text())["fleet"], "staging")
+        done = self.run_script(LANE / "setup-drydock")
+        self.assertEqual(done.returncode, 0, done.stderr)
 
     # What publish copies to a lane host is enough there: the scripts find setup-fleet-host beside the installer.
     def test_scripts_run_from_the_lane_hosts_layout(self):

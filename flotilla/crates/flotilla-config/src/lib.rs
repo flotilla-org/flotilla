@@ -468,9 +468,10 @@ impl DaemonConfig {
     /// The fleet `daemon.toml` names, or why a start refuses it: the key is missing, or the name is
     /// not one a front door's publication name can carry (letters, digits, `.`, `_` and `-`).
     pub fn fleet(&self) -> Result<&str, String> {
-        let fleet = self.fleet.as_deref().ok_or_else(|| {
-            "daemon.toml has no `fleet` key: name the fleet this host belongs to, as fleet-install writes it (`fleet = \"lab\"`)".to_owned()
-        })?;
+        let fleet = self
+            .fleet
+            .as_deref()
+            .ok_or_else(|| "daemon.toml has no `fleet` key: name the fleet this host belongs to (`fleet = \"<its fleet>\"`)".to_owned())?;
         if fleet.is_empty() || !fleet.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')) {
             return Err(format!("daemon.toml's `fleet` is {fleet:?}: a fleet's name is letters, digits, `.`, `_` and `-`"));
         }

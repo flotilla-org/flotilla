@@ -228,6 +228,118 @@ Udder's Caddy serves `fake-forge.lab.flotilla.work` from a site file
 (`/etc/caddy/lab-sites/fake-forge.caddy`, lab network only), so the route survives
 a reload.
 
+## Moving the hosts from fleet `lab` to `staging`
+
+Once (#5278). On 2026-12-21 `fleet-install` named b3 and b5 `lab`, and the lane's catalog was
+seeded under that name. The lane is a fleet of its own (#4980), and its scripts refuse a host of
+any other, so `publish` would fail on both hosts until they move. `fleet-install` no longer names
+a host's fleet.
+
+The name is in two places. `daemon.toml` holds each host's. The seed host's store holds the
+fleet's, in the FleetDesignation, and b5 holds a replica of it. A host refuses to store a
+designation of another fleet than its own, so the files move first, on both hosts, and the
+record after. Between the two restarts the hosts refuse each other ("hosts of different fleets do
+not federate"); they link again once both are `staging`.
+
+Run it from a checkout of `main` on a machine with ssh to feta, b3 and b5. Stop at a step that
+does not show what it should.
+
+**1. Pause the lane.** The timer first, then wait for a pass that is already running:
+
+```sh
+ssh feta 'systemctl --user stop staging-lane-driver.timer
+  while [ "$(systemctl --user show -p ActiveState --value staging-lane-driver.service)" = activating ]; do sleep 10; done
+  systemctl --user is-active staging-lane-driver.timer'       # inactive
+```
+
+Leave `setup-driver` for step 6: it starts the timer, and these scripts fail to publish to a host
+that is still `lab`.
+
+**2. Copy the scripts, and read what is waiting.**
+
+```sh
+for h in b3 b5; do
+  git archive HEAD:flotilla scripts ci/fleet-candidates/generation_validation.py | ssh $h 'mkdir -p ~/move-5278 && tar -C ~/move-5278 -xf -'
+  ssh $h '~/.local/bin/flotilla convoy list; ~/.local/bin/flotilla message inbox'
+done
+```
+
+No convoy may be running. Read the messages, and acknowledge each on the host it names after `at`:
+`flotilla message acknowledge <message>`. One left pending is addressed to
+`fleet:lab/role:operator`, which nobody reads after step 5: `message inbox` stops listing it and
+it can no longer be acknowledged. Its home drops it as undeliverable once the daemon has run a day
+without a restart, and tells the new operator inbox that it did. Messages to a crew are addressed
+by project and convoy, and are still delivered.
+
+**3. Write each host's files as `staging`.** Setup refuses the files of a `lab` host, so they go
+aside first. Nothing restarts yet, except that drydockd reads its configuration again. On b3:
+
+```sh
+cd ~ && mkdir move-5278/old
+mv .config/flotilla/daemon.toml .config/flotilla/fleet-follow.json .config/drydock/drydock.toml \
+  .config/systemd/user/fleet-follow.service.d/staging-lane.conf move-5278/old/
+move-5278/scripts/staging-lane/setup-host --name staging-b3 --peer b5 --seed --package-owner lab-staging \
+  --shared-forge https://fake-forge.lab.flotilla.work/dummy \
+  --shared-forge-token ~/.config/flotilla/fake-forge-tokens/dummy
+python3 - <<'PY'
+import tomllib
+from pathlib import Path
+for new in (".config/flotilla/daemon.toml", ".config/drydock/drydock.toml"):
+    old = tomllib.loads(Path("move-5278/old", Path(new).name).read_text())
+    now = tomllib.loads(Path(new).read_text())
+    print(new, {key: (old.get(key), now.get(key)) for key in {*old, *now} if old.get(key) != now.get(key)})
+PY
+~/.local/opt/flotilla-fleet/current/bin/flotillad --check-config && echo accepted
+```
+
+On b5 the same, with `--name staging-b5 --peer b3` and without `--seed`. Each shows
+`daemon.toml {'fleet': ('lab', 'staging')}`, `drydock.toml {}` and `accepted`.
+
+**4. Restart both daemons,** once both hosts show that:
+
+```sh
+for h in b3 b5; do ssh $h 'systemctl --user restart flotillad.service'; done
+```
+
+**5. Rename the stored fleet, on b3 alone.** b3 is the record's home, and b5 gets it by
+replication. Applied before step 4 it is refused, naming both fleets.
+
+```sh
+cd ~ && ~/.local/bin/flotilla --json resource get FleetDesignation fleet | python3 -c '
+import json, sys
+found = json.load(sys.stdin)["records"][0]["object"]
+found["spec"]["fleet"] = "staging"
+print(json.dumps({"apiVersion": found["apiVersion"], "kind": found["kind"], "metadata": {"name": "fleet"}, "spec": found["spec"]}))
+' >move-5278/designation.json && ~/.local/bin/flotilla resource apply --file move-5278/designation.json
+```
+
+Then run this checkout's scenario on both. It fails while the stored name differs from
+`daemon.toml`'s, on the replica as on the original:
+
+```sh
+for h in b3 b5; do ssh $h '~/move-5278/scripts/staging-lane/scenario'; done      # seed: ... fleet staging; PASSED
+```
+
+**6. Update the driver, which starts the timer again.** Only now, on feta, from the same checkout:
+
+```sh
+scripts/staging-lane/setup-driver --config ~/.config/flotilla/staging-lane-driver.json
+```
+
+Its next batch refreshes `~/staging-lane/bin` on both hosts. When it has passed, remove
+`~/move-5278` from both.
+
+**To go back** before step 6, on both hosts, then on b3 apply the designation again with `lab` for
+`staging`, and start the timer on feta (`systemctl --user start staging-lane-driver.timer`):
+
+```sh
+cd ~ && rm -f .config/systemd/user/fleet-follow.service.d/setup-fleet-host.conf .config/flotilla/setup-fleet-host.json
+mv move-5278/old/daemon.toml move-5278/old/fleet-follow.json .config/flotilla/
+mv move-5278/old/drydock.toml .config/drydock/
+mv move-5278/old/staging-lane.conf .config/systemd/user/fleet-follow.service.d/
+systemctl --user daemon-reload && systemctl --user reload drydockd.service && systemctl --user restart flotillad.service
+```
+
 ## The scenario
 
 `scenario` drives only the installed `flotilla` CLI, here and on the peer over
@@ -241,7 +353,8 @@ it. Each step has a deadline (the whole run defaults to 15 minutes):
 2. the peer's Host is replicated here, and this one there;
 3. the seed host (b3) applies the dummy catalog once (the `fleet` Project, the
    dummy forge and repository, the workflows; not its standing governor); each
-   host applies the catalog's plain FulfilmentKind as `dummy-crews-<host>`;
+   host applies the catalog's plain FulfilmentKind as `dummy-crews-<host>`. The
+   FleetDesignation each host holds must name the fleet its `daemon.toml` does;
 4. a `dummy-coder` convoy is dispatched on `fleet` onto this host's crews;
 5. its crew opens a pull request on the shared forge, the pull request merges, and
    the convoy reaches phase `Landed` with disposition `merged` and a kept `pr`

@@ -17,7 +17,9 @@ files with mode 0600; the script never reads them.
 A file it did not write, or wrote for another fleet, is refused by name and left alone,
 unless it already says what is wanted. In a file it wrote, tables it does not manage
 (`[manifests]`, `[[blob_stores]]`, `[drydock.provider.*]`; drydock's `[registries]`) stay;
-comments do not. It never drops a drydock instance: remove it from `drydock.toml` first,
+comments do not. To see what it would write, or for a second fleet, set `XDG_CONFIG_HOME` to
+another folder: the user's drydockd is reloaded only when its own configuration is the one
+written. The script never drops a drydock instance: remove it from `drydock.toml` first,
 once nothing runs on it.
 
 Metrics: flotillad sends none. `[metrics]` makes it serve `/metrics` on loopback, for a
