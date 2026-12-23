@@ -205,7 +205,8 @@ def guard(command):
         return code
     say(f"too slow or gone ({reason}). Building without a cache from here, from the start.")
     leave()
-    return attempt(command)[0]
+    # Not watched: there is no cache left to wait for.
+    return subprocess.run(command).returncode
 
 
 def main():
