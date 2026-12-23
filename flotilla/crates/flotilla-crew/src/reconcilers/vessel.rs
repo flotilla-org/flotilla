@@ -1868,7 +1868,8 @@ impl PlacementStrategy {
             Self::HostCheckoutAndMount { mount: CheckoutMount::Docker, .. } => realisation_settings::DOCKER_WORKSPACE.to_string(),
             // Where the vessel's checkouts are recorded: one checkout's path, or several's parent.
             Self::CloneInVessel { .. } if has_repositories => workspace_root.to_string(),
-            Self::CloneInVessel { .. } => "/".to_string(),
+            // Where they would be: a directory of its own, which its launch makes.
+            Self::CloneInVessel { clone_path, .. } => clone_path.clone(),
         }
     }
 }
