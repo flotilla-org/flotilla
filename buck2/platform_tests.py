@@ -55,9 +55,11 @@ PLATFORMS = {
             ("//cleat:cleat--no-vt-test-child_observation", []),
             ("//cleat:cleat--no-vt-test-transfer", []),
             ("//cleat:cleat--no-vt-test-lifecycle", ["tree_signal", "delete_escalates", "kill_terminates_background_children"]),
+            # Reading another process's identity, which the daemon's caller rules
+            # use; Linux tests the rules (flotilla-daemon's server::caller).
+            ("//rigging:rigging-process-test-running", []),
             # flotilla: the tests that exercise macOS paths
             # (flotilla/ci/platform-tests/selectors.txt before #5004).
-            ("//flotilla:flotilla-daemon-unittest", ["server::caller::tests::"]),
             ("//flotilla:flotilla-bin-flotilla-unittest", ["resource_validate::frozen::tests::"]),
             ("//flotilla:flotilla-credentials-unittest", [
                 "pre_roll_skill_probe_checks_authority_pin_and_preserves_operator_tokens",

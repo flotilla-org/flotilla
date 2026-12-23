@@ -3,9 +3,8 @@ use std::collections::HashMap;
 use std::{fs, path::Path};
 
 use flotilla_core::in_process::InProcessDaemon;
-#[cfg(not(target_os = "macos"))]
-use flotilla_protocol::CallerProcess;
-use flotilla_protocol::{CallerCrew, CommandCaller, EnvironmentId, PrincipalRef};
+use flotilla_protocol::{CallerCrew, CallerProcess, CommandCaller, EnvironmentId, PrincipalRef};
+use rigging_process::running;
 
 use super::environment_sockets::SocketReach;
 
@@ -50,35 +49,26 @@ fn missing_crew_message_for_os(action: &str, os: &str) -> String {
     }
 }
 
-#[cfg(target_os = "linux")]
 fn process_identity(pid: u32, uid: u32) -> Result<CallerProcess, String> {
-    let proc = Path::new("/proc").join(pid.to_string());
-    let executable = fs::read_link(proc.join("exe")).ok().map(|path| path.to_string_lossy().into_owned());
-    let argv = fs::read(proc.join("cmdline")).ok().map(|bytes| split_nul(&bytes)).unwrap_or_default();
-    let contents =
-        fs::read_to_string(proc.join("cgroup")).map_err(|error| format!("CallerIdentityUnavailable: cannot read peer cgroup: {error}"))?;
-    let container = container_from_cgroup(&contents);
-    Ok(CallerProcess::builder().pid(pid).uid(uid).maybe_executable(executable).argv(argv).maybe_container(container).build())
-}
-
-#[cfg(target_os = "linux")]
-fn read_environ(pid: u32) -> Option<HashMap<String, String>> {
-    let bytes = fs::read(Path::new("/proc").join(pid.to_string()).join("environ")).ok()?;
-    Some(
-        split_nul(&bytes)
-            .into_iter()
-            .filter_map(|entry| entry.split_once('=').map(|(key, value)| (key.to_string(), value.to_string())))
-            .collect(),
-    )
-}
-
-#[cfg(target_os = "linux")]
-fn split_nul(bytes: &[u8]) -> Vec<String> {
-    bytes.split(|byte| *byte == 0).filter(|part| !part.is_empty()).map(|part| String::from_utf8_lossy(part).into_owned()).collect()
+    #[cfg(target_os = "linux")]
+    let container = {
+        let contents = fs::read_to_string(Path::new("/proc").join(pid.to_string()).join("cgroup"))
+            .map_err(|error| format!("CallerIdentityUnavailable: cannot read peer cgroup: {error}"))?;
+        container_from_cgroup(&contents)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let container = None;
+    Ok(CallerProcess::builder()
+        .pid(pid)
+        .uid(uid)
+        .maybe_executable(running::executable(pid))
+        .argv(running::arguments(pid).unwrap_or_default())
+        .maybe_container(container)
+        .build())
 }
 
 pub(super) fn claims_from_peer(peer: Option<PeerCredential>) -> HashMap<String, String> {
-    peer.and_then(|peer| peer.pid).and_then(read_environ).unwrap_or_default()
+    peer.and_then(|peer| peer.pid).and_then(running::environment).unwrap_or_default()
 }
 
 /// The kernel peer evidence an environment socket may use. A forwarded
@@ -297,114 +287,6 @@ fn container_from_cgroup(contents: &str) -> Option<String> {
             .unwrap_or(without_scope);
         (candidate.len() == 64 && candidate.bytes().all(|byte| byte.is_ascii_hexdigit())).then(|| candidate.to_ascii_lowercase())
     })
-}
-
-#[cfg(target_os = "macos")]
-mod macos {
-    use std::collections::HashMap;
-
-    use flotilla_protocol::CallerProcess;
-    use tracing::debug;
-
-    pub(super) fn process_identity(pid: u32, uid: u32) -> Result<CallerProcess, String> {
-        let mut path = vec![0_u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
-        // SAFETY: proc_pidpath writes at most path.len() bytes to the valid buffer.
-        let path_len = unsafe { libc::proc_pidpath(pid as libc::c_int, path.as_mut_ptr().cast(), path.len() as u32) };
-        let executable = if path_len > 0 {
-            Some(String::from_utf8_lossy(path[..path_len as usize].split(|byte| *byte == 0).next().unwrap_or_default()).into_owned())
-        } else {
-            debug!(%pid, error = %std::io::Error::last_os_error(), "macOS peer executable path unavailable");
-            None
-        };
-        let argv = proc_args(pid).map(|(argv, _)| argv).unwrap_or_default();
-        Ok(CallerProcess::builder().pid(pid).uid(uid).maybe_executable(executable).argv(argv).build())
-    }
-
-    pub(super) fn read_environ(pid: u32) -> Option<HashMap<String, String>> {
-        proc_args(pid).map(|(_, environment)| environment)
-    }
-
-    fn proc_args(pid: u32) -> Option<(Vec<String>, HashMap<String, String>)> {
-        let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, libc::c_int::try_from(pid).ok()?];
-        for attempt in 0..2 {
-            let mut size = 0;
-            // SAFETY: sysctl writes the required buffer size through the valid size pointer.
-            if unsafe { libc::sysctl(mib.as_mut_ptr(), mib.len() as _, std::ptr::null_mut(), &mut size, std::ptr::null_mut(), 0) } != 0 {
-                debug!(%pid, error = %std::io::Error::last_os_error(), "macOS peer argument size unavailable");
-                return None;
-            }
-            let mut bytes = vec![0_u8; size];
-            // SAFETY: bytes is initialized and sysctl receives its capacity and valid pointer.
-            if unsafe { libc::sysctl(mib.as_mut_ptr(), mib.len() as _, bytes.as_mut_ptr().cast(), &mut size, std::ptr::null_mut(), 0) } == 0
-            {
-                bytes.truncate(size);
-                let parsed = parse_proc_args(&bytes);
-                if parsed.is_none() {
-                    debug!(%pid, "macOS peer arguments malformed");
-                }
-                return parsed;
-            }
-            let error = std::io::Error::last_os_error();
-            if attempt == 0 && error.raw_os_error() == Some(libc::ENOMEM) {
-                continue;
-            }
-            debug!(%pid, %error, "macOS peer arguments unavailable");
-            return None;
-        }
-        None
-    }
-
-    fn parse_proc_args(bytes: &[u8]) -> Option<(Vec<String>, HashMap<String, String>)> {
-        let argc = i32::from_ne_bytes(bytes.get(..4)?.try_into().ok()?);
-        if argc < 0 {
-            return None;
-        }
-        let mut cursor = 4;
-        read_nul(bytes, &mut cursor)?; // Executable path precedes argv.
-        skip_nul(bytes, &mut cursor);
-        let mut argv = Vec::new();
-        for _ in 0..argc {
-            argv.push(read_nul(bytes, &mut cursor)?);
-        }
-        skip_nul(bytes, &mut cursor);
-        let mut environment = HashMap::new();
-        while cursor < bytes.len() {
-            let entry = read_nul(bytes, &mut cursor)?;
-            if entry.is_empty() {
-                break;
-            }
-            if let Some((key, value)) = entry.split_once('=') {
-                environment.insert(key.to_string(), value.to_string());
-            }
-        }
-        Some((argv, environment))
-    }
-
-    fn read_nul(bytes: &[u8], cursor: &mut usize) -> Option<String> {
-        let end = bytes.get(*cursor..)?.iter().position(|byte| *byte == 0)? + *cursor;
-        let value = String::from_utf8_lossy(&bytes[*cursor..end]).into_owned();
-        *cursor = end + 1;
-        Some(value)
-    }
-
-    fn skip_nul(bytes: &[u8], cursor: &mut usize) {
-        while bytes.get(*cursor) == Some(&0) {
-            *cursor += 1;
-        }
-    }
-}
-
-#[cfg(target_os = "macos")]
-use macos::{process_identity, read_environ};
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn process_identity(pid: u32, uid: u32) -> Result<CallerProcess, String> {
-    Ok(CallerProcess::builder().pid(pid).uid(uid).argv(Vec::new()).build())
-}
-
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-fn read_environ(_pid: u32) -> Option<HashMap<String, String>> {
-    None
 }
 
 #[cfg(test)]
