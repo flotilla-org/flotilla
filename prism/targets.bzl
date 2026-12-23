@@ -22,14 +22,9 @@ def targets():
         cmd = ["bash", "tools/check-shaders.sh"],
         srcs = native.glob([
             "tools/check-shaders.sh",
-            "**/compile.sh",
-            "**/*.slang",
-            "**/*.wgsl",
-            "**/*_grid.json",
-            "**/*_grid.rs",
-            "crates/world/grid.py",
-            "crates/world/materials.py",
-            "crates/world/src/material.rs",
+            "crates/world/compile.sh",
+            "crates/world/src/**/*.slang",
+            "crates/world/src/*.wgsl",
         ]),
         env = {"SLANGC": select({
             "prelude//os:macos": "$(location :slang-macos-aarch64)/bin/slangc",

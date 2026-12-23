@@ -8,14 +8,12 @@ version=$("$compiler" -version 2>&1)
 cd "$(dirname "$0")/../crates"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir -p "$scratch/world/tests"
+mkdir "$scratch/world"
 cp -R world/src world/compile.sh "$scratch/world/"
 (
     cd "$scratch"
     bash world/compile.sh
 )
 # Comparing directories also catches newly generated files missing from Git.
-for tree in world/src; do
-    diff -qr "$tree" "$scratch/$tree"
-done
+diff -qr world/src "$scratch/world/src"
 echo "Prism shaders match Slang $version"
