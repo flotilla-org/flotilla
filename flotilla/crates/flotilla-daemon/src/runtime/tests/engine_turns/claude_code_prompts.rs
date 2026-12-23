@@ -8,6 +8,7 @@ use chrono::{DateTime, TimeDelta};
 use serde_json::Value;
 
 use super::*;
+use crate::runtime::session_logs::AgentFiles;
 
 const HOLD: Duration = Duration::from_secs(5 * 60);
 
@@ -299,9 +300,9 @@ async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log(
     let thread = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("read").expect("its session");
     let thread = flotilla_agent_connector::ThreadId::new(thread.state().identity().expect("identified").1).expect("a thread");
     let log = flotilla_protocol::agent_choice::session_log("claude-code", "2.1.354").expect("its log");
-    let files = Arc::new(crate::runtime::session_logs::AgentFiles(Arc::new(
-        flotilla_environment::environment::host_direct::HostVesselAgent::new(Arc::new(ProcessCommandRunner)),
-    )));
+    let files = Arc::new(AgentFiles(Arc::new(flotilla_environment::environment::host_direct::HostVesselAgent::new(Arc::new(
+        ProcessCommandRunner,
+    )))));
     let follow = Follow::new(files, crew.home.path(), log.files(), thread.clone());
     let key = flotilla_agent_connector::StreamKey::new("claude-code", thread).expect("a stream key");
     let stream = Stream::open(store, key, &crew.crew.launch, 1 << 16).await.expect("open the stream");
