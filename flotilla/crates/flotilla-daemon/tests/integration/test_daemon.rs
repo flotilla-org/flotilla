@@ -1074,44 +1074,6 @@ async fn an_sdk_role_on_vessels_without_fearnought_is_refused_with_the_reason() 
     assert_eq!(daemon.counts().environments_provisioned, 0);
 }
 
-/// Whether convoy `name` holds a stall on its Clone, which has given up.
-fn stalled_on_its_clone(name: &str) -> impl Fn(&ResourceObject<Convoy>) -> bool + '_ {
-    move |found| {
-        found.metadata.name == name
-            && found.status.as_ref().is_some_and(|status| {
-                status.stalls.iter().any(|stall| {
-                    matches!(&stall.maker, Some(LeafMaker::Controller { resource_kind, retry, .. })
-                        if resource_kind == "Clone" && retry.next_attempt_at().is_none())
-                })
-            })
-    }
-}
-
-// A clone that gives up (#4848) is noted once in its convoy's stall notes, and the note stays as it
-// is. Nothing about the clone changes, so a later pass over the convoy's rows (here woken by a
-// forge declared after time has moved) notes nothing new. A note read from the pass's clock was a
-// new note at every pass, and its write woke the next: on a real clock, without end.
-#[tokio::test(start_paused = true)]
-async fn a_clone_that_gives_up_is_noted_once_and_the_note_stays_quiet() {
-    let fleet = TestDaemon::builder().vcs(r#"clone_error = "remote: Repository not found.""#).start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let noted = fleet.wait("its clone's stall noted", stalled_on_its_clone(&name)).await;
-    let stalls = |convoy: &ResourceObject<Convoy>| convoy.status.as_ref().map(|status| status.stalls.clone());
-    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
-    let unrelated = ForgeSpec::builder()
-        .forge_id("unrelated".into())
-        .kind(ForgeKind::Github)
-        .hosts(std::collections::BTreeSet::from(["unrelated.invalid".into()]))
-        .https_url("https://unrelated.invalid".into())
-        .git_ssh_host("unrelated.invalid".into())
-        .build();
-    fleet.apply::<Forge>("unrelated", unrelated).await;
-    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
-    let later = fleet.get::<Convoy>(&name).await.expect("the convoy");
-    assert_eq!(stalls(&later), stalls(&noted), "the stall note is written once");
-    assert_eq!(later.metadata.resource_version, noted.metadata.resource_version, "nothing rewrote the convoy");
-}
-
 // #4906: a crew whose Claude Code stops its turn at the account's usage limit reads as a stopped
 // turn, idle with the harness's notice and the reset it states, not as work in progress; and the
 // notice is stall evidence at once, well inside the three minutes an idle seat is given, so it

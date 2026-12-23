@@ -6311,8 +6311,9 @@ mod tests {
         flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/api".into() }
     }
 
-    /// A ready host whose flotillad drives drydockd `lab`, advertising its provider `feta-docker`.
-    async fn register_drydock_host(engine: &flotilla_provisioning_testkit::EngineReads, host: &str) {
+    /// A ready host whose flotillad drives drydockd `lab`, advertising its provider `feta-docker`,
+    /// which stores on host `storage`.
+    async fn register_drydock_host(engine: &flotilla_provisioning_testkit::EngineReads, host: &str, storage: &str) {
         use flotilla_protocol::provider::{
             CheckoutStrategy, EnvironmentClass, MaterialMode, ProviderAdvertisement, ProviderCapabilities, ProviderKind, ProviderReadiness,
         };
@@ -6335,7 +6336,7 @@ mod tests {
                 material_modes: vec![MaterialMode::Frozen, MaterialMode::Pushed],
                 checkout_strategies: vec![CheckoutStrategy::CloneInVessel],
                 workspace_root: "/workspace".into(),
-                storage_host: Some(host.into()),
+                storage_host: Some(storage.into()),
                 ..Default::default()
             },
         }];
@@ -6380,7 +6381,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_drydock_kind_places_on_the_host_driving_its_drydockd() {
         let fixture = handler_contract_fixture().await;
-        register_drydock_host(&fixture.engine.engine, "host").await;
+        register_drydock_host(&fixture.engine.engine, "host", "host").await;
         let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
         kinds.create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker")).await.unwrap();
         let placement =
@@ -6403,12 +6404,87 @@ mod tests {
         assert!(!selected.metadata.labels.contains_key(flotilla_environment::environment::ENVIRONMENT_PROVIDER_INSTANCE_LABEL));
     }
 
+    /// Fails every clone with one error.
+    struct FailingClones(&'static str);
+
+    #[async_trait]
+    impl flotilla_provisioning::reconcilers::CloneRuntime for FailingClones {
+        async fn clone_and_inspect(&self, _: &str, _: &str) -> Result<Option<String>, String> {
+            Err(self.0.into())
+        }
+        async fn inspect_existing(&self, _: &str) -> Result<Option<String>, String> {
+            Ok(None)
+        }
+    }
+
+    // A host whose clone gave up is refused only when its remote refused it access, and only to a
+    // vessel that works in the host's clone of that repository: not one whose drydock stores
+    // elsewhere, so clones in itself, nor one scoped to another repository.
+    #[tokio::test(start_paused = true)]
+    async fn a_refused_clone_refuses_only_a_vessel_that_would_work_in_it() {
+        use flotilla_resources::clone_records::CloneRecords as _;
+        const REFUSED: &str = "fatal: Authentication failed for 'https://git.example/acme/private'";
+        const MISPLACED: &str = "clone target /work/private already exists with origin x, expected y";
+        let repository = RepositorySpec::remote("https://git.example/acme/private").expect("repository");
+        let other = RepositorySpec::remote("https://git.example/acme/other").expect("repository").key();
+        for (error, storage, scope, refused) in [
+            (REFUSED, "host", repository.key(), true),
+            (MISPLACED, "host", repository.key(), false),
+            (REFUSED, "elsewhere", repository.key(), false),
+            (REFUSED, "host", other, false),
+        ] {
+            let mut fixture = handler_contract_fixture().await;
+            register_drydock_host(&fixture.engine.engine, "host", storage).await;
+            let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
+            kinds
+                .create("flotilla", &InputMeta::builder().name("drydock".into()).build(), drydock_kind(lab(), "feta-docker"))
+                .await
+                .unwrap();
+
+            let clones = flotilla_provisioning_testkit::clones::RunningClones::start("host", Arc::new(FailingClones(error)));
+            let environment = flotilla_resources::host_direct_environment_name("host");
+            let host_direct = flotilla_resources::HostDirectEnvironmentSpec { host_ref: "host".into(), repo_default_dir: "/work".into() };
+            let spec = flotilla_resources::EnvironmentSpec { host_direct: Some(host_direct), ..Default::default() };
+            clones.environments.put_ready(&environment, &spec, None, "/work", Default::default());
+            let clone = flotilla_resources::CloneSpec::builder()
+                .repo_ref(repository.key())
+                .url("https://git.example/acme/private".into())
+                .env_ref(environment)
+                .path("/work/private".into())
+                .build();
+            let launch = clones.clones.request(&repository, &clone, false).expect("requested");
+            let ended = async {
+                while !clones.clones.get(&launch, None).expect("read").expect("held").reading.ended() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            };
+            tokio::time::timeout(std::time::Duration::from_secs(60), ended).await.expect("the clone gives up");
+            fixture.owner.lifecycle_reads = Arc::clone(&clones.reads);
+
+            let mut workflow = tool_workflow();
+            workflow.vessels[0].repository_refs = Some(vec![scope.clone()]);
+            let needed = ConvoyRepositorySpec {
+                url: "https://git.example/acme/private".into(),
+                repo_ref: repository.key(),
+                source_ref: "work".into(),
+                target_ref: "main".into(),
+                workspace_slug: "private".into(),
+                subpaths: Vec::new(),
+            };
+            let placed = fixture.owner.resolve_created_convoy_placement("flotilla", "flotilla", &[needed], &workflow, None).await;
+            match placed {
+                Ok(_) => assert!(!refused, "{error}, stored at {storage}, scoped to {scope}: placed"),
+                Err(why) => assert!(refused && why.contains(REFUSED), "{error}, stored at {storage}, scoped to {scope}: {why}"),
+            }
+        }
+    }
+
     // A kind naming a drydockd no flotillad drives, or a provider its drydockd does not list, is
     // unmet: refused with that reason and never selected.
     #[tokio::test(start_paused = true)]
     async fn a_kind_naming_an_unreached_drydockd_or_provider_is_unmet() {
         let fixture = handler_contract_fixture().await;
-        register_drydock_host(&fixture.engine.engine, "host").await;
+        register_drydock_host(&fixture.engine.engine, "host", "host").await;
         let kinds = fixture.engine.reads().listed::<FulfilmentKind>();
         let elsewhere = flotilla_resources::PublicationId { scope: "drydock:lab".into(), name: "drydock/elsewhere".into() };
         kinds
