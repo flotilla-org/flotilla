@@ -9,10 +9,11 @@
 load("@prelude//tests:test_toolchain.bzl", "noop_test_toolchain")
 load("@prelude//toolchains:cxx.bzl", "system_cxx_toolchain")
 load("@prelude//toolchains:genrule.bzl", "system_genrule_toolchain")
-load("@prelude//toolchains:python.bzl", "remote_python_toolchain", "system_python_bootstrap_toolchain")
+load("@prelude//toolchains:python.bzl", "remote_python_toolchain")
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
 load("@prelude//toolchains:zip_file.bzl", "zip_file_toolchain")
+load(":python_bootstrap.bzl", "host_python_bootstrap_toolchain")
 load(":rust_triple.bzl", "RUSTC_TARGET_TRIPLE")
 load(":shader_tools.bzl", "slang_distribution", "spirv_cross")
 load(":zig.bzl", "ZIG_0_16_0", "zig_toolchain")
@@ -64,7 +65,13 @@ system_genrule_toolchain(name = "genrule", visibility = ["PUBLIC"])
 
 remote_python_toolchain(name = "python", bootstrap = False, visibility = ["PUBLIC"])
 
-system_python_bootstrap_toolchain(name = "python_bootstrap", visibility = ["PUBLIC"])
+# The prelude's Python tools; on Windows a file they read can be replaced
+# (share_delete.py).
+host_python_bootstrap_toolchain(
+    name = "python_bootstrap",
+    windows_launcher = "share_delete.py",
+    visibility = ["PUBLIC"],
+)
 
 # `-c flotilla.release=true` builds Cargo's release profile: optimized, without
 # debug assertions, overflow checks or debug info. Candidates and images build

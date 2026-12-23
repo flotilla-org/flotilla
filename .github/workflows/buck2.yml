@@ -502,6 +502,10 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python buck2/check_windows_graph.py
+      # Two configurations may write one file while a tool reads it (#5156).
+      - name: Test that a file a Python tool reads can be replaced
+        shell: bash
+        run: python toolchains/test_share_delete.py
       # Wheelhouse's app with the bundled ConPTY and its Windows checks
       # (generated sources against the committed copies, UI diagnostics,
       # ConPTY), jackstay's D3D11 viewer smoke and porthole's .NET helper.
