@@ -5,9 +5,10 @@ use std::sync::Arc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
+    terminal_reads::TerminalState,
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     Convoy as ResourceConvoy, ConvoySpec, CrewWorkPhase, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
-    TerminalSession as ResourceTerminalSession, TerminalSessionPhase as ResourceTerminalSessionPhase, TurnDeliveryRung,
+    TurnDeliveryRung,
 };
 
 use super::support::{crew_messages, ensure_vessel, observe_attention, receive_turn, resume_staging_fixture, RecordingWorkCredentials};
@@ -18,9 +19,8 @@ use crate::testkits::discovery::fake_discovery;
 // the replacement holder's readiness and transport acceptance evidence.
 #[tokio::test(start_paused = true)]
 async fn fresh_turn_stores_intent_independently_of_boot_brief() {
-    let (daemon, resources, probe) = resume_staging_fixture().await;
+    let (daemon, _, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
-    let sessions = resources.listed::<ResourceTerminalSession>();
     // The agent's process exited, ending its launch.
     let terminals = &probe.engine.terminals;
     let exited = terminals.record("resume-staging-session");
@@ -37,7 +37,6 @@ async fn fresh_turn_stores_intent_independently_of_boot_brief() {
         .sender(flotilla_crew::leaf_engine::Party::fleet("turn-rules"))
         .build();
     daemon.deliver_standing_turn(&request).await.expect("deliver fresh turn");
-    let session = sessions.get("flotilla", "resume-staging-session").await.expect("updated session");
     // The session's next launch boots with the same brief; the turn is not written into it.
     let relaunched = terminals.record("resume-staging-session");
     assert_ne!(relaunched.name, exited.name);
@@ -47,12 +46,12 @@ async fn fresh_turn_stores_intent_independently_of_boot_brief() {
     assert_eq!(messages[0].spec.body, "fresh turn");
     assert_eq!(messages[0].spec.sender, "system:turn-rules");
     assert_eq!(messages[0].spec.receiver, format!("flotilla/{}/work/coder", probe.convoy));
-    assert_eq!(session.status.expect("status").phase, ResourceTerminalSessionPhase::Starting);
+    assert_eq!(relaunched.state(), TerminalState::Starting);
 }
 
 #[tokio::test(start_paused = true)]
 async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery() {
-    let (daemon, resources, probe) = resume_staging_fixture().await;
+    let (daemon, _, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let request = flotilla_crew::leaf_engine::CrewTurnIntent::builder()
         .namespace("flotilla".to_string())
@@ -67,7 +66,6 @@ async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery()
     daemon.deliver_standing_turn(&request).await.expect("first intent");
     let message = crew_messages(&daemon, "flotilla").await.remove(0);
     receive_turn(&daemon, &message.spec.receiver, &message.metadata.name, "old-session", flotilla_resources::clock::now()).await;
-    let sessions = resources.listed::<ResourceTerminalSession>();
     let terminals = &probe.engine.terminals;
     let lost = terminals.record("resume-staging-session").name;
     terminals.ready(&lost, "resume-staging-pool-session", &Default::default());
@@ -75,16 +73,13 @@ async fn repeated_standing_turn_does_not_restart_a_lost_session_after_delivery()
     assert_eq!(daemon.deliver_standing_turn(&request).await.expect("duplicate already accepted"), TurnDeliveryRung::FreshAgent);
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 1);
     assert_eq!(crew_messages(&daemon, "flotilla").await.len(), 1);
-    assert_eq!(
-        sessions.get("flotilla", "resume-staging-session").await.expect("session").status.expect("status").phase,
-        ResourceTerminalSessionPhase::Lost
-    );
-    assert_eq!(terminals.record("resume-staging-session").name, lost, "no next launch was started");
+    let session = terminals.record("resume-staging-session");
+    assert_eq!((session.name.as_str(), session.state()), (lost.as_str(), TerminalState::Lost), "no next launch was started");
 }
 
 #[tokio::test(start_paused = true)]
 async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_rung() {
-    for phase in [ResourceTerminalSessionPhase::Running, ResourceTerminalSessionPhase::Starting, ResourceTerminalSessionPhase::Stopped] {
+    for phase in [TerminalState::Running, TerminalState::Starting, TerminalState::Stopped] {
         let temp = tempfile::tempdir().expect("tempdir");
         std::fs::write(temp.path().join("daemon.toml"), "machine_id = \"turn-credential-test\"\n").expect("daemon config");
         let daemon = InProcessDaemon::new(
@@ -117,7 +112,6 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
         });
         daemon.set_work_credential_reconciler(credentials.clone()).await;
         let convoys = resources.listed::<ResourceConvoy>();
-        let sessions = resources.listed::<ResourceTerminalSession>();
         let vessel = ensure_vessel(&engine, &convoy, "work");
         let launch = engine.terminals.request(&TerminalLaunchRequest {
             session: "turn-credential-session".to_string(),
@@ -140,8 +134,8 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
             },
         });
         match phase {
-            ResourceTerminalSessionPhase::Running => engine.terminals.ready(&launch, "pool-session", &Default::default()),
-            ResourceTerminalSessionPhase::Stopped => {
+            TerminalState::Running => engine.terminals.ready(&launch, "pool-session", &Default::default()),
+            TerminalState::Stopped => {
                 engine.terminals.ready(&launch, "pool-session", &Default::default());
                 engine.terminals.exited(&launch, "exit 0");
             }
@@ -164,15 +158,14 @@ async fn turn_delivery_reopens_work_and_stages_credentials_before_queuing_every_
         assert_eq!(after_failure.crew_work["work"]["coder"].phase, CrewWorkPhase::Done);
         assert!(credentials.delivered.lock().await.is_empty());
         daemon.deliver_standing_turn(&request).await.expect("retry conflicting turn");
-        let delivered = sessions.get("flotilla", "turn-credential-session").await.expect("delivered session");
         assert_eq!(*credentials.delivered.lock().await, BTreeSet::from(["github-crew-pr".to_string()]));
         let messages = crew_messages(&daemon, "flotilla").await;
         assert_eq!(messages.len(), 1);
         assert_eq!(messages[0].spec.body, "rebase the PR");
         // Admitted and not yet received: the engine's pending Message.
         assert_eq!(messages[0].status.as_ref().expect("status").phase, flotilla_resources::MessagePhase::Deliverable);
-        if phase == ResourceTerminalSessionPhase::Stopped {
-            assert_eq!(delivered.status.expect("status").phase, ResourceTerminalSessionPhase::Starting);
+        if phase == TerminalState::Stopped {
+            assert_eq!(engine.terminals.record("turn-credential-session").state(), TerminalState::Starting);
         }
     }
 }
@@ -795,7 +788,7 @@ async fn owing_coder_resumed_from_its_stall() -> Coder {
                 .message("Leave the PR as it is for now.")
                 .principal(&principal)
                 .build(),
-            &super::super::crew_catalog(&daemon.resource_reads),
+            &super::super::crew_catalog(&daemon.resource_reads, daemon.lifecycle_reads()),
         )
         .await
         .expect("operator resume");

@@ -72,7 +72,8 @@ use flotilla_observation::forge_observation::NO_READY_FORGE_OBSERVER;
 use flotilla_protocol::{commands::CommandValue, CommandAction, HostName};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    checkout_records::Launches, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository, ResourceProvenance, TerminalSession, Vessel,
+    checkout_records::Launches, terminal_reads, vessel_reads, Convoy, ConvoyPhase, Host, Message, ReadWatchEvent, Repository,
+    ResourceProvenance,
 };
 use flotilla_schema::{Cause, CodeEnum, KindCode, KindSpec};
 use flotilla_schema_sqlite::stream::{Frame, Service};
@@ -645,28 +646,18 @@ impl FleetTarget for InProcessFleet {
             for convoy in &ended {
                 errors.extend(home.fleet.remaining_for(convoy).into_iter().map(|artifact| format!("{convoy}: {artifact}")));
             }
-            let reads = home.daemon.resource_reads();
-            for vessel in reads.listed::<Vessel>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
-                if ended.contains(&vessel.spec.convoy_ref) {
-                    errors.push(format!("{}: vessel {} remains", vessel.spec.convoy_ref, vessel.metadata.name));
+            let lifecycle = home.daemon.lifecycle_reads();
+            for vessel in vessel_reads::listed(lifecycle.as_ref())?.into_iter().filter(|vessel| vessel.here) {
+                if ended.contains(&vessel.launch.convoy) {
+                    errors.push(format!("{}: vessel {} remains", vessel.launch.convoy, vessel.name()));
                 }
             }
-            for terminal in reads.listed::<TerminalSession>().local(NAMESPACE).await.map_err(|e| e.to_string())? {
-                if let Some(convoy) = terminal.metadata.labels.get("flotilla.work/convoy").filter(|c| ended.contains(*c)) {
-                    errors.push(format!(
-                        "{convoy}: session {} remains: phase={:?} message={:?} started={:?} stopped={:?} env={} labels={:?}",
-                        terminal.metadata.name,
-                        terminal.status.as_ref().map(|status| status.phase),
-                        terminal.status.as_ref().and_then(|status| status.message.clone()),
-                        terminal.status.as_ref().and_then(|status| status.started_at),
-                        terminal.status.as_ref().and_then(|status| status.stopped_at),
-                        terminal.spec.env_ref,
-                        terminal.metadata.labels
-                    ));
+            for terminal in terminal_reads::listed(lifecycle.as_ref())?.into_iter().filter(|terminal| terminal.here) {
+                if let Some(convoy) = terminal.convoy().filter(|convoy| ended.contains(*convoy)) {
+                    errors.push(format!("{convoy}: session {} remains: {:?} {:?}", terminal.name(), terminal.state(), terminal.launch));
                 }
             }
             // A checkout launch held for an ended convoy that has not ended itself remains.
-            let lifecycle = home.daemon.lifecycle_reads();
             for checkout in lifecycle.checkouts()?.launches(Launches::Here)? {
                 if let Some(convoy) = checkout.convoy().filter(|convoy| ended.contains(*convoy) && !checkout.reading.ended()) {
                     errors.push(format!("{convoy}: checkout {} remains: reading={:?}", checkout.name, checkout.reading));
@@ -915,7 +906,6 @@ async fn load_baseline() {
 #[ignore = "receiver decode measurement: starts the dummy fleet"]
 async fn receiver_snapshot_decode_measurement() {
     use flotilla_messaging::MessageReceiverSnapshot;
-    use flotilla_resources::TerminalSession;
     use flotilla_store::load_metrics::CallerReads;
 
     let fleet = InProcessFleet::start(1, &dummy_fleet_settings(load_long_runner_turns()), RuntimeOptions::default()).await;
@@ -927,18 +917,12 @@ async fn receiver_snapshot_decode_measurement() {
     assert!(report.window.delivered >= 3, "{:?}", report.window);
     // The receiver reads count under their own caller, apart from controller traffic.
     let reads = fleet.homes[0].daemon.resource_reads();
-    let receivers = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() };
-    let terminal = reads
-        .listed::<TerminalSession>()
-        .listed(NAMESPACE)
-        .await
-        .expect("terminals")
-        .into_iter()
-        .find(|source| source.object.metadata.labels.contains_key("flotilla.work/convoy"))
-        .expect("crew terminal");
-    let labels = &terminal.object.metadata.labels;
-    let convoy = &labels["flotilla.work/convoy"];
-    let address = format!("{NAMESPACE}/{convoy}/{}/{}", labels["flotilla.work/vessel"], labels["flotilla.work/role"]);
+    let sessions = fleet.homes[0].daemon.lifecycle_reads();
+    let receivers = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions: Arc::clone(&sessions) };
+    let crew = terminal_reads::listed(sessions.as_ref()).expect("terminals").into_iter().find(|session| session.convoy().is_some());
+    let crew = crew.expect("crew terminal");
+    let (convoy, work) = (crew.convoy().expect("its convoy"), crew.work().expect("its work"));
+    let address = format!("{NAMESPACE}/{convoy}/{work}/{}", crew.role());
     let full = Arc::new(CallerReads::default());
     attributed(Arc::clone(&full), MessageReceiverSnapshot::load(&receivers, NAMESPACE)).await.expect("full snapshot");
     let targeted = Arc::new(CallerReads::default());
@@ -947,12 +931,9 @@ async fn receiver_snapshot_decode_measurement() {
         .expect("scoped snapshot");
     let rows = |reads: &CallerReads| -> u64 {
         let reads = reads.snapshot();
-        ["Convoy port", "TerminalSession port", "ConvoyEnsure port"]
-            .into_iter()
-            .map(|kind| reads.get(kind).map_or(0, |counts| counts.rows))
-            .sum()
+        ["Convoy port", "ConvoyEnsure port"].into_iter().map(|kind| reads.get(kind).map_or(0, |counts| counts.rows)).sum()
     };
     eprintln!("receiver stage per pass: before rows={}; after rows={}", rows(&full), rows(&targeted));
-    assert_eq!(rows(&targeted), 2, "one convoy and one crew terminal: {:?}", targeted.snapshot());
+    assert_eq!(rows(&targeted), 1, "one convoy: {:?}", targeted.snapshot());
     assert!(rows(&full) > rows(&targeted));
 }

@@ -34,7 +34,7 @@ pub trait VesselSuspension: Send + Sync {
     async fn suspendable(
         &self,
         namespace: &str,
-        vessel: &flotilla_resources::ResourceObject<flotilla_resources::Vessel>,
+        vessel: &flotilla_resources::vessel_reads::VesselRead,
     ) -> Result<Option<Suspendable>, String>;
 }
 
@@ -43,11 +43,7 @@ pub struct NoSuspension;
 
 #[async_trait]
 impl VesselSuspension for NoSuspension {
-    async fn suspendable(
-        &self,
-        _: &str,
-        _: &flotilla_resources::ResourceObject<flotilla_resources::Vessel>,
-    ) -> Result<Option<Suspendable>, String> {
+    async fn suspendable(&self, _: &str, _: &flotilla_resources::vessel_reads::VesselRead) -> Result<Option<Suspendable>, String> {
         Ok(None)
     }
 }

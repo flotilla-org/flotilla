@@ -163,40 +163,25 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     })
     .await;
 
-    let terminals = surface.listed::<TerminalSession>();
+    let session_of = |daemon: &InProcessDaemon, role: &str| sessions_here(daemon).into_iter().find(|session| session.role() == role);
     // The work runs once its vessel is ready; its crews are seated after, the coder first.
     wait_until(|| {
-        let terminals = terminals.clone();
-        async move {
-            terminals.local(NAMESPACE).await.is_ok_and(|sessions| {
-                sessions
-                    .iter()
-                    .any(|session| session.spec.role == "coder" && session.status.as_ref().is_some_and(|status| status.crew.is_some()))
-            })
-        }
+        let seated = session_of(&daemon, "coder").is_some_and(|session| session.launch.agent().is_some());
+        async move { seated }
     })
     .await;
-    let coder = terminals
-        .local(NAMESPACE)
-        .await
-        .expect("terminal list")
-        .into_iter()
-        .find(|session| session.spec.role == "coder")
-        .expect("coder session");
-    let TerminalSessionSource::Agent { context, .. } = &coder.spec.source else { panic!("coder must be an agent") };
-    let coder_id = coder.status.as_ref().and_then(|status| status.crew.as_ref()).expect("coder identity").id.clone();
-    assert_eq!(coder.status.as_ref().and_then(|status| status.crew.as_ref()).map(|crew| crew.adapter.as_str()), Some("codex"));
+    let coder = session_of(&daemon, "coder").expect("coder session");
+    let coder_name = coder.name().to_owned();
+    let coder_id = coder.launch.crew_id().expect("coder identity").to_owned();
+    assert_eq!(coder.launch.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
     // The tool crew is seated beside the coder, its session ensured in the pool.
     wait_until(|| {
-        let terminals = terminals.clone();
+        let requested = session_of(&daemon, "watcher").is_some();
         let pool = Arc::clone(&pool);
-        async move {
-            terminals.local(NAMESPACE).await.is_ok_and(|sessions| sessions.iter().any(|session| session.spec.role == "watcher"))
-                && pool.ensured.lock().await.iter().any(|launch| launch.session_name.ends_with("-watcher"))
-        }
+        async move { requested && pool.ensured.lock().await.iter().any(|launch| launch.session_name.ends_with("-watcher")) }
     })
     .await;
-    assert!(terminals.local(NAMESPACE).await.expect("terminal list").iter().all(|session| session.spec.role != "reviewer"));
+    assert!(session_of(&daemon, "reviewer").is_none());
     let ensured = pool.ensured.lock().await;
     let coder_launch = ensured.iter().find(|launch| launch.session_name.ends_with("-coder")).expect("coder launch");
     assert!(coder_launch.command.contains("--dangerously-bypass-approvals-and-sandbox"));
@@ -205,8 +190,8 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     assert!(coder_launch.command.contains("This is also at"));
     for (name, expected) in [
         ("FLOTILLA_CREW_ID", coder_id.as_str()),
-        ("FLOTILLA_CONVOY", context.convoy.as_str()),
-        ("FLOTILLA_VESSEL", context.vessel_ref.as_str()),
+        ("FLOTILLA_CONVOY", coder.convoy().expect("the coder's convoy")),
+        ("FLOTILLA_VESSEL", coder.launch.vessel.as_deref().expect("the coder's vessel")),
         ("FLOTILLA_CREW_ROLE", "coder"),
         ("FLOTILLA_NAMESPACE", NAMESPACE),
         ("FLOTILLA_TERMINAL_SESSION", coder_launch.session_name.as_str()),
@@ -321,28 +306,14 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("handoff reviewer");
     assert_eq!(wait_for_command_result(&mut rx, handoff_id).await, CommandValue::Ok);
     wait_until(|| {
-        let terminals = terminals.clone();
-        async move {
-            terminals
-                .local(NAMESPACE)
-                .await
-                .ok()
-                .and_then(|list| list.into_iter().find(|session| session.spec.role == "reviewer"))
-                .and_then(|session| session.status)
-                .is_some_and(|status| status.phase == TerminalSessionPhase::Running)
-        }
+        let running = session_of(&daemon, "reviewer").is_some_and(|session| session.is_running());
+        async move { running }
     })
     .await;
-    let reviewer = terminals
-        .local(NAMESPACE)
-        .await
-        .expect("terminal list")
-        .into_iter()
-        .find(|session| session.spec.role == "reviewer")
-        .expect("reviewer session");
-    let reviewer_id = reviewer.status.as_ref().and_then(|status| status.crew.as_ref()).expect("reviewer identity").id.clone();
-    assert_eq!(reviewer.status.as_ref().and_then(|status| status.crew.as_ref()).map(|crew| crew.adapter.as_str()), Some("codex"));
-    pool.set_captured_screen(&reviewer.metadata.name, "› Ask Codex to do anything").await;
+    let reviewer = session_of(&daemon, "reviewer").expect("reviewer session");
+    let reviewer_id = reviewer.launch.crew_id().expect("reviewer identity").to_owned();
+    assert_eq!(reviewer.launch.agent().map(|agent| agent.adapter.as_str()), Some("codex"));
+    pool.set_captured_screen(reviewer.name(), "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
         async move {
@@ -355,7 +326,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     })
     .await;
 
-    pool.set_captured_screen(&reviewer.metadata.name, "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    pool.set_captured_screen(reviewer.name(), "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
     // The reviewer declares a follow-up obligation and reassigns it with the hand-back, so the
     // reopened coder owes it and remains live across the daemon restart.
     promise(
@@ -392,7 +363,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .expect("running coder handoff should be accepted in its durable inbox")
         .metadata
         .name;
-    pool.set_captured_screen(&coder.metadata.name, "› Ask Codex to do anything").await;
+    pool.set_captured_screen(&coder_name, "› Ask Codex to do anything").await;
     wait_until(|| {
         let pool = Arc::clone(&pool);
         async move {
@@ -404,7 +375,7 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         }
     })
     .await;
-    pool.set_captured_screen(&coder.metadata.name, "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
+    pool.set_captured_screen(&coder_name, "• Working (1s • esc to interrupt)\n› Ask Codex to do anything").await;
     wait_until_with_timeout(Duration::from_secs(5), || {
         let messages = Arc::clone(&messages);
         let surface = surface.clone();
@@ -439,11 +410,11 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         handle.abort();
         let _ = handle.await;
     }
-    pool.remove_session(&coder.metadata.name).await;
+    pool.remove_session(&coder_name).await;
     // A restart is a new process: the first daemon, and its Message path's homes, are gone
     // before the second opens the same stores.
     let stopped = Arc::downgrade(&daemon);
-    drop((state, messages, rx, daemon, surface, convoys, terminals));
+    drop((state, messages, rx, daemon, surface, convoys));
     wait_until_with_timeout(Duration::from_secs(5), || {
         let stopped = stopped.clone();
         async move { stopped.upgrade().is_none() }
@@ -451,25 +422,22 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
     .await;
     let (daemon, pool) = crew_daemon(Arc::clone(&config)).await;
     let surface = daemon.resource_reads();
-    let (convoys, terminals) = (surface.listed::<Convoy>(), surface.listed::<TerminalSession>());
+    let convoys = surface.listed::<Convoy>();
     let host_ref = daemon.local_host_id().expect("local host id after restart").to_string();
     daemon.set_repository_inspector(Arc::new(CheckoutOf { repository: repository.clone(), host_ref })).await;
     let local_registry = probe_local_provider_registry(&daemon, &config, None).await.expect("crew provider registry after restart").0;
     let profile = build_local_profile(&daemon, &local_registry).await.expect("local profile after restart");
     // Composing provisioning serves the engine's terminal sessions; the controllers start later.
     let provisioning = engine_provisioning(&daemon).await;
-    let surviving_sessions = terminals
-        .local(NAMESPACE)
-        .await
-        .expect("persisted terminal resources")
+    let surviving_sessions = sessions_here(&daemon)
         .into_iter()
-        .filter(|session| session.metadata.name != coder.metadata.name)
+        .filter(|session| session.name() != coder_name)
         .map(|session| {
             flotilla_terminal::TerminalSession::builder()
-                .session_name(session.metadata.name)
+                .session_name(session.name().to_owned())
                 .status(TerminalStatus::Running)
                 .command("persisted process".to_string())
-                .working_directory(ExecutionEnvironmentPath::new(session.spec.cwd))
+                .working_directory(ExecutionEnvironmentPath::new(session.launch.cwd))
                 .build()
         })
         .collect();
@@ -491,17 +459,9 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         Vec::new(),
     );
     wait_until(|| {
-        let terminals = terminals.clone();
-        let name = coder.metadata.name.clone();
-        let old_id = coder_id.clone();
-        async move {
-            terminals
-                .get(NAMESPACE, &name)
-                .await
-                .ok()
-                .and_then(|session| session.status)
-                .is_some_and(|status| status.phase == TerminalSessionPhase::Running && status.crew.is_some_and(|crew| crew.id != old_id))
-        }
+        let relaunched =
+            session_of(&daemon, "coder").is_some_and(|coder| coder.is_running() && coder.launch.crew_id() != Some(coder_id.as_str()));
+        async move { relaunched }
     })
     .await;
     wait_until(|| {
@@ -524,20 +484,13 @@ pub(super) async fn crew_provisioning_recovery_scenario() {
         .and_then(|terminals| terminals.every())
         .expect("terminal launches")
         .into_iter()
-        .filter(|launch| launch.session_name() == coder.metadata.name)
+        .filter(|launch| launch.session_name() == coder_name)
         .filter(|launch| matches!(launch.reading, flotilla_protocol::LifecycleReading::Lost { .. }))
         .count();
     assert!(lost >= 1, "the coder's lost launch should be durably observable");
-    let revived_coder = terminals.get(NAMESPACE, &coder.metadata.name).await.expect("revived coder");
-    let revived_coder_id = revived_coder.status.as_ref().and_then(|status| status.crew.as_ref()).expect("revived identity").id.clone();
-    let reviewer = terminals
-        .local(NAMESPACE)
-        .await
-        .expect("terminal list after restart")
-        .into_iter()
-        .find(|session| session.spec.role == "reviewer")
-        .expect("reviewer session after restart");
-    let reviewer_id = reviewer.status.as_ref().and_then(|status| status.crew.as_ref()).expect("revived reviewer identity").id.clone();
+    let revived_coder_id = session_of(&daemon, "coder").expect("revived coder").launch.crew_id().expect("revived identity").to_owned();
+    let reviewer = session_of(&daemon, "reviewer").expect("reviewer session after restart");
+    let reviewer_id = reviewer.launch.crew_id().expect("revived reviewer identity").to_owned();
 
     let ledgers = surface.listed::<flotilla_resources::Artifact>();
     let prior_ledger = ledgers.get(NAMESPACE, &ledger_name).await.expect("coder ledger");

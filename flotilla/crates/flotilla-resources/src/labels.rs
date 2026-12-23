@@ -56,27 +56,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn terminal_identity_writes_only_hyphenated_keys() {
-        // #588: generated terminal metadata writes only the new spellings.
-        // Glue: one identity exercises the fixed label map.
-        let meta = crate::TerminalSessionIdentity::builder()
-            .vessel_ref("work".to_string())
-            .convoy("convoy".to_string())
-            .vessel("work".to_string())
-            .role("coder".to_string())
-            .vessel_index(0)
-            .crew_index(1)
-            .build()
-            .input_meta();
-        for (key, value) in
-            [("flotilla.work/vessel-ref", "work"), ("flotilla.work/vessel-ordinal", "000"), ("flotilla.work/crew-ordinal", "001")]
-        {
-            assert_eq!(meta.labels.get(key).map(String::as_str), Some(value));
-            assert!(!meta.labels.contains_key(&key.replace('-', "_")));
-        }
-    }
-
     #[hegel::test]
     fn label_spellings_match_only_exact_keys(tc: hegel::TestCase) {
         // #2629: label keys have exact equality semantics after the roll.

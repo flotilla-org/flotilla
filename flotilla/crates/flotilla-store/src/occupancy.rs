@@ -6,16 +6,17 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_resources::{home_copies_first, pinned_workflow_ref, Convoy, HostOccupancy, Vessel, WorkflowTemplate};
+use flotilla_resources::{
+    home_copies_first, lifecycle_reads::LifecycleReads, pinned_workflow_ref, vessel_reads, Convoy, HostOccupancy, WorkflowTemplate,
+};
 use tracing::warn;
 
-use crate::{kind_ports::KindListed, live_convoys_query, StoreQuery};
+use crate::{kind_ports::KindListed, live_convoys_query};
 
-/// What a host's occupancy is read from.
+/// What a host's occupancy is read from, beside the vessels held.
 #[derive(Clone)]
 pub struct OccupancyReads {
     pub convoys: Arc<dyn KindListed<Convoy>>,
-    pub vessels: Arc<dyn KindListed<Vessel>>,
     pub templates: Arc<dyn KindListed<WorkflowTemplate>>,
 }
 
@@ -26,6 +27,7 @@ pub struct OccupancyReads {
 /// admitted there.
 pub async fn host_occupancies(
     reads: &OccupancyReads,
+    vessels: &dyn LifecycleReads,
     namespace: &str,
     hosts: &BTreeSet<String>,
 ) -> Result<BTreeMap<String, HostOccupancy>, String> {
@@ -35,10 +37,9 @@ pub async fn host_occupancies(
     // Only live convoys hold admissions, and an ended convoy counts only through a vessel it still
     // has, so ended convoys are read by name: the reads grow with live work, not history.
     let mut listed = reads.convoys.query(namespace, &live_convoys_query()).await.map_err(|error| error.to_string())?;
-    let query = StoreQuery { include_replicas: true, ..Default::default() };
-    let vessels = home_copies_first(reads.vessels.query(namespace, &query).await.map_err(|error| error.to_string())?);
+    let vessels = vessel_reads::listed_launches(vessels)?;
     let live = listed.iter().map(|read| read.object.metadata.name.clone()).collect::<BTreeSet<_>>();
-    let ended = vessels.iter().map(|vessel| vessel.spec.convoy_ref.as_str()).filter(|name| !live.contains(*name)).collect::<BTreeSet<_>>();
+    let ended = vessels.iter().map(|vessel| vessel.convoy.as_str()).filter(|name| !live.contains(*name)).collect::<BTreeSet<_>>();
     for name in ended {
         listed.extend(reads.convoys.get_all(namespace, name).await.map_err(|error| error.to_string())?);
     }
@@ -72,7 +73,12 @@ pub async fn host_occupancies(
     Ok(hosts.iter().map(|host| (host.clone(), HostOccupancy::count(host, &convoys, &vessels, &workflow_vessels))).collect())
 }
 
-pub async fn host_occupancy(reads: &OccupancyReads, namespace: &str, host: &str) -> Result<HostOccupancy, String> {
-    let mut occupancies = host_occupancies(reads, namespace, &BTreeSet::from([host.to_string()])).await?;
+pub async fn host_occupancy(
+    reads: &OccupancyReads,
+    vessels: &dyn LifecycleReads,
+    namespace: &str,
+    host: &str,
+) -> Result<HostOccupancy, String> {
+    let mut occupancies = host_occupancies(reads, vessels, namespace, &BTreeSet::from([host.to_string()])).await?;
     Ok(occupancies.remove(host).unwrap_or_default())
 }

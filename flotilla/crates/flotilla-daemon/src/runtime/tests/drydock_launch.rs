@@ -121,38 +121,32 @@ async fn launch_through_the_provider_path(declared_path: Option<&str>, harness_i
     assert_eq!((environment, reach), (env_id.clone(), SocketReach::Forwarded), "the vessel's own forwarded socket");
     assert_eq!(&received, b"crew");
 
-    let session = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let session = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: env_id.to_string(),
+        vessel: Some(stand_in.vessel.clone()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+        pool: "fake-terminals".to_string(),
+        cwd: root.join("skill-source").display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("claude-code".to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: stand_in.convoy.clone(),
-                vessel_ref: stand_in.vessel.clone(),
-            }),
         },
-        cwd: root.join("skill-source").display().to_string(),
-        env: BTreeMap::new(),
-        pool: "fake-terminals".to_string(),
     };
     if !harness_in_image {
         seed_pinned_harness(&root.join("vessel"), "claude-code");
     }
-    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
-        "terminal-demo-work-coder",
-        &first_launch("terminal-demo-work-coder"),
-        (&session).into(),
-        &[],
-    ))
-    .await
-    .expect("launch");
+    let started = held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+        .await
+        .expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -239,30 +233,28 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
         },
     );
     let (convoy, vessel) = freeze_crew(&stand_in.state.daemon, "codex-crew", "coder", "codex", Vec::new()).await;
-    let session = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let session = TerminalLaunchRequest {
+        session: "terminal-codex-crew-work-coder".to_string(),
+        environment: env_id.to_string(),
+        vessel: Some(vessel),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("codex".to_string()), model: None, shape: None },
+        pool: "fake-terminals".to_string(),
+        cwd: root.join("skill-source").display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("codex".to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: convoy.clone(),
-                vessel_ref: vessel,
-            }),
         },
-        cwd: root.join("skill-source").display().to_string(),
-        env: BTreeMap::new(),
-        pool: "fake-terminals".to_string(),
     };
-    let name = "terminal-codex-crew-work-coder";
     let terminals = TerminalControllerRuntime { state: Arc::clone(&stand_in.state) };
-    held(terminals.ensure_session(name, &first_launch(name), (&session).into(), &[])).await.expect("launch");
+    held(terminals.ensure_session(&requested(&session), &[])).await.expect("launch");
 
     let home = flotilla_resources::account_access::requester_home(
         Path::new(flotilla_environment::environment::runner::CONTAINED_WRITABLE_CONFIG_BASE),
@@ -281,7 +273,7 @@ async fn a_codex_crew_in_a_drydock_vessel_holds_the_central_login_and_follows_it
     };
     assert_eq!(held_login(), "access-one");
     super::ssh_host_harness::write_central_login(&root.join("daemon-home"), "access-two");
-    let retry = held(super::super::access_layer::redeliver_central_logins(&stand_in.state, NAMESPACE, true)).await.expect("redelivery");
+    let retry = held(super::super::access_layer::redeliver_central_logins(&stand_in.state, true)).await.expect("redelivery");
     assert_eq!((held_login(), retry), ("access-two".to_owned(), None));
     held(stand_in.handle().await.expect("its handle").destroy()).await.expect("destroy");
     let _ = fs::remove_dir_all(home.parent().and_then(Path::parent).expect("convoy homes"));
@@ -577,35 +569,29 @@ async fn a_drydock_container_vessel_running_as_its_images_user_starts_its_crews_
     let handle = stand_in.handle().await.expect("provisioned handle");
     assert_eq!(vessel_user(&stand_in, &root).await.expect("a process"), format!("{}:{}", user.uid, user.gid));
 
-    let session = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let session = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: env_id.to_string(),
+        vessel: Some(stand_in.vessel.clone()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+        pool: "fake-terminals".to_string(),
+        cwd: root.join("skill-source").display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("claude-code".to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: stand_in.convoy.clone(),
-                vessel_ref: stand_in.vessel.clone(),
-            }),
         },
-        cwd: root.join("skill-source").display().to_string(),
-        env: BTreeMap::new(),
-        pool: "fake-terminals".to_string(),
     };
-    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(
-        "terminal-demo-work-coder",
-        &first_launch("terminal-demo-work-coder"),
-        (&session).into(),
-        &[],
-    ))
-    .await
-    .expect("the crew's terminal session starts");
+    held(TerminalControllerRuntime { state: Arc::clone(&stand_in.state) }.ensure_session(&requested(&session), &[]))
+        .await
+        .expect("the crew's terminal session starts");
     assert_eq!(stand_in.pool.ensured.lock().await.len(), 1, "one launch");
 
     // Cleat, launched in the vessel with its environment and as its user, creates its runtime

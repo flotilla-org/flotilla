@@ -198,9 +198,7 @@ pub(super) async fn refresh_message_test_attention(runtime: &TerminalControllerR
     let reads = runtime.state.daemon.lifecycle_reads();
     let terminals = reads.terminals().expect("terminal sessions");
     let launch = terminals.get(name, None).expect("read launch").expect("attention holder");
-    let holder = runtime.state.daemon.resource_reads().keyed::<TerminalSession>().get(NAMESPACE, name).await.expect("session view");
-    let mut observation =
-        runtime.observe_attention(name, (&holder).into()).await.expect("terminal observation").expect("observed attention");
+    let mut observation = runtime.observe_attention(name, &launch).await.expect("terminal observation").expect("observed attention");
     if let Some(attention) = &mut observation.attention {
         attention.as_of = flotilla_resources::clock::now();
     }
@@ -347,6 +345,35 @@ impl CommandRunner for ControllerCleatRunner {
         };
         Ok(CommandOutput { stdout, stderr: String::new(), exit_code: Some(0) })
     }
+}
+
+/// `request`'s launch as its controller is handed it to start: its session's first.
+pub(super) fn requested(request: &TerminalLaunchRequest) -> TerminalRecord {
+    let name = first_launch(&request.session);
+    let now = flotilla_resources::clock::now();
+    TerminalRecord {
+        home: "host-test".into(),
+        environment: request.environment.clone(),
+        environment_home: "host-test".into(),
+        vessel: request.vessel.clone(),
+        role: request.role.clone(),
+        pool: request.pool.clone(),
+        cwd: request.cwd.clone(),
+        env: request.env.clone(),
+        agent_session: matches!(request.source, TerminalLaunchSource::Agent { .. }).then(|| name.clone()),
+        source: request.source.clone(),
+        requested_at: now,
+        since: now,
+        reading: flotilla_protocol::LifecycleReading::InProgress,
+        facts: None,
+        name,
+    }
+}
+
+/// The terminal sessions `daemon` holds, as they read.
+pub(super) fn sessions_here(daemon: &InProcessDaemon) -> Vec<TerminalRead> {
+    let sessions = terminal_reads::listed(daemon.lifecycle_reads().as_ref()).expect("terminal sessions");
+    sessions.into_iter().filter(|session| session.here).collect()
 }
 
 /// The name of session `session`'s first launch: a crew's id is its launch name (#3108).

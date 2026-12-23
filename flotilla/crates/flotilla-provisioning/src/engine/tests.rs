@@ -7,7 +7,7 @@ use std::{
 };
 
 use chrono::{DateTime, Utc};
-use flotilla_resources::{CloneSpec, ObjectMeta, RepositoryKey, ResourceObject};
+use flotilla_resources::{CloneSpec, RepositoryKey};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleState},
     Home,
@@ -25,21 +25,6 @@ const HOME: &str = "home";
 /// The time the engine records for a write made at `now`.
 fn at(now: DateTime<Utc>) -> flotilla_schema::Timestamp {
     flotilla_schema::Timestamp::from_datetime(&now)
-}
-
-fn meta(name: &str) -> ObjectMeta {
-    ObjectMeta {
-        name: name.into(),
-        namespace: "flotilla".into(),
-        resource_version: "1".into(),
-        labels: BTreeMap::new(),
-        annotations: BTreeMap::new(),
-        owner_references: vec![],
-        finalizers: vec![],
-        deletion_timestamp: None,
-        creation_timestamp: DateTime::UNIX_EPOCH,
-        merge: None,
-    }
 }
 
 fn clone_spec() -> CloneSpec {
@@ -223,41 +208,6 @@ fn an_environment_request_is_its_provider_s_recipe() {
         request.recipe.value().read::<DockerRecipe>().expect("recipe").image,
         DockerImage::Pinned { reference: "registry/flotilla@sha256:00".into() }
     );
-}
-
-fn session_object(phase: flotilla_resources::TerminalSessionPhase) -> ResourceObject<flotilla_resources::TerminalSession> {
-    use flotilla_resources::{TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus};
-    ResourceObject {
-        metadata: meta("terminal-vessel-a-coder"),
-        spec: TerminalSessionSpec {
-            env_ref: "env-vessel-a".into(),
-            role: "coder".into(),
-            source: TerminalSessionSource::Tool { command: "bash".into() },
-            cwd: "/workspace".into(),
-            pool: "cleat".into(),
-            env: Default::default(),
-        },
-        status: Some(TerminalSessionStatus { phase, ..Default::default() }),
-    }
-}
-
-// Behaviour (#3720 look-over, ruling 1): a crew's session is held for its vessel, by holder
-// address, with no convoy of its own; a tool session has no holder.
-#[test]
-fn a_crew_session_is_held_for_its_vessel() {
-    use flotilla_resources::{Selector, TerminalBrief, TerminalCrewContext, TerminalSessionPhase, TerminalSessionSource};
-
-    use super::terminals::request_of_old;
-    use crate::stored::Holder;
-    let tool = session_object(TerminalSessionPhase::Starting);
-    assert_eq!(request_of_old(&tool, HOME).expect("request").holder, None);
-    let mut agent = tool;
-    agent.spec.source = TerminalSessionSource::Agent {
-        selector: Selector { capability: "coding".into(), adapter: None, model: None, shape: None },
-        brief: TerminalBrief { path: "/w/brief.md".into(), content: "# brief".into(), artifact_digest: None, copies: vec![] },
-        context: Box::new(TerminalCrewContext { namespace: "flotilla".into(), convoy: "convoy-a".into(), vessel_ref: "vessel-a".into() }),
-    };
-    assert_eq!(request_of_old(&agent, HOME).expect("request").holder, Some(Holder::vessel("vessel-a")));
 }
 
 /// A launch of `launch_of` in convoy-a, leased on `host`.

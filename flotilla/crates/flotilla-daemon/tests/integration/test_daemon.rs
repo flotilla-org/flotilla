@@ -2,6 +2,7 @@
 //! a daemon as `flotillad` composes one and touches only what an operator, a
 //! crew or the environment vendor touches.
 
+use crate::text;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::{
     catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND},
@@ -14,14 +15,10 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     access_delivery::access_key, AccessDelivery, AccessDeliverySpec, ChangeRequest, Convoy, ConvoyPhase, ObservedChangeRequestState,
-    ResourceObject, TerminalSession, TerminalSessionPhase,
+    ResourceObject,
 };
 
 use crate::host_direct_kind;
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 /// An environment held for one of `convoy`'s vessels, in `state`.
 fn of_convoy<'a>(convoy: &'a str, state: &'a str) -> impl Fn(&Row) -> bool + 'a {
@@ -119,7 +116,7 @@ async fn the_aides_role_passes_to_its_relaunch(restart: bool) {
     let daemon = TestDaemon::builder().start().await;
     let convoy = daemon.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
     daemon
-        .wait("both crews exchanging turns", |_: &ResourceObject<TerminalSession>| {
+        .wait_row("both crews exchanging turns", "terminal_session", "", |_| {
             daemon.counts().sessions_launched == 2 && daemon.counts().turns_received >= 2
         })
         .await;
@@ -800,16 +797,16 @@ async fn a_landed_convoy_whose_crew_session_was_lost_retires_with_the_lost_launc
     let daemon = TestDaemon::builder().agent("turn_delay_ms = 5000").start().await;
     let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     let launched = daemon
-        .wait("the coder's session", |session: &ResourceObject<TerminalSession>| {
-            session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy) && daemon.counts().sessions_launched == 1
+        .wait_row("the coder's session", "terminal_session", "", |row| {
+            text(row, "convoy") == convoy && daemon.counts().sessions_launched == 1
         })
         .await;
-    let lost = launched.metadata.name;
+    let lost = text(&launched, "resource.name").to_owned();
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
     daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
     daemon.wait_logged("convoy", &convoy, "Retired").await;
-    daemon.wait_gone::<TerminalSession>(&lost).await;
+    daemon.wait_logged("terminal_session", &lost, "Gone").await;
 }
 
 // A crew whose harness exits at every launch, before it does anything, is launched three times and
@@ -868,21 +865,18 @@ async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lo
             found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.stalled.is_some())
         })
         .await;
-    let session = daemon.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
-    let lost = session.metadata.name.clone();
-    let flotilla_resources::TerminalSessionSource::Agent { context, .. } = session.spec.source else { panic!("an agent session") };
+    let session = crate::crew_terminal(&daemon, &convoy, "coder").await;
+    let lost = text(&session, "resource.name").to_owned();
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
     daemon
-        .wait("the session lost", |session: &ResourceObject<TerminalSession>| {
-            session.metadata.name == lost && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Lost)
-        })
+        .wait_row("the session lost", "terminal_session", "", |row| text(row, "resource.name") == lost && text(row, "ending") == "Lost")
         .await;
     let completed = daemon
         .execute(CommandAction::CrewComplete {
             context: flotilla_protocol::query::CrewCommandContext {
                 namespace: Some(NAMESPACE.into()),
                 convoy: Some(convoy.clone()),
-                vessel_ref: Some(context.vessel_ref),
+                vessel_ref: Some(text(&session, "vessel").to_owned()),
                 role: Some("coder".into()),
                 ..Default::default()
             },
@@ -894,10 +888,10 @@ async fn a_landed_convoy_whose_stalled_crew_lost_its_session_retires_with_the_lo
     daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the stalled coder was not relaunched: {:?}", daemon.counts());
     daemon.wait_logged("convoy", &convoy, "Retired").await;
-    daemon.wait_gone::<TerminalSession>(&lost).await;
+    daemon.wait_logged("terminal_session", &lost, "Gone").await;
     let daemon = daemon.restart().await;
     daemon.wait_logged("convoy", &convoy, "Retired").await;
-    daemon.wait_gone::<TerminalSession>(&lost).await;
+    daemon.wait_logged("terminal_session", &lost, "Gone").await;
 }
 
 /// An access to `convoy`'s coder in its `work`, delivered at `place`.
@@ -1009,18 +1003,11 @@ async fn a_host_direct_crew_whose_session_vanishes_is_relaunched() {
     let daemon = TestDaemon::builder().host_direct(true).start().await;
     let kind = host_direct_kind(&daemon).await;
     let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
-    let launch = |session: &ResourceObject<TerminalSession>| {
-        session.metadata.annotations.get(flotilla_resources::terminal_records::LAUNCH_ANNOTATION).cloned()
-    };
-    let running = |session: &ResourceObject<TerminalSession>| {
-        session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy)
-            && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Running)
-    };
-    let first = daemon.wait("the coder's session", running).await;
+    let running = |row: &Row| text(row, "convoy") == convoy && text(row, "state") == "Realised";
+    let first = daemon.wait_row("the coder's session", "terminal_session", "", running).await;
     assert!(daemon.lose_crew(&convoy, "coder"), "the coder's session vanishes from its pool");
-    daemon
-        .wait("the coder relaunched", |session: &ResourceObject<TerminalSession>| running(session) && launch(session) != launch(&first))
-        .await;
+    let relaunched = |row: &Row| running(row) && text(row, "resource.name") != text(&first, "resource.name");
+    daemon.wait_row("the coder relaunched", "terminal_session", "", relaunched).await;
     assert_eq!(daemon.counts().sessions_launched, 2, "the coder relaunched once: {:?}", daemon.counts());
     let phase = daemon.get::<Convoy>(&convoy).await.and_then(|found| found.status).map(|status| status.phase);
     assert_eq!(phase, Some(ConvoyPhase::Active));
@@ -1034,10 +1021,7 @@ async fn a_host_direct_crew_launches_in_the_fleet_pool_after_a_process_restart()
     let kind = host_direct_kind(&daemon).await;
     let convoy = daemon.dispatch(CrewMix::Coder, &kind).await;
     daemon
-        .wait("the coder's session", |session: &ResourceObject<TerminalSession>| {
-            session.metadata.labels.get(flotilla_resources::CONVOY_LABEL) == Some(&convoy)
-                && session.status.as_ref().is_some_and(|status| status.phase == TerminalSessionPhase::Running)
-        })
+        .wait_row("the coder's session", "terminal_session", "", |row| text(row, "convoy") == convoy && text(row, "state") == "Realised")
         .await;
     assert_eq!(daemon.counts().sessions_launched, 1, "the coder launched in the fleet's pool: {:?}", daemon.counts());
 }

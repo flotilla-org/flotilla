@@ -1,15 +1,9 @@
-use std::collections::BTreeMap;
-
 use chrono::{TimeZone, Utc};
 use flotilla_messaging::*;
-use flotilla_protocol::NodeId;
 use flotilla_resources::{
-    Convoy, ConvoySpec, CrewDefaults, FleetDesignation, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference,
-    MessageRelation, MessageSpec, MessageStatus, ObjectMeta, Project, ProjectSpec, ReadResourceList, ReadResourceObject, Resource,
-    ResourceObject, ResourceProvenance, RoleDefinition, RoleSubscription, TerminalSession, TerminalSessionPhase, TerminalSessionStatus,
-    CONVOY_LABEL, ENSURED_FROM_ANNOTATION, ROLE_LABEL, VESSEL_LABEL, VESSEL_REF_LABEL,
+    Convoy, ConvoySpec, InputMeta, Message, MessageExpectation, MessagePhase, MessageReference, MessageRelation, MessageSpec,
+    MessageStatus, ObjectMeta, ReadResourceObject, Resource, ResourceObject, ResourceProvenance,
 };
-use flotilla_store::{CascadeCatalog, CascadeDeclarations, ViewSnapshot};
 use hegel::generators as gs;
 
 fn at(seconds: i64) -> chrono::DateTime<Utc> {
@@ -83,15 +77,15 @@ fn delivery_guards_distinguish_intents() {
     other.delivery_condition = Some("convoy/work .status.phase == Landed".parse().unwrap());
     assert!(!current.same_intent(&other));
 }
-fn object<R: Resource>(name: &str, labels: &[(&str, &str)], annotations: &[(&str, &str)], spec: R::Spec) -> ResourceObject<R> {
-    let pairs = |pairs: &[(&str, &str)]| pairs.iter().map(|(key, value)| ((*key).to_owned(), (*value).to_owned())).collect();
+
+fn object<R: Resource>(name: &str, spec: R::Spec) -> ResourceObject<R> {
     ResourceObject {
         metadata: ObjectMeta {
             name: name.into(),
             namespace: "flotilla".into(),
             resource_version: "1".into(),
-            labels: pairs(labels),
-            annotations: pairs(annotations),
+            labels: Default::default(),
+            annotations: Default::default(),
             owner_references: Vec::new(),
             finalizers: Vec::new(),
             deletion_timestamp: None,
@@ -105,235 +99,6 @@ fn object<R: Resource>(name: &str, labels: &[(&str, &str)], annotations: &[(&str
 
 fn local<R: Resource>(object: ResourceObject<R>) -> ReadResourceObject<R> {
     ReadResourceObject { object, provenance: ResourceProvenance::Local }
-}
-
-fn holder_spec(convoy: &str, role: &str) -> flotilla_resources::TerminalSessionSpec {
-    use flotilla_resources::{Selector, TerminalBrief, TerminalCrewContext, TerminalSessionSource, TerminalSessionSpec};
-    TerminalSessionSpec::builder()
-        .env_ref("host-direct".into())
-        .role(role.into())
-        .cwd("/workspace".into())
-        .pool("cleat".into())
-        .source(TerminalSessionSource::Agent {
-            selector: Selector::for_capability("coding"),
-            brief: TerminalBrief {
-                path: ".flotilla/briefs/coder.md".into(),
-                content: "work".into(),
-                artifact_digest: None,
-                copies: Vec::new(),
-            },
-            context: Box::new(TerminalCrewContext {
-                namespace: "flotilla".into(),
-                convoy: convoy.into(),
-                vessel_ref: format!("{convoy}-work"),
-            }),
-        })
-        .build()
-}
-
-/// The receiver evidence a batch observes: convoys and the terminal sessions holding their roles.
-#[derive(Default)]
-struct Holders {
-    convoys: Vec<ReadResourceObject<Convoy>>,
-    terminals: Vec<ReadResourceObject<TerminalSession>>,
-}
-
-impl Holders {
-    /// A convoy of `project`, crewed by agents.
-    fn convoy(&mut self, name: &str, project: &str) {
-        let spec = ConvoySpec::builder().workflow_ref("workflow".into()).project_ref(project.into()).build();
-        self.convoys.push(local(object(name, &[], &[], spec)));
-    }
-
-    /// Generation `generation` of `project`'s standing `role`, ensured from `ensure`.
-    fn standing(&mut self, name: &str, project: &str, role: &str, ensure: &str, generation: u64) {
-        let spec = ConvoySpec::builder()
-            .workflow_ref("workflow".into())
-            .project_ref(project.into())
-            .role(role.into())
-            .generation(generation)
-            .build();
-        self.convoys.push(local(object(name, &[], &[(ENSURED_FROM_ANNOTATION, ensure)], spec)));
-    }
-
-    /// An agent session holding `role` on `vessel` of `convoy`.
-    fn session(&mut self, name: &str, convoy: &str, vessel: &str, role: &str) -> &mut ReadResourceObject<TerminalSession> {
-        let labels = [(CONVOY_LABEL, convoy), (VESSEL_LABEL, vessel), (ROLE_LABEL, role)];
-        self.terminals.push(local(object(name, &labels, &[], holder_spec(convoy, role))));
-        self.terminals.last_mut().expect("just pushed")
-    }
-
-    fn snapshot(&self) -> MessageReceiverSnapshot {
-        MessageReceiverSnapshot::from_observations(self.convoys.clone(), self.terminals.clone())
-    }
-
-    /// The same evidence as a home serves it, with `projects` declared.
-    fn view(&self, projects: Vec<ResourceObject<Project>>) -> ViewSnapshot {
-        let mut view = ViewSnapshot::new(Some(NodeId::new("home")));
-        view.insert("flotilla", ReadResourceList { items: self.convoys.clone() }).expect("convoys");
-        view.insert("flotilla", ReadResourceList { items: self.terminals.clone() }).expect("terminals");
-        view.insert("flotilla", ReadResourceList { items: projects.into_iter().map(local).collect() }).expect("projects");
-        view.insert::<FleetDesignation>("flotilla", ReadResourceList { items: Vec::new() }).expect("designations");
-        view.insert::<CrewDefaults>("flotilla", ReadResourceList { items: Vec::new() }).expect("crew defaults");
-        view
-    }
-}
-
-fn receivers(view: &ViewSnapshot) -> ReceiverCatalog {
-    ReceiverCatalog { convoys: view.listed(), terminals: view.listed() }
-}
-
-fn cascade(view: &ViewSnapshot) -> CascadeCatalog {
-    CascadeCatalog { projects: view.listed(), designations: view.keyed(), crew_defaults: view.listed() }
-}
-
-fn terminal_phase(session: &mut ReadResourceObject<TerminalSession>, phase: TerminalSessionPhase) {
-    session.object.status = Some(TerminalSessionStatus { phase, ..Default::default() });
-}
-
-// A role with no holder waits. Resolution reads today's holder, including another home's
-// terminals, and project-level addresses follow the newest admitted standing generation rather
-// than retaining yesterday's session.
-#[tokio::test]
-async fn addresses_resolve_current_holders_after_replication() {
-    let mut holders = Holders::default();
-    let resolve = |holders: &Holders, address: &'static str| {
-        let view = holders.view(Vec::new());
-        async move { resolve_message_receiver(&receivers(&view).reads(), "flotilla", address).await.expect("resolve") }
-    };
-    assert!(resolve(&holders, "flotilla/convoy/work/coder").await.is_none());
-    holders.standing("convoy", "flotilla", "governor", "governor-holder", 1);
-    assert!(resolve(&holders, "flotilla/convoy/work/coder").await.is_none());
-    let remote = holders.session("terminal", "convoy", "work", "coder");
-    remote.provenance = ResourceProvenance::Replica { origin_root: NodeId::new("remote"), last_synced_at: at(20) };
-    let holder = resolve(&holders, "flotilla/convoy/work/coder").await.expect("holder");
-    assert_eq!(holder.object.metadata.name, "terminal");
-    assert!(matches!(holder.provenance, ResourceProvenance::Replica { origin_root, .. } if origin_root == NodeId::new("remote")));
-    // A role with no live standing generation has no holder.
-    assert!(resolve(&holders, "flotilla/coder").await.is_none());
-    // The role's current generation: its newest live convoy ensured from the role's declaration.
-    holders.standing("next-convoy", "flotilla", "coder", "coder-holder", 2);
-    holders.session("new-terminal", "next-convoy", "work", "coder");
-    assert_eq!(resolve(&holders, "flotilla/coder").await.expect("holder").object.metadata.name, "new-terminal");
-}
-
-#[test]
-fn four_part_addresses_select_the_role_within_a_shared_vessel() {
-    let mut holders = Holders::default();
-    holders.convoy("convoy", "flotilla");
-    for role in ["coder", "reviewer"] {
-        holders.session(role, "convoy", "work", role);
-    }
-    let snapshot = holders.snapshot();
-    for role in ["coder", "reviewer"] {
-        assert_eq!(snapshot.resolve(&format!("flotilla/convoy/work/{role}")).unwrap().unwrap().object.metadata.name, role);
-    }
-    assert!(snapshot.resolve("flotilla/convoy/work/absent").unwrap().is_none());
-}
-
-// Principal, system and invalid addresses never resolve an agent terminal, even where one holds
-// the convoy's role.
-#[test]
-fn only_agent_addresses_resolve_a_holder() {
-    let mut holders = Holders::default();
-    holders.convoy("convoy", "flotilla");
-    holders.session("holder", "convoy", "work", "coder");
-    let snapshot = holders.snapshot();
-    assert_eq!(snapshot.resolve("flotilla/convoy/work/coder").expect("resolve").expect("holder").object.metadata.name, "holder");
-    assert!(snapshot.resolve("system:test").expect("system").is_none());
-    assert!(snapshot.resolve("principal:test").expect("principal").is_none());
-    assert!(snapshot.resolve("invalid").is_err());
-}
-
-// A relaunched vessel's earlier session stays listed, ended, beside its successor's (on b0, a
-// launch that gave up, which reads Failed): the live one holds the role. With every launch ended,
-// the newest launch's session does, so a sender learns why it ended rather than meeting two
-// holders.
-#[test]
-fn an_ended_launchs_session_yields_its_role_to_the_relaunch() {
-    let mut holders = Holders::default();
-    holders.convoy("convoy", "flotilla");
-    for (name, launch, phase) in [("aide-1", 1, TerminalSessionPhase::Failed), ("aide-2", 2, TerminalSessionPhase::Running)] {
-        let session = holders.session(name, "convoy", "assist", "aide");
-        session.object.metadata.labels.insert(VESSEL_REF_LABEL.into(), format!("convoy-assist#{launch}"));
-        terminal_phase(session, phase);
-    }
-    assert_eq!(holders.snapshot().resolve("flotilla/convoy/assist/aide").unwrap().expect("holder").object.metadata.name, "aide-2");
-
-    terminal_phase(&mut holders.terminals[1], TerminalSessionPhase::Failed);
-    assert_eq!(holders.snapshot().resolve("flotilla/convoy/assist/aide").unwrap().expect("holder").object.metadata.name, "aide-2");
-}
-
-fn routing_project(name: &str, parent: Option<&str>) -> ResourceObject<Project> {
-    let role = RoleDefinition {
-        subscriptions: Some(vec![RoleSubscription::builder().topic("supervision".into()).subtree(true).build()]),
-        ..Default::default()
-    };
-    let spec = ProjectSpec::builder()
-        .display_name(name.into())
-        .maybe_parent(parent.map(str::to_string))
-        .role_definitions(BTreeMap::from([("guide".into(), role)]))
-        .build();
-    object(name, &[], &[], spec)
-}
-
-/// `project`'s standing guide, its newest generation and so its current one, held by a session.
-fn routing_holder(holders: &mut Holders, project: &str, generation: &str) {
-    let name = format!("{project}-{generation}");
-    let ensure = format!("{project}-holder");
-    let earlier =
-        holders.convoys.iter().filter(|convoy| convoy.object.metadata.annotations.get(ENSURED_FROM_ANNOTATION) == Some(&ensure)).count();
-    holders.standing(&name, project, "guide", &ensure, earlier as u64 + 1);
-    holders.session(&format!("terminal-{name}"), &name, "work", "guide");
-}
-
-// Supervision skips unoccupied parent levels, stops at the nearest subscribed holder, and
-// excludes the sender. Every local/parent presence pair.
-#[tokio::test]
-async fn subscription_supervision_follows_live_parent_chain() {
-    let projects =
-        || vec![routing_project("root", None), routing_project("parent", Some("root")), routing_project("child", Some("parent"))];
-    for (local, parent) in [(false, false), (false, true), (true, false), (true, true)] {
-        let mut holders = Holders::default();
-        routing_holder(&mut holders, "root", "one");
-        if parent {
-            routing_holder(&mut holders, "parent", "one");
-        }
-        if local {
-            routing_holder(&mut holders, "child", "one");
-        }
-        let view = holders.view(projects());
-        let declarations = CascadeDeclarations::load(&cascade(&view), "flotilla").await.expect("declarations");
-        let snapshot = holders.snapshot();
-        let path = supervision_path(&declarations, &snapshot, "child", Some("child/task/work/coder")).expect("path");
-        let expected = if local {
-            "child/guide"
-        } else if parent {
-            "parent/guide"
-        } else {
-            "root/guide"
-        };
-        assert_eq!(path[0].address, expected);
-        let path = supervision_path(&declarations, &snapshot, "child", Some("child/child-one/work/guide")).expect("exclude sender");
-        assert!(!path.iter().any(|contact| contact.address == "child/guide"));
-        let book = crew_address_book(&receivers(&view), &cascade(&view), "flotilla", "child/task/work/coder").await.expect("contacts");
-        assert_eq!(book.supervision[0].address, expected);
-        routing_holder(&mut holders, "root", "two");
-        let view = holders.view(projects());
-        let next = crew_address_book(&receivers(&view), &cascade(&view), "flotilla", "child/task/work/coder").await.expect("refreshed");
-        assert_eq!(next.supervision.last().expect("root").terminal.as_deref(), Some("terminal-root-two"));
-    }
-}
-
-// An unknown Project is a configuration error, distinct from an empty but valid subscription
-// path. It must never be presented as an unoccupied supervisor.
-#[tokio::test]
-async fn unknown_project_contact_query_reports_configuration_error() {
-    let view = Holders::default().view(Vec::new());
-    let book =
-        crew_address_book(&receivers(&view), &cascade(&view), "flotilla", "missing/task/work/coder").await.expect("diagnostic projection");
-    assert_eq!(book.routing_issue.as_deref(), Some("unknown Project `missing`"));
-    assert!(book.supervision.is_empty(), "the routing issue stands in for an unoccupied supervision path");
 }
 
 /// A convoy named `name` in `project`, titled `title`, started by the session of `starter`'s
@@ -350,7 +115,7 @@ fn titled(name: &str, project: &str, title: Option<&str>, starter: Option<(&str,
             .expect("a session address");
         flotilla_protocol::StartedBy { harness: "claude".into(), thread: "t1".into(), call: None, session: session.to_string() }
     });
-    local(object(name, &[], &[], spec))
+    local(object(name, spec))
 }
 
 fn resolved_names(contacts: &TitledContacts) -> Vec<&str> {

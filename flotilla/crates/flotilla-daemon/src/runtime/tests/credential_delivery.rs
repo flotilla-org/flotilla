@@ -64,7 +64,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[transient],
@@ -84,7 +84,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 120 seconds", true)],
@@ -98,7 +98,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 60 seconds", true)],
@@ -108,7 +108,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "an acknowledged attention is not raised again while the same credentials fail");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -120,7 +120,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expires in 90 seconds", true)],
@@ -130,7 +130,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1, "a failure after recovery is told again");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage; expired 5 seconds ago", false)],
@@ -140,7 +140,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert_eq!(open().await.len(), 1);
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -159,7 +159,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     {
         reconcile_credential_refresh_attention_in(
             &*daemon.attentions(),
-            &*surface.queried::<Vessel>(),
+            daemon.lifecycle_reads().as_ref(),
             &*surface.keyed::<Convoy>(),
             NAMESPACE,
             &failing,
@@ -174,7 +174,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     let forgejo = CredentialRefreshError { credential_name: Some("forgejo".to_string()), ..failure("token refused", true) };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true), forgejo],
@@ -184,7 +184,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -194,7 +194,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     assert!(open().await.is_empty(), "a partial fix leaves the acknowledgement standing");
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[],
@@ -206,7 +206,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     episode.set(flotilla_resources::clock::now());
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -220,7 +220,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure("outage", true)],
@@ -234,7 +234,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     tokio::time::advance(Duration::from_secs(1)).await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -247,7 +247,7 @@ async fn credential_refresh_attention_appears_and_clears_on_recovery() {
     acknowledge_all().await;
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &both,
@@ -331,7 +331,7 @@ async fn credential_refresh_attention_reaches_a_vessel_on_a_shared_environment()
     };
     reconcile_credential_refresh_attention_in(
         &*daemon.attentions(),
-        &*surface.queried::<Vessel>(),
+        daemon.lifecycle_reads().as_ref(),
         &*surface.keyed::<Convoy>(),
         NAMESPACE,
         &[failure],
@@ -624,32 +624,28 @@ async fn contained_claude_crew_launches_in_the_home_its_skills_were_pushed_into(
         .lock()
         .await
         .insert(handle.backing_id().to_string(), super::super::environments::ActiveProvisionedEnvironment { handle });
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: env_id.to_string(),
+        vessel: Some(vessel.clone()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+        pool: "fake-terminals".to_string(),
+        cwd: temp.path().display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("claude-code".to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: convoy.clone(),
-                vessel_ref: vessel.clone(),
-            }),
         },
-        cwd: temp.path().display().to_string(),
-        env: BTreeMap::new(),
-        pool: "fake-terminals".to_string(),
     };
 
-    TerminalControllerRuntime { state: Arc::clone(&state) }
-        .ensure_session("terminal-demo-work-coder", &first_launch("terminal-demo-work-coder"), (&spec).into(), &[])
-        .await
-        .expect("launch");
+    TerminalControllerRuntime { state: Arc::clone(&state) }.ensure_session(&requested(&spec), &[]).await.expect("launch");
 
     let ensured = pool.ensured.lock().await;
     let [launch] = ensured.as_slice() else { panic!("expected one launch") };
@@ -1156,7 +1152,7 @@ async fn credential_attention_reads_only_the_convoys_it_may_tell() {
         Arc::clone(&reads),
         super::super::credentials::reconcile_credential_refresh_attention_in(
             home.messages.primitives().as_ref(),
-            &*surface.queried::<Vessel>(),
+            home.convoys.reads().as_ref(),
             &*surface.keyed::<Convoy>(),
             "flotilla",
             &[failure],

@@ -15,6 +15,7 @@ use flotilla_observation::sources::{
 };
 use flotilla_provisioning::engine::checkout_actuator::BranchLookupError;
 use flotilla_resources::address::{remote_change_request_subject, same_subject};
+use flotilla_resources::terminal_records::TerminalRecord;
 #[cfg(test)]
 use flotilla_resources::ProjectSpec;
 use flotilla_vcs::forge_credentials::{ForgeCredentialRunner, GitHttpCredentials};
@@ -41,6 +42,7 @@ mod composed_attentions;
 pub mod decided;
 pub mod local_host;
 pub mod memory_tables;
+mod vessel_table;
 use flotilla_executor::executor_actions;
 use flotilla_projections::projections_actions;
 
@@ -86,11 +88,11 @@ use flotilla_resources::{
     CheckoutSpec as ResourceCheckoutSpec, Clock, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyRepositorySpec, ConvoyStatusPatch,
     CredentialConsumer, CredentialGrant, CredentialSource, CredentialSpec, Forge, ForgeKind, Host as ResourceHost, InputMeta,
     IssueSourceResolution, IssueSourceUnavailable, LandingCredentialScope, ObservedChangeRequestState, Project, ReadWatchEvent, Repository,
-    RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock,
-    TerminalSessionTarget, TurnDeliveryRung, WorkflowTemplate, WorkflowTemplateSpec,
+    RepositoryIdentity, RepositoryKey, RepositorySpec, ResourceError, ResourceObject, ResourceProvenance, SystemClock, TurnDeliveryRung,
+    WorkflowTemplate, WorkflowTemplateSpec,
 };
 #[cfg(test)]
-use flotilla_resources::{ConditionValue, TerminalSessionIdentity};
+use flotilla_resources::{terminal_session_name, ConditionValue};
 use flotilla_store::keyed_table::KeyedTable;
 use flotilla_store::kind_ports::{ApplyMeta, KindKeyed, KindListed};
 use flotilla_store::resolve_project_issue_sources;
@@ -817,6 +819,7 @@ pub struct InProcessDaemon {
     local_host_identity: std::sync::OnceLock<local_host::LocalHostIdentity>,
     /// The tables the daemon runtime serves from this host's memory.
     memory_tables: std::sync::Mutex<Vec<Arc<dyn memory_tables::MemoryTable>>>,
+    vessel_table: Arc<vessel_table::VesselTable>,
     keyed_tables: std::sync::Mutex<Vec<Arc<dyn KeyedTable>>>,
     dispatch_board_cache: dispatch_board::DispatchBoardCache,
     /// VCS capabilities are selected once for each checkout in its execution environment.
@@ -1016,7 +1019,7 @@ pub trait OperatorReconciler: Send + Sync {
 #[async_trait]
 pub trait SshHostVesselAccess: Send + Sync {
     /// The runner for commands and files in the session's vessel.
-    async fn runner(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<dyn CommandRunner>, String>>;
+    async fn runner(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>>;
 }
 
 #[async_trait]
@@ -1600,8 +1603,7 @@ impl InProcessDaemon {
             flotilla_crew::leaf_engine::LeafReads {
                 home: local_node_id.clone(),
                 convoys: resource_reads.queried(),
-                vessels: resource_reads.queried(),
-                terminals: resource_reads.queried(),
+                sessions: Arc::clone(&lifecycle_reads) as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
                 change_requests: resource_reads.queried(),
                 issues: resource_reads.queried(),
                 artifacts: resource_reads.queried(),
@@ -1619,10 +1621,13 @@ impl InProcessDaemon {
         )
         .with_clock(Arc::clone(&clock))
         .with_charter_brief_renderer(Arc::new(flotilla_crew::charter_notifications::LiveCharterBriefRenderer::new(
-            receiver_catalog(&resource_reads),
+            receiver_catalog(&resource_reads, lifecycle_reads.clone()),
             cascade_catalog(&resource_reads),
             Arc::clone(&config),
         )));
+        let vessel_table = Arc::new(vessel_table::VesselTable::new(
+            lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>
+        ));
         let admission_free_space_path = config.state_dir().as_path().to_path_buf();
         let aggregator_projection_state = AggregatorProjectionState::new();
         let repository_change_requests = Arc::new(RwLock::new(HashMap::new()));
@@ -1644,16 +1649,11 @@ impl InProcessDaemon {
                 .accounts(accounts.clone() as Arc<dyn flotilla_resources::account_access::AccountRecords>)
                 .message_path(Arc::clone(&crew_message_path))
                 .convoy_engine(Arc::clone(&convoy_engine_path))
-                .vessel_seats(Arc::new(flotilla_store::EngineVesselSeats::new(
-                    lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>
-                )))
                 .capability_cards(flotilla_crew::crew_capabilities::CapabilityCardTracker::with_message_path(Arc::clone(
                     &crew_message_path,
                 )))
                 .reads(flotilla_crew::crew_ops::CrewReads {
                     convoys: resource_reads.queried(),
-                    terminals: resource_reads.queried(),
-                    vessels: resource_reads.keyed(),
                     projects: resource_reads.keyed(),
                     designations: resource_reads.keyed(),
                     crew_defaults: resource_reads.queried(),
@@ -1731,7 +1731,8 @@ impl InProcessDaemon {
             issue_query_port: Arc::clone(&issue_query_port),
             forge_budgets,
             local_host_identity: std::sync::OnceLock::new(),
-            memory_tables: std::sync::Mutex::default(),
+            memory_tables: std::sync::Mutex::new(vec![Arc::clone(&vessel_table) as Arc<dyn memory_tables::MemoryTable>]),
+            vessel_table,
             keyed_tables: std::sync::Mutex::default(),
             checkout_providers: Arc::clone(&checkout_providers),
             checkout_namespace_changes: tokio::sync::watch::channel(()).0,
@@ -1743,7 +1744,7 @@ impl InProcessDaemon {
             admission: ConvoyAdmission::builder()
                 .lifecycle_reads(lifecycle_reads.clone() as Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>)
                 .accounts(accounts.clone() as Arc<dyn flotilla_resources::account_access::AccountRecords>)
-                .kinds(admission_kinds(&resource_reads))
+                .kinds(admission_kinds(&resource_reads, lifecycle_reads.clone()))
                 .home(local_node_id.clone())
                 .discovered_checkouts(discovered_checkouts.clone())
                 .config(Arc::clone(&config))
@@ -1993,15 +1994,15 @@ impl InProcessDaemon {
     /// The runner for a session's files: its vessel's agent on an SSH
     /// host (#3792), otherwise its environment's runner. `None` when neither
     /// is known; an error when the vessel's agent cannot be reached.
-    pub async fn command_runner_for_session(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<dyn CommandRunner>, String>> {
+    pub async fn command_runner_for_session(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>> {
         let access = self.ssh_host_vessels.read().expect("SSH host vessels lock poisoned").clone();
         if let Some(runner) = match access {
-            Some(access) => access.runner(spec).await,
+            Some(access) => access.runner(launch).await,
             None => None,
         } {
             return Some(runner);
         }
-        self.command_runner_for_environment_ref(&spec.env_ref).map(Ok)
+        self.command_runner_for_environment_ref(&launch.environment).map(Ok)
     }
 
     pub async fn set_work_credential_reconciler(&self, reconciler: Arc<dyn WorkCredentialReconciler>) {
@@ -2635,15 +2636,11 @@ impl InProcessDaemon {
         self.lifecycle_reads.install(Arc::clone(&reads))?;
         // A convoy's change request stays demanded until the checkouts it holds are released.
         self.change_request_observer.install_lifecycle_reads(Arc::clone(&reads))?;
-        // The TerminalSession, Vessel and Convoy reads of every reader are served from the engine's
-        // records.
-        let views: [Arc<dyn flotilla_store::ServesKinds>; 3] = [
-            Arc::new(flotilla_store::TerminalViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
-            Arc::new(flotilla_store::VesselViews::new(self.listed::<ResourceConvoy>(), DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
-            Arc::new(flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads))),
-        ];
-        for view in views {
-            install_engine_port(&self.resource_reads, view)?;
+        // The Convoy reads of every reader are served from the engine's records.
+        let convoys = flotilla_store::ConvoyViews::new(DEFAULT_PROVISIONING_NAMESPACE, Arc::clone(&reads));
+        install_engine_port(&self.resource_reads, Arc::new(convoys))?;
+        if tokio::runtime::Handle::try_current().is_ok() {
+            self.vessel_table.follow();
         }
         // A port serving no checkouts holds no checkout lifetimes to follow; the follower runs on
         // the runtime composing this daemon.
@@ -4840,12 +4837,7 @@ impl InProcessDaemon {
     /// Where the session of the crew member `context` names runs.
     pub async fn crew_session_home(&self, context: &CrewCommandContext) -> Result<crate::command_target::TargetHost, String> {
         let routing = self.resolve_crew_routing_context(context).await?;
-        let session = CommandAction::ResourceReconcileNow {
-            namespace: routing.command_context.namespace.expect("resolved namespace"),
-            kind: "TerminalSession".into(),
-            name: routing.session_name.ok_or("capabilities requires a live crew session")?,
-        };
-        let origin = self.resource_mutation_origin(&session).await?;
+        let origin = self.session_origin(&routing.session_name.ok_or("capabilities requires a live crew session")?)?;
         Ok(origin.map_or(crate::command_target::TargetHost::Local, crate::command_target::TargetHost::Node))
     }
 
@@ -4866,6 +4858,7 @@ impl InProcessDaemon {
             name,
             card,
             self.crew.capability_cards(),
+            self.lifecycle_reads().as_ref(),
         )
         .await
     }
@@ -4906,8 +4899,8 @@ impl InProcessDaemon {
     async fn inspect_session_checkouts(&self, namespace: &str, session: &str) -> Result<(), String> {
         let primitives = self.message_primitives();
         let session =
-            self.keyed::<flotilla_resources::TerminalSession>().get(namespace, session).await.map_err(|error| error.to_string())?;
-        let (environment, cwd) = (session.spec.env_ref.clone(), std::path::PathBuf::from(&session.spec.cwd));
+            self.lifecycle_reads().terminals()?.get(session, None)?.ok_or_else(|| format!("no terminal session {session} here"))?;
+        let (environment, cwd) = (session.environment.clone(), std::path::PathBuf::from(&session.cwd));
         let reads = self.lifecycle_reads();
         let launches = tokio::task::spawn_blocking(carry(move || reads.checkouts()?.in_environment(&environment, None)))
             .await
@@ -4925,7 +4918,7 @@ impl InProcessDaemon {
     }
 
     pub async fn crew_handoff_internal(&self, requested: &CrewCommandContext, target: &str, message: &str) -> Result<(), String> {
-        self.crew.handoff(requested, target, message, &crew_catalog(&self.resource_reads)).await
+        self.crew.handoff(requested, target, message, &crew_catalog(&self.resource_reads, self.lifecycle_reads())).await
     }
 
     pub async fn convoy_resume_internal(
@@ -5239,15 +5232,12 @@ impl InProcessDaemon {
             (Some(format!("{project}/{role}")), None)
         };
         if let Some(receiver) = &receiver {
-            let receivers = receiver_reads(&self.resource_reads);
+            let receivers = receiver_reads(&self.resource_reads, self.lifecycle_reads());
             let holder = off_frame(|| flotilla_messaging::resolve_message_receiver(&receivers, namespace, receiver))
                 .await
                 .map_err(|error| error.to_string())?;
             if let Some(holder) = holder {
-                return Ok(Some(match holder.provenance {
-                    ResourceProvenance::Local => self.node_id.clone(),
-                    ResourceProvenance::Replica { origin_root, .. } => origin_root,
-                }));
+                return Ok(Some(holder.origin().map_or_else(|| self.node_id.clone(), NodeId::new)));
             }
         }
         // An admitted vessel has a home before its agent starts. This lets its
@@ -5603,7 +5593,7 @@ impl InProcessDaemon {
             crew: Arc::clone(&self.crew),
             subjects: self.convoy_subjects(),
             convoys: self.resource_reads.queried(),
-            catalog: crew_catalog(&self.resource_reads),
+            catalog: crew_catalog(&self.resource_reads, self.lifecycle_reads()),
         }
     }
 
@@ -6394,12 +6384,18 @@ fn source_ownership(
     }
 }
 
-fn receiver_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverReads {
-    flotilla_messaging::ReceiverReads { convoys: reads.queried(), terminals: reads.queried() }
+fn receiver_reads(
+    reads: &flotilla_read_surface::ResourceReads,
+    sessions: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+) -> flotilla_messaging::ReceiverReads {
+    flotilla_messaging::ReceiverReads { convoys: reads.queried(), sessions }
 }
 
-fn receiver_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_messaging::ReceiverCatalog {
-    flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() }
+fn receiver_catalog(
+    reads: &flotilla_read_surface::ResourceReads,
+    sessions: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+) -> flotilla_messaging::ReceiverCatalog {
+    flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions }
 }
 
 fn cascade_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_store::CascadeCatalog {
@@ -6407,8 +6403,11 @@ fn cascade_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_sto
 }
 
 /// What the crew commands that resolve every receiver and cascade read.
-fn crew_catalog(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::crew_ops::CrewCatalog {
-    flotilla_crew::crew_ops::CrewCatalog { receivers: receiver_catalog(reads), cascade: cascade_catalog(reads) }
+fn crew_catalog(
+    reads: &flotilla_read_surface::ResourceReads,
+    sessions: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+) -> flotilla_crew::crew_ops::CrewCatalog {
+    flotilla_crew::crew_ops::CrewCatalog { receivers: receiver_catalog(reads, sessions), cascade: cascade_catalog(reads) }
 }
 
 /// The kinds the leaf engine's views follow.
@@ -6419,20 +6418,13 @@ fn leaf_followed(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew:
         designations: Followed::new(reads.listed()),
         projects: Followed::new(reads.listed()),
         convoys: Followed::new(reads.listed()),
-        terminals: Followed::new(reads.listed()),
         change_requests: Followed::new(reads.listed()),
-        vessels: Followed::new(reads.listed()),
         forges: Followed::new(reads.listed()),
     }
 }
 
 fn card_records(reads: &flotilla_read_surface::ResourceReads) -> flotilla_crew::crew_capabilities::CardRecords {
-    flotilla_crew::crew_capabilities::CardRecords {
-        convoys: reads.keyed(),
-        vessels: reads.keyed(),
-        fulfilment_kinds: reads.keyed(),
-        terminals: reads.keyed(),
-    }
+    flotilla_crew::crew_capabilities::CardRecords { convoys: reads.keyed(), fulfilment_kinds: reads.keyed() }
 }
 
 /// What standing-convoy reconciliation reads, from the read surface.
@@ -6451,7 +6443,10 @@ pub fn ensure_reads(reads: &flotilla_read_surface::ResourceReads) -> flotilla_ad
     }
 }
 
-fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_admission::kinds::AdmissionKinds {
+fn admission_kinds(
+    reads: &flotilla_read_surface::ResourceReads,
+    crews: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
+) -> flotilla_admission::kinds::AdmissionKinds {
     flotilla_admission::kinds::AdmissionKinds {
         projects: reads.listed(),
         repositories: reads.listed(),
@@ -6466,9 +6461,8 @@ fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_adm
         credential_grants: reads.listed(),
         credentials: reads.listed(),
         image_layers: reads.listed(),
-        terminals: reads.listed(),
         change_requests: reads.listed(),
-        vessels: reads.listed(),
+        crews,
         dispatch_weights: reads.listed(),
     }
 }

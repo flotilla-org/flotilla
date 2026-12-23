@@ -8,8 +8,8 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::SleepInhibitionHealth;
 use flotilla_resources::{
-    Convoy, ConvoyPhase, Host, HostStatusPatch, ReadResourceObject, ReadWatchEvent, ResourceError, ResourceObject, ResourceProvenance,
-    Vessel,
+    lifecycle_reads::LifecycleReads, vessel_reads, Convoy, ConvoyPhase, Host, HostStatusPatch, ReadResourceObject, ReadWatchEvent,
+    ResourceError, ResourceObject, ResourceProvenance,
 };
 use flotilla_store::{
     apply_status_patch,
@@ -19,6 +19,7 @@ use futures::StreamExt;
 use tokio::{
     io::AsyncReadExt,
     process::{Child, Command},
+    sync::broadcast::error::RecvError,
 };
 use tracing::{error, info, warn};
 
@@ -63,7 +64,7 @@ trait SleepInhibitor: Send {
 /// it watches them listed.
 pub(super) struct SleepInhibitorReads {
     pub convoys: Arc<dyn KindListed<Convoy>>,
-    pub vessels: Arc<dyn KindListed<Vessel>>,
+    pub lifecycles: Arc<dyn LifecycleReads>,
     pub hosts: Arc<dyn KindKeyed<Host>>,
     pub namespace: String,
 }
@@ -78,7 +79,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     mut inhibitor: I,
     mut capability_probe: P,
 ) -> Result<(), ResourceError> {
-    let SleepInhibitorReads { convoys, vessels, hosts, namespace } = reads;
+    let SleepInhibitorReads { convoys, lifecycles, hosts, namespace } = reads;
     let canonical_host_id = flotilla_protocol::CanonicalHostId::resolved(&host_id);
     let host = HostHealthRecord { hosts, namespace: namespace.clone(), host_id };
     let mut health = InhibitionHealthTracker::default();
@@ -100,14 +101,12 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     let listed = convoys.listed(&namespace).await?;
     let mut active_convoys = ActiveConvoys::from_objects(&listed, &canonical_host_id);
 
-    // Vessels are engine-served, whose watches cannot resume from a list either. An event queued
-    // before the list replays a name onto the set in order, so the set ends at the last event.
-    let mut vessel_watch = vessels.watch(&namespace).await?;
-    let listed_vessels = vessels.local(&namespace).await?;
-    let mut active_vessels = ActiveVessels::from_objects(&listed_vessels);
+    // The changes are followed before the first read, so none between the two is missed.
+    let mut vessel_changes = lifecycles.vessels().map_err(ResourceError::other)?.changes();
+    let mut vessels_held = holds_vessels(lifecycles.as_ref()).map_err(ResourceError::other)?;
     maintain_and_publish(
         &mut inhibitor,
-        effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
+        effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
         &mut health,
         &host,
     )
@@ -122,9 +121,11 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                 match event {
                     Some(Ok(event)) => {
                         active_convoys.apply(event, &canonical_host_id);
+                        // A lost vessel is held until its convoy is over.
+                        vessels_held = holds_vessels(lifecycles.as_ref()).map_err(ResourceError::other)?;
                         maintain_and_publish(
                             &mut inhibitor,
-                            effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
+                            effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
                             &mut health,
                             &host,
                         ).await?;
@@ -140,32 +141,32 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
                     }
                 }
             }
-            event = vessel_watch.next() => {
-                match event {
-                    Some(Ok(event)) => {
-                        active_vessels.apply(event);
+            change = vessel_changes.recv() => {
+                let held = match change {
+                    Ok(_) | Err(RecvError::Lagged(_)) => holds_vessels(lifecycles.as_ref()),
+                    Err(RecvError::Closed) => Err("sleep inhibitor vessel changes ended".to_owned()),
+                };
+                match held {
+                    Ok(held) => {
+                        vessels_held = held;
                         maintain_and_publish(
                             &mut inhibitor,
-                            effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
+                            effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
                             &mut health,
                             &host,
                         ).await?;
                         recheck.as_mut().reset(tokio::time::Instant::now() + health.recheck_interval());
                     }
-                    Some(Err(error)) => {
+                    Err(error) => {
                         maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
-                        return Err(error);
-                    }
-                    None => {
-                        maintain_and_publish(&mut inhibitor, effective_inhibition_required(true, sleep_capability), &mut health, &host).await?;
-                        return Err(ResourceError::other("sleep inhibitor vessel watch ended"));
+                        return Err(ResourceError::other(error));
                     }
                 }
             }
             _ = &mut recheck => {
                 maintain_and_publish(
                     &mut inhibitor,
-                    effective_inhibition_required(active_convoys.required() || active_vessels.required(), sleep_capability),
+                    effective_inhibition_required(active_convoys.required() || vessels_held, sleep_capability),
                     &mut health,
                     &host,
                 ).await?;
@@ -175,35 +176,9 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
     }
 }
 
-#[derive(Default)]
-struct ActiveVessels {
-    names: BTreeSet<String>,
-}
-
-impl ActiveVessels {
-    fn from_objects(objects: &[ResourceObject<Vessel>]) -> Self {
-        Self { names: objects.iter().map(|vessel| vessel.metadata.name.clone()).collect() }
-    }
-
-    /// Only this home's vessels hold its host awake: another home's copies are left out.
-    fn apply(&mut self, event: ReadWatchEvent<Vessel>) {
-        match event {
-            ReadWatchEvent::Added(vessel) | ReadWatchEvent::Modified(vessel) if vessel.provenance == ResourceProvenance::Local => {
-                self.names.insert(vessel.object.metadata.name);
-            }
-            ReadWatchEvent::Deleted(vessel) if vessel.provenance == ResourceProvenance::Local => {
-                self.names.remove(&vessel.object.metadata.name);
-            }
-            ReadWatchEvent::DeletedByName { tombstone, provenance: ResourceProvenance::Local } => {
-                self.names.remove(&tombstone.name);
-            }
-            _ => {}
-        }
-    }
-
-    fn required(&self) -> bool {
-        !self.names.is_empty()
-    }
+/// Whether this home holds a vessel: only its own hold its host awake.
+fn holds_vessels(lifecycles: &dyn LifecycleReads) -> Result<bool, String> {
+    Ok(!vessel_reads::listed_launches_here(lifecycles)?.is_empty())
 }
 
 /// The Host record the inhibitor reports its health on.
@@ -732,7 +707,7 @@ mod tests {
     fn reads(home: &EngineHome) -> SleepInhibitorReads {
         SleepInhibitorReads {
             convoys: home.reads().listed(),
-            vessels: home.reads().listed(),
+            lifecycles: Arc::clone(home.convoys.reads()),
             hosts: home.reads().keyed(),
             namespace: NAMESPACE.to_string(),
         }

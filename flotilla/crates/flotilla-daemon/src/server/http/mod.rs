@@ -224,7 +224,9 @@ impl HttpRouter {
         });
         self.subjects = SubjectTables::new(registry.subjects());
         let verbs = self.verbs.take().unwrap_or_else(|| {
-            let stores = Catalog::stores(self.reads.clone(), table_api::store(&self), self.subjects.clone(), self.incarnation.clone());
+            let memory = self.daemon.as_ref().map(|daemon| daemon.memory_tables()).unwrap_or_default();
+            let stores =
+                Catalog::stores(self.reads.clone(), table_api::store(&self), memory, self.subjects.clone(), self.incarnation.clone());
             let (subjects, undescribed) = verbs::subjects::StoredSubjects::new(stores);
             // A daemon's stores describe every registered subject table; one they cannot would
             // leave its verbs broken, so the daemon refuses to start. A router over bare stores

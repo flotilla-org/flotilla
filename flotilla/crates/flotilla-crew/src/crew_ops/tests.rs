@@ -10,8 +10,8 @@ use flotilla_protocol::HostName;
 use flotilla_provider_runtime::ObservationError;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 use flotilla_resources::{
-    ChangeRequestStatus, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewWorkPhase, InputMeta, Selector, TerminalBrief,
-    WorkflowSnapshot,
+    lifecycle_reads::LifecycleReads, terminal_reads, ChangeRequestStatus, Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource,
+    CrewWorkPhase, InputMeta, Selector, TerminalBrief, WorkflowSnapshot,
 };
 
 use crate::engine_home::EngineHome;
@@ -205,9 +205,9 @@ async fn admit_crewed(engine: &EngineHome, crewed: &Crewed<'_>) -> (String, Stri
 }
 
 /// Every receiver and cascade declaration `reads` serves, as the crew commands take them.
-fn catalog(reads: &ResourceReads) -> CrewCatalog {
+fn catalog(reads: &ResourceReads, sessions: Arc<dyn LifecycleReads>) -> CrewCatalog {
     CrewCatalog {
-        receivers: flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() },
+        receivers: flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions },
         cascade: flotilla_store::CascadeCatalog { projects: reads.listed(), designations: reads.keyed(), crew_defaults: reads.listed() },
     }
 }
@@ -310,7 +310,6 @@ async fn build_fixture(
             .leaf_subscriptions(subscriptions)
             // As the composition root wires it: the lifecycle reads serve this home's convoys.
             .lifecycle_reads(Arc::clone(engine.convoys().reads()))
-            .vessel_seats(Arc::new(flotilla_store::EngineVesselSeats::new(engine.reads())))
             .work_credential_reconciler(RwLock::new(Some(reconciler)))
             .clock(Arc::new(flotilla_resources::SystemClock))
             .provisioning_namespace(namespace)
@@ -409,11 +408,11 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
     let lifecycle = &held.engine.fixture().environments;
     let launch = held.launch.as_str();
     lifecycle.request("resume-env", &env, None);
-    crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect("requested may resume");
+    crew.ensure_vessel_backing_available(launch, "work").await.expect("requested may resume");
     lifecycle.finish("resume-env", Ending::Ready("/work"));
-    crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect("ready may resume");
+    crew.ensure_vessel_backing_available(launch, "work").await.expect("ready may resume");
     lifecycle.finish("resume-env", Ending::Lost("/work"));
-    let error = crew.ensure_vessel_backing_available("flotilla", launch, "work").await.expect_err("lost cannot resume");
+    let error = crew.ensure_vessel_backing_available(launch, "work").await.expect_err("lost cannot resume");
     assert!(error.contains("lost, recoverable") && !error.contains("stale"));
 }
 
@@ -423,13 +422,14 @@ async fn resume_reads_environment_lifecycle_without_a_copy() {
 async fn crew_restart_starts_the_next_launch_once() {
     use flotilla_provisioning_testkit::TerminalsFixture;
     let (mut crew, _reads, _, _config) = fixture(CrewWorkPhase::Working).await;
-    let terminals = TerminalsFixture::default();
-    Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = terminals.reads.clone();
+    let engine = flotilla_provisioning_testkit::EngineFixture::default();
+    let terminals = &engine.terminals;
+    Arc::get_mut(&mut crew).expect("unique service").lifecycle_reads = engine.reads();
     let request = TerminalsFixture::agent("v1", "coder", "env");
     let first = terminals.request(&request);
     terminals.ready(&first, "first-runtime", &Default::default());
     terminals.exited(&first, "agent exited with code 0");
-    let stopped = terminals.record(&first).read_view("flotilla", None, None, None);
+    let stopped = terminal_reads::of_launch(engine.reads().as_ref(), terminals.record(&first)).expect("stopped");
     crew.restart_terminal(&stopped).expect("request next");
     let next = terminals.record(&request.session).name;
     assert_ne!(next, first);

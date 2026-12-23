@@ -24,9 +24,10 @@ use flotilla_projections::read_projections::*;
 #[cfg(test)]
 pub(super) async fn crew_message_views(
     reads: &ResourceReads,
+    sessions: &Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     namespace: &str,
 ) -> Result<Vec<flotilla_protocol::query::CrewMessageView>, String> {
-    let receiver_reads = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), terminals: reads.listed() };
+    let receiver_reads = flotilla_messaging::ReceiverCatalog { convoys: reads.listed(), sessions: Arc::clone(sessions) };
     let receivers =
         flotilla_messaging::MessageReceiverSnapshot::load(&receiver_reads, namespace).await.map_err(|error| error.to_string())?;
     message_views(
@@ -45,6 +46,7 @@ mod tests {
     use flotilla_discovery_api::EnvironmentBag;
     use flotilla_protocol::{qualified_path::HostId, EvidenceFreshness, HostSummary, IssueSource, NodeInfo, Relationship, SystemInfo};
     use flotilla_provider_runtime::ProcessCommandRunner;
+    use flotilla_resources::terminal_reads;
     use flotilla_resources::{
         ChangeRequest, ChangeRequestReviewObservation, ChangeRequestSpec, ConvoyPhase, ConvoySpec, CrewWorkState, DeclaredSubject,
         DispatchQueueEntry, FulfilmentKindSpec, HostSpec, InputMeta, Observation, ObservedChangeRequestState, ObservedChecks,
@@ -546,8 +548,7 @@ mod tests {
                 flotilla_crew::leaf_engine::LeafReads {
                     home: node_id.clone(),
                     convoys: resources.queried(),
-                    vessels: resources.queried(),
-                    terminals: resources.queried(),
+                    sessions: Arc::clone(home.convoys.reads()),
                     change_requests: resources.queried(),
                     issues: resources.queried(),
                     artifacts: resources.queried(),
@@ -1018,9 +1019,10 @@ mod tests {
         );
 
         let engine = flotilla_provisioning_testkit::EnvironmentFixture::default();
+        let sessions = terminal_reads::listed(fixture.lifecycles.as_ref()).expect("sessions");
         let merged_rows = fixture
             .fleet
-            .rows(&ProjectionReads::live(&fixture.resources), "flotilla", &fixture.registry, engine.reads.as_ref())
+            .rows(&ProjectionReads::live(&fixture.resources), &sessions, "flotilla", &fixture.registry, engine.reads.as_ref())
             .await
             .expect("fleet rows");
         assert_eq!(merged_rows.len(), 1, "unmapped origin must not create a phantom host row");
@@ -1833,7 +1835,7 @@ mod tests {
                 }
             }
             let (launch, crew) = target.expect("the target");
-            fixture.resources.listed::<flotilla_resources::TerminalSession>().local("flotilla").await.expect("the session views");
+            terminal_reads::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
             let mut costs = Vec::new();
             for (project, crew, convoy) in
                 [(Some("app"), None, None), (None, Some(crew.as_str()), None), (None, None, Some(launch.as_str()))]
@@ -1912,7 +1914,7 @@ mod tests {
                     )
                     .await;
             }
-            fixture.resources.listed::<flotilla_resources::TerminalSession>().local("flotilla").await.expect("the session views");
+            terminal_reads::listed(fixture.lifecycles.as_ref()).expect("the held sessions");
             let (explanation, reads) = measure(fixture.projections().explain_convoy("flotilla", "guide@flotilla")).await;
             let explanation = explanation.expect("explain");
             assert_eq!(
@@ -1939,13 +1941,13 @@ mod tests {
         // A reply is awaited, so the delivered message stays open and is listed.
         intent.expectation = flotilla_messaging::IntentExpectation::Reply;
         home.primitives().admit("view", &intent).await.expect("admit");
-        let pending = super::crew_message_views(&resources, "flotilla").await.expect("waiting view");
+        let pending = super::crew_message_views(&resources, engine.convoys.reads(), "flotilla").await.expect("waiting view");
         assert_eq!(pending[0].phase, "deliverable");
         assert!(pending[0].reason.as_deref().is_some_and(|reason| !reason.is_empty()));
         assert!(pending[0].crew_id.is_none());
         // The receiving session takes the message and its receipt is recorded.
         home.deliver_turn("flotilla/coder", "view", "session-coder").await;
-        let delivered = super::crew_message_views(&resources, "flotilla").await.expect("delivered view");
+        let delivered = super::crew_message_views(&resources, engine.convoys.reads(), "flotilla").await.expect("delivered view");
         assert_eq!(delivered[0].phase, "delivered");
         assert_eq!(delivered[0].crew_id.as_deref(), Some("session-coder"));
         assert_eq!(delivered[0].session.as_deref(), Some("session-coder"));
@@ -1967,7 +1969,7 @@ mod tests {
             home.primitives().admit(name, &intent).await.expect("admit");
         }
         home.deliver_turn("flotilla/coder", "settled", "session-coder").await;
-        let views = super::crew_message_views(&resources, "flotilla").await.expect("message views");
+        let views = super::crew_message_views(&resources, engine.convoys.reads(), "flotilla").await.expect("message views");
         assert_eq!(views.iter().map(|view| view.name.as_str()).collect::<Vec<_>>(), ["waiting"]);
     }
 }

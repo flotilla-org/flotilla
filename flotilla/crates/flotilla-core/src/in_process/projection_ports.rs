@@ -7,6 +7,7 @@ use flotilla_issue_tracker::IssueProvider;
 use flotilla_projections::{ports::EnvironmentSummaries, read_projections::LeafSubscriptionRead, IssueMaterializationResolver};
 use flotilla_protocol::{EnvironmentInfo, IssueSource, QueryScope, ToolInventory};
 use flotilla_provider_runtime::ObservationError;
+use flotilla_resources::terminal_reads::TerminalRead;
 use flotilla_resources::{normalize_issue_source, LeafFiringRecord, LeafSubscriptionRow, ResolvedIssueSourceBinding};
 
 use super::InProcessDaemon;
@@ -84,7 +85,7 @@ impl flotilla_projections::read_projections::MessageReceiverLoader for MessageRe
         &self,
         namespace: &str,
         convoys: Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Convoy>>,
-        terminals: Vec<flotilla_resources::ReadResourceObject<flotilla_resources::TerminalSession>>,
+        terminals: Vec<TerminalRead>,
         receivers: &[String],
         named: &[(String, String)],
     ) -> Result<Box<dyn flotilla_projections::read_projections::MessageReceiverRead>, String> {
@@ -103,16 +104,13 @@ pub(super) struct MessageReceiverEvidence(
     pub Option<Vec<flotilla_resources::ReadResourceObject<flotilla_resources::Message>>>,
 );
 impl flotilla_projections::read_projections::MessageReceiverRead for MessageReceiverEvidence {
-    fn terminals(&self) -> &[flotilla_resources::ReadResourceObject<flotilla_resources::TerminalSession>] {
+    fn terminals(&self) -> &[TerminalRead] {
         self.0.terminals()
     }
     fn may_address_convoy(&self, address: &str, project: &str, convoy: &str) -> bool {
         self.0.may_address_convoy(address, project, convoy)
     }
-    fn resolve(
-        &self,
-        address: &str,
-    ) -> Result<Option<flotilla_resources::ReadResourceObject<flotilla_resources::TerminalSession>>, String> {
+    fn resolve(&self, address: &str) -> Result<Option<TerminalRead>, String> {
         self.0.resolve(address).map_err(|e| e.to_string())
     }
     fn messages(&self) -> Option<&[flotilla_resources::ReadResourceObject<flotilla_resources::Message>]> {

@@ -2,6 +2,7 @@
 //! crew's harness thread carries over where the harness is unchanged. Its crew is a feeder of the
 //! dummy harness on a host-direct vessel, so its threads are read off its AgentSessions.
 
+use crate::text;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
@@ -15,10 +16,6 @@ use crate::host_direct_kind;
 const ENSURE: &str = "standing-coder";
 pub(crate) const TERMINAL: &str = "coding=dummy";
 pub(crate) const FEEDER: &str = "coding=dummy:feeder";
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 /// A standing role of the fleet project, its crew the coder mix's.
 pub(crate) struct Standing {
@@ -340,11 +337,7 @@ async fn a_roll_onto_a_change_starts_a_role_stopped_by_failed_launches_again() {
     standing.declare_as(Vec::new(), TERMINAL, Some("role")).await;
     let rolled = standing.roll().await;
     assert!(rolled.contains("presentation: ") && rolled.contains("coder#5"), "{rolled}");
-    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
-        vessel.spec.convoy_ref == convoy
-            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
-    };
-    standing.fleet.wait("the crew started again", ready).await;
+    standing.fleet.wait_row("the crew started again", "vessels", "", crate::ready_vessel_of(&convoy)).await;
     standing.started_again(&convoy).await;
 }
 
@@ -356,11 +349,7 @@ async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() 
     let standing = Standing::start().await;
     standing.declare(vec![standing.repository.key()], TERMINAL).await;
     let convoy = standing.active_convoy().await;
-    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
-        vessel.spec.convoy_ref == convoy
-            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
-    };
-    standing.fleet.wait("the crew's terminal launch ready", ready).await;
+    standing.fleet.wait_row("the crew's vessel ready", "vessels", "", crate::ready_vessel_of(&convoy)).await;
 
     standing.declare(vec![standing.repository.key()], FEEDER).await;
     let rolled = standing.roll().await;
@@ -402,11 +391,7 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
             stalling.metadata.name == convoy && stalling.status.as_ref().is_some_and(stalled)
         })
         .await;
-    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
-        vessel.spec.convoy_ref == convoy
-            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
-    };
-    assert!(standing.fleet.every::<flotilla_resources::Vessel>().await.iter().any(ready), "its vessel still runs");
+    assert!(standing.fleet.rows("vessels", "").await.iter().any(crate::ready_vessel_of(&convoy)), "its vessel still runs");
 
     let failed = standing
         .fleet

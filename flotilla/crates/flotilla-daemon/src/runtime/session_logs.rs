@@ -816,7 +816,7 @@ impl MemoryTable for SessionLogTable {
         set
     }
 
-    fn rows(&self) -> (Vec<Row>, u64) {
+    fn rows(&self) -> Result<(Vec<Row>, u64), String> {
         let streams = self.streams.lock().unwrap_or_else(PoisonError::into_inner);
         let sequence = *self.changes.borrow();
         let rows: Vec<SessionLogs> = streams
@@ -841,7 +841,7 @@ impl MemoryTable for SessionLogTable {
                 }
             })
             .collect();
-        (RowWriter::rows(SESSION_LOGS, &rows).remove(SESSION_LOGS).unwrap_or_default(), sequence)
+        Ok((RowWriter::rows(SESSION_LOGS, &rows).remove(SESSION_LOGS).unwrap_or_default(), sequence))
     }
 
     fn changes(&self) -> watch::Receiver<u64> {

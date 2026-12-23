@@ -323,7 +323,7 @@ async fn a_message_to_an_idle_crew_is_received_at_once_by_its_own_prompt() {
         for name in ["first", "same-text-again"] {
             crew.send(name, "Idle message 1.").await;
             assert!(!crew.crew.delivered(name).await, "{name}: nothing is recorded of it yet");
-            assert_eq!(crew.crew.session_status().delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
+            assert_eq!(crew.crew.session().observation.delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
             crew.play_through("UserPromptSubmit").await;
             assert!(crew.crew.delivered(name).await, "{name} is received, its vessel's clock {behind} behind");
             crew.play_through("Stop").await;
@@ -507,7 +507,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
         settled_passes(&crew, &mut delivery).await;
         assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
         assert_eq!(crew.typed().await.len(), 2, "version {version:?}");
-        assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
+        assert!(crew.crew.session().observation.delivery_unconfirmed_since.is_some(), "their hold is shown");
     }
 }
 
@@ -570,9 +570,9 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
         crew.nudge("nudge").await;
         tokio::time::sleep(2 * HOLD).await;
         assert_eq!(crew.typed().await.len(), 3, "{case}: not typed again while it runs");
-        let status = crew.crew.session_status();
-        assert!(status.delivery_unconfirmed_since.is_some(), "{case}");
-        assert!(status.message.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
+        let held = crew.crew.session().observation;
+        assert!(held.delivery_unconfirmed_since.is_some(), "{case}");
+        assert!(held.delivery_unconfirmable.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
         if roll {
             crew.stop_daemon().await;
         }

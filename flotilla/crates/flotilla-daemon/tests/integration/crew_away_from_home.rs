@@ -5,6 +5,7 @@
 //! virtual time: `there`, the Fleet project's home, where every convoy is admitted, and `here`,
 //! where the convoys' vessels are placed, as on b3 and b5. Crews call through their vessel's
 //! forward, as themselves.
+use crate::text;
 use std::{collections::BTreeMap, time::Duration};
 
 use flotilla_client::crew_verbs;
@@ -20,10 +21,7 @@ use flotilla_protocol::{
     verbs::{Invocation, Invoked, Status},
     CommandAction, CommandValue,
 };
-use flotilla_resources::{
-    Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget, TerminalSession,
-    TerminalSessionSource,
-};
+use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, FulfilmentKind, Host, Project, ResourceObject, SupervisionTarget};
 use serde_json::{json, Value};
 
 /// The kind `here` declares for its own host, through which `there` places vessels on `here`.
@@ -83,29 +81,21 @@ impl Away {
     /// The crew of `role` in convoy `convoy`, once its session runs on `here` and its harness has
     /// named its thread there, as a crew's first hook does before it calls anything.
     async fn crew(&self, convoy: &str, role: &str) -> Crew {
-        let ours = |session: &ResourceObject<TerminalSession>| {
-            session.spec.role == role
-                && matches!(&session.spec.source, TerminalSessionSource::Agent { context, .. } if context.convoy == convoy)
-                && session.status.as_ref().is_some_and(|status| status.crew.is_some())
-        };
-        let session = self.here.wait("the crew's session", ours).await;
-        let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { unreachable!("an agent session") };
-        let socket = self.here.vendor().forward_target(&session.spec.env_ref).expect("the crew's vessel runs on here");
-        let crew_id = session.status.as_ref().and_then(|status| status.crew.as_ref()).expect("its crew").id.clone();
-        let text =
-            |row: &flotilla_protocol::table::Row, column: &str| row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned();
+        let session = crate::crew_terminal(&self.here, convoy, role).await;
+        let crew_id = text(&session, "resource.name").to_owned();
         self.here
             .wait_row("the crew's session identified", "agent_session", "", |row| {
                 text(row, "resource.name") == crew_id && !text(row, "thread_id").is_empty()
             })
             .await;
+        let socket = self.here.vendor().forward_target(text(&session, "environment")).expect("the crew's vessel runs on here");
         let claims = BTreeMap::from([
             ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
-            ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
-            ("FLOTILLA_VESSEL".to_string(), context.vessel_ref.clone()),
+            ("FLOTILLA_CONVOY".to_string(), convoy.to_string()),
+            ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
             ("FLOTILLA_CREW_ROLE".to_string(), role.to_string()),
             ("FLOTILLA_CREW_ID".to_string(), crew_id),
-            ("FLOTILLA_TERMINAL_SESSION".to_string(), session.metadata.name.clone()),
+            ("FLOTILLA_TERMINAL_SESSION".to_string(), text(&session, "launch_of").to_owned()),
         ]);
         Crew { socket, claims }
     }

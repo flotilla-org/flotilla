@@ -7,8 +7,8 @@ use flotilla_protocol::{Leaf, LeafAddress};
 use flotilla_resources::{
     address::{artifact_address, leaf_address, leaf_condition, leaf_record_name},
     evaluate_leaf, expected_change_request_leaves, external_patches, template_leaf, ArtifactLeafSubject, ChangeRequestLeafSubject, Convoy,
-    ConvoyAttention, HoldAct, IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError, ResourceObject, StatusPatch,
-    TerminalSessionSource, ThreeValue, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    ConvoyAttention, HoldAct, IssueLeafSubject, LeafSubject, ObservedChecks, ResourceError, ResourceObject, StatusPatch, ThreeValue,
+    TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule,
 };
 
 use super::stalls::{is_active_change_request_probe, is_conflict_probe, is_merged_settlement_probe, launch_underway};
@@ -618,25 +618,8 @@ impl LeafSubscriptionTable {
                 ConvoyAttention { source: source.to_string(), reason, raised_at: now },
             )
         } else {
-            let sessions = self
-                .inner
-                .reads
-                .terminals
-                .query(
-                    &namespace,
-                    &flotilla_store::StoreQuery::labels(
-                        &BTreeMap::from([
-                            (CONVOY_LABEL.to_string(), convoy_name.to_string()),
-                            (VESSEL_LABEL.to_string(), rule.to.vessel.clone()),
-                            (ROLE_LABEL.to_string(), rule.to.role.clone()),
-                        ]),
-                        true,
-                        true,
-                    ),
-                )
-                .await
-                .map_err(|error| error.to_string())?;
-            if sessions.iter().any(|session| !matches!(session.object.spec.source, TerminalSessionSource::Agent { .. })) {
+            let sessions = flotilla_resources::terminal_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy_name)?;
+            if sessions.iter().any(|session| session.seats(&rule.to.vessel, &rule.to.role) && !session.launch.is_agent()) {
                 return Err(DeliveryError::permanent("turn-delivery target is not an agent"));
             }
             let admission = self.deliver(&request).await?;

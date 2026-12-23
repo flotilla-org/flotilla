@@ -3,7 +3,7 @@ use std::{cmp::Ordering, time::Duration};
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{Leaf, LeafAddress, LeafKind, LeafOperator};
 
-use crate::{Artifact, ChangeRequest, Convoy, CrewWorkPhase, CrewWorkState, Issue, ResourceObject, Vessel, WorkState};
+use crate::{vessel_reads::VesselRead, Artifact, ChangeRequest, Convoy, CrewWorkPhase, CrewWorkState, Issue, ResourceObject, WorkState};
 
 pub const ADMITTED_LEAF_VOCABULARY: &[(&str, &str)] = &[
     ("convoy", ".status.phase"),
@@ -230,7 +230,7 @@ impl LeafSubject for ConvoyLeafSubject<'_> {
     }
 }
 
-pub struct VesselLeafSubject<'a>(pub &'a ResourceObject<Vessel>);
+pub struct VesselLeafSubject<'a>(pub &'a VesselRead);
 
 impl LeafSubject for VesselLeafSubject<'_> {
     fn kind(&self) -> LeafKind {
@@ -239,7 +239,7 @@ impl LeafSubject for VesselLeafSubject<'_> {
 
     fn value(&self, field_path: &str) -> Option<LeafValue> {
         match field_path {
-            ".status.phase" => self.0.status.as_ref().map(|status| LeafValue::Text(format!("{:?}", status.phase))),
+            ".status.phase" => Some(LeafValue::Text(format!("{:?}", self.0.phase))),
             _ => None,
         }
     }

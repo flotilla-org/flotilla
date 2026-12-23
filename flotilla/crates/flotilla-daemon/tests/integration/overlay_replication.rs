@@ -10,7 +10,7 @@ use flotilla_protocol::{FleetStaleness, HostName, QueryId, Relationship, Subject
 use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
     CheckoutSpec, Convoy, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, Host, HostSpec, HostStatus, InputMeta, ObservedCheckoutSpec,
-    Project, ProjectSpec, RepositoryKey, ResourceProvenance, TerminalSessionSource, TerminalSessionSpec,
+    Project, ProjectSpec, RepositoryKey, ResourceProvenance,
 };
 use flotilla_store::kind_ports::ApplyMeta;
 
@@ -443,14 +443,16 @@ async fn remote_checkout_queries_and_independent_attach_targets_follow_their_hos
     );
     let independent = flotilla_daemon_testkit::engine::run_session(
         &feta,
-        "terminal-independent",
-        &TerminalSessionSpec::builder()
-            .env_ref(feta.local_environment_id().to_string())
-            .role("shell".to_string())
-            .source(TerminalSessionSource::Tool { command: "sh".into() })
-            .cwd("/srv/widgets".to_string())
-            .pool("fake-terminals".to_string())
-            .build(),
+        &TerminalLaunchRequest {
+            session: "independent".into(),
+            environment: feta.local_environment_id().to_string(),
+            vessel: None,
+            role: "shell".into(),
+            pool: "fake-terminals".into(),
+            cwd: "/srv/widgets".into(),
+            env: Default::default(),
+            source: TerminalLaunchSource::Tool { command: "sh".into() },
+        },
         &Default::default(),
     );
     // feta's Host as its seed and heartbeat write it: its display name is its host name, which

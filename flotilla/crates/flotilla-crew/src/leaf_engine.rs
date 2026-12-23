@@ -159,8 +159,7 @@ pub trait TurnDeliveryActuator: Send + Sync {
 pub struct LeafReads {
     pub home: flotilla_protocol::NodeId,
     pub convoys: Arc<dyn KindQueried<flotilla_resources::Convoy>>,
-    pub vessels: Arc<dyn KindQueried<flotilla_resources::Vessel>>,
-    pub terminals: Arc<dyn KindQueried<flotilla_resources::TerminalSession>>,
+    pub sessions: Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
     pub change_requests: Arc<dyn KindQueried<flotilla_resources::ChangeRequest>>,
     pub issues: Arc<dyn KindQueried<flotilla_resources::Issue>>,
     pub artifacts: Arc<dyn KindQueried<flotilla_resources::Artifact>>,
@@ -179,9 +178,7 @@ pub struct LeafFollowed {
     pub designations: Followed<flotilla_resources::FleetDesignation>,
     pub projects: Followed<flotilla_resources::Project>,
     pub convoys: Followed<flotilla_resources::Convoy>,
-    pub terminals: Followed<flotilla_resources::TerminalSession>,
     pub change_requests: Followed<flotilla_resources::ChangeRequest>,
-    pub vessels: Followed<flotilla_resources::Vessel>,
     pub forges: Followed<flotilla_resources::Forge>,
 }
 
@@ -195,7 +192,7 @@ impl LeafReads {
     }
 
     fn receiver_reads(&self) -> flotilla_messaging::ReceiverReads {
-        flotilla_messaging::ReceiverReads { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
+        flotilla_messaging::ReceiverReads { convoys: Arc::clone(&self.convoys), sessions: Arc::clone(&self.sessions) }
     }
 }
 

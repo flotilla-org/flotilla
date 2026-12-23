@@ -139,7 +139,8 @@ async fn the_registered_verbs_are_not_broken() {
     let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let registry = crate::runtime::verb_registry(Some(Arc::clone(&daemon)), Some(Arc::new(Unrouted))).expect("each verb registered once");
     let subjects = tables::SubjectTables::new(registry.subjects());
-    let stores = tables::Catalog::stores(daemon.resource_reads(), Some(daemon.decided_store()), subjects, "test".into());
+    let stores =
+        tables::Catalog::stores(daemon.resource_reads(), Some(daemon.decided_store()), daemon.memory_tables(), subjects, "test".into());
     let (subjects, undescribed) = StoredSubjects::new(stores);
     assert!(undescribed.is_empty(), "subject tables a daemon cannot describe: {undescribed:?}");
     let (catalog, unmatched) = Catalog::checked(registry, &subjects);

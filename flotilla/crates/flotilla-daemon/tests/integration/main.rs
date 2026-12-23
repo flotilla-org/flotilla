@@ -73,3 +73,21 @@ async fn host_direct_kind(daemon: &flotilla_daemon_testkit::daemon::TestDaemon) 
     let kind = kinds.iter().find(|kind| kind.spec.realisation == flotilla_resources::FulfilmentRealisation::HostDirect);
     kind.unwrap_or_else(|| panic!("the host's host-direct kind: {kinds:?}")).metadata.name.clone()
 }
+use flotilla_daemon_testkit::daemon::TestDaemon;
+use flotilla_protocol::table::Row;
+
+/// Column `column` of `row` as text; empty where it has none.
+fn text<'a>(row: &'a Row, column: &str) -> &'a str {
+    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
+}
+
+/// The terminal session of `role` in convoy `convoy`, once `daemon`'s `terminal_session` table lists
+/// its launch.
+async fn crew_terminal(daemon: &TestDaemon, convoy: &str, role: &str) -> Row {
+    daemon.wait_row("the crew's session", "terminal_session", "", |row| text(row, "convoy") == convoy && text(row, "role") == role).await
+}
+
+/// Whether `vessel`, a row of the `vessels` table, is convoy `convoy`'s and ready.
+fn ready_vessel_of(convoy: &str) -> impl Fn(&Row) -> bool + '_ {
+    move |vessel| text(vessel, "spec.convoy_ref") == convoy && text(vessel, "status.phase") == "Ready"
+}

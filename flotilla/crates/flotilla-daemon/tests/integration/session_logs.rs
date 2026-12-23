@@ -1,17 +1,13 @@
 //! A terminal crew's AgentSession is identified with the thread its harness's hooks report, as a
 //! feeder's is with the thread its feeder declares: the key its transcript ships under.
 
+use crate::text;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 
 use crate::{host_direct_kind, lines, logged};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{commands::CommandValue, table::Row, AgentEventType, AgentHarness, AgentHookTerminalRef, CommandAction};
-use flotilla_resources::{ResourceObject, TerminalSession, CONVOY_LABEL};
+use flotilla_protocol::{commands::CommandValue, AgentEventType, AgentHarness, AgentHookTerminalRef, CommandAction};
 use flotilla_session_log_shipper::Generation;
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 /// The transcript of `harness`'s `thread` as the store holds it, once some of it has shipped:
 /// waited for in virtual time.
@@ -53,14 +49,10 @@ async fn a_terminal_crews_hooks_identify_its_session_with_their_thread() {
     let reported: String = name.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect();
     assert_eq!((text(&session, "harness"), text(&session, "thread_id")), ("claude-code", reported.as_str()));
 
-    let terminal = daemon
-        .wait("the crew's terminal", |terminal: &ResourceObject<TerminalSession>| {
-            terminal.metadata.labels.get(CONVOY_LABEL) == Some(&convoy)
-        })
-        .await;
+    let terminal = crate::crew_terminal(&daemon, &convoy, "coder").await;
     let cleared = "5f0c2a9e-1b7d-4c3a-9e8f-0a1b2c3d4e5f";
     let payload = serde_json::json!({ "session_id": cleared, "source": "clear" }).to_string();
-    let terminal = AgentHookTerminalRef { namespace: terminal.metadata.namespace.clone(), session_name: terminal.metadata.name.clone() };
+    let terminal = AgentHookTerminalRef { namespace: "flotilla".into(), session_name: text(&terminal, "launch_of").to_owned() };
     let event = flotilla_agent::hook_event("claude-code", "session-start", payload.as_bytes(), Some(terminal), None).expect("a hook");
     assert_eq!((event.harness.clone(), event.event_type.clone()), (AgentHarness::ClaudeCode, AgentEventType::Started));
     daemon.agent_hook(event).await;

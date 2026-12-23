@@ -1266,8 +1266,8 @@ mod tests {
             "flotilla",
             "resource",
             "watch",
-            "terminalsessions",
-            "session-a",
+            "convoys",
+            "convoy-a",
             "--from-cursor",
             &flotilla_protocol::ResourceCursor::from_position("7", None).to_string(),
             "--json",
@@ -1285,7 +1285,7 @@ mod tests {
                     include_replicas: false,
                     from_cursor: Some(_),
                 })
-            }) if kind == "terminalsessions" && name == "session-a" && namespace == "flotilla"
+            }) if kind == "convoys" && name == "convoy-a" && namespace == "flotilla"
         ));
     }
 

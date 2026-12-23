@@ -57,7 +57,7 @@ async fn display_name_kind_host_refs_receive_this_hosts_facts() {
     )]);
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let facts = observe_fulfilment_facts(
-        &FulfilmentReads::of(&home),
+        &FulfilmentReads::of(&home, home.lifecycle()),
         NAMESPACE,
         host_id,
         &["cleat".to_string()],

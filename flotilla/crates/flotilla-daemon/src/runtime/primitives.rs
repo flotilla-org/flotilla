@@ -55,7 +55,7 @@ use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     lifecycle_reads::ChangeCursor,
     terminal_records::TerminalRecord,
-    DeliveryRefusals, TerminalSessionSource,
+    DeliveryRefusals,
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
@@ -613,10 +613,12 @@ impl MessageDelivery {
     /// The crew session typed into under delivery key `key`, and the convoy role it holds.
     fn seat(&self, key: &str) -> Option<(String, Subject)> {
         self.holders.values().filter(|holder| holder.launch.delivery_key() == key).find_map(|holder| {
-            let HeldLaunch::Terminal { terminal, .. } = &holder.launch else { return None };
-            let TerminalSessionSource::Agent { context, .. } = &terminal.spec.source else { return None };
-            let seat = Subject::ConvoyRole { convoy: context.convoy.clone(), role: terminal.spec.role.clone() };
-            Some((terminal.metadata.name.clone(), seat))
+            let HeldLaunch::Terminal { launch, holder, .. } = &holder.launch else { return None };
+            if !launch.is_agent() {
+                return None;
+            }
+            let seat = Subject::ConvoyRole { convoy: holder.convoy.clone(), role: launch.role.clone() };
+            Some((launch.session_name().to_owned(), seat))
         })
     }
 
@@ -1592,13 +1594,9 @@ impl MessageDelivery {
         }
         let channel = async {
             Ok::<_, String>(match &holder.launch {
-                HeldLaunch::Terminal { terminal, .. } => {
+                HeldLaunch::Terminal { launch, .. } => {
                     let runtime = TerminalControllerRuntime { state: Arc::clone(&self.state) };
-                    let terminal = terminal.as_ref();
-                    Channel::Keystroke {
-                        pool: runtime.pool_for_spec(terminal.into()).await?,
-                        adapter: runtime.adapter_for_spec(terminal.into()).await?,
-                    }
+                    Channel::Keystroke { pool: runtime.pool_for_launch(launch).await?, adapter: runtime.adapter_for_launch(launch).await? }
                 }
                 HeldLaunch::Feeder(launch) => super::fearnought::channel(&self.state, launch).await?,
             })

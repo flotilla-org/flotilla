@@ -7,7 +7,7 @@ use flotilla_protocol::{
     AgentHookEvent, Command, CommandAction, CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message,
     RepoSelector, Request, Response,
 };
-use flotilla_resources::{Artifact, Convoy, ResourceError, TerminalSession};
+use flotilla_resources::{Artifact, Convoy, ResourceError};
 use flotilla_store::load_metrics::{attributed, caller as reads_caller, inherit_or};
 use tracing::{debug, warn, Instrument};
 
@@ -220,19 +220,19 @@ impl<'a> RequestDispatcher<'a> {
             let settings = self.daemon.config_store().load_daemon_config()?;
             let blobs = self.remote_command_router.blob_store()?;
             let reads = self.daemon.resource_reads();
-            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
+            let (artifacts, crews) = (reads.listed::<Artifact>(), self.daemon.lifecycle_reads());
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
-            let session = service.caller_session(caller).await?;
+            let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace: &namespace };
+            let session = service.caller_session(crews.as_ref(), caller)?;
             // A crew's files are read where it runs: through its vessel's
             // agent on an SSH host (#3792).
             let runner = self
                 .daemon
-                .command_runner_for_session((&session).into())
+                .command_runner_for_session(&session.launch)
                 .await
-                .ok_or_else(|| format!("artifact environment {} is unavailable", session.spec.env_ref))?
-                .map_err(|error| format!("artifact environment {}: {error}", session.spec.env_ref))?;
-            let source_path = absolute_crew_path(&source_path, &session.spec.cwd);
+                .ok_or_else(|| format!("artifact environment {} is unavailable", session.launch.environment))?
+                .map_err(|error| format!("artifact environment {}: {error}", session.launch.environment))?;
+            let source_path = absolute_crew_path(&source_path, &session.launch.cwd);
             let temporary = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
             runner.read_file_to(&source_path, temporary.path()).await?;
             if kind == "decision-ledger" && !summary.is_empty() {
@@ -246,7 +246,7 @@ impl<'a> RequestDispatcher<'a> {
                 .body(ArtifactBody::File(temporary.path().to_path_buf()))
                 .build();
             // Validation and storage are the complete submission; settlement needs no forge write.
-            let (name, spec) = service.prepare_put(caller, input, &settings.artifact_retention_days).await?;
+            let (name, spec) = service.prepare_put(crews.as_ref(), caller, input, &settings.artifact_retention_days).await?;
             let store = async {
                 let target = self
                     .daemon
@@ -297,9 +297,9 @@ impl<'a> RequestDispatcher<'a> {
             }
             let blobs = self.remote_command_router.blob_store()?;
             let reads = self.daemon.resource_reads();
-            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
+            let (artifacts, crews) = (reads.listed::<Artifact>(), self.daemon.lifecycle_reads());
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
+            let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace: &namespace };
             let stores = self.daemon.config_store().load_daemon_config()?.blob_stores;
             let artifact = service.artifact_for_reference(&reference).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
@@ -322,14 +322,14 @@ impl<'a> RequestDispatcher<'a> {
                         .and_then(|digest| flotilla_config::artifact_view_url_for_digest(digest.as_str(), &stores))
                 });
             let (runner, destination_path) = if let Some(caller) = self.caller.crew.as_ref() {
-                let session = service.caller_session(caller).await?;
+                let session = service.caller_session(crews.as_ref(), caller)?;
                 let runner = self
                     .daemon
-                    .command_runner_for_session((&session).into())
+                    .command_runner_for_session(&session.launch)
                     .await
-                    .ok_or_else(|| format!("artifact environment {} is unavailable", session.spec.env_ref))?
-                    .map_err(|error| format!("artifact environment {}: {error}", session.spec.env_ref))?;
-                (runner, absolute_crew_path(&destination_path, &session.spec.cwd))
+                    .ok_or_else(|| format!("artifact environment {} is unavailable", session.launch.environment))?
+                    .map_err(|error| format!("artifact environment {}: {error}", session.launch.environment))?;
+                (runner, absolute_crew_path(&destination_path, &session.launch.cwd))
             } else {
                 if !self.authenticated_user {
                     self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {
@@ -361,9 +361,9 @@ impl<'a> RequestDispatcher<'a> {
         let result = Box::pin(async {
             let blobs = self.remote_command_router.blob_store()?;
             let reads = self.daemon.resource_reads();
-            let (artifacts, terminals) = (reads.listed::<Artifact>(), reads.listed::<TerminalSession>());
+            let artifacts = reads.listed::<Artifact>();
             let namespace = self.daemon.provisioning_namespace().await;
-            let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace: &namespace };
+            let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace: &namespace };
             let mut items = service.list(convoy.as_deref(), kind.as_deref(), subject.as_deref()).await?;
             if let Some(caller) = self.caller.crew.as_ref() {
                 let project = self.in_crew_project(caller, items.iter().map(|item| item.spec.convoy.clone()).collect()).await?;

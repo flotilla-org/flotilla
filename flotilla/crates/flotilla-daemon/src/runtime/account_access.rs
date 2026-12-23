@@ -37,7 +37,8 @@ use flotilla_resources::{
         binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
         BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
-    ResourceError, ResourceObject, TerminalSession, TerminalSessionSource,
+    terminal_reads::{self, TerminalRead},
+    ResourceError,
 };
 use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange, lifecycle_reads::RecordChange};
 use flotilla_schema::Identity;
@@ -299,31 +300,23 @@ async fn reconcile_provision(state: &Arc<ControllerRuntimeState>, namespace: &st
 /// The requester's crew sessions here, at `place` where one is named: those whose convoy, role and
 /// access name this binding. Matching by the derived name, not by parsing it, holds whatever the
 /// names contain.
-async fn requester_sessions(
+fn requester_sessions(
     state: &ControllerRuntimeState,
-    namespace: &str,
     binding: &BindingRecord,
     access: &AccessName,
     place: Option<&str>,
-) -> Result<Vec<ResourceObject<TerminalSession>>, String> {
+) -> Result<Vec<TerminalRead>, String> {
     let Some((convoy, role)) = flotilla_resources::account_access::requester_parts(&binding.spec.requester) else { return Ok(Vec::new()) };
-    let sessions = state
-        .daemon
-        .resource_reads()
-        .listed::<TerminalSession>()
-        .local(namespace)
-        .await
-        .map_err(|error| format!("list terminal sessions: {error}"))?;
+    let sessions =
+        terminal_reads::listed(state.daemon.lifecycle_reads().as_ref()).map_err(|error| format!("list terminal sessions: {error}"))?;
     let requester = binding_name(&convoy, &role, access);
     Ok(sessions
         .into_iter()
         .filter(|session| {
-            place.is_none_or(|place| session.spec.env_ref == place)
-                && matches!(
-                    &session.spec.source,
-                    TerminalSessionSource::Agent { context, .. }
-                        if binding_name(&context.convoy, &session.spec.role, access) == requester
-                )
+            session.here
+                && session.launch.is_agent()
+                && place.is_none_or(|place| session.launch.environment == place)
+                && session.convoy().is_some_and(|convoy| binding_name(convoy, session.role(), access) == requester)
         })
         .collect())
 }
@@ -331,12 +324,12 @@ async fn requester_sessions(
 /// A runner that reaches the requester's home at a place.
 async fn place_runner(
     state: &Arc<ControllerRuntimeState>,
-    sessions: &[ResourceObject<TerminalSession>],
+    sessions: &[TerminalRead],
     place: &str,
 ) -> Result<Arc<dyn CommandRunner>, String> {
     let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
     match sessions.first() {
-        Some(session) => runtime.runner_for_spec((&session.spec).into()).await,
+        Some(session) => runtime.runner_for_launch(&session.launch).await,
         None => runtime.runner_for_env(place),
     }
 }
@@ -375,7 +368,7 @@ async fn withdraw(
         .ok_or_else(|| format!("no registered implementation `{}` to remove its copy", spec.plan.implementation))?;
     let access = AccessName(implementation.access().to_string().into());
     let sessions = match state.daemon.account_records().binding(namespace, &spec.binding.name).await? {
-        Some(binding) => requester_sessions(state, namespace, &binding, &access, Some(&spec.place)).await?,
+        Some(binding) => requester_sessions(state, &binding, &access, Some(&spec.place))?,
         None => Vec::new(),
     };
     let launching = still_launching(state, &sessions)?;
@@ -402,13 +395,13 @@ pub(super) async fn forget_landed(dir: &str, runner: &dyn CommandRunner) -> Resu
 /// on the old copy, and only stopped once they run. None once it is done.
 type StillLaunching = BTreeSet<String>;
 
-fn still_launching(state: &ControllerRuntimeState, sessions: &[ResourceObject<TerminalSession>]) -> Result<StillLaunching, String> {
+fn still_launching(state: &ControllerRuntimeState, sessions: &[TerminalRead]) -> Result<StillLaunching, String> {
     let reads = state.daemon.lifecycle_reads();
     let terminals = reads.terminals()?;
     let mut launching = StillLaunching::new();
     for session in sessions {
-        if terminals.get(&session.metadata.name, None)?.is_some_and(|record| matches!(record.reading, LifecycleReading::InProgress)) {
-            launching.insert(session.metadata.name.clone());
+        if terminals.get(session.name(), None)?.is_some_and(|record| matches!(record.reading, LifecycleReading::InProgress)) {
+            launching.insert(session.name().to_owned());
         }
     }
     Ok(launching)
@@ -416,12 +409,12 @@ fn still_launching(state: &ControllerRuntimeState, sessions: &[ResourceObject<Te
 
 /// Stop the running launches of `sessions`. Stopping a launch held here ends its process; the
 /// engine reads it ended at the next probe.
-async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[ResourceObject<TerminalSession>]) -> Result<(), String> {
+async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[TerminalRead]) -> Result<(), String> {
     let reads = state.daemon.lifecycle_reads();
     let terminals = reads.terminals()?;
     let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
     for session in sessions {
-        let Some(record) = terminals.get(&session.metadata.name, None)? else { continue };
+        let Some(record) = terminals.get(session.name(), None)? else { continue };
         let Some(session_id) = record.session_id().map(str::to_owned) else { continue };
         if !matches!(record.reading, LifecycleReading::Ready { .. }) {
             continue;
@@ -446,10 +439,10 @@ async fn stop_unrecorded(state: &Arc<ControllerRuntimeState>, namespace: &str, n
     let access = &ended.spec.requirement;
     let current = accounts.requester_binding(namespace, &convoy, &role, access).await?.filter(|binding| binding.spec.state.value.is_open());
     let mut running_on_it = Vec::new();
-    for session in requester_sessions(state, namespace, &ended, access, None).await? {
+    for session in requester_sessions(state, &ended, access, None)? {
         let moved = match &current {
             Some(current) => accounts
-                .provision(namespace, &provision_name(&current.name, &session.spec.env_ref))
+                .provision(namespace, &provision_name(&current.name, &session.launch.environment))
                 .await?
                 .is_some_and(|provision| provision.spec.delivered.is_some()),
             None => false,
@@ -486,7 +479,7 @@ async fn push_generation(
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to push its generation", spec.plan.implementation))?;
     let access = AccessName(implementation.access().to_string().into());
-    let sessions = requester_sessions(state, namespace, binding, &access, Some(&spec.place)).await?;
+    let sessions = requester_sessions(state, binding, &access, Some(&spec.place))?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
     let placed = placed_material(state, &spec.place, &binding.spec.credential.0, &material).await?;
     implementation.deliver(&spec.home, placed, &*runner).await?;

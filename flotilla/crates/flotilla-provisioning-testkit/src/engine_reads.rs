@@ -1,6 +1,6 @@
 //! The engine's records at one home, as a daemon composes them (#3108): a decided store, its own
-//! kinds' ports and the lifecycle views over its launches, served through a read surface the way
-//! the composition root serves them. Convoy and Message are served by their own paths, which a
+//! kinds' ports served through a read surface the way the composition root serves them, and the
+//! lifecycle readings over its launches. Convoy and Message are served by their own paths, which a
 //! test installs over [`EngineReads::service`] (the engine-convoys and engine-messages testkits).
 
 use std::sync::Arc;
@@ -13,7 +13,7 @@ use flotilla_provisioning::engine::{
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{lifecycle_reads::LifecycleReads, Clock, HostSpec, HostStatus};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_store::{ServesKinds, TerminalViews, VesselViews};
+use flotilla_store::ServesKinds;
 use flotilla_store_testkit::PausedClock;
 
 use crate::{other_home_for, put_host_at_its_home, EngineFixture, OtherHome};
@@ -26,7 +26,7 @@ pub struct EngineReads {
     pub reads: ResourceReads,
     pub service: Arc<Service>,
     pub ports: DecidedPorts,
-    /// The lifecycle records the views read, which a test drives.
+    /// The lifecycle records, which a test drives.
     pub engine: EngineFixture,
     _dir: tempfile::TempDir,
 }
@@ -66,13 +66,10 @@ impl EngineReads {
         let judged = DaemonOwners::new(ownership, Arc::new(std::sync::RwLock::new(namespace.to_owned())));
         ports.owners.install(Arc::new(judged)).expect("owners installed once");
         let engine = EngineFixture::over_service(&service);
-        let lifecycle = engine.reads();
-        serve(&surface, Arc::new(TerminalViews::new(namespace, Arc::clone(&lifecycle))));
-        serve(&surface, Arc::new(VesselViews::new(surface.listed(), namespace, lifecycle)));
         Self { reads: surface, service, ports, engine, _dir: dir }
     }
 
-    /// The lifecycle readings the views serve, which the Convoy path composes with.
+    /// The lifecycle readings: vessels, terminal sessions and what the Convoy path composes with.
     pub fn lifecycle(&self) -> Arc<dyn LifecycleReads> {
         self.engine.reads()
     }

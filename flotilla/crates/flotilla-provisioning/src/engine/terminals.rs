@@ -21,7 +21,6 @@ use flotilla_resources::{
         launched, AgentLaunch, TerminalLaunchFacts as FactsView, TerminalLaunchRequest, TerminalLaunchSource, TerminalObservations,
         TerminalRecord, TerminalRecords, TerminalRenewal,
     },
-    TerminalSession as OldTerminalSession, TerminalSessionSource,
 };
 use flotilla_schema::{Frozen, Kind, Ref, Text, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreHandle};
@@ -58,39 +57,6 @@ pub fn request_of(request: &TerminalLaunchRequest, home: &str) -> Result<Termina
                 brief: Frozen::new(brief.clone()).map_err(|error| format!("freeze the brief: {error}"))?,
             },
         },
-        agent_session: None,
-    })
-}
-
-/// The request old TerminalSession `obj` made at `home`, for its import: a crew session is held
-/// for its vessel, a tool for no one.
-pub fn request_of_old(obj: &flotilla_resources::ResourceObject<OldTerminalSession>, home: &str) -> Result<TerminalSessionRequest, String> {
-    let spec = &obj.spec;
-    let (source, holder) = match &spec.source {
-        TerminalSessionSource::Tool { command } => (Launch::Tool { command: command.as_str().into() }, None),
-        TerminalSessionSource::Agent { selector, brief, context, .. } => {
-            let brief = brief.clone();
-            (
-                Launch::Agent {
-                    capability: selector.capability.as_str().into(),
-                    adapter: selector.adapter.as_deref().map(Text::from),
-                    model: selector.model.as_deref().map(Text::from),
-                    brief: Frozen::new(brief).map_err(|error| format!("freeze the brief: {error}"))?,
-                },
-                Some(Holder::vessel(&context.vessel_ref)),
-            )
-        }
-    };
-    Ok(TerminalSessionRequest {
-        launch_of: obj.metadata.name.as_str().into(),
-        launch: 0,
-        environment: Ref::new(spec.env_ref.clone(), home),
-        holder,
-        role: spec.role.as_str().into(),
-        pool: spec.pool.as_str().into(),
-        cwd: spec.cwd.as_str().into(),
-        env: spec.env.iter().map(|(name, value)| (name.into(), value.into())).collect(),
-        source,
         agent_session: None,
     })
 }

@@ -1,24 +1,16 @@
 use crate::{
-    Message, MessagePhase, ResourceObject, TerminalSession, TerminalSessionPhase, UnmetSettlementExpectation, ROLE_LABEL, VESSEL_LABEL,
+    terminal_reads::{TerminalRead, TerminalState},
+    Message, MessagePhase, ResourceObject, UnmetSettlementExpectation,
 };
 use flotilla_protocol::ExplainedUnmetExpectation;
 use std::collections::BTreeMap;
-pub fn queued_turn_session<'a>(
-    sessions: &'a BTreeMap<String, ResourceObject<TerminalSession>>,
-    vessel: &str,
-    role: &str,
-) -> Option<&'a ResourceObject<TerminalSession>> {
-    sessions.values().find(|session| {
-        session.metadata.labels.get(VESSEL_LABEL).is_some_and(|label| label == vessel)
-            && session.metadata.labels.get(ROLE_LABEL).is_some_and(|label| label == role)
-    })
+/// The session of `role` in work `work` among `sessions`.
+pub fn queued_turn_session<'a>(sessions: &'a BTreeMap<String, TerminalRead>, work: &str, role: &str) -> Option<&'a TerminalRead> {
+    sessions.values().find(|session| session.seats(work, role))
 }
 /// Whether a queued turn's message reached its receiver, and if not, what holds it: the
 /// Message's own delivery evidence when its record is held, else what the receiving session shows.
-pub fn queued_turn_evidence(
-    message: Option<&ResourceObject<Message>>,
-    session: Option<&ResourceObject<TerminalSession>>,
-) -> (bool, String) {
+pub fn queued_turn_evidence(message: Option<&ResourceObject<Message>>, session: Option<&TerminalRead>) -> (bool, String) {
     match message {
         Some(message) => match &message.status {
             Some(status) => queued_message_evidence(status.phase, status.reason.as_deref()),
@@ -37,19 +29,20 @@ pub fn queued_message_evidence(phase: MessagePhase, reason: Option<&str>) -> (bo
 }
 
 /// Whether a queued turn with no message arrived, as its session says; and why not.
-pub fn queued_session_evidence(session: Option<&ResourceObject<TerminalSession>>) -> (bool, String) {
+pub fn queued_session_evidence(session: Option<&TerminalRead>) -> (bool, String) {
     let Some(session) = session else { return (false, "terminal session unavailable".into()) };
-    match session.status.as_ref() {
-        Some(status) if status.delivery_unconfirmed_since.is_some() => {
-            (false, "a turn typed into the session is held unconfirmed; waiting for the agent's record to confirm it".into())
+    let detail = if session.observation.delivery_unconfirmed_since.is_some() {
+        "a turn typed into the session is held unconfirmed; waiting for the agent's record to confirm it".into()
+    } else {
+        match (session.state(), &session.observation.attention) {
+            (TerminalState::Running, Some(attention)) => {
+                format!("attention {:?}; waiting for turn readiness or submission evidence", attention.state)
+            }
+            (TerminalState::Running, None) => "waiting for startup readiness or submission evidence".into(),
+            (state, _) => format!("terminal {state:?}; waiting for startup readiness"),
         }
-        Some(status) if status.phase == TerminalSessionPhase::Running => match &status.attention {
-            Some(attention) => (false, format!("attention {:?}; waiting for turn readiness or submission evidence", attention.state)),
-            None => (false, "waiting for startup readiness or submission evidence".into()),
-        },
-        Some(status) => (false, format!("terminal {:?}; waiting for startup readiness", status.phase)),
-        None => (false, "waiting for terminal startup".into()),
-    }
+    };
+    (false, detail)
 }
 pub fn explain_unmet_expectation(expectation: UnmetSettlementExpectation) -> ExplainedUnmetExpectation {
     match expectation {

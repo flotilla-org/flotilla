@@ -14,9 +14,9 @@ use flotilla_resources::{
     environment_records::EnvironmentRecords,
     image_build_records::ImageBuildRecords,
     lifecycle_reads::{LifecycleReads, ProvisioningKind},
-    terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords},
+    terminal_records::{TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecords},
     vessel_records::VesselRecords,
-    Convoy, ResourceObject, TerminalSessionSource, TerminalSessionSpec,
+    Convoy, ResourceObject,
 };
 use flotilla_schema_sqlite::stream::Service;
 
@@ -111,44 +111,16 @@ impl LifecycleReads for Held {
     }
 }
 
-/// Requests session `name` at `daemon`'s [`engine`] as old TerminalSession `spec` describes it,
-/// returning its launch.
-pub fn request_session(daemon: &InProcessDaemon, name: &str, spec: &TerminalSessionSpec) -> String {
-    engine(daemon).terminals.request(&session_request(name, spec))
+/// Requests `request` at `daemon`'s [`engine`], returning its launch.
+pub fn request_session(daemon: &InProcessDaemon, request: &TerminalLaunchRequest) -> String {
+    engine(daemon).terminals.request(request)
 }
 
-/// The launch request for session `name` that old TerminalSession `spec` describes: a crew's
-/// session is held for its crew context's vessel, a tool for no one.
-pub fn session_request(name: &str, spec: &TerminalSessionSpec) -> TerminalLaunchRequest {
-    let (source, vessel) = match &spec.source {
-        TerminalSessionSource::Tool { command } => (TerminalLaunchSource::Tool { command: command.clone() }, None),
-        TerminalSessionSource::Agent { selector, brief, context, .. } => (
-            TerminalLaunchSource::Agent {
-                capability: selector.capability.clone(),
-                adapter: selector.adapter.clone(),
-                model: selector.model.clone(),
-                brief: brief.clone(),
-            },
-            Some(context.vessel_ref.clone()),
-        ),
-    };
-    TerminalLaunchRequest {
-        session: name.to_owned(),
-        environment: spec.env_ref.clone(),
-        vessel,
-        role: spec.role.clone(),
-        pool: spec.pool.clone(),
-        cwd: spec.cwd.clone(),
-        env: spec.env.clone(),
-        source,
-    }
-}
-
-/// Session `name` running at `daemon`'s [`engine`] as old TerminalSession `spec` describes it:
-/// requested, and realised as pool session `name` with `facts`. Returns its launch.
-pub fn run_session(daemon: &InProcessDaemon, name: &str, spec: &TerminalSessionSpec, facts: &TerminalLaunchFacts) -> String {
-    let launch = request_session(daemon, name, spec);
-    engine(daemon).terminals.ready(&launch, name, facts);
+/// The session `request` names running at `daemon`'s [`engine`]: requested, and realised with
+/// `facts` as the pool session of its own name. Returns its launch.
+pub fn run_session(daemon: &InProcessDaemon, request: &TerminalLaunchRequest, facts: &TerminalLaunchFacts) -> String {
+    let launch = request_session(daemon, request);
+    engine(daemon).terminals.ready(&launch, &request.session, facts);
     launch
 }
 

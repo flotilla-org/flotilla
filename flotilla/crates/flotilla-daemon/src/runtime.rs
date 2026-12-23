@@ -59,12 +59,12 @@ use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, proj
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{
-    host_direct_environment_name, ConditionValue, Convoy, HostCondition, Repository, Resource, ResourceError, Vessel,
+    host_direct_environment_name, lifecycle_reads::LifecycleReads, ConditionValue, Convoy, HostCondition, Repository, Resource,
+    ResourceError,
 };
 use flotilla_schema::Kind;
 use flotilla_store::{
     keyed_table::KeyedTable,
-    kind_ports::KindKeyed,
     load_metrics::{attributed, caller, inherit_or, within, Attributed},
 };
 use tokio::{sync::watch, task::JoinHandle};
@@ -507,6 +507,7 @@ impl DaemonRuntime {
             spawn_host_description_projection_task(Arc::clone(&daemon)),
             spawn_sleep_inhibitor_task(
                 daemon.resource_reads(),
+                daemon.lifecycle_reads(),
                 options.namespace.clone(),
                 profile.host_id.clone(),
                 options.controller_supervision.clone(),
@@ -565,15 +566,8 @@ impl DaemonRuntime {
                         // one removed while this daemon was down.
                         if let Some(vessels) = &ssh_host_vessels {
                             let retired = async {
-                                let reads = daemon.resource_reads();
-                                let (vessel_records, sessions) = (reads.keyed(), reads.queried());
-                                let live = ssh_host_vessels::VesselLiveness::read(
-                                    &*vessel_records,
-                                    &*sessions,
-                                    &namespace,
-                                    ssh.environment_id.as_str(),
-                                )
-                                .await?;
+                                let reads = daemon.lifecycle_reads();
+                                let live = ssh_host_vessels::VesselLiveness::read(reads.as_ref(), ssh.environment_id.as_str())?;
                                 vessels.retire_absent(&ssh, &live).await
                             }
                             .await;
@@ -1220,11 +1214,7 @@ fn spawn_environment_controller(state: &Arc<ControllerRuntimeState>, engine: &Pr
         StoreReads::new(service.store()),
         home,
         engine.environment_facts.clone(),
-        Arc::new(VesselLaunchEnvironment {
-            vessels: state.daemon.resource_reads().keyed(),
-            convoys: state.daemon.resource_reads().keyed(),
-            namespace: state.namespace.clone(),
-        }),
+        Arc::new(VesselLaunchEnvironment { lifecycles: state.daemon.lifecycle_reads() }),
     );
     match Controller::start(
         Arc::clone(&engine.environments),
@@ -1471,7 +1461,6 @@ fn spawn_checkout_controller(
     let actuator = CheckoutActuator::new(
         Arc::new(checkouts::EngineCheckoutProvider { routing }),
         Arc::new(checkouts::ConvoyHolderInputs {
-            vessels: state.daemon.resource_reads().keyed(),
             convoys: state.daemon.resource_reads().keyed(),
             forges: state.daemon.resource_reads().queried(),
             namespace: state.namespace.clone(),
@@ -1512,12 +1501,11 @@ fn spawn_checkout_controller(
 /// This home's vessel planner over `reads` in `namespace`.
 fn vessel_planning(state: &Arc<ControllerRuntimeState>, reads: &ResourceReads, namespace: &str) -> VesselPlanning {
     let planning = VesselPlanningReads {
-        vessels: reads.keyed(),
         convoys: reads.keyed(),
         repositories: reads.keyed(),
         kinds: reads.keyed(),
         artifacts: reads.keyed(),
-        receivers: receiver_catalog(reads),
+        receivers: receiver_catalog(reads, state.daemon.lifecycle_reads()),
         cascade: cascade_catalog(reads),
     };
     VesselPlanning::new_with_config_dir(
@@ -1719,15 +1707,13 @@ fn spawn_access_delivery_controller(state: &Arc<ControllerRuntimeState>) -> Opti
 /// The env each vessel's environment is launched with beyond its stored recipe: its crews' skills
 /// and credential grants, from its convoy's frozen requirement.
 struct VesselLaunchEnvironment {
-    vessels: Arc<dyn KindKeyed<Vessel>>,
-    convoys: Arc<dyn KindKeyed<Convoy>>,
-    namespace: String,
+    lifecycles: Arc<dyn LifecycleReads>,
 }
 
 #[async_trait::async_trait]
 impl flotilla_provisioning::engine::environment_actuator::LaunchEnvironment for VesselLaunchEnvironment {
     async fn launch_env(&self, vessel: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
-        flotilla_crew::reconcilers::vessel::vessel_launch_env(&*self.vessels, &*self.convoys, &self.namespace, vessel).await
+        flotilla_crew::reconcilers::vessel::vessel_launch_env(self.lifecycles.as_ref(), vessel)
     }
 }
 

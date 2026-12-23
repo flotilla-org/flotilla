@@ -22,7 +22,7 @@ use flotilla_provisioning::{
 use flotilla_resources::{
     checkout_integration::convoy_change_request_id,
     checkout_records::{CheckoutHolder, Inspection},
-    CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError, ResourceObject, Vessel,
+    vessel_reads, CheckoutSpec, CloneCredentials, Convoy, Forge, LandedEvidence, ResourceError,
 };
 use flotilla_state_machines::machines::message::{MessageBody, RequestBody};
 use flotilla_store::kind_ports::{KindKeyed, KindQueried};
@@ -149,7 +149,6 @@ impl BranchValidation for ForgeBranchValidation {
 /// branch, and, for a fresh clone, the credential grants of the vessel whose environment it is
 /// cloned into, from the convoy's frozen requirement.
 pub(super) struct ConvoyHolderInputs {
-    pub(super) vessels: Arc<dyn KindKeyed<Vessel>>,
     pub(super) convoys: Arc<dyn KindKeyed<Convoy>>,
     pub(super) forges: Arc<dyn KindQueried<Forge>>,
     pub(super) namespace: String,
@@ -158,27 +157,14 @@ pub(super) struct ConvoyHolderInputs {
 
 impl ConvoyHolderInputs {
     /// The grants of the vessel whose environment `environment` is, that cover `spec`'s repository.
-    async fn credentials(
-        &self,
-        convoy: &ResourceObject<Convoy>,
-        environment: &str,
-        spec: &CheckoutSpec,
-    ) -> Result<CloneCredentials, String> {
+    async fn credentials(&self, environment: &str, spec: &CheckoutSpec) -> Result<CloneCredentials, String> {
         let reads = Arc::clone(&self.lifecycle_reads);
         let name = environment.to_owned();
         let record = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.environments()?.get(&name, None)))
             .await
             .map_err(|error| format!("read environment {environment}: {error}"))??;
         let Some(vessel) = record.and_then(|record| record.vessel) else { return Ok(CloneCredentials::default()) };
-        let vessel = self.vessels.get(&self.namespace, &vessel).await.map_err(|error| format!("read vessel {vessel}: {error}"))?;
-        let Some(requirement) = convoy
-            .status
-            .as_ref()
-            .and_then(|status| status.workflow_snapshot.as_ref())
-            .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == vessel.spec.vessel_name))
-        else {
-            return Err(format!("vessel {} missing from convoy {}'s snapshot", vessel.spec.vessel_name, convoy.metadata.name));
-        };
+        let requirement = vessel_reads::requirement(self.lifecycle_reads.as_ref(), &vessel)?;
         Ok(CloneCredentials::for_repository(
             spec.repo_ref(),
             &requirement.credential_refs,
@@ -205,7 +191,7 @@ impl HolderInputs for ConvoyHolderInputs {
             .map_err(|error| format!("read forges: {error}"))?;
         let repo_ref = spec.repo_ref();
         let credentials = match spec {
-            CheckoutSpec::FreshClone(fresh) => self.credentials(&convoy, &fresh.env_ref, spec).await?,
+            CheckoutSpec::FreshClone(fresh) => self.credentials(&fresh.env_ref, spec).await?,
             CheckoutSpec::Worktree(_) | CheckoutSpec::Observed(_) => CloneCredentials::default(),
         };
         Ok(CheckoutInputs {
