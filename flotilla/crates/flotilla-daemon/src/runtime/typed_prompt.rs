@@ -104,10 +104,11 @@ impl Transcript {
         identity.map(|(harness, thread)| Ok((harness.to_owned(), ThreadId::new(thread)?))).transpose()
     }
 
-    /// The thread's transcript in the launch's vessel; none while it has none.
+    /// The thread's transcript in the launch's vessel; none while it has none, or where the vessel's
+    /// agent cannot follow a file.
     async fn find(&self) -> Result<Option<(Source, Follow, SourceFile)>, String> {
         let Some((_, thread)) = self.identity()? else { return Ok(None) };
-        let source = crew_source(&self.state, &self.launch).await?.ok_or("the vessel's agent cannot follow a file")?;
+        let Some(source) = crew_source(&self.state, &self.launch).await? else { return Ok(None) };
         let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), thread);
         let file = follow.transcript().await.map_err(|error| error.to_string())?;
         Ok(file.map(|file| (source, follow, file)))

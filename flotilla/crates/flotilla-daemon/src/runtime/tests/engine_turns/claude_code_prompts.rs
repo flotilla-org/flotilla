@@ -331,17 +331,50 @@ async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_o
     assert_eq!(crew.typed().await.len(), 2);
 }
 
+// Their holds run out in one pass, which must not type them again as one turn.
 #[tokio::test(start_paused = true)]
-async fn a_message_whose_transcript_cannot_be_read_is_neither_received_nor_typed_again() {
+async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed_again() {
     let mut crew = Playback::of("idle").await;
-    crew.play_through("SessionStart").await;
-    crew.send("unknown", "Idle message 1.").await;
-    fs::write(crew.home.path().join("projects"), "not a directory").expect("an unreadable home");
+    crew.play_through("Stop").await;
+    crew.delivery.abort();
+    let mut delivery = crew.crew.delivery();
+    for name in ["one", "another"] {
+        crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+        passes(&mut delivery, 10).await;
+    }
+    assert_eq!(crew.typed().await.len(), 2);
+    let projects = crew.home.path().join("projects");
+    fs::remove_dir_all(&projects).expect("the transcript goes");
+    fs::write(&projects, "not a directory").expect("an unreadable home");
     for event in std::mem::take(&mut crew.events).iter().filter_map(|event| event.hook.as_ref()) {
         crew.hook(event).await;
     }
-    tokio::time::sleep(3 * HOLD).await;
-    assert!(!crew.crew.delivered("unknown").await);
+    tokio::time::sleep(2 * HOLD).await;
+    passes(&mut delivery, 20).await;
+    assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
+    assert_eq!(crew.typed().await.len(), 2);
+    assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
+}
+
+// The earlier one's take-up is read again by a daemon that starts after it, and is still to come
+// as the later one is typed behind it.
+#[tokio::test(start_paused = true)]
+async fn a_message_is_not_received_by_an_earlier_ones_equal_prompt() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("Stop").await;
+    crew.send("again", "Idle message 1.").await;
+    crew.stop_daemon().await;
+    crew.start_daemon().await;
+    assert!(!crew.crew.delivered("again").await);
+    crew.play_through("typed").await;
+    assert!(crew.crew.delivered("again").await);
     assert_eq!(crew.typed().await.len(), 1);
-    assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "its hold is shown");
+
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("first", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.send("again", "Waiting message 1.").await;
+    crew.play_through("attachment").await;
+    assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("again").await), (true, false));
 }
