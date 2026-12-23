@@ -57,7 +57,7 @@ impl Tender {
     }
     pub async fn trust(&self, other: &Self) {
         let instance = other.instance();
-        let route = Some(PeerRoute { ssh: None, socket: instance.peer_socket });
+        let route = Some(PeerRoute::local(instance.peer_socket));
         let member = TrustedInstance { key: instance.key, name: "peer".into(), route };
         let http = ReqwestHttpClient::local(&paths::control_socket(&self.paths.runtime)).unwrap();
         let mut request = reqwest::Request::new(reqwest::Method::POST, format!("http://tender{TRUSTED}").parse().unwrap());

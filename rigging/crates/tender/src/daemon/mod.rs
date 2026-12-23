@@ -61,7 +61,7 @@ use crate::{
     memory::MemoryTender,
     paths,
     runtime::Clock,
-    ssh::{Identity, Server},
+    ssh::{Identity, Server, check_route},
     until,
 };
 
@@ -517,6 +517,9 @@ impl Inner {
         if &fingerprint == self.fingerprint() {
             return Err(TrustError::OwnKey);
         }
+        if let Some(route) = &instance.route {
+            check_route(route).map_err(TrustError::InvalidRoute)?;
+        }
         let mut state = self.state.lock().await;
         let mut trusted = state.trusted.clone();
         trusted.retain(|member| member.key != instance.key);
@@ -605,6 +608,7 @@ impl Inner {
 pub(crate) enum TrustError {
     InvalidKey,
     OwnKey,
+    InvalidRoute(String),
     NotMember,
     Storage(io::Error),
     Tender(Error),

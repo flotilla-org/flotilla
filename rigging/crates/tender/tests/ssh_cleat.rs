@@ -132,6 +132,17 @@ impl Drop for Cleat {
 // with fresh connections without replaying old input into the living session.
 #[tokio::test]
 async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
+    proof(false).await;
+}
+
+// flotilla-org/flotilla#5368: the same terminal, by a key that can only open
+// Tender.
+#[tokio::test]
+async fn cleat_attaches_through_a_key_that_only_opens_tender() {
+    proof(true).await;
+}
+
+async fn proof(restricted: bool) {
     let cleat = Cleat {
         binary: env::var_os("TENDER_TEST_CLEAT").expect("provision pinned cleat with TENDER_TEST_CLEAT").into(),
         root: Builder::new().prefix("tc-").permissions(Permissions::from_mode(0o700)).tempdir().expect("private runtime"),
@@ -165,7 +176,17 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     .await;
     let near = Node::start_with("", alias.env.clone()).await;
     let remote = format!("env TENDER_ROOT={} {}", far.root.path().display(), env!("CARGO_BIN_EXE_tender"));
-    near.cli(&["trust", "pair", "tender-peer", "--remote-tender", &remote, "--expect-fingerprint", &far.instance.fingerprint.0]).await;
+    if restricted {
+        let directory = sshd.directory.path();
+        let public = directory.join("client.pub");
+        let binary = env!("CARGO_BIN_EXE_tender");
+        let line = far.cli(&["authorized-key", public.to_str().expect("path"), "--name", "near", "--tender", binary]).await;
+        fs::write(directory.join("authorized_keys"), line.stdout).expect("authorized_keys");
+        far.cli(&["trust", "add", &near.instance.key.0]).await;
+        near.cli(&["trust", "add", &far.instance.key.0, "--ssh", "tender-peer"]).await;
+    } else {
+        near.cli(&["trust", "pair", "tender-peer", "--remote-tender", &remote, "--expect-fingerprint", &far.instance.fingerprint.0]).await;
+    }
     let id = PublicationId::new("vessel/proof", "cleat/default");
     let state = |binding: Option<BindingEntry>| binding.map(|binding| binding.state);
     eventually("the near daemon binds the cleat publication", || async {
@@ -217,7 +238,7 @@ async fn cleat_survives_ssh_loss_and_fresh_client_recovers() {
     assert!(Path::new(&binding).exists(), "the Binding keeps its Local Endpoint through route loss");
 
     alias.restore();
-    eventually("a fresh SSH forward restores the Binding", || async {
+    eventually("a fresh SSH connection restores the Binding", || async {
         matches!(state(near.binding(&id).await), Some(BindingState::Available { .. }))
     })
     .await;

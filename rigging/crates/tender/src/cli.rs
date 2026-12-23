@@ -3,8 +3,11 @@
 
 use std::{
     collections::BTreeSet,
+    env::{consts::EXE_SUFFIX, current_exe, split_paths},
+    fs::read_to_string,
     io::{IsTerminal, stdin},
     path::{Path, PathBuf, absolute},
+    process::exit,
 };
 
 use clap::{Args, Parser, Subcommand};
@@ -12,21 +15,22 @@ use clap::{Args, Parser, Subcommand};
 use libc::gethostname;
 use reqwest::{Method, Request, Url, header};
 use rigging_http_client::{HttpClient, ReqwestHttpClient, http_channel_label};
-#[cfg(windows)]
-use rigging_process::EnvVars;
-use rigging_process::ProcessEnvVars;
+use rigging_process::{EnvVars, ProcessEnvVars};
 use rigging_ssh::{DEFAULT_CONNECT_TIMEOUT, OpenSsh, SshSession, Target};
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{from_slice, to_string, to_string_pretty, to_vec};
+use tokio::io::join;
 
 use crate::{
     BindingState, Fingerprint, Label, PublicKey, Publication, PublicationId,
     api::{
-        self, BindingEntry, Diagnostics, ErrorBody, Instance, PeerRoute, PublicationList, PublishEndpoint, TrustedInstance, TrustedMember,
-        Untrust,
+        self, BindingEntry, Diagnostics, ErrorBody, Instance, PeerRoute, PinnedSsh, PublicationList, PublishEndpoint, TrustedInstance,
+        TrustedMember, Untrust,
     },
+    authorized, bridge,
     daemon::{self, Paths},
     paths,
+    ssh::FAR_TENDER,
 };
 
 #[derive(Parser)]
@@ -60,6 +64,21 @@ enum Command {
     /// Manage the Trusted Group.
     #[command(subcommand)]
     Trust(Trust),
+    /// Carry another machine's streams over stdin and stdout to this
+    /// account's daemon. SSH runs it; it takes nothing from who runs it.
+    Bridge,
+    /// Print the `authorized_keys` line that lets a key open this account's
+    /// Tender over SSH and do nothing else. It changes no file.
+    AuthorizedKey {
+        /// The public key, or a file holding it.
+        key: String,
+        /// Whose key it is. Default: the key's own comment.
+        #[arg(long)]
+        name: Option<String>,
+        /// The `tender` sshd runs. Default: the one on PATH, else this one.
+        #[arg(long)]
+        tender: Option<PathBuf>,
+    },
     Diagnostics,
 }
 
@@ -94,11 +113,24 @@ enum Trust {
         key: String,
         #[arg(long, default_value = "")]
         name: String,
-        /// The member's peer socket, on this machine or, with --ssh, on its own.
+        /// The member's peer socket on this machine. With --ssh, the one on
+        /// its own machine, which only a Tender without `bridge` needs.
         #[arg(long)]
         socket: Option<PathBuf>,
-        #[arg(long, requires = "socket")]
+        /// An SSH destination on the member's machine; with --ssh-key,
+        /// user@host or user@host:port.
+        #[arg(long)]
         ssh: Option<String>,
+        /// This route's own private key, so that it reads no ssh_config.
+        #[arg(long, requires_all = ["ssh", "ssh_host_key"])]
+        ssh_key: Option<PathBuf>,
+        /// The machine's public host key, as `ssh-ed25519 AAAA…`.
+        #[arg(long, requires = "ssh_key")]
+        ssh_host_key: Option<String>,
+        /// How to run `tender` on the far side, if its PATH does not say. A
+        /// key that can only open Tender runs its own.
+        #[arg(long, requires = "ssh")]
+        remote_tender: Option<String>,
     },
     Remove {
         fingerprint: String,
@@ -123,9 +155,10 @@ enum Trust {
         /// Pair without asking, if the far instance has this fingerprint.
         #[arg(long)]
         expect_fingerprint: Option<String>,
-        /// How to run `tender` on the far side.
-        #[arg(long, default_value = "tender")]
-        remote_tender: String,
+        /// How to run `tender` on the far side, now and whenever the link is
+        /// dialed. Default: `tender` on its PATH or in ~/.local/bin.
+        #[arg(long)]
+        remote_tender: Option<String>,
     },
     /// The far side of `pair`: trust the key, dialing it at the given route,
     /// or at the route it already has, if any; print this instance as JSON.
@@ -135,7 +168,7 @@ enum Trust {
         name: String,
         #[arg(long)]
         socket: Option<PathBuf>,
-        #[arg(long, requires = "socket")]
+        #[arg(long)]
         ssh: Option<String>,
     },
 }
@@ -209,6 +242,28 @@ pub async fn main() -> Result<(), String> {
             }
             show(json, &path, || path.display().to_string())
         }
+        Command::Bridge => {
+            let served = bridge::serve(join(tokio::io::stdin(), tokio::io::stdout()), paths::peer_socket(&runtime)).await;
+            // Not a return: that would wait for the thread still reading stdin.
+            exit(match served {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("tender: {error}");
+                    1
+                }
+            })
+        }
+        Command::AuthorizedKey { key, name, tender } => {
+            let key = if Path::new(&key).is_file() { read_to_string(&key).map_err(|error| format!("{key}: {error}"))? } else { key };
+            let tender = match tender {
+                Some(tender) => absolute(&tender).map_err(|error| format!("{}: {error}", tender.display()))?,
+                None => installed_tender()?,
+            };
+            // sshd's environment has none of this shell's.
+            let root = ProcessEnvVars.get("TENDER_ROOT").map(|root| format!("env TENDER_ROOT={} ", word(&root))).unwrap_or_default();
+            println!("{}", authorized::line(&key, name.as_deref(), &format!("{root}{} bridge", word(&tender.to_string_lossy())))?);
+            Ok(())
+        }
         Command::Trust(trust) => self::trust(&control, json, trust).await,
         Command::Diagnostics => {
             let diagnostics: Diagnostics = control.get(api::DIAGNOSTICS).await?;
@@ -249,8 +304,15 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
                     .join("\n")
             })
         }
-        Trust::Add { key, name, socket, ssh } => {
-            let instance = TrustedInstance { key: PublicKey(key), name, route: socket.map(|socket| PeerRoute { ssh, socket }) };
+        Trust::Add { key, name, socket, ssh, ssh_key, ssh_host_key, remote_tender } => {
+            let pinned = match ssh_key.zip(ssh_host_key) {
+                None => None,
+                Some((file, host_key)) => {
+                    Some(PinnedSsh { identity_file: absolute(&file).map_err(|error| format!("{}: {error}", file.display()))?, host_key })
+                }
+            };
+            let route = (socket.is_some() || ssh.is_some()).then_some(PeerRoute { ssh, socket, tender: remote_tender, pinned });
+            let instance = TrustedInstance { key: PublicKey(key), name, route };
             let member: TrustedMember = control.post(api::TRUSTED, &instance).await?;
             show(json, &member, || member.fingerprint.0.clone())
         }
@@ -264,7 +326,8 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
             // its route.
             let members: Vec<TrustedMember> = control.get(api::TRUSTED).await?;
             let existing = members.into_iter().find(|member| member.instance.key == key).and_then(|member| member.instance.route);
-            let route = socket.map(|socket| PeerRoute { ssh, socket }).or(existing);
+            let given = (socket.is_some() || ssh.is_some()).then_some(PeerRoute { ssh, socket, ..PeerRoute::default() });
+            let route = given.or(existing);
             let _: TrustedMember = control.post(api::TRUSTED, &TrustedInstance { key, name, route }).await?;
             let instance: Instance = control.get(api::IDENTITY).await?;
             println!("{}", to_string(&instance).map_err(|error| error.to_string())?);
@@ -272,10 +335,11 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
         }
         Trust::Pair { destination, name, as_name, return_destination, expect_fingerprint, remote_tender } => {
             let own: Instance = control.get(api::IDENTITY).await?;
+            let far = remote_tender.as_deref().unwrap_or(FAR_TENDER);
             let session = OpenSsh::connect(Target::Ambient { destination: destination.clone() }, DEFAULT_CONNECT_TIMEOUT)
                 .await
                 .map_err(|error| format!("ssh {destination}: {error}"))?;
-            let remote: Instance = from_slice(&remotely(&session, &destination, &format!("{remote_tender} --json identity")).await?)
+            let remote: Instance = from_slice(&remotely(&session, &destination, &format!("{far} --json identity")).await?)
                 .map_err(|error| format!("{destination} answered something other than an instance: {error}"))?;
             let fingerprint = remote
                 .key
@@ -284,8 +348,7 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
                 .ok_or_else(|| format!("{destination} presented a fingerprint that is not its key's"))?;
             confirm(&destination, &fingerprint, expect_fingerprint.as_deref())?;
             // SSH carries the exchange; each side's trust is the other's key.
-            let mut accept =
-                format!("{remote_tender} trust accept {} --name {}", quote(&own.key.0), quote(&as_name.unwrap_or_else(hostname)));
+            let mut accept = format!("{far} trust accept {} --name {}", quote(&own.key.0), quote(&as_name.unwrap_or_else(hostname)));
             if let Some(back) = return_destination {
                 accept.push_str(&format!(" --socket {} --ssh {}", quote(&own.peer_socket.to_string_lossy()), quote(&back)));
             }
@@ -296,7 +359,9 @@ async fn trust(control: &Control, json: bool, trust: Trust) -> Result<(), String
             let instance = TrustedInstance {
                 key: remote.key,
                 name: name.unwrap_or_else(|| destination.clone()),
-                route: Some(PeerRoute { ssh: Some(destination.clone()), socket: remote.peer_socket }),
+                // The far socket is for the roll that brings `tender bridge`:
+                // either side may be older than it (see `ForwardDial`).
+                route: Some(PeerRoute { socket: Some(remote.peer_socket), tender: remote_tender, ..PeerRoute::ssh(destination.clone()) }),
             };
             let member: TrustedMember = control.post(api::TRUSTED, &instance).await?;
             if let Err(error) = remotely(&session, &destination, &accept).await {
@@ -359,11 +424,28 @@ fn describe(state: &BindingState) -> String {
 }
 
 fn route(route: &Option<PeerRoute>) -> String {
-    match route {
-        None => "not followed".into(),
-        Some(PeerRoute { ssh: Some(destination), socket }) => format!("ssh {destination} {}", socket.display()),
-        Some(PeerRoute { ssh: None, socket }) => socket.display().to_string(),
+    let Some(PeerRoute { ssh, socket, pinned, .. }) = route else { return "not followed".into() };
+    match (ssh, pinned, socket) {
+        (Some(destination), Some(pinned), _) => format!("ssh {destination} with {}", pinned.identity_file.display()),
+        (Some(destination), None, _) => format!("ssh {destination}"),
+        (None, _, Some(socket)) => socket.display().to_string(),
+        (None, _, None) => "nowhere".into(),
     }
+}
+
+/// The `tender` a line in `authorized_keys` can keep naming: the one found by
+/// name, such as an installer's launcher, rather than the version it runs now.
+fn installed_tender() -> Result<PathBuf, String> {
+    let name = format!("tender{EXE_SUFFIX}");
+    let path = ProcessEnvVars.get("PATH").unwrap_or_default();
+    let found = split_paths(&path).map(|directory| directory.join(&name)).find(|tender| tender.is_absolute() && tender.is_file());
+    found.map_or_else(|| current_exe().map_err(|error| format!("this program's path: {error}")), Ok)
+}
+
+/// `value` as one shell word, quoted only where a person would.
+fn word(value: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-+=:@,".contains(c);
+    if !value.is_empty() && value.chars().all(plain) { value.into() } else { quote(value) }
 }
 
 fn quote(value: &str) -> String {
@@ -443,19 +525,22 @@ mod tests {
     #[test]
     fn routes_read_as_written() {
         assert_eq!(route(&None), "not followed");
-        assert_eq!(route(&Some(PeerRoute { ssh: None, socket: "/run/peer".into() })), "/run/peer");
-        assert_eq!(route(&Some(PeerRoute { ssh: Some("me@kiwi".into()), socket: "/run/peer".into() })), "ssh me@kiwi /run/peer");
+        assert_eq!(route(&Some(PeerRoute::local("/run/peer".into()))), "/run/peer");
+        assert_eq!(route(&Some(PeerRoute::ssh("me@kiwi".into()))), "ssh me@kiwi");
     }
 
-    // An SSH destination needs the far socket too; pairing learns it instead.
+    // A route's own key goes with the one host key it accepts.
     #[test]
     fn arguments() {
-        assert!(Cli::try_parse_from(["tender", "trust", "add", "key", "--ssh", "kiwi"]).is_err());
+        assert!(Cli::try_parse_from(["tender", "trust", "add", "key", "--ssh", "kiwi"]).is_ok());
+        for half in [["--ssh-key", "k"], ["--ssh-host-key", "h"]] {
+            assert!(Cli::try_parse_from([&["tender", "trust", "add", "key", "--ssh", "f@kiwi"][..], &half].concat()).is_err());
+        }
         let Cli { command: Command::Trust(Trust::Pair { destination, remote_tender, .. }), json: true } =
             Cli::try_parse_from(["tender", "trust", "pair", "kiwi", "--json"]).expect("pair")
         else {
             panic!("pair")
         };
-        assert_eq!((destination.as_str(), remote_tender.as_str()), ("kiwi", "tender"));
+        assert_eq!((destination.as_str(), remote_tender), ("kiwi", None));
     }
 }

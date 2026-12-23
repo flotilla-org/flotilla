@@ -20,6 +20,8 @@ pub use tender_types::{
 };
 use tokio::sync::mpsc;
 
+pub mod authorized;
+pub mod bridge;
 pub mod cli;
 pub mod daemon;
 pub mod links;
