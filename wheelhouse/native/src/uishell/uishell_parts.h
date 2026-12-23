@@ -21,8 +21,16 @@ struct UIShell_Look
   F32 radius_card;
   // Past half a box's height: a pill.
   F32 radius_pill;
+  // The corners of a panel beside others.
+  F32 radius_panel;
+  // What the window's look adds around a page and a group of rows.
+  F32 section_pad;
   F32 control_h;
   F32 row_h;
+  // What panels lie on, and whether the window shows it: else it is the
+  // background's colour.
+  B32 on_ground;
+  Vec4F32 ground;
   Vec4F32 background;
   Vec4F32 text;
   // Text that steps back, the one secondary colour: a tile's second line,

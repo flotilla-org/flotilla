@@ -51,6 +51,7 @@ Chrome-style: one continuous frame around the **active tab + panel body**, the a
 - **Gap** — `0` → single shared seam; a *reasonable* value → two-border cards. Guided to 0-or-proper, never tiny.
 - **Window-edge border** — its own on/off (default off, ghostty-like); small tunable window padding kept.
 - **Default = flush** (gap 0, single seam, no window-edge border). The heavier card look (gap + per-panel borders + window-edge border) is fully recoverable via settings — "non-destructive" in the sense that nothing is lost, just re-defaulted.
+- These are the **Classic** look's defaults. **Cards**, the default look, has a gap and rounded corners and no lines: see the end of [ADR 0007](adr/0007-panel-borders-are-dock-resolved-edge-segments.md).
 - Covers **both** the normal split tree and the Controlled Split.
 
 ### Known edge case: tab strips meeting at a panel seam (try-and-correct)

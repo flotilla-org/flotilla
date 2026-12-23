@@ -542,6 +542,13 @@ uishell_tab_list_drag(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_No
   return moves;
 }
 
+// Whether the look draws a frame of lines round each panel (ADR 0007).
+internal B32
+uishell_tab_list_framed(void)
+{
+  return floor_f32(rd_setting_f32_from_name(str8_lit("panel_border_px"))) >= 1.f && rd_setting_f32_from_name(str8_lit("panel_corner_radius")) == 0;
+}
+
 // The stretches of the body's edge facing the strip that its frame leaves
 // open, as the panel's frame segments are built: the notch. Returns how
 // many; the first is in `*open`.
@@ -709,11 +716,12 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           Rng1F32 open = {0};
           U32 opens = uishell_tab_list_open_seam(&open);
           Rng1F32 tab = r1f32(last->rect.p0.v[run], last->rect.p1.v[run]);
-          B32 notched = (style_info->selected == RD_TabTreatment_Body)
+          B32 framed = uishell_tab_list_framed();
+          B32 notched = !framed ? (opens == 1 && dim_1f32(open) >= dim_2f32(uishell_tab_list_body).v[run] - 1.f) : (style_info->selected == RD_TabTreatment_Body)
             ? (opens == 1 && open.min >= tab.min - 0.5f && open.max <= tab.max + 0.5f && dim_1f32(open) >= dim_1f32(tab) - 2*border - 2.f)
             : (opens == 0);
           fprintf(stderr, "%s tab list %.*s %.*s: %s (%u open, %.1f..%.1f; tab %.1f..%.1f)\n", notched ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
-                  style_info->selected == RD_TabTreatment_Body ? "the body's edge is notched under the selected tab, and only there" : "the body's edge facing the strip is whole",
+                  !framed ? "no line is drawn along the body's edge" : style_info->selected == RD_TabTreatment_Body ? "the body's edge is notched under the selected tab, and only there" : "the body's edge facing the strip is whole",
                   opens, open.min, open.max, tab.min, tab.max);
           failures += !notched;
         }
@@ -1120,7 +1128,7 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
                 str8_varg(style), widths[w], str8_varg(rd_tab_density_names[expect[w]]), str8_varg(rd_tab_density_names[uishell_tab_list_density]),
                 uishell_tab_list_thickness, (unsigned long long)uishell_tab_list_hidden_count);
         failures += !every;
-        if(style_info->selected == RD_TabTreatment_Body)
+        if(style_info->selected == RD_TabTreatment_Body && uishell_tab_list_framed())
         {
           Rng1F32 open = {0};
           U32 opens = uishell_tab_list_open_seam(&open);
@@ -1403,7 +1411,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
     String8 style = str8_cstring(cases[c].style);
     RD_TabEdge edge_kind = cases[c].edge;
     String8 edge = rd_tab_edge_names[edge_kind];
-    B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body;
+    B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
     cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
@@ -1501,7 +1509,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
   {
     String8 style = crowd_styles[c];
     RD_TabStyle *style_info = rd_tab_style_from_name(style);
-    B32 body = style_info->selected == RD_TabTreatment_Body;
+    B32 body = style_info->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
     cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
@@ -1646,8 +1654,8 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
   return uishell_tab_edge_failures == 0;
 }
 
-internal B32
-uishell_panel_diagnostics(RD_WindowState *ws)
+internal U32
+uishell_panel_diagnostics_in_look(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
@@ -1951,8 +1959,24 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   failures += uishell_tab_density_diagnostics(ws);
   failures += uishell_tab_motion_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
-  failures += !uishell_border_diagnostics(ws);
+  if(uishell_tab_list_framed()) { failures += !uishell_border_diagnostics(ws); }
   failures += !uishell_tool_strip_drag_diagnostics(ws);
+  return failures;
+}
+
+// --panel_look: the look to check the panels in, else the user's.
+global String8 uishell_panel_look;
+
+internal B32
+uishell_panel_diagnostics(RD_WindowState *ws)
+{
+  if(uishell_panel_look.size)
+  {
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("look")), uishell_panel_look);
+  }
+  U32 failures = 0;
+  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_look(ws); }
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);
   return failures == 0;
 }
