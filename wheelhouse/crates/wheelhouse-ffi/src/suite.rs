@@ -4,7 +4,7 @@ use super::*;
 use std::env;
 use std::path::{Path, PathBuf};
 use wheelhouse_suite::{is_socket_path, link_tools, point, Bundle, TenderSetup, TenderState, Worker};
-use wheelhouse_tables::{command_socket, route, Tender};
+use wheelhouse_tables::{Binding, Tender};
 
 /// Being installed or registered.
 pub const WHEELHOUSE_TENDER_PREPARING: u32 = 0;
@@ -151,26 +151,18 @@ pub unsafe extern "C" fn wheelhouse_suite_retry(suite: *const WheelhouseSuite) {
 }
 
 /// Programs that ask for the fleet's flotillad from now on, in terminals open
-/// already too, reach the one of a subscription's `daemon` and `publication`
-/// (as wheelhouse_tables_provider_start takes them), where its tables are read;
-/// with `none`, none.
+/// already too, reach the one `publication` names; with an empty one, none.
 ///
 /// # Safety
-/// `suite` is NULL or a live handle; `daemon` and `publication` are valid
-/// text for the call.
+/// `suite` is NULL or a live handle; `publication` is valid text for the call.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_suite_route(suite: *const WheelhouseSuite, daemon: Text, publication: Text, none: u32) {
+pub unsafe extern "C" fn wheelhouse_suite_route(suite: *const WheelhouseSuite, publication: Text) {
     // SAFETY: the caller's contract.
     let Some(link) = unsafe { suite.as_ref() }.and_then(|suite| suite.command_link.as_deref()) else { return };
     // SAFETY: the caller's contract.
-    let named = unsafe { daemon.read().and_then(|daemon| Ok((daemon, publication.read()?))) };
-    // Flotilla's own is where it is without the socket given above.
-    let env = |name: &str| if name == DAEMON_SOCKET { None } else { env::var_os(name) };
-    let to = match named {
-        Ok((daemon, publication)) if none == 0 => route(&daemon, &publication, env, tender_types::paths::runtime_dir_from_env).ok(),
-        _ => None,
-    };
-    let target: Option<&Path> = to.as_ref().and_then(command_socket);
+    let named = unsafe { publication.read() };
+    let binding = named.and_then(|named| Binding::new(&named, &tender_types::paths::runtime_dir_from_env()?)).ok();
+    let target = binding.as_ref().and_then(Binding::socket);
     if let Err(error) = point(link, target) {
         eprintln!("{} can't lead to the fleet ({error}): `flotilla` in terminals won't reach it", link.display());
     }

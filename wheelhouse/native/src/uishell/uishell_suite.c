@@ -34,7 +34,7 @@ uishell_suite_route(void)
   U64 fleets = 0;
   for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
   { if(s->publication.size) { publication = s->publication; fleets += 1; } }
-  wheelhouse_suite_route(uishell_suite.handle, uishell_sidebar_text(str8_zero()), uishell_sidebar_text(publication), fleets != 1);
+  wheelhouse_suite_route(uishell_suite.handle, uishell_sidebar_text(fleets == 1 ? publication : str8_zero()));
 }
 
 // Between frames. What only the person can put right opens the connecting

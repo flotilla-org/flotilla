@@ -183,9 +183,9 @@ fn inside() {
         assert_eq!(idle, 0);
 
         let publication = "tender/ab12:flotilla/http/lab/home";
-        wheelhouse_suite_route(suite, text(""), text(publication), 0);
+        wheelhouse_suite_route(suite, text(publication));
         assert!(fs::read_link(&link).unwrap().starts_with(tender_types::paths::runtime_dir_from_env().unwrap()));
-        wheelhouse_suite_route(suite, text(""), text(""), 1);
+        wheelhouse_suite_route(suite, text(""));
         assert!(fs::read_link(&link).is_err());
         wheelhouse_suite_stop(suite);
         wheelhouse_suite_stop(ptr::null_mut());
