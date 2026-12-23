@@ -82,7 +82,9 @@ A rejection takes precedence over unavailability when both occur.
 The HTTP listener only queues bytes. The UI thread applies patches, advances
 expiry during quiet periods with a 250ms wake tick while ingress is enabled, and refreshes snapshots between frames. An HTTP
 acknowledgement means application, not merely queue acceptance. The bounded
-queue and a five-second application deadline prevent indefinite requests.
+queue and a five-second application deadline prevent indefinite requests. The
+endpoint listens before Wheelhouse's first window opens; a patch sent then waits
+for that window, and the deadline runs only from when the UI first takes requests.
 A timeout may race with application; the same duplicate-delivery rule applies.
 
 ## Scope and versioning

@@ -16,7 +16,7 @@
 use std::{
     collections::{BTreeMap, HashMap},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{atomic::AtomicBool, Arc},
 };
 
 use async_trait::async_trait;
@@ -50,6 +50,7 @@ use super::{
     access_layer::{deliver_access, deliver_host_account, AccessDelivered, AccessLaunch},
     account_access::AccountLaunch,
     credentials::RuntimeSessionCapabilities,
+    feeder_runs::FeederRuns,
     primitives::Channel,
     restore::{log_fresh_thread, rebuild_home, Launching, Rebuilt},
     state::ControllerRuntimeState,
@@ -510,14 +511,22 @@ impl FearnoughtServers {
     ) -> Result<(), String> {
         let mut brief = self.brief(&record.brief).await?;
         self.tell(&mut brief, record, vessel, role).await;
-        run(local, &thread, &format!("{}-brief", record.name), &brief).await?;
+        let id = format!("{}-brief", record.name);
+        // With no session its thread is never watched, so nothing would read the run's end.
+        if record.agent_session.is_some() {
+            self.state.feeder_runs.give(&thread, &id, Arc::default());
+        }
+        run(local, &thread, &id, &brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
-            let (session, harness, thread) = (session.clone(), record.harness.clone(), thread.clone());
+            let (session, harness, thread, thread_given) = (session.clone(), record.harness.clone(), thread.clone(), thread.clone());
             let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
             tokio::task::spawn_blocking(move || sessions.identify(&session, &harness, &thread, now))
                 .await
-                .map_err(|error| error.to_string())??;
+                .map_err(|error| error.to_string())
+                .flatten()
+                // The launch fails, and its feeder is never watched.
+                .inspect_err(|_| self.state.feeder_runs.gone(&thread_given))?;
         }
         info!(feeder = %record.name, id = started.id, %thread, "started a feeder on its vessel's Fearnought server");
         Ok(())
@@ -600,6 +609,19 @@ impl FearnoughtServers {
         }
     }
 
+    /// Lets go of the runs of a feeder that ended, perhaps before its thread was ever watched.
+    fn forget_runs(&self, record: &FeederRecord) {
+        let Some(session) = &record.agent_session else { return };
+        match self.state.daemon.message_primitives().sessions().get(session) {
+            Ok(session) => {
+                if let Some((_, thread)) = session.as_ref().and_then(|session| session.state().identity()) {
+                    self.state.feeder_runs.gone(thread);
+                }
+            }
+            Err(error) => warn!(feeder = %record.name, %error, "an ended feeder's session could not be read for its runs"),
+        }
+    }
+
     /// Stops the vessel's server once it runs no feeder.
     async fn stop_if_idle(&self, record: &FeederRecord) -> Result<(), String> {
         let lock = self.lock(&record.vessel).await;
@@ -655,6 +677,7 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn ended(&self, record: &FeederRecord) {
+        self.forget_runs(record);
         if let Err(error) = self.stop_if_idle(record).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
         }
@@ -668,6 +691,7 @@ impl FeederProvider for FearnoughtServers {
             Err(error) if !place.running().await => warn!(feeder = %record.name, %error, "its server was already gone"),
             Err(error) => return Err(error),
         }
+        self.forget_runs(record);
         self.stop_if_idle(record).await
     }
 }
@@ -738,13 +762,21 @@ pub(super) async fn channel(state: &Arc<ControllerRuntimeState>, launch: &Feeder
 }
 
 /// Gives a turn to `thread` as a run with the turn's key as its message id, in `mode` where the
-/// feeder takes one.
-pub(super) async fn run_turn(socket: &Path, thread: &str, key: &str, text: &str, mode: Option<&str>) -> Result<(), String> {
+/// feeder takes one. `taken` is set once the thread shows the run, which a queued one does later.
+pub(super) async fn run_turn(
+    (runs, taken): (&FeederRuns, Arc<AtomicBool>),
+    socket: &Path,
+    thread: &str,
+    key: &str,
+    text: &str,
+    mode: Option<&str>,
+) -> Result<(), String> {
     let mut input = json!({ "messages": [{ "id": key, "role": "user", "content": text }] });
     if let Some(mode) = mode {
         input["mode"] = Value::from(mode);
     }
-    request(socket, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop)
+    runs.give(thread, key, taken);
+    request(socket, Method::POST, &format!("/threads/{thread}/run"), Some(input)).await.map(drop).inspect_err(|_| runs.refused(thread, key))
 }
 
 /// The server's feeders.

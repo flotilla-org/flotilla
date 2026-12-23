@@ -15,6 +15,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 
@@ -30,9 +31,11 @@ SUFFIX = '.dll' if WINDOWS else '.dylib' if sys.platform == 'darwin' else '.so'
 PREFIX = '' if WINDOWS else 'lib'
 lib = C.CDLL(str(LIBDIR / (PREFIX + 'wheelhouse_ingress' + SUFFIX)))
 core = C.CDLL(str(LIBDIR / (PREFIX + 'wheelhouse_ffi' + SUFFIX)))
+# Only ends a test that hangs.
+HANG = 120
 class UnixHTTPConnection(http.client.HTTPConnection):
-    def __init__(self, path):
-        super().__init__('localhost', timeout=7)
+    def __init__(self, path, timeout=7):
+        super().__init__('localhost', timeout=timeout)
         self.path = path
 
     def connect(self):
@@ -121,7 +124,9 @@ def patch(kind, identity, facts):
 
 
 def publish(path, value):
-    connection = UnixHTTPConnection(path)
+    # Answered once it is applied, which waits for a Wheelhouse still starting
+    # to open its first window.
+    connection = UnixHTTPConnection(path, timeout=HANG)
     try:
         connection.request('POST', '/v1/metadata/patch', json.dumps(value), {'Content-Type': 'application/json'})
         response = connection.getresponse()
@@ -227,7 +232,8 @@ class IngressTests(unittest.TestCase):
         # A cleanup, not tearDown: those run last, after the ones that stop the Wheelhouse processes writing into it.
         self.addCleanup(self.dir.cleanup)
         self.path = r'\\.\pipe\wheelhouse-test-' + uuid.uuid4().hex if WINDOWS else os.path.join(self.dir.name, 'facts.sock')
-        self.wake = WAKE(lambda: None)
+        self.woken = threading.Event()
+        self.wake = WAKE(self.woken.set)
         config = (ROOT / 'data/sidebar/fixture.kdl').read_bytes()
         self.core = core.wheelhouse_create(config, len(config), None)
         self.assertTrue(self.core)
@@ -270,7 +276,7 @@ class IngressTests(unittest.TestCase):
         self.pool.shutdown()
         core.wheelhouse_destroy(self.core)
 
-    def request(self, body=b'', content_type='application/json', chunked=False, poll=True, read=False, path='/v1/metadata/patch', refused=False):
+    def request(self, body=b'', content_type='application/json', chunked=False, read=False, path='/v1/metadata/patch', refused=False):
         def send():
             connection = UnixHTTPConnection(self.path)
             try:
@@ -297,10 +303,23 @@ class IngressTests(unittest.TestCase):
         future = self.pool.submit(send)
         deadline = time.monotonic() + 8
         while not future.done() and time.monotonic() < deadline:
-            if poll:
-                lib.wheelhouse_ingress_poll_observed(self.server, self.apply, self.retract, self.observe, None)
+            lib.wheelhouse_ingress_poll_observed(self.server, self.apply, self.retract, self.observe, None)
             time.sleep(.005)
         return future.result(timeout=1)
+
+    def abandon(self, body=b'', read=False):
+        """A request whose client goes while it is queued for the UI."""
+        self.woken.clear()
+        connection = UnixHTTPConnection(self.path)
+        try:
+            connection.request('GET' if read else 'POST', '/v1/observed/workdirs' if read else '/v1/metadata/patch', body,
+                               {'Content-Type': 'application/json'})
+            self.assertTrue(self.woken.wait(HANG), 'the request never reached the queue')
+        finally:
+            connection.close()
+        # The ingress serves on one thread, in order: it answers this after
+        # it has seen that client go.
+        wait_ready(self.path)
 
     def enable_recording(self, path, size=4*1024*1024, files=4):
         lib.wheelhouse_ingress_stop(self.server)
@@ -441,7 +460,9 @@ class IngressTests(unittest.TestCase):
         invalid = {'type': 'metadata-patch'}
         self.assertEqual(self.request(json.dumps(invalid).encode()), 422)
         self.assertEqual(self.request(b'x' * (1024*1024 + 1)), 413)
-        self.assertEqual(self.request(json.dumps(patch('project', 'p', {})).encode(), poll=False), 503)
+        apply, self.apply = self.apply, APPLY(lambda *_: 2) # not taken yet
+        self.assertEqual(self.request(json.dumps(patch('project', 'p', {})).encode()), 503)
+        self.apply = apply
         records = [r for r in self.capture() if r['path'] == '/v1/metadata/patch']
         self.assertEqual([r['status'] for r in sorted(records, key=lambda r: r['sequence'])], expected + [422, 413, 503])
         self.enable_recording(Path(self.dir.name)) # a directory cannot be opened as a log
@@ -499,8 +520,8 @@ class IngressTests(unittest.TestCase):
         for future in requests:
             self.assertEqual(future.result(timeout=1), (200, {'workdirs': []}))
 
-    def test_read_timeout_cancellation_and_unavailability(self):
-        self.assertEqual(self.request(read=True, poll=False)[0], 503)
+    def test_read_cancellation_and_unavailability(self):
+        self.abandon(read=True)
         lib.wheelhouse_ingress_poll_observed(self.server, self.apply, self.retract, self.observe, None)
         self.assertEqual(self.observed, 0)
         self.available = False
@@ -587,7 +608,7 @@ class IngressTests(unittest.TestCase):
 
     def test_ack_waits_for_application_and_cancelled_request_is_skipped(self):
         body = json.dumps(patch('project', 'p', {'display.label': 'late'})).encode()
-        self.assertEqual(self.request(body, poll=False), 503)
+        self.abandon(body)
         lib.wheelhouse_ingress_poll_observed(self.server, self.apply, self.retract, self.observe, None)
         self.assertEqual(self.received, [])
 

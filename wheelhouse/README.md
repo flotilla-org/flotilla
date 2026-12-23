@@ -539,6 +539,7 @@ identity when the workspace has one. Empty inventory is `{"workdirs":[]}`; multi
 views may have the same directory. There is no cursor or subscription. Poll periodically
 (the watcher defaults to five seconds); a full queue, missing observer, invalid UTF-8 in
 a host record, or UI response timeout returns 503, which is not an empty inventory.
+While Wheelhouse starts, a read waits for its first window.
 Invalid paths are never rewritten with replacement characters. The existing `POST
 /v1/metadata/patch` behavior is unchanged.
 

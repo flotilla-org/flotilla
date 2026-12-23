@@ -32,3 +32,4 @@ rigging-http-serve.workspace = true
 
 [dev-dependencies]
 hegeltest = {workspace = true}
+tokio = {workspace = true, features = ["test-util"]}
