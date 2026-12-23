@@ -3,12 +3,21 @@ use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
 use flotilla_cli::cli::args::{Cli, CliPaths};
+#[cfg(unix)]
+use flotilla_cli::frontend::verbs;
+#[cfg(unix)]
+use flotilla_client::crew_verbs::Ask;
 
 use super::daemon::connect_cli_socket;
 use super::resource::run_control_command;
 
 pub(crate) async fn run_fleet_list(cli: &Cli, format: OutputFormat, project: Option<String>, all: bool) -> Result<()> {
     let (crew_id, convoy) = ls_crew_scope(project.as_deref(), all, |key| std::env::var(key).ok());
+    #[cfg(unix)]
+    if let Some(seat) = verbs::crew_seat().filter(|_| crew_id.is_none()) {
+        verbs::print_answer(verbs::crew_ask(cli, &Ask::fleet(project, convoy.as_deref()), seat).await, format);
+        return Ok(());
+    }
     run_control_command(
         cli,
         Command {

@@ -1,19 +1,18 @@
-//! What a crew did through its command allowlists, as verbs (#4967). Each runs its former command
-//! as the caller, here at its subject's home, and answers with the command's value as JSON, so a
-//! client prints it as it printed the command's. The route has already checked the caller against
+//! What a crew did through its command allowlists, as verbs (#4967). Each calls its crew operation
+//! or read as the caller, here at its subject's home, and answers with a [`CommandValue`] as JSON,
+//! which a client prints as it prints a command's. The route has already checked the caller against
 //! the subject by the grants each declares; a verb acting for the caller's own seat also takes
 //! the seat from the caller, never from its parameters, so it cannot act for another crew.
 use std::{collections::BTreeMap, sync::Arc};
 
 use async_trait::async_trait;
 use flotilla_protocol::commands::CrewPromiseOperation;
-use flotilla_protocol::{
-    CallerCrew, CommandAction, CommandValue, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason,
-};
+use flotilla_protocol::{CallerCrew, CommandValue, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason};
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
-use super::{answer, convoy, entries, given, vessel_name, ArtifactCall, ConvoyCommands};
+use super::{answer, convoy, entries, given, json, operate, vessel_name, ArtifactCall, ConvoyCommands, Work};
+use crate::crew_operations::{CrewOperations, Ruling};
 
 pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     let run = || Commands(Arc::clone(&commands));
@@ -40,15 +39,14 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<SessionLog>(run(), std::marker::PhantomData))
 }
 
-/// The command port, shared by every verb here.
+/// The verbs' host, shared by every verb here.
 struct Commands(Arc<dyn ConvoyCommands>);
 
 /// A verb that acts for the caller's own seat in its own convoy: the subject must be the caller's
-/// convoy, and the command's crew context is the caller's crew alone.
+/// convoy, and the operation's crew context is the caller's crew alone.
 struct Seat<P>(Commands, std::marker::PhantomData<fn() -> P>);
 
-/// A verb whose command is built from its subject and parameters, for any caller the route lets
-/// reach the subject.
+/// A verb on its subject by its parameters, for any caller the route lets reach the subject.
 struct Read<P>(Commands, std::marker::PhantomData<fn() -> P>);
 
 /// A verb reading the artifacts of the project that is its subject, which the route has checked
@@ -73,29 +71,38 @@ impl<P: ProjectArtifactCall> NativeVerb for ProjectArtifacts<P> {
     }
 }
 
-/// A seat verb's command, from the caller's own crew context.
-trait SeatCommand: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
-    fn action(&self, context: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure>;
+/// What a seat verb does, for the caller's own crew.
+trait SeatVerb: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
+    fn act(&self, crew: &CallerCrew) -> Result<Seated, Failure>;
 }
 
-/// What a seat verb runs: a command, or an artifact's put or listing.
+/// What a seat verb runs: an operation in the caller's crew context, or an artifact's put or
+/// listing.
 enum Seated {
-    Command(CommandAction),
+    Operation(Box<dyn FnOnce(CrewOperations, CrewCommandContext) -> Work + Send>),
     Artifact(ArtifactCall),
 }
 
-/// A read verb's command, from its subject's convoy or project record and its parameters.
-trait SubjectCommand: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure>;
-
-    /// The command's value as the verb answers it to `call`'s caller.
-    fn scope(&self, _call: &Call<'_>, value: CommandValue) -> CommandValue {
-        value
+impl Seated {
+    fn operation<Ran>(operation: impl FnOnce(CrewOperations, CrewCommandContext) -> Ran + Send + 'static) -> Self
+    where
+        Ran: std::future::Future<Output = Result<(), String>> + Send + 'static,
+    {
+        Self::Operation(Box::new(move |crew, context| {
+            let ran = operation(crew, context);
+            Box::pin(async move { ran.await.map(|()| CommandValue::Ok) })
+        }))
     }
 }
 
+/// What a verb about its subject answers, from its parameters.
 #[async_trait]
-impl<P: SeatCommand> NativeVerb for Seat<P> {
+trait SubjectVerb: Verb + serde::de::DeserializeOwned + Send + Sync + 'static {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure>;
+}
+
+#[async_trait]
+impl<P: SeatVerb> NativeVerb for Seat<P> {
     type Params = P;
 
     async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, Failure> {
@@ -106,8 +113,8 @@ impl<P: SeatCommand> NativeVerb for Seat<P> {
             return Err(Failure::Refused(format!("`{name}` is not this crew's convoy")));
         }
         let context = CrewCommandContext { crew_id: Some(crew.crew_id.clone()), ..Default::default() };
-        match params.action(context, crew)? {
-            Seated::Command(action) => json(answer(self.0 .0.run(call.caller, action).await)?),
+        match params.act(crew)? {
+            Seated::Operation(operation) => json(operate(&*self.0 .0, |crew| operation(crew, context)).await?),
             Seated::Artifact(artifact) => {
                 let response = self.0 .0.artifact(call.caller, artifact).await.map_err(Failure::Refused)?;
                 serde_json::to_value(response).map(Some).map_err(|error| Failure::Failed(error.to_string()))
@@ -117,18 +124,12 @@ impl<P: SeatCommand> NativeVerb for Seat<P> {
 }
 
 #[async_trait]
-impl<P: SubjectCommand> NativeVerb for Read<P> {
+impl<P: SubjectVerb> NativeVerb for Read<P> {
     type Params = P;
 
     async fn run(&self, call: Call<'_>, params: &P) -> Result<Option<Value>, Failure> {
-        let action = params.action(&call)?;
-        let value = answer(self.0 .0.run(call.caller, action).await)?;
-        json(params.scope(&call, value))
+        json(params.answer(&call, &*self.0 .0).await?)
     }
-}
-
-fn json(value: CommandValue) -> Result<Option<Value>, Failure> {
-    serde_json::to_value(value).map(Some).map_err(|error| Failure::Failed(error.to_string()))
 }
 
 /// `key=value` pairs, comma-separated.
@@ -154,8 +155,8 @@ struct Stall {
     propose: Option<String>,
 }
 
-impl SeatCommand for Stall {
-    fn action(&self, context: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Stall {
+    fn act(&self, _: &CallerCrew) -> Result<Seated, Failure> {
         let reason =
             serde_json::from_value::<StallReason>(Value::String(self.reason.clone())).map_err(|e| Failure::Refused(e.to_string()))?;
         let proposed_disposition = self
@@ -164,8 +165,14 @@ impl SeatCommand for Stall {
             .map(|propose| serde_json::from_value::<StallProposedDisposition>(Value::String(propose.clone())))
             .transpose()
             .map_err(|error| Failure::Refused(error.to_string()))?;
-        Ok(Seated::Command(CommandAction::CrewStall { context, reason, proposed_disposition, message: self.message.clone() }))
+        let message = self.message.clone();
+        Ok(Seated::operation(move |crew, context| async move { crew.crew.stall(&context, reason, proposed_disposition, message).await }))
     }
+}
+
+/// The seat's promise `operation`.
+fn promising(operation: CrewPromiseOperation) -> Seated {
+    Seated::operation(move |crew, context| async move { crew.crew.promise(&context, operation).await })
 }
 
 /// Makes a promise the calling crew owes.
@@ -177,10 +184,10 @@ struct Promise {
     kind: String,
 }
 
-impl SeatCommand for Promise {
-    fn action(&self, context: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Promise {
+    fn act(&self, _: &CallerCrew) -> Result<Seated, Failure> {
         let operation = CrewPromiseOperation::Promise { id: self.promise.clone(), kind: self.kind.clone() };
-        Ok(Seated::Command(CommandAction::CrewPromise { context, operation }))
+        Ok(promising(operation))
     }
 }
 
@@ -196,15 +203,15 @@ struct Submit {
     metadata: Option<String>,
 }
 
-impl SeatCommand for Submit {
-    fn action(&self, context: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Submit {
+    fn act(&self, _: &CallerCrew) -> Result<Seated, Failure> {
         let operation = CrewPromiseOperation::Submit {
             promise: self.promise.clone().filter(|promise| !promise.is_empty()),
             kind: self.kind.clone(),
             reference: self.reference.clone(),
             metadata: pairs(&self.metadata, "metadata")?,
         };
-        Ok(Seated::Command(CommandAction::CrewPromise { context, operation }))
+        Ok(promising(operation))
     }
 }
 
@@ -217,10 +224,10 @@ struct Retract {
     reason: String,
 }
 
-impl SeatCommand for Retract {
-    fn action(&self, context: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Retract {
+    fn act(&self, _: &CallerCrew) -> Result<Seated, Failure> {
         let operation = CrewPromiseOperation::Retract { id: self.promise.clone(), reason: self.reason.clone() };
-        Ok(Seated::Command(CommandAction::CrewPromise { context, operation }))
+        Ok(promising(operation))
     }
 }
 
@@ -238,8 +245,8 @@ struct Handoff {
     reassign: Option<String>,
 }
 
-impl SeatCommand for Handoff {
-    fn action(&self, context: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Handoff {
+    fn act(&self, crew: &CallerCrew) -> Result<Seated, Failure> {
         // A short form is qualified within the caller's convoy; a full address must name it.
         let parts = self.target.split('/').collect::<Vec<_>>();
         if parts.iter().any(|part| part.is_empty())
@@ -250,13 +257,9 @@ impl SeatCommand for Handoff {
         let carries = entries(&self.carries)
             .map(|carry| carry.parse().map_err(|error| Failure::Refused(format!("carry `{carry}`: {error}"))))
             .collect::<Result<_, _>>()?;
-        Ok(Seated::Command(CommandAction::CrewHandoff {
-            context,
-            target: self.target.clone(),
-            message: self.message.clone(),
-            carries,
-            reassign: entries(&self.reassign).map(str::to_owned).collect(),
-        }))
+        let (target, message) = (self.target.clone(), self.message.clone());
+        let reassign = entries(&self.reassign).map(str::to_owned).collect::<Vec<_>>();
+        Ok(Seated::operation(move |crew, context| async move { crew.handoff(&context, &target, &message, carries, &reassign).await }))
     }
 }
 
@@ -274,8 +277,8 @@ struct PutArtifact {
     path: String,
 }
 
-impl SeatCommand for PutArtifact {
-    fn action(&self, _: CrewCommandContext, _: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for PutArtifact {
+    fn act(&self, _: &CallerCrew) -> Result<Seated, Failure> {
         let summary = pairs(&self.summary, "summary")?.into_iter().map(|(key, value)| (key, Value::String(value))).collect();
         Ok(Seated::Artifact(ArtifactCall::Put {
             kind: self.kind.clone(),
@@ -295,8 +298,8 @@ struct Artifacts {
     about: Option<String>,
 }
 
-impl SeatCommand for Artifacts {
-    fn action(&self, _: CrewCommandContext, crew: &CallerCrew) -> Result<Seated, Failure> {
+impl SeatVerb for Artifacts {
+    fn act(&self, crew: &CallerCrew) -> Result<Seated, Failure> {
         Ok(Seated::Artifact(ArtifactCall::List { convoy: crew.convoy.clone(), kind: self.kind.clone(), subject: self.about.clone() }))
     }
 }
@@ -334,6 +337,10 @@ impl ProjectArtifactCall for GetArtifact {
     }
 }
 
+fn operations(host: &dyn ConvoyCommands) -> Result<CrewOperations, Failure> {
+    host.operations().map_err(Failure::Failed)
+}
+
 /// The context of a convoy's crew member a read names: the calling crew's own, on its own convoy
 /// with no member named; else the member the vessel and role name, in the subject convoy.
 fn member_context(call: &Call<'_>, vessel_ref: &Option<String>, role: &Option<String>) -> Result<CrewCommandContext, Failure> {
@@ -355,9 +362,12 @@ struct CrewList {
     role: Option<String>,
 }
 
-impl SubjectCommand for CrewList {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryCrewList { context: member_context(call, &self.vessel_ref, &self.role)? })
+#[async_trait]
+impl SubjectVerb for CrewList {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let context = member_context(call, &self.vessel_ref, &self.role)?;
+        let list = operations(host)?.crew.crew_list_internal(&context).await.map_err(Failure::Refused)?;
+        Ok(CommandValue::CrewList(Box::new(list)))
     }
 }
 
@@ -369,9 +379,11 @@ struct Capabilities {
     role: Option<String>,
 }
 
-impl SubjectCommand for Capabilities {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryCrewCapabilities { context: member_context(call, &self.vessel_ref, &self.role)? })
+#[async_trait]
+impl SubjectVerb for Capabilities {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let context = member_context(call, &self.vessel_ref, &self.role)?;
+        answer(host.capabilities(call.caller, context).await)
     }
 }
 
@@ -385,10 +397,12 @@ struct Contacts {
     title: Option<String>,
 }
 
-impl SubjectCommand for Contacts {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+#[async_trait]
+impl SubjectVerb for Contacts {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let context = member_context(call, &self.vessel_ref, &self.role)?;
-        Ok(CommandAction::QueryMessageContacts { context, title: self.title.clone().filter(|title| !title.trim().is_empty()) })
+        let title = given(&self.title);
+        operations(host)?.contacts(&context, title.as_deref()).await.map_err(Failure::Refused)
     }
 }
 
@@ -410,59 +424,53 @@ struct Supervise {
 }
 
 #[async_trait]
-impl NativeVerb for Read<Supervise> {
-    type Params = Supervise;
-
-    async fn run(&self, call: Call<'_>, params: &Supervise) -> Result<Option<Value>, Failure> {
-        let (namespace, name) = convoy(&call)?;
-        let operation = serde_json::from_value::<CrewSupervisionAction>(Value::String(params.operation.clone()))
+impl SubjectVerb for Supervise {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let (namespace, name) = convoy(call)?;
+        let operation = serde_json::from_value::<CrewSupervisionAction>(Value::String(self.operation.clone()))
             .map_err(|e| Failure::Refused(e.to_string()))?;
-        let vessel = match (given(&params.vessel), given(&params.vessel_ref)) {
+        let vessel = match (given(&self.vessel), given(&self.vessel_ref)) {
             (Some(vessel), None) => vessel_name(&call.subjects[0].address, &vessel)?,
-            (None, None) => self.stalled_vessel(namespace.as_deref(), &name, &params.role).await?,
+            (None, None) => stalled_vessel(host, namespace.as_deref(), &name, &self.role).await?,
             (None, Some(vessel_ref)) => {
                 // The member's vessel name, as its convoy's crew list reads it.
                 let context = CrewCommandContext {
                     crew_id: None,
                     namespace: namespace.clone(),
                     convoy: Some(name.clone()),
-                    vessel_ref: Some(vessel_ref.clone()),
-                    role: Some(params.role.clone()),
+                    vessel_ref: Some(vessel_ref),
+                    role: Some(self.role.clone()),
                 };
-                match answer(self.0 .0.run(call.caller, CommandAction::QueryCrewList { context }).await)? {
-                    CommandValue::CrewList(list) => list.vessel,
-                    _ => return Err(Failure::Refused(format!("vessel `{vessel_ref}` is not a vessel of `{name}`"))),
-                }
+                operations(host)?.crew.crew_list_internal(&context).await.map_err(Failure::Refused)?.vessel
             }
             _ => return Err(Failure::Refused("name the member's vessel by `vessel` or `vessel_ref`, not both".into())),
         };
-        let action = CommandAction::CrewSupervise {
-            namespace,
-            convoy: name,
-            vessel,
-            role: params.role.clone(),
-            operation,
-            message: params.message.clone(),
+        let ruling = Ruling::builder()
+            .maybe_namespace(namespace)
+            .convoy(name)
+            .vessel(vessel)
+            .role(self.role.clone())
+            .operation(operation)
+            .message(self.message.clone())
             // A crew rules as itself: the ruling is audited as its, never an operator's.
-            actor_crew_id: call.caller.crew.as_ref().map(|crew| crew.crew_id.clone()),
-        };
-        json(answer(self.0 .0.run(call.caller, action).await)?)
+            .maybe_actor_crew_id(call.caller.crew.as_ref().map(|crew| crew.crew_id.clone()))
+            .build();
+        let caller = call.caller.clone();
+        operate(host, move |crew| async move { crew.supervise(&ruling, Some(&caller)).await }).await
     }
 }
 
-impl Read<Supervise> {
-    /// The vessel of the one open stall about `role` in convoy `name`.
-    async fn stalled_vessel(&self, namespace: Option<&str>, name: &str, role: &str) -> Result<String, Failure> {
-        let reads = self.0 .0.wait_reads().await.map_err(Failure::Failed)?;
-        let namespace = namespace.ok_or_else(|| Failure::Failed("the convoy's namespace is not known".into()))?;
-        let convoy = reads.convoys.get(namespace, name).await.map_err(|error| Failure::Refused(error.to_string()))?;
-        let stalls = convoy.status.iter().flat_map(|status| &status.stalls).filter_map(|stall| stall.seat());
-        let vessels: Vec<&str> = stalls.filter(|(_, stalled)| *stalled == role).map(|(vessel, _)| vessel).collect();
-        match vessels.as_slice() {
-            [vessel] => Ok((*vessel).to_owned()),
-            [] => Err(Failure::Refused(format!("no open stall of `{name}` is about `{role}`; name its vessel"))),
-            _ => Err(Failure::Refused(format!("`{role}` is stalled in several vessels ({}); name one", vessels.join(", ")))),
-        }
+/// The vessel of the one open stall about `role` in convoy `name`.
+async fn stalled_vessel(host: &dyn ConvoyCommands, namespace: Option<&str>, name: &str, role: &str) -> Result<String, Failure> {
+    let reads = host.wait_reads().await.map_err(Failure::Failed)?;
+    let namespace = namespace.ok_or_else(|| Failure::Failed("the convoy's namespace is not known".into()))?;
+    let convoy = reads.convoys.get(namespace, name).await.map_err(|error| Failure::Refused(error.to_string()))?;
+    let stalls = convoy.status.iter().flat_map(|status| &status.stalls).filter_map(|stall| stall.seat());
+    let vessels: Vec<&str> = stalls.filter(|(_, stalled)| *stalled == role).map(|(vessel, _)| vessel).collect();
+    match vessels.as_slice() {
+        [vessel] => Ok((*vessel).to_owned()),
+        [] => Err(Failure::Refused(format!("no open stall of `{name}` is about `{role}`; name its vessel"))),
+        _ => Err(Failure::Refused(format!("`{role}` is stalled in several vessels ({}); name one", vessels.join(", ")))),
     }
 }
 
@@ -478,15 +486,20 @@ struct PromiseVerdict {
     reason: String,
 }
 
-impl SubjectCommand for PromiseVerdict {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+#[async_trait]
+impl SubjectVerb for PromiseVerdict {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let keep = match self.ruling.as_str() {
             "keep" => true,
             "retract" => false,
             other => return Err(Failure::Refused(format!("ruling `{other}` is not keep or retract"))),
         };
         let (_, convoy) = convoy(call)?;
-        Ok(CommandAction::ConvoyPromiseVerdict { convoy, promise: self.promise.clone(), keep, reason: self.reason.clone() })
+        let (caller, promise, reason) = (call.caller.clone(), self.promise.clone(), self.reason.clone());
+        operate(host, move |crew| async move {
+            crew.promise_verdict(&convoy, &promise, keep, &reason, Some(&caller)).await.map(|()| CommandValue::Ok)
+        })
+        .await
     }
 }
 
@@ -501,9 +514,10 @@ fn project<'a>(call: &'a Call<'_>) -> Result<&'a str, Failure> {
 #[verb(name = "project.explain", subject = "project", effect = "read", idempotent, crew(supervised))]
 struct ExplainProject {}
 
-impl SubjectCommand for ExplainProject {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryExplainProject { name: project(call)?.to_owned() })
+#[async_trait]
+impl SubjectVerb for ExplainProject {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        host.explain_project(project(call)?).await.map(CommandValue::ProjectExplanation).map_err(Failure::Refused)
     }
 }
 
@@ -512,9 +526,11 @@ impl SubjectCommand for ExplainProject {
 #[verb(name = "project.dispatch_board", subject = "project", effect = "read", idempotent, crew(supervised))]
 struct DispatchBoard {}
 
-impl SubjectCommand for DispatchBoard {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryDispatchBoard { project: Some(project(call)?.to_owned()) })
+#[async_trait]
+impl SubjectVerb for DispatchBoard {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let board = host.dispatch_board(project(call)?).await.map_err(Failure::Refused)?;
+        Ok(CommandValue::DispatchBoard(Box::new(board)))
     }
 }
 
@@ -523,9 +539,11 @@ impl SubjectCommand for DispatchBoard {
 #[verb(name = "project.dispatch_queue", subject = "project", effect = "read", idempotent, crew(supervised))]
 struct DispatchQueue {}
 
-impl SubjectCommand for DispatchQueue {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryDispatchQueue { project: Some(project(call)?.to_owned()) })
+#[async_trait]
+impl SubjectVerb for DispatchQueue {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let queue = host.dispatch_queue(project(call)?).await.map_err(Failure::Refused)?;
+        Ok(CommandValue::DispatchQueue(Box::new(queue)))
     }
 }
 
@@ -537,13 +555,12 @@ struct Fleet {
     convoy: Option<String>,
 }
 
-impl SubjectCommand for Fleet {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryFleetList {
-            project: Some(project(call)?.to_owned()),
-            crew_id: None,
-            convoy: self.convoy.clone().filter(|convoy| !convoy.is_empty()),
-        })
+#[async_trait]
+impl SubjectVerb for Fleet {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let convoy = self.convoy.as_deref().filter(|convoy| !convoy.is_empty());
+        let fleet = host.fleet(project(call)?, convoy).await.map_err(Failure::Refused)?;
+        Ok(CommandValue::FleetList(Box::new(fleet)))
     }
 }
 
@@ -555,29 +572,23 @@ struct Stalls {
     full: Option<bool>,
 }
 
-impl SubjectCommand for Stalls {
-    fn action(&self, _: &Call<'_>) -> Result<CommandAction, Failure> {
-        Ok(CommandAction::QueryCrewStalls { full: self.full.unwrap_or(false) })
-    }
-
+#[async_trait]
+impl SubjectVerb for Stalls {
     /// The fleet's stalls, narrowed to the project's: a shared cause counts only the project's
     /// stalls, so the listing reveals nothing of another project.
-    fn scope(&self, call: &Call<'_>, mut value: CommandValue) -> CommandValue {
-        let Ok(project) = project(call) else { return value };
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
+        let project = project(call)?;
+        let mut stalls = host.stalls(self.full.unwrap_or(false)).await.map_err(Failure::Refused)?;
         let namespace = call.caller.crew.as_ref().map(|crew| crew.namespace.as_str());
-        if let CommandValue::CrewStalls(stalls) = &mut value {
-            stalls
-                .rows
-                .retain(|row| row.project.as_deref() == Some(project) && namespace.is_none_or(|namespace| row.namespace == namespace));
-            let mut counts = BTreeMap::new();
-            for row in &stalls.rows {
-                *counts.entry(row.cause_group.clone()).or_insert(0) += 1;
-            }
-            for row in &mut stalls.rows {
-                row.shared_cause_count = counts[&row.cause_group];
-            }
+        stalls.rows.retain(|row| row.project.as_deref() == Some(project) && namespace.is_none_or(|namespace| row.namespace == namespace));
+        let mut counts = BTreeMap::new();
+        for row in &stalls.rows {
+            *counts.entry(row.cause_group.clone()).or_insert(0) += 1;
         }
-        value
+        for row in &mut stalls.rows {
+            row.shared_cause_count = counts[&row.cause_group];
+        }
+        Ok(CommandValue::CrewStalls(Box::new(stalls)))
     }
 }
 
@@ -586,10 +597,11 @@ impl SubjectCommand for Stalls {
 #[verb(name = "convoy.session_logs", subject = "convoy", effect = "read", idempotent, crew(own))]
 struct SessionLogs {}
 
-impl SubjectCommand for SessionLogs {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+#[async_trait]
+impl SubjectVerb for SessionLogs {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let (_, name) = convoy(call)?;
-        Ok(CommandAction::QuerySessionLogs { convoy: Some(name) })
+        host.session_logs(&name).await.map(|streams| CommandValue::SessionLogs { streams }).map_err(Failure::Refused)
     }
 }
 
@@ -604,14 +616,11 @@ struct SessionLog {
     from: Option<String>,
 }
 
-impl SubjectCommand for SessionLog {
-    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+#[async_trait]
+impl SubjectVerb for SessionLog {
+    async fn answer(&self, call: &Call<'_>, host: &dyn ConvoyCommands) -> Result<CommandValue, Failure> {
         let (_, name) = convoy(call)?;
-        Ok(CommandAction::QuerySessionLog {
-            harness: self.harness.clone(),
-            thread: self.thread.clone(),
-            from: self.from.clone(),
-            convoy: Some(name),
-        })
+        let page = host.session_log(&name, &self.harness, &self.thread, self.from.as_deref()).await.map_err(Failure::Refused)?;
+        Ok(CommandValue::SessionLog(Box::new(page)))
     }
 }

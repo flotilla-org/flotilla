@@ -6,10 +6,7 @@ use flotilla_protocol::{
     IssueSource,
 };
 
-use crate::{
-    resolved::{HostResolution, RepoContext},
-    Resolved,
-};
+use crate::Resolved;
 
 #[derive(Debug, Clone, PartialEq, Eq, Parser)]
 #[command(about = "Manage convoys", subcommand_precedence_over_arg = true)]
@@ -344,6 +341,40 @@ pub struct ConvoyCreateArgs {
     pub adopted_checkout: Option<PathBuf>,
 }
 
+impl ConvoyCreateArgs {
+    /// The start of a convoy `name` these flags ask for, when they adopt no checkout.
+    pub fn intent(self, name: String) -> ConvoyStartIntent {
+        let ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, escalation_reason, .. } = self;
+        ConvoyStartIntent {
+            started_by: None,
+            title: None,
+            continuation: None,
+            standing_role: None,
+            namespace: None,
+            project_ref,
+            change_request: None,
+            issues: Vec::new(),
+            name: Some(name),
+            branch: r#ref,
+            workflow_ref: Some(template),
+            inputs,
+            instruction: None,
+            placement_policy,
+            needs: Vec::new(),
+            escalation_reason,
+            agent_overrides: Vec::new(),
+            promise_exclusions: Vec::new(),
+            promises: Vec::new(),
+            skills: Vec::new(),
+            auto_attach: ConvoyAutoAttach::Never,
+            account_pins: Vec::new(),
+            features: Vec::new(),
+            surface: None,
+            invocation: None,
+        }
+    }
+}
+
 fn parse_promise_exclusion(raw: &str) -> Result<(String, String), String> {
     let (role, kind) = raw
         .split_once('=')
@@ -435,277 +466,134 @@ pub struct ConvoyPromiseVerdictArgs {
     pub reason: String,
 }
 
+impl ConvoyExplainArgs {
+    /// The one convoy named, after `explain` or, as `subject`, before it.
+    pub fn convoy<'a>(&'a self, subject: Option<&'a String>) -> Result<&'a str, String> {
+        match (subject, self.name.as_ref()) {
+            (Some(name), None) | (None, Some(name)) => Ok(name),
+            (None, None) => Err("convoy name is required for `explain`".to_string()),
+            (Some(_), Some(_)) => Err("provide only one convoy name for `explain`".to_string()),
+        }
+    }
+}
+
+impl ConvoyPromiseVerb {
+    /// Whether the verdict keeps the promise, and why.
+    pub fn verdict(&self) -> (bool, &str) {
+        match self {
+            ConvoyPromiseVerb::Keep(args) => (true, &args.reason),
+            ConvoyPromiseVerb::Retract(args) => (false, &args.reason),
+        }
+    }
+}
+
 impl ConvoyNoun {
+    /// Refuses arguments that do not fit together: a name where the verb takes none before it,
+    /// or an empty reason, prompt or project.
+    pub fn check(&self) -> Result<(), String> {
+        let misplaced = match &self.verb {
+            ConvoyVerb::List => "convoy list takes no subject",
+            ConvoyVerb::Abandon(_) => "convoy abandon takes its name after `abandon`",
+            ConvoyVerb::End(_) => "convoy end takes its name after `end`",
+            ConvoyVerb::Rebind(_) => "convoy rebind takes its name after `rebind`",
+            ConvoyVerb::Resume(_) => "convoy resume takes its name after `resume`",
+            ConvoyVerb::Start(_) => "convoy start does not take a positional convoy name; use --name",
+            ConvoyVerb::Preview(_) => "convoy preview does not take a positional convoy name; use --name",
+            _ => "",
+        };
+        if self.subject.is_some() && !misplaced.is_empty() {
+            return Err(misplaced.to_string());
+        }
+        let blank = |text: &str| text.trim().is_empty();
+        let refused = match &self.verb {
+            ConvoyVerb::Promise(promise) if blank(promise.verb.verdict().1) => "a promise verdict requires a non-empty --reason",
+            ConvoyVerb::Abandon(args) if blank(&args.reason) => "convoy abandon requires a non-empty --reason",
+            ConvoyVerb::Resume(args) if args.prompt.as_deref().is_some_and(blank) => "convoy resume requires a non-empty --prompt",
+            ConvoyVerb::Start(args) if args.project.is_empty() => "convoy start needs --project",
+            _ => return Ok(()),
+        };
+        Err(refused.to_string())
+    }
+
     pub fn resolve(self) -> Result<Resolved, String> {
+        self.check()?;
         match self.verb {
-            ConvoyVerb::List => {
-                if self.subject.is_some() {
-                    return Err("convoy list takes no subject".to_string());
-                }
-                Ok(Resolved::Ready(Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None },
-                }))
-            }
-            ConvoyVerb::Explain(args) => Ok(Resolved::NeedsContext {
-                command: Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::QueryExplainConvoy {
-                        namespace: None,
-                        name: match (self.subject, args.name) {
-                            (Some(name), None) | (None, Some(name)) => name,
-                            (None, None) => return Err("convoy name is required for `explain`".to_string()),
-                            (Some(_), Some(_)) => return Err("provide only one convoy name for `explain`".to_string()),
-                        },
-                    },
-                },
-                repo: RepoContext::None,
-                host: HostResolution::Local,
-            }),
+            ConvoyVerb::List => Ok(Resolved::Ready(Command {
+                node_id: None,
+                provisioning_target: None,
+                context_repo: None,
+                action: CommandAction::QueryFleetList { project: None, crew_id: None, convoy: None },
+            })),
+            ConvoyVerb::Explain(args) => Ok(Resolved::local(CommandAction::QueryExplainConvoy {
+                namespace: None,
+                name: args.convoy(self.subject.as_ref())?.to_owned(),
+            })),
             ConvoyVerb::Work(work) => match work.verb {
                 ConvoyWorkVerb::Complete { message: _, force: false } => Err("human work completion requires --force".to_string()),
-                ConvoyWorkVerb::Complete { message, force: true } => Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyWorkForceComplete {
-                            convoy: self.subject.ok_or_else(|| "convoy name is required before `work`".to_string())?,
-                            work: work.subject,
-                            message,
-                        },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                }),
+                ConvoyWorkVerb::Complete { message, force: true } => Ok(Resolved::local(CommandAction::ConvoyWorkForceComplete {
+                    convoy: self.subject.ok_or_else(|| "convoy name is required before `work`".to_string())?,
+                    work: work.subject,
+                    message,
+                })),
             },
             ConvoyVerb::Promise(promise) => {
-                let (keep, args) = match promise.verb {
-                    ConvoyPromiseVerb::Keep(args) => (true, args),
-                    ConvoyPromiseVerb::Retract(args) => (false, args),
-                };
-                if args.reason.trim().is_empty() {
-                    return Err("a promise verdict requires a non-empty --reason".to_string());
-                }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyPromiseVerdict {
-                            convoy: self.subject.ok_or_else(|| "convoy name is required before `promise`".to_string())?,
-                            promise: promise.subject,
-                            keep,
-                            reason: args.reason,
-                        },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                let (keep, reason) = promise.verb.verdict();
+                Ok(Resolved::local(CommandAction::ConvoyPromiseVerdict {
+                    convoy: self.subject.ok_or_else(|| "convoy name is required before `promise`".to_string())?,
+                    promise: promise.subject,
+                    keep,
+                    reason: reason.to_owned(),
+                }))
             }
-            ConvoyVerb::Link(ConvoyLinkArgs { name, reference }) => Ok(Resolved::NeedsContext {
-                command: Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ConvoyLink { namespace: None, name, reference },
-                },
-                repo: RepoContext::None,
-                host: HostResolution::Local,
-            }),
-            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => Ok(Resolved::NeedsContext {
-                command: Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ConvoyRename { namespace: None, name, title },
-                },
-                repo: RepoContext::None,
-                host: HostResolution::Local,
-            }),
-            ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => Ok(Resolved::NeedsContext {
-                command: Command {
-                    node_id: None,
-                    provisioning_target: None,
-                    context_repo: None,
-                    action: CommandAction::ConvoyUnlink { namespace: None, name, reference },
-                },
-                repo: RepoContext::None,
-                host: HostResolution::Local,
-            }),
+            ConvoyVerb::Link(ConvoyLinkArgs { name, reference }) => {
+                Ok(Resolved::local(CommandAction::ConvoyLink { namespace: None, name, reference }))
+            }
+            ConvoyVerb::Rename(ConvoyRenameArgs { name, title }) => {
+                Ok(Resolved::local(CommandAction::ConvoyRename { namespace: None, name, title }))
+            }
+            ConvoyVerb::Unlink(ConvoyUnlinkArgs { name, reference }) => {
+                Ok(Resolved::local(CommandAction::ConvoyUnlink { namespace: None, name, reference }))
+            }
             ConvoyVerb::Abandon(ConvoyAbandonArgs { name, reason }) => {
-                if self.subject.is_some() {
-                    return Err("convoy abandon takes its name after `abandon`".to_string());
-                }
-                if reason.trim().is_empty() {
-                    return Err("convoy abandon requires a non-empty --reason".to_string());
-                }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyAbandon { namespace: None, name, reason },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(CommandAction::ConvoyAbandon { namespace: None, name, reason }))
             }
             ConvoyVerb::End(ConvoyEndArgs { name, reason }) => {
-                if self.subject.is_some() {
-                    return Err("convoy end takes its name after `end`".to_string());
-                }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyEnd { namespace: None, name, reason },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(CommandAction::ConvoyEnd { namespace: None, name, reason }))
             }
             ConvoyVerb::Rebind(ConvoyRebindArgs { name, role, account }) => {
-                if self.subject.is_some() {
-                    return Err("convoy rebind takes its name after `rebind`".to_string());
-                }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyRebind { namespace: None, name, role, account },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(CommandAction::ConvoyRebind { namespace: None, name, role, account }))
             }
             ConvoyVerb::Resume(ConvoyResumeArgs { name, prompt, withdraw, vessel, role, reopen }) => {
-                if self.subject.is_some() {
-                    return Err("convoy resume takes its name after `resume`".to_string());
-                }
-                if prompt.as_ref().is_some_and(|prompt| prompt.trim().is_empty()) {
-                    return Err("convoy resume requires a non-empty --prompt".to_string());
-                }
                 let action = match prompt {
                     Some(prompt) => CommandAction::ConvoyResume { invocation: None, reopen, namespace: None, name, prompt, vessel, role },
                     None if withdraw => CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name },
                     None => return Err("convoy resume requires --prompt or --withdraw".to_string()),
                 };
-                Ok(Resolved::NeedsContext {
-                    command: Command { node_id: None, provisioning_target: None, context_repo: None, action },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(action))
             }
             ConvoyVerb::Start(args) => {
-                if self.subject.is_some() {
-                    return Err("convoy start does not take a positional convoy name; use --name".to_string());
-                }
-                if args.project.is_empty() {
-                    return Err("convoy start needs --project".to_string());
-                }
                 let intent = Box::new(args.intent()?);
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyStart { intent },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(CommandAction::ConvoyStart { intent }))
             }
             ConvoyVerb::Preview(args) => {
-                if self.subject.is_some() {
-                    return Err("convoy preview does not take a positional convoy name; use --name".to_string());
-                }
                 let intent = Box::new(args.start.intent()?);
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyPreview { intent },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                Ok(Resolved::local(CommandAction::ConvoyPreview { intent }))
             }
-            ConvoyVerb::Create(ConvoyCreateArgs {
-                template,
-                inputs,
-                r#ref,
-                project_ref,
-                placement_policy,
-                escalation_reason,
-                adopted_checkout,
-            }) => {
+            ConvoyVerb::Create(args) => {
                 let name = self.subject.ok_or_else(|| "convoy role is required before `create`".to_string())?;
-                if adopted_checkout.is_none() {
-                    return Ok(Resolved::NeedsContext {
-                        command: Command {
-                            node_id: None,
-                            provisioning_target: None,
-                            context_repo: None,
-                            action: CommandAction::ConvoyStart {
-                                intent: Box::new(ConvoyStartIntent {
-                                    started_by: None,
-                                    title: None,
-                                    continuation: None,
-                                    standing_role: None,
-                                    namespace: None,
-                                    project_ref,
-                                    change_request: None,
-                                    issues: Vec::new(),
-                                    name: Some(name),
-                                    branch: r#ref,
-                                    workflow_ref: Some(template),
-                                    inputs,
-                                    instruction: None,
-                                    placement_policy,
-                                    needs: Vec::new(),
-                                    escalation_reason,
-                                    agent_overrides: Vec::new(),
-                                    promise_exclusions: Vec::new(),
-                                    promises: Vec::new(),
-                                    skills: Vec::new(),
-                                    auto_attach: ConvoyAutoAttach::Never,
-                                    account_pins: Vec::new(),
-                                    features: Vec::new(),
-                                    surface: None,
-                                    invocation: None,
-                                }),
-                            },
-                        },
-                        repo: RepoContext::None,
-                        host: HostResolution::Local,
-                    });
+                if args.adopted_checkout.is_none() {
+                    return Ok(Resolved::local(CommandAction::ConvoyStart { intent: Box::new(args.intent(name)) }));
                 }
-                Ok(Resolved::NeedsContext {
-                    command: Command {
-                        node_id: None,
-                        provisioning_target: None,
-                        context_repo: None,
-                        action: CommandAction::ConvoyCreate {
-                            name,
-                            workflow_ref: template,
-                            inputs,
-                            r#ref,
-                            project_ref,
-                            placement_policy,
-                            adopted_checkout: adopted_checkout.map(resolve_adopted_checkout).transpose()?,
-                        },
-                    },
-                    repo: RepoContext::None,
-                    host: HostResolution::Local,
-                })
+                let ConvoyCreateArgs { template, inputs, r#ref, project_ref, placement_policy, adopted_checkout, .. } = args;
+                Ok(Resolved::local(CommandAction::ConvoyCreate {
+                    name,
+                    workflow_ref: template,
+                    inputs,
+                    r#ref,
+                    project_ref,
+                    placement_policy,
+                    adopted_checkout: adopted_checkout.map(resolve_adopted_checkout).transpose()?,
+                }))
             }
         }
     }

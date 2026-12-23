@@ -21,9 +21,7 @@ async fn run() -> Result<()> {
     let mut cli = Cli::try_parse_with_version(env!("CARGO_PKG_VERSION"), env!("CARGO_PKG_VERSION")).unwrap_or_else(|error| error.exit());
     let format = OutputFormat::from_json_flag(cli.json);
     match cli.command.take() {
-        Some(SubCommand::Domain(command)) => {
-            frontend::dispatch(command.resolve().map_err(color_eyre::eyre::Report::msg)?, &cli, format).await
-        }
+        Some(SubCommand::Domain(command)) => frontend::resource::run_domain_command(&cli, command, format).await,
         Some(SubCommand::Attach(args)) => frontend::attach::run_attach(&cli, args, format).await,
         Some(SubCommand::Resource { command }) => frontend::resource::run_resource_command(&cli, command, format).await,
         Some(SubCommand::Manifest { command }) => frontend::manifest::run_manifest_command(&cli, command, format).await,

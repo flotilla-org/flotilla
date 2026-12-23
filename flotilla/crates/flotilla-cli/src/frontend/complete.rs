@@ -3,15 +3,17 @@
 //! daemon to ask, or a line a preview cannot be asked of, completion offers what it offers
 //! without one.
 use clap::{CommandFactory, Parser};
+#[cfg(unix)]
+use flotilla_client::crew_verbs::Ask;
 use flotilla_commands::{
     commands::convoy::ConvoyStartArgs,
     complete::{complete, value_position, CompletionItem, ValuePosition},
 };
-use flotilla_protocol::{
-    verbs::{Invocation, Status},
-    ConvoyPreview, PreviewField, PreviewOption,
-};
-use serde_json::{json, Value};
+#[cfg(unix)]
+use flotilla_protocol::CommandValue;
+use flotilla_protocol::{ConvoyPreview, PreviewField, PreviewOption};
+#[cfg(unix)]
+use serde_json::Value;
 
 use crate::cli::args::Cli;
 
@@ -82,11 +84,11 @@ async fn preview(cli: &Cli, position: &ValuePosition) -> Option<ConvoyPreview> {
     let verb = position.before.iter().rposition(|token| token == "start" || token == "preview")?;
     let flags = StartFlags::try_parse_from(position.before[verb..].iter()).ok()?;
     let intent = flags.start.intent().ok()?;
-    let subject = format!("project:{}", intent.project_ref);
-    let Value::Object(params) = json!({ "intent": intent }) else { return None };
-    let invocation = Invocation { invocation: uuid::Uuid::new_v4().to_string(), subjects: vec![subject], params };
+    let ask = Ask::preview(&intent).ok()?;
+    let call = ask.from(&Default::default()).ok()?;
+    let invocation = call.invocation();
     let invoked = match super::verbs::crew_seat() {
-        Some(_) => super::verbs::crew_invoke(cli, "convoy.preview", &invocation).await.ok()?,
+        Some(_) => super::verbs::crew_invoke(cli, call.verb, &invocation).await.ok()?,
         None => {
             let socket = cli.client_paths().ok()?.socket_path;
             let body = serde_json::to_value(&invocation).ok()?;
@@ -94,8 +96,10 @@ async fn preview(cli: &Cli, position: &ValuePosition) -> Option<ConvoyPreview> {
             serde_json::from_value(answer).ok()?
         }
     };
-    let outcome = invoked.outcomes.into_iter().next().filter(|outcome| outcome.status == Status::Done)?;
-    serde_json::from_value(outcome.result?).ok()
+    match ask.value(invoked) {
+        CommandValue::ConvoyPreviewed { preview } => serde_json::from_value(preview).ok(),
+        _ => None,
+    }
 }
 
 #[cfg(not(unix))]

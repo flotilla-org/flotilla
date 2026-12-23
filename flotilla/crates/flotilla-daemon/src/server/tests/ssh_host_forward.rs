@@ -15,7 +15,8 @@ use std::{
     sync::Arc,
 };
 
-use flotilla_client::crew_verbs::{self, Seat};
+use flotilla_client::crew_verbs::{self, Ask, Seat};
+use flotilla_protocol::commands::CrewPromiseOperation;
 use flotilla_protocol::{
     AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AttachableId, Command, CommandAction, CommandValue,
     CrewCommandContext, EnvironmentId, Message, NodeId, Request, Response, ResponseResult,
@@ -169,13 +170,9 @@ async fn call(socket: &Path, claims: &[(&str, &str)], call: &crew_verbs::CrewCal
 /// Promise work as the calling crew of convoy `of` (`flotilla crew promise`); the promise lands
 /// in that crew's convoy.
 async fn promise(fixture: &Fixture, claims: &[(&str, &str)], of: &str, promise_id: &str) -> Result<(), String> {
-    let action = CommandAction::CrewPromise {
-        context: CrewCommandContext::default(),
-        operation: flotilla_protocol::commands::CrewPromiseOperation::Promise { id: promise_id.into(), kind: "pr".into() },
-    };
+    let ask = Ask::promise(&CrewPromiseOperation::Promise { id: promise_id.into(), kind: "pr".into() })?;
     let seat = Seat { convoy: current_launch(&fixture.daemon, of), project: None };
-    let promised = crew_verbs::crew_call(&action, &seat).expect("a call").expect("a verb");
-    match crew_verbs::value_of(&action, call(&fixture.guest, claims, &promised).await?) {
+    match ask.value(call(&fixture.guest, claims, &ask.from(&seat)?).await?) {
         CommandValue::Error { message } => Err(message),
         _ => Ok(()),
     }
@@ -303,18 +300,18 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     let own_crew = launch_of(&fixture.daemon, OWN.session);
     let claims = [("FLOTILLA_CREW_ID", own_crew.as_str())];
     let seat = Seat { convoy: current_launch(&fixture.daemon, OWN.convoy), project: None };
-    let run = async |action: CommandAction| {
-        let called = crew_verbs::crew_call(&action, &seat).expect("a call").expect("a verb");
-        crew_verbs::value_of(&action, call(&fixture.guest, &claims, &called).await.expect("the verb answers"))
+    let run = async |ask: Ask| {
+        let called = ask.from(&seat).expect("a call");
+        ask.value(call(&fixture.guest, &claims, &called).await.expect("the verb answers"))
     };
-    let context = CrewCommandContext::default;
-    use flotilla_protocol::commands::CrewPromiseOperation::{Promise, Retract};
+    let context = CrewCommandContext::default();
+    use CrewPromiseOperation::{Promise, Retract};
     for operation in [
         Promise { id: "kept".into(), kind: "pr".into() },
         Promise { id: "dropped".into(), kind: "pr".into() },
         Retract { id: "dropped".into(), reason: "not needed".into() },
     ] {
-        let value = run(CommandAction::CrewPromise { context: context(), operation }).await;
+        let value = run(Ask::promise(&operation).expect("a promise")).await;
         assert!(!matches!(value, CommandValue::Error { .. }), "{value:?}");
     }
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
@@ -326,29 +323,19 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     };
     assert_eq!(state("kept"), Some(flotilla_resources::promises::PromiseState::Open));
     assert_eq!(state("dropped"), Some(flotilla_resources::promises::PromiseState::Retracted));
-    let renamed = run(CommandAction::ConvoyRename { namespace: None, name: seat.convoy.clone(), title: "Renamed".into() }).await;
+    let renamed = run(Ask::rename(&seat.convoy, "Renamed")).await;
     assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
     assert_eq!(convoy.spec.title.as_deref(), Some("Renamed"));
     // The test daemon has no session capability source; the card's verb reaches its handler,
     // which says so, as the command did.
-    let card = run(CommandAction::QueryCrewCapabilities { context: context() }).await;
+    let card = run(Ask::capabilities(&context)).await;
     assert!(matches!(&card, CommandValue::Error { message } if message == "session capability source unavailable"), "{card:?}");
-    for read in [
-        CommandAction::QueryCrewList { context: context() },
-        CommandAction::QueryMessageContacts { context: context(), title: None },
-        CommandAction::QueryExplainConvoy { namespace: None, name: seat.convoy.clone() },
-    ] {
+    for read in [Ask::crew(&context), Ask::contacts(&context, None), Ask::explain(&seat.convoy)] {
         let value = run(read.clone()).await;
         assert!(!matches!(value, CommandValue::Error { .. } | CommandValue::Ok), "{read:?}: {value:?}");
     }
-    let stalled = run(CommandAction::CrewStall {
-        context: context(),
-        reason: flotilla_protocol::StallReason::Decision,
-        proposed_disposition: None,
-        message: "which way?".into(),
-    })
-    .await;
+    let stalled = run(Ask::stall(flotilla_protocol::StallReason::Decision, None, "which way?")).await;
     assert!(!matches!(stalled, CommandValue::Error { .. }), "{stalled:?}");
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &seat.convoy).await.expect("own convoy");
     assert!(convoy.status.and_then(|status| status.stalled).is_some(), "the crew's stall is recorded");
@@ -357,10 +344,7 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
     // daemon has not installed; another convoy's are refused before anything runs.
     let sibling = current_launch(&fixture.daemon, SECOND.convoy);
     for convoy in [None, Some(seat.convoy.clone())] {
-        for read in [
-            CommandAction::QuerySessionLogs { convoy: convoy.clone() },
-            CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: "t".into(), from: None, convoy: convoy.clone() },
-        ] {
+        for read in [Ask::session_logs(convoy.clone()), Ask::session_log(convoy.clone(), "claude-code", "t", None)] {
             let value = run(read.clone()).await;
             assert!(
                 matches!(&value, CommandValue::Error { message } if message.starts_with("session logs are not read on this host")),
@@ -368,23 +352,18 @@ async fn a_crew_runs_its_former_allowlist_as_verbs() {
             );
         }
     }
-    for read in [
-        CommandAction::QuerySessionLogs { convoy: Some(sibling.clone()) },
-        CommandAction::QuerySessionLog { harness: "claude-code".into(), thread: "t".into(), from: None, convoy: Some(sibling.clone()) },
-    ] {
-        let called = crew_verbs::crew_call(&read, &seat).unwrap().unwrap();
+    for read in [Ask::session_logs(Some(sibling.clone())), Ask::session_log(Some(sibling.clone()), "claude-code", "t", None)] {
+        let called = read.from(&seat).unwrap();
         let refused = call(&fixture.guest, &claims, &called).await.expect_err("another convoy's session logs are refused");
         assert!(refused.contains("(403 unauthorized)"), "{refused}");
     }
 
     // Another crew's convoy, which this crew did not start, is refused before anything runs.
-    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: sibling.clone(), reason: "not mine".into() };
-    let called = crew_verbs::crew_call(&abandon, &seat).unwrap().unwrap();
+    let called = Ask::abandon(&sibling, "not mine").from(&seat).unwrap();
     let refused = call(&fixture.guest, &claims, &called).await.expect_err("refused");
     assert!(refused.contains("(403 unauthorized)"), "{refused}");
     assert!(refused.contains(&format!("{}: not started by this crew", called.subject)), "{refused}");
-    let explained = CommandAction::QueryExplainConvoy { namespace: None, name: sibling.clone() };
-    let called = crew_verbs::crew_call(&explained, &seat).unwrap().unwrap();
+    let called = Ask::explain(&sibling).from(&seat).unwrap();
     assert!(call(&fixture.guest, &claims, &called).await.expect_err("refused").contains("not started by this crew"));
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
     assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");

@@ -185,18 +185,7 @@ impl InProcessDaemon {
                 home
             }
             A::QueryCrewCapabilities { context } => {
-                let routing = off_frame(|| self.resolve_crew_routing_context(context)).await.map_err(TargetError::CrewSessionHome)?;
-                let session_name =
-                    routing.session_name.ok_or_else(|| TargetError::CrewSessionHome("capabilities requires a live crew session".into()))?;
-                let session_action = A::ResourceReconcileNow {
-                    namespace: routing.command_context.namespace.expect("resolved namespace"),
-                    kind: "TerminalSession".into(),
-                    name: session_name,
-                };
-                off_frame(|| self.resource_mutation_origin(&session_action))
-                    .await
-                    .map_err(TargetError::CrewSessionHome)?
-                    .map_or(TargetHost::Local, TargetHost::Node)
+                off_frame(|| self.crew_session_home(context)).await.map_err(TargetError::CrewSessionHome)?
             }
             A::ArchiveSession { session_id } => {
                 let session_action = A::ResourceReconcileNow {

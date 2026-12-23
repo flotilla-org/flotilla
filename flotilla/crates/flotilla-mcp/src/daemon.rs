@@ -6,11 +6,8 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
-use flotilla_client::crew_verbs::{self, Seat};
-use flotilla_protocol::{
-    verbs::{Invocation, Invoked},
-    CommandAction, CommandValue,
-};
+use flotilla_client::crew_verbs::{self, Ask, Seat};
+use flotilla_protocol::verbs::{Invocation, Invoked};
 use serde_json::Value;
 
 use crate::server::{Caller, Verbs};
@@ -116,12 +113,7 @@ pub fn crew_context(project: Option<&str>, convoy: &str, role: &str) -> Result<A
 
 /// The crew's convoy's project, as its crew list (`convoy.crew` on its own convoy) names it.
 async fn crew_project(verbs: &SocketVerbs, convoy: &str) -> Result<Option<String>, String> {
-    let action = CommandAction::QueryCrewList { context: Default::default() };
-    let seat = Seat { convoy: convoy.to_owned(), project: None };
-    let call = crew_verbs::crew_call(&action, &seat)?.ok_or("the crew list is no verb")?;
-    match crew_verbs::value_of(&action, verbs.invoke(call.verb, &call.invocation()).await?) {
-        CommandValue::CrewList(list) => Ok(list.project.map(|project| project.name)),
-        CommandValue::Error { message } => Err(message),
-        _ => Err("the crew list did not answer".into()),
-    }
+    let ask = Ask::crew(&Default::default());
+    let call = ask.from(&Seat { convoy: convoy.to_owned(), project: None })?;
+    crew_verbs::crew_project(ask.value(verbs.invoke(call.verb, &call.invocation()).await?))
 }

@@ -447,15 +447,14 @@ impl RemoteCommandRouter {
         if route.home == *self.daemon.node_id() {
             return Ok(());
         }
-        let named = self.daemon.home_named(route.home.as_str()).await;
-        Err(DispatcherError::new(
-            DispatcherErrorClass::Conflict,
-            format!(
-                "{} runs at its home on {named} (home {}), not here: call that home's front door",
-                command.description().trim_end_matches("..."),
-                route.home
-            ),
-        ))
+        Err(DispatcherError::new(DispatcherErrorClass::Conflict, self.runs_at(command.description(), &route.home).await))
+    }
+
+    /// Why what `description` names is refused here: it runs at `home`.
+    pub(super) async fn runs_at(&self, description: &str, home: &NodeId) -> String {
+        let named = self.daemon.home_named(home.as_str()).await;
+        let description = description.trim_end_matches("...");
+        format!("{description} runs at its home on {named} (home {home}), not here: call that home's front door")
     }
 
     /// Runs `command` for `caller` at its home, here or through that home's front door, and awaits

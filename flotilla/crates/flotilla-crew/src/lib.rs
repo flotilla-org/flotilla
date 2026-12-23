@@ -1,12 +1,12 @@
-//! Crew operations, crew actions and capability cards, the leaf engine, the
+//! Crew operations and capability cards, the leaf engine, the
 //! decision log, charter notifications, and the Vessel, TerminalSession and
 //! Convoy reconcilers.
 
 pub mod charter_notifications;
 pub mod children;
 pub mod convoy;
-pub mod crew_actions;
 pub mod crew_capabilities;
+pub mod crew_operations;
 pub mod crew_ops;
 pub mod decision_log;
 #[cfg(test)]
