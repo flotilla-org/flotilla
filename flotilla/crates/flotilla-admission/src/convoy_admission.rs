@@ -3141,6 +3141,9 @@ impl AdmissionReadContext<'_> {
                 || workflow.vessels.iter().any(|vessel| vessel.repository_refs.as_ref().is_none_or(|refs| refs.contains(key)))
         });
         let needed = needed.cloned().collect::<BTreeSet<_>>();
+        if needed.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let reads = Arc::clone(self.runtime.lifecycle_reads);
         tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
             let clones = reads.clones()?;
