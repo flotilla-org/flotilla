@@ -42,10 +42,7 @@ impl InProcessDaemon {
         };
         match action {
             CommandAction::PersonInbox { .. } => {
-                let tables = self.keyed_tables();
-                let serves = |table: &&Arc<dyn KeyedTable>| table.description().tables.iter().any(|table| table.name == INBOX);
-                let inbox = tables.iter().find(serves).ok_or("this daemon serves no inbox")?;
-                let rows = waiting_on(inbox.as_ref(), PERSON).await?;
+                let rows = waiting_on(self.inbox_table()?.as_ref(), PERSON).await?;
                 let items = rows.iter().filter_map(PersonInboxItem::of_row).collect();
                 Ok(CommandValue::PersonInbox(Box::new(PersonInboxResponse { items })))
             }
@@ -75,6 +72,12 @@ impl InProcessDaemon {
 }
 
 impl InProcessDaemon {
+    /// The `inbox` table this daemon serves: where what waits on anyone is read.
+    pub fn inbox_table(&self) -> Result<Arc<dyn KeyedTable>, String> {
+        let serves = |table: &Arc<dyn KeyedTable>| table.description().tables.iter().any(|table| table.name == INBOX);
+        self.keyed_tables().into_iter().find(serves).ok_or_else(|| "this daemon serves no inbox".into())
+    }
+
     /// The namespace a message verb acts in for `caller`: a crew's own, else this host's.
     async fn message_namespace(&self, caller: &CommandCaller) -> String {
         match &caller.crew {

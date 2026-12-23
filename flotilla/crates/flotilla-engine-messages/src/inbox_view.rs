@@ -109,12 +109,37 @@ struct InboxRow {
     evidence: Option<Value>,
 }
 
-/// The rows of `inbox`, an [`InboxView`], waiting on `party`.
+/// The rows of `inbox`, an [`InboxView`], waiting on `party`, the newest first.
 pub async fn waiting_on(inbox: &dyn KeyedTable, party: &str) -> Result<Vec<Row>, String> {
-    let index = SHAPE.indexes.iter().position(|columns| *columns == ["to"]).expect("an index by receiver");
-    let selection = Selection { part: State::Waiting as usize, index, key: vec![party.to_owned()] };
+    waiting(inbox, "to", party).await
+}
+
+/// The row of `inbox`, an [`InboxView`], of the message at `address`, while it waits on `party`.
+pub async fn waiting_at(inbox: &dyn KeyedTable, address: &str, party: &str) -> Result<Option<Row>, String> {
+    Ok(waiting(inbox, "address", address).await?.into_iter().find(|row| waits_on(row, party)))
+}
+
+async fn waiting(inbox: &dyn KeyedTable, column: &str, value: &str) -> Result<Vec<Row>, String> {
+    let index = SHAPE.indexes.iter().position(|columns| *columns == [column]).expect("an index by the column");
+    let selection = Selection { part: State::Waiting as usize, index, key: vec![value.to_owned()] };
     let read = KeyedRead { selections: vec![selection], after: None, take: usize::MAX };
     Ok(inbox.read(&[read]).await?.0.pop().unwrap_or_default().rows)
+}
+
+/// Whether the message of `row` waits on `party`.
+pub fn waits_on(row: &Row, party: &str) -> bool {
+    row.get("waits_on").and_then(Value::as_str) == Some(party)
+}
+
+/// Whose message a person reads `row` as: its sender's, or, for one a fleet role sends about a
+/// convoy, that of the seat, vessel or convoy it is about.
+pub fn spoken_for(row: &Row) -> Option<Address> {
+    let address = |column: &str| row.get(column).and_then(Value::as_str).and_then(|address| address.parse::<Address>().ok());
+    let sender = address("sender")?;
+    if convoy_of(&sender).is_some() {
+        return Some(sender);
+    }
+    Some(address("subject").filter(|subject| convoy_of(subject).is_some()).unwrap_or(sender))
 }
 
 /// A message's key: its home and its record name, which is its address.

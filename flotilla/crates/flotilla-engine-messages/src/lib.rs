@@ -1487,18 +1487,6 @@ impl MessagePrimitives {
         self.roles(namespace).await?.inbox(receiver)
     }
 
-    /// The messages waiting in the person roles' inboxes (#3938), at every
-    /// home this replica follows, with their homes: each is acknowledged or
-    /// answered at its own home. Reading them writes no receipt.
-    pub async fn person_messages(&self, namespace: &str) -> Result<Vec<(String, Resource<Message>)>, String> {
-        let mut waiting = Vec::new();
-        for inbox in self.person_inboxes(namespace).await? {
-            waiting.extend(self.pending_in(&inbox)?);
-        }
-        self.in_admission_order(&mut waiting, |message| message.spec().admitted_seq);
-        Ok(waiting)
-    }
-
     /// The message a person names by its old record name, by its exact identity in each person
     /// role's inbox: its id and home, or `None` when no such inbox holds it. A name in more than
     /// one of those inboxes is refused, naming them, rather than one picked.
@@ -1548,21 +1536,11 @@ impl MessagePrimitives {
         attention::answer_receiver(&roles, original.spec()).map_err(|why| format!("message `{named}` cannot be answered: {why}"))
     }
 
-    /// The person acknowledges a message waiting in one of their role inboxes
-    /// homed here (#3938): their receipt, then the message's deliver, which
-    /// settles one expecting nothing and leaves one expecting a reply awaiting
-    /// it. A message the person already took is acknowledged as it is.
-    pub async fn acknowledge(&self, namespace: &str, record: &str) -> Result<Resource<Message>, String> {
-        let (id, home) = self.person_message(namespace, record).await?;
-        let person = self.register_person(self.world.now()).await?;
-        self.take(&id, &home, record, &person, |receiver| receiver == &person).await
-    }
-
     /// Message `message` acknowledged by `taker` (#5002): a person, for a message in one of the
     /// person roles' inboxes, or a crew session, for one in an inbox that session holds here (its
     /// seat, or the project's standing role it holds). The receipt is the taker's own, then the
-    /// message's deliver, as [`Self::acknowledge`] writes them; a message the taker already took
-    /// is acknowledged as it is. A crew whose seat took it through an earlier session took it too.
+    /// message's deliver, which settles one expecting nothing and leaves one expecting a reply
+    /// awaiting it; a message the taker already took is acknowledged as it is. A crew whose seat took it through an earlier session took it too.
     pub async fn acknowledge_as(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<Resource<Message>, String> {
         let inbox =
             message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;

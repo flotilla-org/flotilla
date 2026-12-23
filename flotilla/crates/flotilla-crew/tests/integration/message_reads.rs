@@ -9,7 +9,7 @@ use std::{
 
 use flotilla_address::{Address, Condition, Kind};
 use flotilla_engine_convoys_testkit::{convoy, single_agent, EngineHome, KeyedGets};
-use flotilla_engine_messages_testkit::designate_fleet;
+use flotilla_engine_messages_testkit::{designate_fleet, person_messages};
 use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     artifact::blob_digest_of, attentions::Attentions, terminal_records::TerminalLaunchFacts, vessel_records::VesselLaunchRequest, Artifact,
@@ -424,12 +424,10 @@ async fn an_attention_cause_and_its_seat_share_the_launchs_address() {
         for fact in [held, refused] {
             primitives.raise(NAMESPACE, &Attention::new(fact, "held", flotilla_resources::clock::now())).await.expect("raise");
         }
-        let subjects: BTreeSet<String> = primitives
-            .person_messages(NAMESPACE)
+        let subjects: BTreeSet<String> = person_messages(primitives, NAMESPACE)
             .await
-            .expect("person messages")
             .into_iter()
-            .filter_map(|(_, message)| Some(message.spec().subject()?.address.as_str().to_owned()))
+            .filter_map(|message| Some(message.spec().subject()?.address.as_str().to_owned()))
             .collect();
         let convoy = seat.parent().expect("the seat's convoy");
         assert!(subjects.contains(seat.as_str()), "{launch}: the role's attention is about its seat: {subjects:?}");

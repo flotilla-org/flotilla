@@ -125,17 +125,22 @@ pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<Str
 /// The messages waiting on this CLI's person, as the `inbox` table lists them.
 #[cfg(unix)]
 pub async fn person_inbox(cli: &Cli) -> Result<PersonInboxResponse, String> {
-    use super::daemon_http::{request_json, request_lines, Method};
     super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
-    let socket = cli.client_paths()?.socket_path;
-    let root = request_json(&socket, Method::GET, "/", "the daemon's root document").await?;
+    inbox_at(&cli.client_paths()?.socket_path).await
+}
+
+/// The waiting rows of the `inbox` table that the daemon at `socket` serves its caller.
+#[cfg(unix)]
+async fn inbox_at(socket: &std::path::Path) -> Result<PersonInboxResponse, String> {
+    use super::daemon_http::{request_json, request_lines, Method};
+    let root = request_json(socket, Method::GET, "/", "the daemon's root document").await?;
     let person = root["person"].as_str().ok_or("the daemon names no person for this caller")?;
     let waiting = format!("to == {} && state == \"waiting\"", json!(person));
     let url = reqwest::Url::parse_with_params("http://flotilla.local/tables/inbox/rows", [("where", waiting.as_str()), ("limit", "10000")])
         .map_err(|error| error.to_string())?;
     let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
     let mut items = Vec::new();
-    for message in request_lines(&socket, Method::GET, &path, "the inbox").await? {
+    for message in request_lines(socket, Method::GET, &path, "the inbox").await? {
         match serde_json::from_value(message).map_err(|error| format!("the inbox: {error}"))? {
             table::Message::Rows { rows, .. } => items.extend(rows.iter().filter_map(PersonInboxItem::of_row)),
             table::Message::Resync { reason } => return Err(format!("the inbox: {reason}")),
@@ -157,15 +162,19 @@ pub async fn complete_message(cli: &Cli, action: &mut CommandAction) -> Result<(
     if message.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Message) {
         return Ok(());
     }
-    let waiting = person_inbox(cli).await?.items;
-    let mut named = waiting.iter().filter(|item| item.message == *message);
-    let found = match (named.next(), named.next()) {
-        (Some(item), None) => format!("{}/message:{}", item.inbox, item.message),
-        (None, _) => return Err(format!("no message `{message}` waits for you; name one that no longer waits by its address")),
-        (Some(_), Some(_)) => return Err(format!("message `{message}` waits in more than one inbox; name it by its address")),
-    };
-    *message = found;
+    *message = address_among(&person_inbox(cli).await?.items, message)?;
     Ok(())
+}
+
+/// The address of the one of `waiting` whose record name is `message`.
+#[cfg(unix)]
+fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, String> {
+    let mut named = waiting.iter().filter(|item| item.message == message);
+    match (named.next(), named.next()) {
+        (Some(item), None) => Ok(format!("{}/message:{}", item.inbox, item.message)),
+        (None, _) => Err(format!("no message `{message}` waits for you; name one that no longer waits by its address")),
+        (Some(_), Some(_)) => Err(format!("message `{message}` waits in more than one inbox; name it by its address")),
+    }
 }
 
 /// A convoy as the CLI names it, `<role>@<project>` or a record name, as its address.
@@ -356,6 +365,44 @@ mod tests {
         assert!(flags(&["brief"]).is_err());
         assert!(flags(&["--brief"]).is_err());
         assert!(flags(&["--brief", "a", "--brief=b"]).is_err());
+    }
+
+    // Behaviour: `message inbox` lists the rows of the `inbox` table that wait on the person, and
+    // `message acknowledge` and `message answer` take the record name it lists for the row's address.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn message_inbox_is_the_inbox_tables_waiting_rows() {
+        use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
+        use flotilla_protocol::CommandValue;
+
+        let daemon = TestDaemon::builder().start().await;
+        for (name, expectation) in [("which", "reply"), ("done", "nothing")] {
+            let document = json!({
+                "apiVersion": "flotilla.work/v1",
+                "kind": "Message",
+                "metadata": { "name": name, "namespace": NAMESPACE },
+                "spec": {
+                    "sender": "project:p/convoy:c/role:coder",
+                    "inbox": "fleet:lab/role:operator",
+                    "relation": "peer",
+                    "body": name,
+                    "expectation": { "kind": expectation },
+                },
+            });
+            let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+            assert!(!matches!(applied, CommandValue::Error { .. }), "{name}: {applied:?}");
+        }
+        let sockets = tempfile::Builder::new().prefix("mi-").tempdir_in("/tmp").expect("socket directory");
+        let socket = sockets.path().join("d.sock");
+        let _serving = daemon.serve_socket(&socket);
+
+        let rows = daemon.rows("inbox", r#"to == "operator" && state == "waiting""#).await;
+        let listed = inbox_at(&socket).await.expect("the inbox").items;
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed, rows.iter().filter_map(PersonInboxItem::of_row).collect::<Vec<_>>());
+
+        assert_eq!(rows[0]["address"], json!(address_among(&listed, &listed[0].message).expect("its address")));
+        assert!(address_among(&listed, "another").is_err());
     }
 
     // Behaviour: `convoy abandon`, `convoy end` (#4958) and `convoy resume --prompt` are the convoy

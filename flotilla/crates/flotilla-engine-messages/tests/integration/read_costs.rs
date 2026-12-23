@@ -136,10 +136,6 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     assert_eq!(late.expect("settled since").len(), 2, "two settled after the mark");
     assert_eq!(cost.0, 3, "a settled-since read loads those and the one that ends it");
 
-    let (person, cost) = measured(primitives.person_messages(NAMESPACE)).await;
-    assert_eq!(person.expect("person messages").len(), 1);
-    assert_eq!(cost.0, 1, "a person's waiting messages load only those");
-
     let (named, cost) = measured(primitives.view_for_person(NAMESPACE, "for-a-person")).await;
     assert_eq!(named.expect("a person's message").object.metadata.name, "for-a-person");
     assert_eq!(cost, (1, 1), "a person's message by name loads and converts one");
