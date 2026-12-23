@@ -22,7 +22,7 @@ fn a_files_expression_names_it_again_whatever_its_path_is() {
 
 #[test]
 fn an_expression_names_a_source_or_nothing() {
-    assert_eq!(read(b"query:output"), Some(Source::Output));
+    assert_eq!(read(b"query:output"), Some(Source::Query(b"output")));
     assert_eq!(read(b" query:commands "), Some(Source::Query(b"commands")));
     assert_eq!(path(read(b"file:\"/a\"")), Some(b"/a".to_vec()));
     assert!(matches!(read(b"folder:\"/a\""), Some(Source::Folder(_))));

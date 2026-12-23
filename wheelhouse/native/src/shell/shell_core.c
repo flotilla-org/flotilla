@@ -1041,7 +1041,7 @@ internal C_Key
 rd_key_from_source_range(RD_Source source, Rng1U64 range)
 {
   C_Key result = {0};
-  if(source.kind == WHEELHOUSE_SOURCE_OUTPUT) { result = rd_state->shell_output_key; }
+  if(source.kind == WHEELHOUSE_SOURCE_QUERY && str8_match(source.name, str8_lit("output"), 0)) { result = rd_state->shell_output_key; }
   if(source.kind == WHEELHOUSE_SOURCE_FILE) { result = fs_key_from_path_range(source.name, range, 0); }
   return result;
 }

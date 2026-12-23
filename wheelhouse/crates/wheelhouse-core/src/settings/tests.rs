@@ -137,11 +137,7 @@ fn numbers_read_as_they_are_saved() {
 fn the_table_is_consistent() {
     let mut kinds: FastHashMap<&str, Kind> = FastHashMap::default();
     for scope in SCOPES {
-        assert!(
-            scope.inherits.is_none_or(|name| name == "code_defaults" || SCOPES.iter().any(|scope| scope.name == name)),
-            "{}",
-            scope.name
-        );
+        assert!(scope.inherits.is_none_or(|name| SCOPES.iter().any(|scope| scope.name == name)), "{}", scope.name);
         for setting in scope.settings {
             let known = kinds.entry(setting.name).or_insert(setting.kind);
             assert_eq!(std::mem::discriminant(known), std::mem::discriminant(&setting.kind), "{}", setting.name);

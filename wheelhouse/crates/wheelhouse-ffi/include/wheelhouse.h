@@ -1127,16 +1127,13 @@ typedef struct BinnacleGrid BinnacleGrid;
 
 #define WHEELHOUSE_SOURCE_NONE 0
 
-// The app's own log.
-#define WHEELHOUSE_SOURCE_OUTPUT 1
-
-// A list; its name was written.
-#define WHEELHOUSE_SOURCE_QUERY 2
+// A list, or the app's own log (`output`); its name was written.
+#define WHEELHOUSE_SOURCE_QUERY 1
 
 // A file or folder; its path was written.
-#define WHEELHOUSE_SOURCE_FILE 3
+#define WHEELHOUSE_SOURCE_FILE 2
 
-#define WHEELHOUSE_SOURCE_FOLDER 4
+#define WHEELHOUSE_SOURCE_FOLDER 3
 
 // A section's content, new or changed (`node` is its content).
 #define WHEELHOUSE_OP_SECTION 0

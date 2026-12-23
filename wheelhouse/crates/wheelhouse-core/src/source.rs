@@ -4,9 +4,8 @@ mod tests;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source<'a> {
-    /// The app's own log.
-    Output,
-    /// A list, by the name it has in `query:<name>`.
+    /// A list, or the app's own log (`output`), by the name it has in
+    /// `query:<name>`.
     Query(&'a [u8]),
     File(Quoted<'a>),
     Folder(Quoted<'a>),
@@ -16,32 +15,15 @@ pub enum Source<'a> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Quoted<'a>(&'a [u8]);
 
-/// The escapes written, then those only read.
-const ESCAPES: [(u8, u8); 12] = [
-    (b'a', 0x07),
-    (b'b', 0x08),
-    (b'f', 0x0c),
-    (b'n', b'\n'),
-    (b'r', b'\r'),
-    (b't', b'\t'),
-    (b'v', 0x0b),
-    (b'\\', b'\\'),
-    (b'"', b'"'),
-    (b'e', 0x1b),
-    (b'\'', b'\''),
-    (b'?', b'?'),
-];
-const WRITTEN: usize = 9;
+const ESCAPES: [(u8, u8); 9] =
+    [(b'a', 0x07), (b'b', 0x08), (b'f', 0x0c), (b'n', b'\n'), (b'r', b'\r'), (b't', b'\t'), (b'v', 0x0b), (b'\\', b'\\'), (b'"', b'"')];
 
 /// Bytes, not text: a path needn't be UTF-8.
 pub fn read(expression: &[u8]) -> Option<Source<'_>> {
     let expression = expression.trim_ascii();
     if let Some(name) = expression.strip_prefix(b"query:") {
         let is_name = !name.is_empty() && name.iter().all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
-        return match name {
-            b"output" => Some(Source::Output),
-            name => is_name.then_some(Source::Query(name)),
-        };
+        return is_name.then_some(Source::Query(name));
     }
     if let Some(rest) = expression.strip_prefix(b"file:") {
         return quoted(rest).map(Source::File);
@@ -76,7 +58,7 @@ impl Quoted<'_> {
 /// The expression of a View of the file at `path`, as it is saved.
 pub fn file(path: &[u8]) -> impl Iterator<Item = u8> + '_ {
     let escaped = path.iter().flat_map(|byte| {
-        let escape = ESCAPES[..WRITTEN].iter().find(|(_, value)| value == byte);
+        let escape = ESCAPES.iter().find(|(_, value)| value == byte);
         let (first, second) = escape.map_or((*byte, None), |(name, _)| (b'\\', Some(*name)));
         std::iter::once(first).chain(second)
     });

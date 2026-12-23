@@ -2922,7 +2922,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",

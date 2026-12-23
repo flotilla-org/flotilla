@@ -50,7 +50,7 @@ fn a_source_is_written_to_the_callers_buffer_and_never_past_it() {
     assert_eq!(short[4], 0xaa);
     assert_eq!(read("folder:\"/a\"", &mut whole), (WHEELHOUSE_SOURCE_FOLDER, 2, b"/a".as_slice()));
     assert_eq!(read("query:commands", &mut whole), (WHEELHOUSE_SOURCE_QUERY, 8, b"commands".as_slice()));
-    assert_eq!(read("query:output", &mut whole), (WHEELHOUSE_SOURCE_OUTPUT, 0, b"".as_slice()));
+    assert_eq!(read("query:output", &mut whole), (WHEELHOUSE_SOURCE_QUERY, 6, b"output".as_slice()));
     assert_eq!(read("1 + 1", &mut whole), (WHEELHOUSE_SOURCE_NONE, 0, b"".as_slice()));
 
     let before = COUNT.get();

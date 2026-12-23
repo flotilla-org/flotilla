@@ -38,8 +38,8 @@ rd_icon_kind_from_cfg(CFG_Node *cfg)
   if(expr_string.size != 0)
   {
     RD_Source source = rd_source_from_expr(scratch.arena, expr_string);
-    String8 query_name = source.kind == WHEELHOUSE_SOURCE_OUTPUT ? str8_lit("output") : source.name;
-    if(source.kind == WHEELHOUSE_SOURCE_OUTPUT || source.kind == WHEELHOUSE_SOURCE_QUERY)
+    String8 query_name = source.name;
+    if(source.kind == WHEELHOUSE_SOURCE_QUERY)
     {
       String8 query_code_name = query_name;
       if(rd_display_from_code_name(query_code_name).size == 0)
@@ -132,8 +132,8 @@ rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 
     if(expr_string.size != 0)
     {
       RD_Source source = rd_source_from_expr(arena, expr_string);
-      String8 query_name = source.kind == WHEELHOUSE_SOURCE_OUTPUT ? str8_lit("output") : source.name;
-      if(source.kind == WHEELHOUSE_SOURCE_OUTPUT || source.kind == WHEELHOUSE_SOURCE_QUERY)
+      String8 query_name = source.name;
+      if(source.kind == WHEELHOUSE_SOURCE_QUERY)
       {
         String8 query_code_name = query_name;
         String8 query_display_name = rd_display_from_code_name(query_code_name);
