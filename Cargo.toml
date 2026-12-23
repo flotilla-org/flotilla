@@ -5,6 +5,7 @@
 resolver = "3"
 members = [
     "prism/crates/*",
+    "wheelhouse/tools/prism-overview",
     "binnacle/crates/*",
     "cleat/crates/cleat",
     "cleat/crates/terminal-screen",
