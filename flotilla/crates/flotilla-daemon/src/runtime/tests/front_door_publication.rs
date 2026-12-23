@@ -36,7 +36,13 @@ async fn designated(dir: &TestSocketDir) -> Arc<InProcessDaemon> {
     fs::create_dir_all(dir.path().join("config")).expect("config directory");
     fs::write(
         dir.path().join("config/daemon.toml"),
-        "machine_id = \"front-door-test\"\n[manifests]\ndir = \"charter\"\nsource = \"https://forge.test/charter\"\n",
+        r#"
+machine_id = "front-door-test"
+[manifests]
+dir = "/nonexistent"
+source = "https://forge.test/charter"
+reconciler_root = "kiwi"
+"#,
     )
     .expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(dir.path().join("config")));
