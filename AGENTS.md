@@ -87,7 +87,7 @@ The projects' own workflows keep what is not a Rust gate:
 | spyglass | none | |
 | wheelhouse | `wheelhouse-sidebar-memory.yml` | the sidebar memory regression; the wasm build, native app, harnesses, shaders and web tests are Buck targets |
 
-`buck2.yml` also builds every target and checks the generated Buck files. Every non-Rust
+`buck2.yml` also builds every target (on main) and checks the generated Buck files. Every non-Rust
 build and check is a Buck target: a `script_test` (`buck2/script_test/defs.bzl`) in the
 project's `targets.bzl` (katzensteg's `BUCK`), run with `buck2 test //<project>/...`; macOS-
 and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs. After changing any
@@ -97,7 +97,9 @@ and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs. After changin
 ## CI selection
 
 Buck2's Clippy and Test jobs select the targets whose Buck hash the change alters, and those above
-them (`buck2/affected_tests.py`), and its macOS and Windows jobs run when that selection is not
+them (`buck2/affected_tests.py`). The tests are split by their recorded times into jobs side by
+side, which the required check `Test` waits for (`buck2/test_shards.py`). The macOS and Windows
+jobs run when that selection is not
 empty. Each project workflow's first job runs `flotilla/ci/affected/select-project.sh <project>`,
 which calls `flotilla/ci/affected/selection.py --gate`. On a pull request a project's jobs run
 when the change touches its inputs: its own files, the root workspace files, a project it

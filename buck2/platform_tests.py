@@ -219,7 +219,7 @@ def main():
             status |= run([sys.executable, os.path.join(ROOT, "buck2", "lint.py"), "clippy", argfile("clippy", clippy)])
         if build:
             status |= run(["buck2", "build", "--keep-going", argfile("build", build)])
-        # As buck2.yml's Linux Test job: Buck runs a test binary per core, so
+        # As buck2.yml's Linux test jobs: Buck runs a test binary per core, so
         # two harness threads each keep the runner busy without starving the
         # tests that time themselves.
         executor = ["--", "--timeout", "900", "--env", "RUST_TEST_THREADS=2"]

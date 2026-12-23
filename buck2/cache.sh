@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Buck2's action cache between daemons (#5028): a bazel-remote server on
 # loopback, holding the cache in a directory the caller keeps (restored and
-# saved by CI's Linux Test job, #5069; kept in the staging lane's work
+# saved by CI's Linux jobs, #5069; kept in the staging lane's work
 # directory), and a user-level
 # Buck config that turns on the tree's execution platform's action cache
 # (buck2/platforms/cache.bzl) and points it there. Actions still run locally;

@@ -233,7 +233,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      # As build-test: what the build scripts of the linted crates link.
+      # As the action-cache job: what the build scripts of the linted crates link.
       - name: Install system prerequisites
         run: |
           sudo apt-get update
@@ -250,8 +250,8 @@ jobs:
       # Clippy's own action cache: its dependencies' metadata, the proc macros
       # and the build scripts' output. Clippy's own actions are never cached. A
       # push to main saves the next one and a pull request reads main's. The
-      # Test job's is separate: several times the size, and read and saved only
-      # by the refs that run Test.
+      # test jobs' is separate: several times the size, and saved by its own job
+      # (action-cache).
       - uses: ./buck2/action-cache
         with:
           name: buck2-clippy-cache
