@@ -125,7 +125,7 @@ def _c_program(name, srcs, sdl = False, warnings = True, defines = [], raw_heade
         visibility = ["PUBLIC"],
     )
 
-def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = False, srcs = [], compatible = UNIX):
+def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = False, zig_cache = None, srcs = [], compatible = UNIX):
     """A test that runs `cmd` under scripts/check-command.py, on any of the
     `compatible` OSes."""
     flags = ["--timeout", str(timeout)]
@@ -137,6 +137,8 @@ def _check(name, cmd, timeout, env = {}, fail = False, expect = None, quiet = Fa
         flags += ["--expect", expect]
     if quiet:
         flags.append("--quiet")
+    if zig_cache:
+        flags += ["--zig-cache", "$(location {})".format(zig_cache)]
     script_test(
         name = name,
         cmd = ["{python}", "scripts/check-command.py"] + flags + SYSROOT_TEST_ENV + ["--"] + cmd,
@@ -394,9 +396,16 @@ def targets():
             srcs = headers + [source],
             compatible = linux,
         )
-    # 300 s: warm, a translation takes under a second, but on a fresh runner
-    # the five share zig's first build of its libc headers, which has taken
-    # from 24 s to over 120 s on a busy runner.
+    # Zig compiles its C translator the first time it is asked to translate:
+    # 47 s of CPU, and minutes on a busy runner (#5076). That is a build step,
+    # not part of a check, which then takes under a second.
+    native.genrule(
+        name = "zig-translate-cache",
+        srcs = {"zig": "toolchains//:zig-dist"},
+        out = "zig-cache",
+        cmd = "echo > $TMP/empty.h && ZIG_GLOBAL_CACHE_DIR=$OUT ZIG_LOCAL_CACHE_DIR=$TMP/local $SRCDIR/zig/zig translate-c -lc $TMP/empty.h > $TMP/empty.zig",
+        target_compatible_with = linux,
+    )
     for h in HEADERS:
         stem = h.removesuffix(".h").removeprefix("jackstay_")
-        _check("abi-zig-translate-" + stem, [zig, "translate-c", "-lc", include + h], 300, quiet = True, srcs = headers, compatible = linux)
+        _check("abi-zig-translate-" + stem, [zig, "translate-c", "-lc", include + h], 60, quiet = True, zig_cache = ":zig-translate-cache", srcs = headers, compatible = linux)
