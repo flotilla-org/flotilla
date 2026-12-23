@@ -298,6 +298,31 @@ impl Drop for Client {
         }
     }
 }
+/// What [`Client::connect_current`] has seen of the agent, for the error of a
+/// deadline that passes. A failed reconnect does not hide which build last
+/// answered: an agent rolled back to its old build is unreachable while it
+/// restarts, and then still is not the wanted one.
+#[derive(Default)]
+struct Observed {
+    /// The fingerprint in the last hello.
+    fingerprint: Option<String>,
+    /// How the last attempt since that hello failed.
+    failure: Option<String>,
+}
+impl Observed {
+    fn hello(&mut self, hello: &Hello) {
+        *self = Self { fingerprint: Some(hello.fingerprint.clone()), failure: None };
+    }
+}
+impl std::fmt::Display for Observed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match &self.fingerprint {
+            Some(fingerprint) => write!(f, "last hello fingerprint {fingerprint}")?,
+            None => f.write_str("no hello received")?,
+        }
+        self.failure.iter().try_for_each(|failure| write!(f, "; {failure}"))
+    }
+}
 impl Client {
     /// Connect to a vessel's agent of any release since the upgrade path was
     /// frozen, and bring it to `executable`. Over plain HTTP/1.1 this reads
@@ -330,10 +355,10 @@ impl Client {
         if executable.is_empty() {
             return Err(io::Error::new(io::ErrorKind::Unsupported, format!("agent build for platform {platform} is empty")));
         }
-        let mut observation = "no hello received".to_owned();
+        let mut observed = Observed::default();
         let result = tokio::time::timeout(timeout, async {
             let mut path = frozen::UpgradePath::connect(open().await?).await?;
-            observation = format!("last hello fingerprint {}", path.hello.fingerprint);
+            observed.hello(&path.hello);
             if let Some(reported) = &path.hello.platform
                 && reported != platform
             {
@@ -376,20 +401,17 @@ impl Client {
                             }
                             return path.into_client(&expected).await;
                         }
-                        Ok(path) => observation = format!("last hello fingerprint {}", path.hello.fingerprint),
-                        Err(error) => observation = format!("last hello error: {error}"),
+                        Ok(path) => observed.hello(&path.hello),
+                        Err(error) => observed.failure = Some(format!("last hello error: {error}")),
                     },
-                    Err(error) => observation = format!("last transport error: {error}"),
+                    Err(error) => observed.failure = Some(format!("last transport error: {error}")),
                 }
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
         })
         .await;
         result.map_err(|_| {
-            io::Error::new(
-                io::ErrorKind::TimedOut,
-                format!("agent did not report the current fingerprint after hello/upgrade; {observation}"),
-            )
+            io::Error::new(io::ErrorKind::TimedOut, format!("agent did not report the current fingerprint after hello/upgrade; {observed}"))
         })?
     }
 
