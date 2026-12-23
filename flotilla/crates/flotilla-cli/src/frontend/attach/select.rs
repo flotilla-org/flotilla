@@ -196,6 +196,8 @@ struct Candidate {
     starting: bool,
     /// The names of its session: its record's, the launch it is of, its agent session's.
     names: Vec<String>,
+    /// Whether an agent session holds it, and so names it.
+    held: bool,
     role: String,
     vessel: Option<String>,
     convoy: Option<Convoy>,
@@ -239,6 +241,7 @@ impl Candidate {
             };
             let mut names = vec![name.clone()];
             names.extend(text(terminals, row, "launch_of"));
+            let held = agent.is_some();
             names.extend(agent.map(|(_, session)| session));
             candidates.push(Candidate {
                 facet: Facet {
@@ -251,6 +254,7 @@ impl Candidate {
                 starting: !offered.reachable && matches!(text(terminals, row, "state").as_deref(), Some("Requested" | "Realised")),
                 reason: offered.reason.map(str::to_owned),
                 names,
+                held,
                 role: text(terminals, row, "role").unwrap_or_default(),
                 vessel: work.clone(),
                 convoy: convoy.clone(),
@@ -394,11 +398,16 @@ impl Selection {
     }
 }
 
-/// Why `facet` is not open now in `tables`, or none while it is.
-pub fn ended(tables: &Tables, facet: &Facet) -> Option<String> {
+/// Why `facet` is not open now in `tables`, or none while it is. An agent session's row can land
+/// after its terminal's, so the facet takes the session's address once the tables have it.
+pub fn ended(tables: &Tables, facet: &mut Facet) -> Option<String> {
     let convoys = convoys(tables);
     let candidates = candidates(tables, &convoys);
-    match candidates.iter().find(|candidate| candidate.facet.terminal == facet.terminal && candidate.facet.recipe == facet.recipe) {
+    let current = candidates.iter().find(|candidate| candidate.facet.terminal == facet.terminal && candidate.facet.recipe == facet.recipe);
+    if let Some(candidate) = current.filter(|candidate| candidate.held) {
+        facet.address.clone_from(&candidate.facet.address);
+    }
+    match current {
         None => Some(format!("{} ended: its terminal session is gone", facet.address)),
         Some(candidate) if !candidate.reachable => {
             Some(format!("{} ended: {}", facet.address, candidate.listed().reason.unwrap_or_default()))

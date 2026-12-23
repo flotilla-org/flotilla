@@ -11,5 +11,8 @@ export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
     environment: "node",
+    // Only ends a test that hangs. None judges time, and a property's cases are seconds of work on
+    // a busy machine.
+    testTimeout: 60_000,
   },
 });

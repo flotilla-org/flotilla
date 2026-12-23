@@ -102,7 +102,7 @@ pub async fn view(
     let mut selection = Selection::new(&attach.reference)?;
     let mut tables = Tables::open(reach.daemon.clone()).await?;
     'select: loop {
-        let facet = loop {
+        let mut facet = loop {
             match selection.select(&tables) {
                 Ok(facet) => break facet,
                 Err(refusal) if (attach.follow && refusal.may_resolve()) || (attach.wait && refusal.is_starting()) => {
@@ -118,9 +118,10 @@ pub async fn view(
         notes.say(Note::Selected(&facet));
         let mut retry = Retry::default();
         loop {
+            let binding = facet.clone();
             let socket = tokio::select! {
-                bound = tender.bound(&facet, &notes) => bound?,
-                why = facet_end(&mut tables, &facet, &notes) => match follows(attach, why?, &notes) {
+                bound = tender.bound(&binding, &notes) => bound?,
+                why = facet_end(&mut tables, &mut facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
                 },
@@ -129,7 +130,7 @@ pub async fn view(
             let mut seat = client.open(&socket, &facet, attach.mode).await?;
             let status = tokio::select! {
                 status = seat.ended() => status?,
-                why = facet_end(&mut tables, &facet, &notes) => {
+                why = facet_end(&mut tables, &mut facet, &notes) => {
                     seat.stop().await;
                     match follows(attach, why?, &notes) {
                         Some(ended) => return Ok(ended),
@@ -143,7 +144,7 @@ pub async fn view(
             notes.say(Note::Reconnecting(&facet));
             tokio::select! {
                 () = tokio::time::sleep(retry.after(opened)) => {}
-                why = facet_end(&mut tables, &facet, &notes) => match follows(attach, why?, &notes) {
+                why = facet_end(&mut tables, &mut facet, &notes) => match follows(attach, why?, &notes) {
                     Some(ended) => return Ok(ended),
                     None => continue 'select,
                 },
@@ -220,13 +221,13 @@ async fn changed(tables: &mut Tables, notes: &Notes<'_, '_>) -> Result<(), Strin
 }
 
 /// Resolves, saying why, once `facet` is no longer open in the tables; an error once they cannot
-/// be read.
-async fn facet_end(tables: &mut Tables, facet: &Facet, notes: &Notes<'_, '_>) -> Result<String, String> {
+/// be read. `facet` keeps what [`ended`] learns of it, for whichever wait follows this one.
+async fn facet_end(tables: &mut Tables, facet: &mut Facet, notes: &Notes<'_, '_>) -> Result<String, String> {
     loop {
-        changed(tables, notes).await?;
         if let Some(why) = ended(tables, facet) {
             return Ok(why);
         }
+        changed(tables, notes).await?;
     }
 }
 
@@ -341,5 +342,90 @@ impl Seat for crate::terminal::ChildSeat {
 
     async fn stop(&mut self) {
         self.kill().await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::{
+        super::tables::{AGENTS, CONVOYS, TERMINALS},
+        *,
+    };
+
+    /// The tables of a home whose terminal `t` runs, with no agent session's row yet: the columns
+    /// selection reads, related as the daemon's schemas relate them.
+    fn tables() -> Tables {
+        let columns = |names: &[&str]| names.iter().map(|name| json!({"name": name, "type": "string"})).collect::<Vec<_>>();
+        let mut tables = Tables::fed();
+        let terminals = json!({
+            "fields": columns(&["resource.home", "resource.name", "agent_session", "role", "state", "openable", "session"]),
+            "primaryKey": ["resource.home", "resource.name"],
+            "foreignKeys": [{
+                "fields": ["resource.home", "agent_session"],
+                "reference": {"resource": AGENTS, "fields": ["resource.home", "resource.name"]},
+                "relation": "facet-of",
+            }],
+            "facets": [{
+                "recipe": "cleat-session",
+                "endpoint": {"session": "session", "host": "resource.home"},
+                "state": "openable",
+                "reachable": ["Realised"],
+                "reason": "openable",
+            }],
+        });
+        let agents = json!({
+            "fields": columns(&["resource.home", "resource.name", "address"]),
+            "primaryKey": ["resource.home", "resource.name"],
+            "subject": {"kind": "agent_session", "field": "address"},
+        });
+        let convoys = json!({"fields": columns(&["metadata.name"]), "primaryKey": ["metadata.name"]});
+        for (table, schema) in [(TERMINALS, terminals), (AGENTS, agents), (CONVOYS, convoys)] {
+            tables.receive(table, json!({"type": "table", "schema": schema}));
+        }
+        terminal(&mut tables, "Realised");
+        tables
+    }
+
+    fn terminal(tables: &mut Tables, state: &str) {
+        let row = json!({
+            "resource.home": "kiwi", "resource.name": "t", "agent_session": "s", "role": "coder",
+            "state": state, "openable": state, "session": "cleat-7",
+        });
+        tables.receive(TERMINALS, json!({"type": "rows", "rows": [row]}));
+    }
+
+    /// Waits for `facet`'s end until the wait would block, then drops it, as [`view`] does when
+    /// something else it waits for comes first.
+    async fn end_now(tables: &mut Tables, facet: &mut Facet) -> Option<String> {
+        let mut note = |_: Note<'_>| {};
+        let notes = Notes(RefCell::new(&mut note));
+        tokio::select! {
+            biased;
+            why = facet_end(tables, facet, &notes) => Some(why.expect("readable tables")),
+            () = std::future::ready(()) => None,
+        }
+    }
+
+    // A terminal's row can land before its agent session's, on another watch. A facet selected
+    // between the two ends under the session's address, not the terminal's it was selected by. It
+    // keeps that address should the session's row go first, though one wait saw the row and a
+    // later one sees the end (#5171).
+    #[tokio::test]
+    async fn a_facet_selected_before_its_agent_session_lands_ends_under_the_sessions_address() {
+        let session = "host:kiwi/convoy:c/role:coder/session:s";
+        let mut tables = tables();
+        let mut facet = Selection::new("coder").expect("a reference").select(&tables).expect("one facet");
+        assert_eq!(facet.address, "host:kiwi/terminal:t");
+        assert_eq!(end_now(&mut tables, &mut facet).await, None);
+
+        let row = json!({"resource.home": "kiwi", "resource.name": "s", "address": session});
+        tables.receive(AGENTS, json!({"type": "rows", "rows": [row]}));
+        assert_eq!(end_now(&mut tables, &mut facet).await, None);
+
+        tables.receive(AGENTS, json!({"type": "delete", "key": ["kiwi", "s"]}));
+        terminal(&mut tables, "Lost");
+        assert_eq!(end_now(&mut tables, &mut facet).await, Some(format!("{session} ended: Lost")));
     }
 }

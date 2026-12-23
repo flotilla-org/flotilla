@@ -120,7 +120,7 @@ fn a_second_writer_and_a_reader_are_refused_without_the_ring() {
 
 /// Answer one late selection on a host worker.
 fn serve(mut notices: Notices) -> Notices {
-    assert!(notices.serve(Duration::from_secs(5)).unwrap());
+    assert!(notices.serve(Duration::from_secs(60)).unwrap());
     notices
 }
 

@@ -223,34 +223,17 @@ mod tests {
     #[test]
     fn partial_operations_share_one_deadline() {
         let (mut near, mut far) = pair();
-        let trickle = thread::spawn(move || {
-            // One byte every 40 ms: each read completes well inside a
-            // per-read timeout, but not all of them inside the deadline.
-            for _ in 0..30 {
-                if far.write_all(b"x").is_err() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(40));
-            }
-            far
-        });
-        let started = Instant::now();
-        let mut exchange = Bounded::new(&mut near, Duration::from_millis(300)).unwrap();
-        let mut received = 0;
-        let error = loop {
-            let mut byte = [0];
-            match exchange.read_some(&mut byte) {
-                Ok(1) => received += 1,
-                Ok(_) => panic!("unexpected end of stream"),
-                Err(error) => break error,
-            }
-        };
-        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-        assert!(received >= 2, "partial reads made progress: {received}");
-        assert!(started.elapsed() < Duration::from_millis(900), "{:?}", started.elapsed());
+        far.write_all(b"abc").unwrap();
+        let mut exchange = Bounded::new(&mut near, Duration::from_secs(60)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(exchange.read_some(&mut [0]).unwrap(), 1);
+        }
+        // The deadline passes, by being moved. Bytes are still waiting, so an operation that took
+        // time of its own from its start, or from the last one's progress, would go on.
+        exchange.deadline = Instant::now();
+        assert_eq!(exchange.read_some(&mut [0]).unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(exchange.write_some(b"x").unwrap_err().kind(), io::ErrorKind::TimedOut);
         exchange.finish().unwrap();
-        drop(near);
-        drop(trickle.join().unwrap());
     }
 
     #[test]

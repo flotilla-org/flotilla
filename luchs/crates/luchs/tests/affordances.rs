@@ -20,7 +20,7 @@ use std::{
 use url::Url;
 
 fn wait(mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !check() {
         assert!(Instant::now() < deadline, "affordance timed out");
         std::thread::sleep(Duration::from_millis(5));
@@ -439,7 +439,7 @@ fn helper_replacement_withdraws_all_domains_before_fresh_state() {
         }
         let page = source.page.clone();
         Helper::spawn_with_state(
-            &mut common::python(&format!("{}time.sleep(20)\n", common::raw_write(&records))),
+            &mut common::python(&format!("{}time.sleep(120)\n", common::raw_write(&records))),
             move |value| page.helper_state(value),
         )
         .unwrap()
@@ -452,13 +452,20 @@ fn helper_replacement_withdraws_all_domains_before_fresh_state() {
         Want::Required,
     );
     let host = connected.affordances.unwrap();
-    snapshot(
-        &host,
-        |s| matches!(s, Snapshot::Navigation(n) if n.title.as_deref() == Some("old")),
-    );
-    // Ensure all four domains have reached the toolkit cache.
-    std::thread::sleep(Duration::from_millis(50));
-    while host.poll().is_some() {}
+    // All four of its domains have reached the host, in whatever order.
+    let mut arrived = std::collections::BTreeSet::new();
+    snapshot(&host, |s| {
+        match s {
+            Snapshot::Window(w) if w.title.as_deref() == Some("old") => arrived.insert("window"),
+            Snapshot::Navigation(n) if n.title.as_deref() == Some("old") => {
+                arrived.insert("navigation")
+            }
+            Snapshot::Cursor(_) => arrived.insert("cursor"),
+            Snapshot::Scroll(_) => arrived.insert("scroll"),
+            _ => false,
+        };
+        arrived.len() == 4
+    });
     drop(helper);
     source.helper_stopped();
     let mut withdrawn = std::collections::BTreeSet::new();

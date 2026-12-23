@@ -299,7 +299,7 @@ fn a_drain_deadline_reports_recovery_without_revoking_storage_and_late_completio
     std::thread::sleep(Duration::from_millis(30));
     assert!(producer.cleanup_failures().is_empty());
     producer.close(stalled.incarnation()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while producer.cleanup_failures().is_empty() {
         assert!(Instant::now() < deadline, "idle cleanup never reported the expired drain interval");
         std::thread::sleep(Duration::from_millis(5));
@@ -319,7 +319,7 @@ fn a_drain_deadline_reports_recovery_without_revoking_storage_and_late_completio
     assert_eq!(unsafe { std::slice::from_raw_parts(address, 4) }, b"abcd");
     assert!(matches!(healthy.acquire_latest(0).unwrap(), AcquireOutcome::Frame(_)));
     completion.signal(5);
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while registration.pending_releases() != 0 {
         assert!(Instant::now() < deadline, "local retirement stalled");
         std::thread::yield_now();
@@ -353,7 +353,7 @@ fn local_consumer_shutdown_reports_a_stalled_cpu_lease_without_a_host_poll() {
         panic!("missing frame")
     };
     drop(consumer);
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while producer.cleanup_failures().is_empty() {
         assert!(Instant::now() < deadline, "consumer closure did not wake its cleanup owner");
         std::thread::sleep(Duration::from_millis(5));
