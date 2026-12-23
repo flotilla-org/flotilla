@@ -147,6 +147,12 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/check_windows_graph.py
+      # Clippy reads metadata only. An attribute that names a built program
+      # brings back a full build of everything below it (#5257).
+      - name: Check that linting links nothing
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/lint.py graph
       - name: Test the timing report's reading of Buck's logs
         run: python3 -m unittest discover -s buck2 -p 'test_*.py'
       # The tree's dependency rules, over Cargo's resolution (which Cargo
@@ -189,6 +195,9 @@ jobs:
     name: Clippy
     needs: select
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write  # drops the action caches a new one replaces
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -208,6 +217,50 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
+      # Clippy's own action cache (buck2/cache.sh, as the Test job's below): its
+      # dependencies' metadata, the proc macros and the build scripts' output.
+      # Clippy's own actions are never cached. A push to main saves the next one
+      # and a pull request reads main's. It is separate from the Test job's,
+      # which is ten times the size and which only the refs that run Test save.
+      - name: Name the action cache
+        id: cache-key
+        run: |
+          dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
+            > "$RUNNER_TEMP/cache-packages.txt"
+          salt=$(buck2/cache.sh salt --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt")
+          echo "prefix=buck2-clippy-cache-$salt-" >> "$GITHUB_OUTPUT"
+          sudo mkdir -p /mnt/buck2-clippy-cache
+          sudo chown "$USER" /mnt/buck2-clippy-cache
+      - name: Restore the action cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: /mnt/buck2-clippy-cache/cas
+          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}
+      - name: Restore the action cache, and save it after the job
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: /mnt/buck2-clippy-cache/cas
+          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}
+      - name: Drop the older action caches
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.cache-key.outputs.prefix }}
+        run: |
+          keep=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --sort created_at --order desc \
+            --limit 1 --json key --jq '.[].key')
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key buck2-clippy-cache- --limit 100 --json key --jq '.[].key' \
+            | { grep -vxF "${keep:-none}" || true; } | while read -r key; do
+                gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
+              done
+      - name: Start the action cache
+        run: |
+          buck2/cache.sh start --dir /mnt/buck2-clippy-cache --max-size 2 --upload-limit 24 \
+            --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt"
       # `cargo clippy --all-targets -- -D warnings` over every target the
       # change can affect, feature variants included.
       - name: Clippy over the affected targets
@@ -243,6 +296,10 @@ jobs:
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
           retention-days: 14
+      # Before actions/cache's post step saves it.
+      - name: Stop the action cache
+        if: ${{ !cancelled() }}
+        run: buck2/cache.sh stop --dir /mnt/buck2-clippy-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
   build-test:
     name: Test
