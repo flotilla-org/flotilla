@@ -610,6 +610,12 @@ impl TestDaemon {
         self.operator.reads.snapshot()
     }
 
+    /// The engine reads controller loop `kind`'s passes have made since this daemon started.
+    pub fn loop_reads(&self, kind: &str) -> ReadCounts {
+        let runtime = self.runtime.as_ref().expect("a running daemon");
+        runtime.controller_metrics.for_kind(kind).reads.snapshot()
+    }
+
     /// The decided store's load: its lock's holds by caller, the operator's as [`OPERATOR`].
     pub fn store_load(&self) -> StoreLoadSnapshot {
         self.daemon.decided_store_metrics().snapshot()

@@ -1455,10 +1455,13 @@ impl MessagePrimitives {
     /// A service here could not do what request `message` asked, for `reason` (#3108, #4478): it
     /// publishes the delivery failure, the evidence a failed drop needs, and drops the request
     /// with the service's reason, so its sender's wait fails with that reason instead of reading
-    /// what is not there.
+    /// what is not there. A request that ended meanwhile is left as it ended.
     pub async fn fail_request(&self, message: &str, reason: &str) -> Result<(), String> {
         self.world.update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message), ()));
-        self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await.map_err(|error| error.to_string())
+        match self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await {
+            Err(error) if !sweep::already_ended(&error) => Err(error.to_string()),
+            _ => Ok(()),
+        }
     }
 
     /// Every person role's inbox in `namespace` (#3938): each person role
@@ -1659,18 +1662,30 @@ impl MessagePrimitives {
             taken if taken.receiver().is_some_and(&taken_by_taker) => return Ok(message),
             taken => return Err(format!("message `{shown}` was already taken: {taken:?}")),
         }
-        self.inbox.receive(taker, id, Transport::Turn).await.map_err(|error| error.to_string())?;
-        if let Err(error) = self.inbox.deliver(id, Deliver { receiver: taker.clone(), transport: Transport::Turn }).await {
-            // The sweep delivers a committed receipt too (#4310); one that won the race to this
-            // receipt has taken the message for the taker already.
-            let taken = self.inbox.get_async(id).await.map_err(|error| error.to_string())?;
-            if !taken.is_some_and(|message| delivered_to(message.state(), taker)) {
-                return Err(error.to_string());
-            }
+        if !self.receive_delivered(taker, id, Transport::Turn).await? {
+            return Err(format!("message `{shown}` ended before it was taken"));
         }
         let _ = self.attention_changes.send(());
         let _ = self.acknowledgements.send(());
         self.inbox.get_async(id).await.map_err(|error| error.to_string())?.ok_or_else(|| format!("message `{shown}` is gone"))
+    }
+
+    /// Records that `consumer` took message `id` by `transport`, its receipt and then its deliver:
+    /// whether the message is the consumer's, or had ended first, as one withdrawn meanwhile has.
+    /// The sweep delivers a committed receipt too (#4310), so a deliver refused because the sweep's
+    /// came first is a message taken.
+    pub async fn receive_delivered(&self, consumer: &Receiver, id: &str, transport: Transport) -> Result<bool, String> {
+        let taken = match self.inbox.receive(consumer, id, transport).await {
+            Ok(()) => self.inbox.deliver(id, Deliver { receiver: consumer.clone(), transport }).await,
+            Err(error) => Err(error),
+        };
+        let Err(error) = taken else { return Ok(true) };
+        let held = self.inbox.get_async(id).await.map_err(|error| error.to_string())?;
+        match held {
+            Some(message) if delivered_to(message.state(), consumer) => Ok(true),
+            Some(message) if matches!(message.state(), MessageState::Settled { .. } | MessageState::Dropped { .. }) => Ok(false),
+            _ => Err(error.to_string()),
+        }
     }
 
     /// The fleet roles of `namespace`, using the designation's fleet identity.
