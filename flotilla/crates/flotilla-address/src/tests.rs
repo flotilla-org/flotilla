@@ -777,3 +777,14 @@ fn convoy_addresses_complete_from_a_checkout_or_a_vessel() {
     );
     assert_eq!(complete(&parse("project:other/convoy:lander"), Some(&vessel), &candidates), Ok(candidates[1].clone()));
 }
+
+// The percent-encoding crate writes what the hand-written encoder writes, over every character
+// up to three bytes long and longer ones.
+#[hegel::test]
+fn percent_encoding_crate_matches_the_encoder(tc: hegel::TestCase) {
+    const RESERVED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
+    let ascii: String = (0..=127_u8).map(char::from).collect();
+    for text in [ascii, tc.draw(gs::text().max_size(32))] {
+        assert_eq!(percent_encoding::utf8_percent_encode(&text, RESERVED).to_string(), encode(&text));
+    }
+}

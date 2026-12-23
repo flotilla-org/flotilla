@@ -606,6 +606,25 @@ mod tests {
         assert_eq!(node_id, node_id_from_public_key(&public_key));
     }
 
+    // The hex crate writes what the hand-written loops write, so stored node IDs do not change.
+    #[hegel::test]
+    fn hex_crate_matches_the_loops(tc: hegel::TestCase) {
+        use std::fmt::Write as _;
+
+        use hegel::generators as gs;
+        let bytes: Vec<u8> = tc.draw(gs::vecs(gs::integers::<u8>()).max_size(64));
+        let collected: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+        let mut written = String::new();
+        for byte in &bytes {
+            write!(written, "{byte:02x}").expect("written");
+        }
+        assert_eq!((hex::encode(&bytes), hex::encode(&bytes)), (collected, written));
+
+        let secret: [u8; 32] = tc.draw(gs::vecs(gs::integers::<u8>()).min_size(32).max_size(32)).try_into().expect("32 bytes");
+        let public_key = SigningKey::from_bytes(&secret).verifying_key();
+        assert_eq!(node_id_from_public_key(&public_key).as_str(), hex::encode(&Sha256::digest(public_key.to_bytes())[..16]));
+    }
+
     #[test]
     fn resolve_or_create_node_id_recovers_missing_public_key_from_private_key() {
         let dir = tempfile::tempdir().unwrap();

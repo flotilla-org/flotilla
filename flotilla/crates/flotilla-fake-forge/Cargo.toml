@@ -26,6 +26,7 @@ serde.workspace = true
 serde.features = ["derive", "rc"]
 serde_json.workspace = true
 sha2.workspace = true
+hex = {workspace = true}
 tokio = {workspace = true, features = ["full"]}
 tokio-rustls = {workspace = true, features = ["ring", "tls12"]}
 toml = {workspace = true}

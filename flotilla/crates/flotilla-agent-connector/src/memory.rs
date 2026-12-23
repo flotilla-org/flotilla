@@ -131,3 +131,19 @@ fn unescape(segment: &str) -> Option<String> {
     }
     String::from_utf8(bytes).ok()
 }
+
+#[cfg(test)]
+mod tests {
+    use hegel::generators as gs;
+
+    // The percent-encoding crate writes what `escape` writes, over all of ASCII and longer
+    // characters. Unlike an address's encoding, `~` is escaped.
+    #[hegel::test]
+    fn percent_encoding_crate_matches_escape(tc: hegel::TestCase) {
+        const ESCAPED: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_');
+        let ascii: String = (0..=127_u8).map(char::from).collect();
+        for text in [ascii, tc.draw(gs::text().max_size(32))] {
+            assert_eq!(percent_encoding::utf8_percent_encode(&text, ESCAPED).to_string(), super::escape(&text));
+        }
+    }
+}
