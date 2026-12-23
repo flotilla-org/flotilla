@@ -1019,8 +1019,8 @@ state_follow_phase(CmdLine *cmdline, UI_Theme *theme)
   U64 tabs = state_tab_count(workspace);
 
 #define FollowWaitFor(cond) StateWaitFor(ws, (state_window_frame(ws), (cond)))
-  FollowWaitFor(((UIShell_TableState *)rd_view_state_from_view(table, 0)->user_data)->table != 0);
-  UIShell_TableState *list = rd_view_state_from_view(table, 0)->user_data;
+  FollowWaitFor(((UIShell_TableState *)rd_view_state_from_view(table)->user_data)->table != 0);
+  UIShell_TableState *list = rd_view_state_from_view(table)->user_data;
   wheelhouse_table_select(list->table, uishell_sidebar_text(str8_lit("harbour:leith")));
   FollowWaitFor(state_shows(workspace, key, "Deep water"));
   StateCheck(str8_match(rd_view_label_from_cfg(state_slot_view(workspace, key)), str8_lit("Leith"), 0));
@@ -1154,7 +1154,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   list = uishell_inbox_list(theirs, str8_cstring(made));
   slot = uishell_follow_slot(list);
   key = push_str8_copy(scratch.arena, uishell_store_setting(rd_cfg_from_view(uishell_follow_follower(&slot)), str8_lit("slot")));
-  UIShell_TableState *shown = rd_view_state_from_view(list, 0)->user_data;
+  UIShell_TableState *shown = rd_view_state_from_view(list)->user_data;
   InboxWaitFor(shown->table != 0);
   wheelhouse_table_select(shown->table, uishell_sidebar_text(str8_lit("message:charts")));
   InboxWaitFor(state_shows(theirs, key, "The rest of charts"));

@@ -800,6 +800,7 @@ rust_test(
         "//third-party:kdl",
         "//third-party:serde",
         "//third-party:serde_json",
+        "//third-party:smallvec",
         "//third-party:unicode-width",
         "//wheelhouse:wheelhouse-stream",
         ":wheelhouse-core",

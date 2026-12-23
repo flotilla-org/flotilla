@@ -249,7 +249,7 @@ internal WheelhouseTable *
 uishell_table_from_view(RD_ViewAddress view)
 {
   CFG_Node *cfg = rd_cfg_from_view(view);
-  RD_ViewState *vs = cfg != &cfg_nil_node && str8_match(cfg->string, str8_lit("table"), 0) ? rd_view_state_from_view(view, 0) : 0;
+  RD_ViewState *vs = cfg != &cfg_nil_node && str8_match(cfg->string, str8_lit("table"), 0) ? rd_view_state_from_view(view) : 0;
   if(vs == 0 || vs->user_data_size != sizeof(UIShell_TableState)) { return 0; }
   UIShell_TableState *state = (UIShell_TableState *)vs->user_data;
   if(state->table != 0 && state->frame + 1 < rd_state->frame_index)

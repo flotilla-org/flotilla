@@ -140,6 +140,26 @@ typedef struct BinnacleGrid BinnacleGrid;
 // (empty for none yet) in cwd when has_cwd; needs no completion.
 #define WHEELHOUSE_EFFECT_OPEN_IN_SPLIT 8
 
+// Text of several lines.
+#define WHEELHOUSE_FIELD_TEXT 0
+
+#define WHEELHOUSE_FIELD_LINE 1
+
+#define WHEELHOUSE_FIELD_NUMBER 2
+
+// One of its options.
+#define WHEELHOUSE_FIELD_CHOICE 3
+
+// Nothing was run on the selected row, or what was is done.
+#define WHEELHOUSE_ACTING_IDLE 0
+
+#define WHEELHOUSE_ACTING_PENDING 1
+
+#define WHEELHOUSE_ACTING_FAILED 2
+
+// The row left.
+#define WHEELHOUSE_ACTING_GONE 3
+
 #define WHEELHOUSE_CHECKLIST_PENDING 0
 
 #define WHEELHOUSE_CHECKLIST_IN_PROGRESS 1
@@ -1555,6 +1575,65 @@ typedef struct {
   uint32_t has_primary_target;
   WheelhouseText primary_target;
 } WheelhouseEffect;
+
+// Something an act asks for.
+typedef struct {
+  WheelhouseText name;
+  WheelhouseText label;
+  // WHEELHOUSE_FIELD_*.
+  uint32_t kind;
+  uint32_t required;
+  WheelhouseText default_text;
+  const WheelhouseText *options;
+  size_t options_len;
+} WheelhouseActField;
+
+// A verb of the selected row, or of what it is about.
+typedef struct {
+  WheelhouseText verb;
+  WheelhouseText label;
+  WheelhouseText help;
+  // What to ask before it runs, if anything.
+  WheelhouseText confirm;
+  // Why it can't run on this row; empty when it can.
+  WheelhouseText unavailable;
+  const WheelhouseActField *fields;
+  size_t fields_len;
+} WheelhouseAct;
+
+// An act run with the text box's text.
+typedef struct {
+  WheelhouseText label;
+  // It sends the text.
+  uint32_t takes_text;
+  // It can't run without text.
+  uint32_t needs_text;
+} WheelhouseActButton;
+
+// What can be done with the selected row, borrowed from the table until the
+// next wheelhouse_table_acts on it.
+typedef struct {
+  const WheelhouseAct *acts;
+  size_t acts_len;
+  // Those that fit under one text box, the likeliest last.
+  const WheelhouseActButton *buttons;
+  size_t buttons_len;
+  // 1 when an act can do more than its button, or has none.
+  uint32_t more;
+  // 1 when a button takes text, which `text` asks for.
+  uint32_t has_text;
+  WheelhouseText text;
+  // WHEELHOUSE_ACTING_*: the last one run, and why it failed.
+  uint32_t acting;
+  WheelhouseText reason;
+} WheelhouseTableActs;
+
+// A row as one line, for a summary.
+typedef struct {
+  // Its subject's address.
+  WheelhouseText address;
+  WheelhouseText text;
+} WheelhouseTableLine;
 
 // One state document a thread has: its key, and its media type (empty when
 // its producer named none).
@@ -3847,6 +3926,71 @@ uint32_t wheelhouse_set_spare_workspace(WheelhouseCore *h,
                                         WheelhouseWorkspaceId spare,
                                         char **error_out);
 
+// Whether the table is laid out as a list: its row headers are each row's
+// first line, a tab between its start and its end, and its one column its
+// second.
+uint32_t wheelhouse_table_is_list(const WheelhouseTable *table);
+
+// What to say in a list that shows no rows, valid until the next call on
+// table; empty while it shows some.
+WheelhouseText wheelhouse_table_list_empty(WheelhouseTable *table);
+
+// The label of a list's tab, valid until wheelhouse_table_free; a NULL data
+// past the last.
+WheelhouseText wheelhouse_table_tab(const WheelhouseTable *table, size_t index);
+
+// 1 when tab index is what the rows are filtered to.
+uint32_t wheelhouse_table_tab_is(WheelhouseTable *table, size_t index);
+
+void wheelhouse_table_tab_set(WheelhouseTable *table, size_t index);
+
+// What can be done with the selected row. Read each frame it is shown: an
+// idle one allocates nothing. 0, writing nothing, when no row is selected.
+uint32_t wheelhouse_table_acts(WheelhouseTable *table, WheelhouseTableActs *out);
+
+// WHEELHOUSE_ACTING_*: how the last act on the row whose subject has address
+// item stands.
+uint32_t wheelhouse_table_acting(WheelhouseTable *table, WheelhouseText item);
+
+// Runs button index of the selected row's acts with text. The row says how
+// it goes (WheelhouseTableActs' acting).
+uint32_t wheelhouse_table_act_press(WheelhouseTable *table,
+                                    size_t index,
+                                    WheelhouseText text,
+                                    char **error_out);
+
+// Runs act index of the selected row's with a text for each of its fields,
+// in order; the error says which can't be sent as it is.
+uint32_t wheelhouse_table_act_run(WheelhouseTable *table,
+                                  size_t index,
+                                  const WheelhouseText *given,
+                                  size_t given_len,
+                                  char **error_out);
+
+// The table's first most rows into lines, one each, and how many rows it has in
+// all. Returns how many lines it wrote, valid until the next call on table. Read each
+// frame it is shown: an idle one allocates nothing.
+size_t wheelhouse_table_lines(WheelhouseTable *table,
+                              WheelhouseTableLine *lines,
+                              size_t most,
+                              uint64_t *total);
+
+// The table link of what waits on whoever is reading. Free it with
+// wheelhouse_string_free.
+char *wheelhouse_inbox_waiting_link(void);
+
+// 1 when an entity has an inbox: messages can be sent to it.
+uint32_t wheelhouse_has_inbox(WheelhouseText kind, WheelhouseText id);
+
+// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+// with wheelhouse_string_free; NULL, with error_out set, while its tables
+// don't say.
+char *wheelhouse_inbox_participant(WheelhouseCore *h, WheelhouseEntity entity, char **error_out);
+
+// The table link of the inbox of the participant at address, or of whoever
+// is reading when empty. Free it with wheelhouse_string_free.
+char *wheelhouse_inbox_link(WheelhouseText address);
+
 // The thread's state documents, unknown keys included; none for markdown.
 // Free them with wheelhouse_agent_documents_free.
 WheelhouseAgentDocuments *wheelhouse_rich_text_conversation_documents(WheelhouseRichText *h,
@@ -4441,6 +4585,10 @@ uint32_t wheelhouse_followed(WheelhouseCore *h,
                              WheelhouseWorkspaceId workspace,
                              WheelhouseText key,
                              WheelhouseFollowed *out);
+
+// What is typed for `item` and not sent, borrowed until the next call that
+// changes the core.
+WheelhouseText wheelhouse_draft(WheelhouseCore *h, WheelhouseText item);
 
 // Keep `text` as what is typed for `item`; empty drops it.
 uint32_t wheelhouse_draft_set(WheelhouseCore *h,
@@ -5990,6 +6138,26 @@ uint32_t wheelhouse_tables_provider_connected(const WheelhouseTablesProvider *pr
 // # Safety
 // `provider` is NULL or a live handle.
 char *wheelhouse_tables_provider_status(const WheelhouseTablesProvider *provider);
+
+// 1 for a table link that names no server, which
+// wheelhouse_tables_provider_open_table opens.
+//
+// # Safety
+// `link` is valid text for the call.
+uint32_t wheelhouse_table_link_is_subscribed(WheelhouseText link);
+
+// As wheelhouse_table_open, for a link that names no server: the table is
+// read where the provider reads. NULL until its flotillad has said who is
+// reading, which wakes the host, and for any other link.
+//
+// # Safety
+// `provider` is NULL or a live handle; `link` is valid text for the call.
+WheelhouseTable *wheelhouse_tables_provider_open_table(const WheelhouseTablesProvider *provider,
+                                                       WheelhouseText link,
+                                                       float line,
+                                                       float digit,
+                                                       int32_t utc_offset,
+                                                       void (*wake)(void));
 
 // Opens again every table flotillad refused, and reads its listing again
 // (wheelhouse-tables' `Provider::retry`), without starting the provider
