@@ -37,7 +37,8 @@ impl Renderer {
                     && f.sun.bend == crate::Bend::default()
                     && f.sun.speed == 0.
                     && f.sun.shaft == [0.; 4]
-                    && f.scene_lighting.sky == 0
+                    && (f.scene_lighting.sky == crate::Sky::Clear as u32
+                        || f.scene_lighting.sky == crate::Sky::Submerged as u32)
                     && f.scene_lighting.strips == 0
                     && f.scene_lighting.vehicles == 0
             });

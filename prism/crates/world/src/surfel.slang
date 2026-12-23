@@ -28,8 +28,8 @@ DiscOutput developDisc(ScreenPoint pixel) {
     float3 p=q.xyz/q.w;
     Surface s;
     s.clip=float4(pixel.clip.xy,depth,q.w);
-    bool soil=hit.normalValid.w==24.;
-    s.point=float4(p,soil ? 24. : 25.);
+    bool soil=hit.normalValid.w==MatSoil;
+    s.point=float4(p,soil ? MatSoil : MatRock);
     s.normal=float4(hit.normalValid.xyz,soil ? .89 : .82);
     s.paint=float4(hit.paintDepth.xyz,0.);
     s.station=p.xz;

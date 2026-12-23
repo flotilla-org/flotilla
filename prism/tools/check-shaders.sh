@@ -8,12 +8,18 @@ version=$("$compiler" -version 2>&1)
 cd "$(dirname "$0")/../crates"
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
-mkdir "$scratch/world"
-cp -R world/src world/compile.sh "$scratch/world/"
+mkdir -p "$scratch/world/tests"
+cp -R world/src world/materials.py world/compile.sh "$scratch/world/"
+cp -R world/tests/rail "$scratch/world/tests/"
 (
     cd "$scratch"
     bash world/compile.sh
+    cd world
+    "$SLANGC" tests/rail/observer.slang -target wgsl -entry observe -line-directive-mode none -o tests/rail/observer.wgsl
+    perl -0777 -pi -e 's/\n+\z/\n/' tests/rail/observer.wgsl
 )
 # Comparing directories also catches newly generated files missing from Git.
-diff -qr world/src "$scratch/world/src"
+for tree in world/src world/tests/rail; do
+    diff -qr "$tree" "$scratch/$tree"
+done
 echo "Prism shaders match Slang $version"

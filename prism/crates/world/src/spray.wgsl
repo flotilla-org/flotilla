@@ -22,6 +22,10 @@ struct Frame_std140_0
     @align(16) eye_0 : vec4<f32>,
     @align(16) sun_0 : vec4<f32>,
     @align(16) motion_0 : vec4<f32>,
+    @align(16) directLight_0 : vec4<f32>,
+    @align(16) groundLight_0 : vec4<f32>,
+    @align(16) skyLight_0 : vec4<f32>,
+    @align(16) rimLight_0 : vec4<f32>,
     @align(16) patchControls_0 : vec4<f32>,
     @align(16) optics_0 : vec4<f32>,
     @align(16) shaft_0 : vec4<f32>,
@@ -39,6 +43,7 @@ struct Frame_std140_0
     @align(16) grade_0 : vec4<f32>,
     @align(16) equipmentFinish_0 : vec4<f32>,
     @align(16) waterPlane_0 : vec4<f32>,
+    @align(16) downwelling_0 : vec4<f32>,
 };
 
 @binding(0) @group(0) var<uniform> frame_0 : Frame_std140_0;

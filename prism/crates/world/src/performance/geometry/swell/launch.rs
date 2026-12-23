@@ -11,7 +11,7 @@ static FLEET: LazyLock<[Mesh; 2]> = LazyLock::new(|| {
 
 pub(super) fn place(mesh: &mut Mesh, origin: Vec3, axes: Mat3, side: usize) {
     mesh.rigid.push(crate::Rigid {
-        source: &FLEET[side],
+        source: crate::RigidSource::Static(&FLEET[side]),
         axes,
         origin,
         world_space: false,

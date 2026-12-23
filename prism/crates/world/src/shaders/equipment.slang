@@ -61,7 +61,7 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
     response=float4(0.,0.,0.,.12);
     let tag=s.point.w;
     let light=.8+.2*shadow;
-    if(tag>14.5) {
+    if(tag>MatPlate-.5) {
         let p=s.paint.xyz;
         let finishId=s.paint.w;
         let receiver=uint(round(s.station.x));
@@ -104,13 +104,13 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
         return light*occlusion*(float3(.021,.024,.027)+float3(.26,.24,.21)*key
             +float3(.88,.99,1.15)*rim+.91*strip+.11*fill);
     }
-    if(tag>13.5 || (tag>11.5 && tag<12.5)) {
+    if(tag>MatPad-.5 || (tag>MatCue-.5 && tag<MatCue+.5)) {
         // Fit a broad emitting area below a pigmented scattering cap.
         // Keep the bounce on the unlit cap separate from LED power.
         let uv=abs(s.paint.xy*2.-1.);
         let scatter=1.-diffuserEdge(uv,.60,1.);
         let up=saturate(s.normal.y);
-        if(tag>13.5) {
+        if(tag>MatPad-.5) {
             let core=exp(-2.*dot(uv,uv));
             let silicone=float3(.137,.152,.205)*(.95+.05*shadow)*(.48+.52*up);
             response=float4(.137,.152,.205,.14);
@@ -120,12 +120,12 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
         response=float4(.44,.22,.1,.16);
         return amber+float3(.55,.16,.070)*s.paint.w*(.52+.48*scatter);
     }
-    if(tag>12.5) {
+    if(tag>MatLamp-.5) {
         response=float4(s.paint.rgb*.57+.045,.12);
         return light*(s.paint.rgb*.57+.045)+float3(.85,.46,.052)*s.paint.w;
     }
-    let metal=saturate(tag-10.);
-    if(tag>11.) {
+    let metal=saturate(tag-MatPanel);
+    if(tag>MatAlloy) {
         // The fluted sides see the lights reflected off the horizontal plate.
         let p=float3(s.paint.x, r.y<0. ? 2.*88.9-s.paint.y : s.paint.y, s.paint.z);
         let ray=float3(r.x,abs(r.y),r.z);

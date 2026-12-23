@@ -109,15 +109,44 @@ impl KitBounds {
     }
 }
 
-struct Part {
-    bounds: Option<KitBounds>,
-    source: &'static Mesh,
-    vertices: Buffer,
-    indices: Buffer,
+// A weak handle prevents address reuse while an upload is cached, without
+// keeping the CPU mesh alive. Static addresses are permanent.
+enum Identity {
+    Static(&'static Mesh),
+    Shared(std::sync::Weak<Mesh>),
+}
+
+impl Identity {
+    fn matches(&self, mesh: &Mesh) -> bool {
+        match self {
+            Self::Static(m) => std::ptr::eq(*m, mesh),
+            Self::Shared(m) => std::ptr::eq(m.as_ptr(), mesh),
+        }
+    }
+
+    fn live(&self) -> bool {
+        match self {
+            Self::Static(_) => true,
+            Self::Shared(m) => m.strong_count() != 0,
+        }
+    }
+}
+
+struct Batch {
+    part: usize,
     instances: Range<u32>,
 }
+
+struct Part {
+    bounds: Option<KitBounds>,
+    source: Identity,
+    vertices: Buffer,
+    indices: Buffer,
+    opaque: u32,
+    total: u32,
+}
 impl Part {
-    fn upload(d: &Device, source: &'static Mesh) -> Self {
+    fn upload(d: &Device, source: &crate::RigidSource) -> Self {
         let upload = |label, usage, contents| {
             d.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some(label),
@@ -128,7 +157,10 @@ impl Part {
         let indices = [&source.indices[..], &source.glazing[..]].concat();
         Self {
             bounds: KitBounds::new(source),
-            source,
+            source: match source {
+                crate::RigidSource::Static(m) => Identity::Static(m),
+                crate::RigidSource::Shared(m) => Identity::Shared(std::sync::Arc::downgrade(m)),
+            },
             vertices: upload(
                 "Rigid vertices",
                 BufferUsages::VERTEX,
@@ -139,9 +171,24 @@ impl Part {
                 BufferUsages::INDEX,
                 bytemuck::cast_slice(&indices),
             ),
-            instances: 0..0,
+            opaque: source.indices.len() as u32,
+            total: indices.len() as u32,
         }
     }
+}
+
+pub(super) enum SurfacePass {
+    Shadow,
+    Opaque,
+    Glass,
+}
+
+fn rigid_pose(part: &crate::Rigid) -> Pose {
+    let mut pose = [0.; 13];
+    pose[..3].copy_from_slice(&part.origin.to_array());
+    pose[3] = if part.world_space { 2. } else { 1. };
+    pose[4..].copy_from_slice(&part.axes.to_cols_array());
+    pose
 }
 
 #[derive(Default)]
@@ -149,13 +196,20 @@ pub(super) struct Parts {
     cache: Vec<Part>,
     poses: Vec<Pose>,
     bounds: Vec<Option<Bounds>>,
-    active: usize,
+    batches: Vec<Batch>,
+    detail: Vec<Batch>,
     flank_batches: usize,
+    has_glass: bool,
     owners: Vec<Option<usize>>,
 }
 impl Parts {
     pub(super) fn empty(&self) -> bool {
-        self.active == 0
+        self.batches.is_empty()
+    }
+
+    // Glass draws use the current lens detail, not the retained shadow casters.
+    pub(super) fn has_glass(&self) -> bool {
+        self.has_glass
     }
 
     pub(super) fn prepare(
@@ -166,8 +220,12 @@ impl Parts {
         buffer: &mut Buffer,
         bend: crate::Bend,
     ) {
-        self.active = 0;
+        self.detail.clear();
+        self.has_glass = false;
+        self.batches.clear();
+        self.cache.retain(|kit| kit.source.live());
         self.flank_batches = 0;
+        self.poses.clear();
         if mesh.placements.is_empty()
             && mesh.assemblies.is_empty()
             && mesh.rigid.is_empty()
@@ -175,15 +233,21 @@ impl Parts {
         {
             return;
         }
-        self.poses.clear();
         self.poses.push([0.; 13]);
         for translation in &mesh.placements {
             self.poses.push(translated(*translation));
         }
+        #[cfg(feature = "equipment")]
+        let mut surface_row = mesh.surface_contacts.len();
         for (index, assembly) in mesh.assemblies.iter().enumerate() {
             let mut pose = translated(assembly.translation.to_array());
             // The identity placement and legacy station group share slot zero.
             pose[4] = (index + 1) as f32;
+            #[cfg(feature = "equipment")]
+            if !assembly.source.surface_contacts.is_empty() {
+                pose[5] = (surface_row * crate::contact::WORDS) as f32;
+                surface_row += assembly.source.surface_contacts.len();
+            }
             self.poses.push(pose);
         }
         self.owners.clear();
@@ -199,30 +263,23 @@ impl Parts {
         self.bounds.resize(self.poses.len(), None);
         let route = bend.route.map(|r| r.samples());
         for batches in [&mesh.rigid, &mesh.trackside] {
-            self.flank_batches = self.active;
-            for group in batches.chunk_by(|a, b| std::ptr::eq(a.source, b.source)) {
-                let source = group[0].source;
+            self.flank_batches = self.batches.len();
+            for group in batches.chunk_by(|a, b| std::ptr::eq(&*a.source, &*b.source)) {
+                let source = &group[0].source;
                 let start = self.poses.len() as u32;
-                for part in group {
-                    let mut pose = [0.; 13];
-                    pose[..3].copy_from_slice(&part.origin.to_array());
-                    pose[3] = if part.world_space { 2. } else { 1. };
-                    pose[4..].copy_from_slice(&part.axes.to_cols_array());
-                    self.poses.push(pose);
-                }
-                if self.cache.len() == self.active {
-                    self.cache.push(Part::upload(d, source));
-                } else if !std::ptr::eq(self.cache[self.active].source, source) {
-                    self.cache[self.active] = Part::upload(d, source);
-                }
-                let kit = self.cache[self.active].bounds.as_ref();
+                self.poses.extend(group.iter().map(rigid_pose));
+                let part = self.upload(d, source);
+                self.has_glass |= self.cache[part].total > self.cache[part].opaque;
+                let kit = self.cache[part].bounds.as_ref();
                 self.bounds.extend(
                     self.poses[start as usize..]
                         .iter()
                         .map(|p| kit.and_then(|b| b.placed(p, &bend, route.as_ref()))),
                 );
-                self.cache[self.active].instances = start..self.poses.len() as u32;
-                self.active += 1;
+                self.batches.push(Batch {
+                    part,
+                    instances: start..self.poses.len() as u32,
+                });
             }
         }
         let data = bytemuck::cast_slice(&self.poses);
@@ -236,44 +293,96 @@ impl Parts {
         q.write_buffer(buffer, 0, data);
     }
 
+    fn upload(&mut self, d: &Device, source: &crate::RigidSource) -> usize {
+        self.cache
+            .iter()
+            .position(|kit| kit.source.matches(source))
+            .unwrap_or_else(|| {
+                self.cache.push(Part::upload(d, source));
+                self.cache.len() - 1
+            })
+    }
+
+    // The prepared batches retain the casters, bounds and poses. A lens
+    // may regroup contiguous instances but must never change their slots.
+    pub(super) fn select_detail(&mut self, d: &Device, mesh: &Mesh) {
+        let base = 1 + mesh.placements.len() + mesh.assemblies.len();
+        let models = mesh.rigid.iter().chain(&mesh.trackside);
+        if self.batches.is_empty() && mesh.rigid.is_empty() && mesh.trackside.is_empty() {
+            return;
+        }
+        assert!(
+            self.poses
+                .get(base..)
+                .is_some_and(|slots| slots.iter().copied().eq(models.map(rigid_pose))),
+            "changed rigid poses require a new preparation"
+        );
+        self.detail.clear();
+        self.has_glass = false;
+        let mut start = base as u32;
+        for parts in [&mesh.rigid, &mesh.trackside] {
+            for group in parts.chunk_by(|a, b| std::ptr::eq(&*a.source, &*b.source)) {
+                let part = self.upload(d, &group[0].source);
+                self.has_glass |= self.cache[part].total > self.cache[part].opaque;
+                let end = start + group.len() as u32;
+                self.detail.push(Batch {
+                    part,
+                    instances: start..end,
+                });
+                start = end;
+            }
+        }
+    }
+
     pub(super) fn draw_flanks(&self, r: &mut RenderPass<'_>, glass: bool, pair: usize) {
-        self.draw_batches(r, glass, None, WaterPass::Direct, Some(pair), None);
+        self.draw_batches(
+            r,
+            if glass {
+                SurfacePass::Glass
+            } else {
+                SurfacePass::Opaque
+            },
+            None,
+            WaterPass::Direct,
+            Some(pair),
+            None,
+        );
     }
 
     pub(super) fn draw_pass(
         &self,
         r: &mut RenderPass<'_>,
-        glass: bool,
+        surface: SurfacePass,
         view: Option<glam::Mat4>,
         water: WaterPass,
         faces: &facing::Bindings<'_>,
         pass: &Pass,
     ) {
-        self.draw_batches(r, glass, view, water, None, Some((faces, pass)));
+        self.draw_batches(r, surface, view, water, None, Some((faces, pass)));
     }
 
     fn draw_batches(
         &self,
         r: &mut RenderPass<'_>,
-        glass: bool,
+        surface: SurfacePass,
         view: Option<glam::Mat4>,
         water: WaterPass,
         capture: Option<usize>,
         bindings: Option<(&facing::Bindings<'_>, &Pass)>,
     ) {
-        let count = if capture.is_some() {
-            self.flank_batches
+        let batches = if capture.is_some() {
+            &self.batches[..self.flank_batches]
+        } else if self.detail.is_empty() || matches!(surface, SurfacePass::Shadow) {
+            &self.batches
         } else {
-            self.active
+            &self.detail
         };
+        let glass = matches!(surface, SurfacePass::Glass);
         let mut selected = 0;
-        for part in &self.cache[..count] {
-            let mid = part.source.indices.len() as u32;
-            let indices = if glass {
-                mid..mid + part.source.glazing.len() as u32
-            } else {
-                0..mid
-            };
+        for batch in batches {
+            let part = &self.cache[batch.part];
+            let mid = part.opaque;
+            let indices = if glass { mid..part.total } else { 0..mid };
             if indices.is_empty() {
                 continue;
             }
@@ -292,8 +401,8 @@ impl Parts {
                 }
                 self.bounds[index].is_none_or(|b| b.visible(Vec3::ZERO, view, water))
             };
-            let mut run = part.instances.start;
-            for i in part.instances.clone() {
+            let mut run = batch.instances.start;
+            for i in batch.instances.clone() {
                 let owner = self.owners[i as usize];
                 let skip = capture.is_some_and(|pair| owner != Some(pair)) || !visible(i);
                 let next = owner.unwrap_or(0);
@@ -310,8 +419,8 @@ impl Parts {
                     }
                 }
             }
-            if run < part.instances.end {
-                r.draw_indexed(indices, 0, run..part.instances.end);
+            if run < batch.instances.end {
+                r.draw_indexed(indices, 0, run..batch.instances.end);
             }
         }
         if selected != 0 {
@@ -345,7 +454,7 @@ fn refraction_bounds_contain_loaded_wheels_and_shells() {
                 let mut pose = translated(part.origin.to_array());
                 pose[4..].copy_from_slice(&part.axes.to_cols_array());
                 (
-                    KitBounds::new(part.source).unwrap(),
+                    KitBounds::new(&part.source).unwrap(),
                     pose,
                     part.source.vertices.len(),
                 )
@@ -394,7 +503,7 @@ fn circuit_boxes_contain_the_curved_trackside_and_skip_offscreen_kits() {
             let mut pose = translated(kit.origin.to_array());
             pose[3] = 1.;
             pose[4..].copy_from_slice(&kit.axes.to_cols_array());
-            let b = KitBounds::new(kit.source)
+            let b = KitBounds::new(&kit.source)
                 .unwrap()
                 .placed(&pose, &bend, Some(&samples))
                 .unwrap();
@@ -420,4 +529,110 @@ fn circuit_boxes_contain_the_curved_trackside_and_skip_offscreen_kits() {
         "{removed:?} vs {total}"
     );
     eprintln!("removed {removed:?} vs {total}");
+}
+
+#[cfg(test)]
+mod runtime {
+    use super::*;
+    use glam::Mat3;
+    use std::sync::{Arc, LazyLock};
+
+    fn triangle() -> Mesh {
+        let mut m = Mesh::default();
+        m.vertices
+            .extend([Vec3::ZERO, Vec3::X, Vec3::Y].map(|point| crate::Vertex {
+                position: point.extend(0.).to_array(),
+                normal: [0., 0., 1., 0.],
+                color: [1.; 4],
+            }));
+        m.indices.extend([0, 1, 2]);
+        m.glazing.extend([2, 1, 0]);
+        m
+    }
+
+    static KIT: LazyLock<Mesh> = LazyLock::new(triangle);
+
+    #[test]
+    fn baking_runtime_placements_releases_the_source() {
+        let source = Arc::new(triangle());
+        let weak = Arc::downgrade(&source);
+        let mut stock = Mesh::default();
+        let mut owned = Mesh::default();
+        for origin in [Vec3::X, Vec3::Y] {
+            stock.place_rigid(&KIT, origin, Mat3::IDENTITY);
+            owned.place_shared_rigid(source.clone(), origin, Mat3::IDENTITY);
+        }
+        drop(source);
+        assert_eq!(owned.triangle_count(), 4);
+        assert_eq!(weak.strong_count(), 2);
+        owned.bake_rigid();
+        stock.bake_rigid();
+        assert_eq!(owned, stock);
+        assert!(weak.upgrade().is_none());
+    }
+
+    #[test]
+    #[ignore = "requires Metal"]
+    fn glazing_tracks_selected_detail_and_empty_frames() {
+        let adapter =
+            crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+        let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut offsets = super::super::buffer(&d, STRIDE, BufferUsages::VERTEX);
+        let mut parts = Parts::default();
+        let mut solid = triangle();
+        solid.glazing.clear();
+        let mut opaque = Mesh::default();
+        opaque.place_shared_rigid(Arc::new(solid), Vec3::X, Mat3::IDENTITY);
+        let mut glazed = Mesh::default();
+        glazed.place_rigid(&KIT, Vec3::X, Mat3::IDENTITY);
+        parts.prepare(&d, &q, &opaque, &mut offsets, Default::default());
+        assert!(!parts.empty() && !parts.has_glass());
+        parts.select_detail(&d, &glazed);
+        assert!(parts.has_glass());
+        parts.select_detail(&d, &opaque);
+        assert!(!parts.has_glass());
+        parts.prepare(&d, &q, &glazed, &mut offsets, Default::default());
+        assert!(parts.has_glass());
+        parts.prepare(&d, &q, &Mesh::default(), &mut offsets, Default::default());
+        assert!(!parts.has_glass());
+    }
+
+    #[test]
+    #[ignore = "requires Metal"]
+    fn uploads_follow_allocation_across_reordered_and_skipped_batches() {
+        let adapter =
+            crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+        let (d, q) = crate::block_on(adapter.request_device(&Default::default())).unwrap();
+        let mut offsets = super::super::buffer(&d, STRIDE, BufferUsages::VERTEX);
+        let mut parts = Parts::default();
+        let mut mesh = Mesh::default();
+        let a = Arc::new(triangle());
+        let b = Arc::new(triangle());
+        let weak = Arc::downgrade(&a);
+        for source in [&a, &a, &b, &a] {
+            mesh.place_shared_rigid(source.clone(), Vec3::ZERO, Mat3::IDENTITY);
+        }
+        mesh.place_rigid(&KIT, Vec3::X, Mat3::IDENTITY);
+        parts.prepare(&d, &q, &mesh, &mut offsets, Default::default());
+        assert_eq!(parts.cache.len(), 3);
+        assert_eq!(parts.batches.len(), 4);
+        assert_eq!(parts.batches[0].instances, 1..3);
+        assert_eq!(parts.batches[0].part, parts.batches[2].part);
+        let a_buffer = parts.cache[0].vertices.clone();
+        let b_buffer = parts.cache[1].vertices.clone();
+        mesh.clear_rigid();
+        parts.prepare(&d, &q, &mesh, &mut offsets, Default::default());
+        assert!(parts.empty());
+        mesh.place_shared_rigid(b.clone(), Vec3::X, Mat3::IDENTITY);
+        mesh.place_shared_rigid(a.clone(), Vec3::Y, Mat3::IDENTITY);
+        parts.prepare(&d, &q, &mesh, &mut offsets, Default::default());
+        assert_eq!(parts.cache[parts.batches[0].part].vertices, b_buffer);
+        assert_eq!(parts.cache[parts.batches[1].part].vertices, a_buffer);
+        mesh.clear_rigid();
+        drop(a);
+        assert!(weak.upgrade().is_none());
+        mesh.place_shared_rigid(Arc::new(triangle()), Vec3::X, Mat3::IDENTITY);
+        parts.prepare(&d, &q, &mesh, &mut offsets, Default::default());
+        assert!(parts.cache.iter().all(|part| part.vertices != a_buffer));
+    }
 }

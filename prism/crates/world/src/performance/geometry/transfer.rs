@@ -36,7 +36,14 @@ pub(super) fn check(name: &str, mesh: &Mesh, radius: f32) {
     if std::env::var("PRISM_WRITE_LIGHT").as_deref() == Ok("1") {
         std::fs::write(path, bytes).unwrap();
     } else {
-        assert!(std::fs::read(&path).unwrap() == bytes, "stale {path}");
+        let stored = std::fs::read(&path).unwrap();
+        assert!(
+            stored == bytes,
+            "stale {path} ({}-{}): {}",
+            std::env::consts::ARCH,
+            std::env::consts::OS,
+            bake::difference(&stored, &bytes)
+        );
     }
 }
 

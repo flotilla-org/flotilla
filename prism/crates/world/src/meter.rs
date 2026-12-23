@@ -22,6 +22,7 @@ const FAILED: u8 = 2;
 
 struct Slot {
     origin: u64,
+    external: Duration,
     queries: QuerySet,
     resolve: Buffer,
     read: Buffer,
@@ -37,6 +38,7 @@ pub struct GpuMeter {
     started: Instant,
     last: Option<Instant>,
     last_origin: u64,
+    last_external: Duration,
 }
 
 impl GpuMeter {
@@ -59,6 +61,7 @@ impl GpuMeter {
         Some(Self {
             slots: std::array::from_fn(|_| Slot {
                 origin: 0,
+                external: Duration::ZERO,
                 queries: device.create_query_set(&QuerySetDescriptor {
                     label: Some("Prism frame duration"),
                     ty: QueryType::Timestamp,
@@ -78,6 +81,7 @@ impl GpuMeter {
             started: Instant::now(),
             last: None,
             last_origin: 0,
+            last_external: Duration::ZERO,
         })
     }
 
@@ -102,7 +106,18 @@ impl GpuMeter {
         self.active = self.slots.iter().position(|s| s.sent.is_none());
         if let Some(i) = self.active {
             self.slots[i].origin = 0;
+            self.slots[i].external = Duration::ZERO;
         }
+    }
+
+    pub(crate) fn set_external(&mut self, elapsed: Duration) {
+        if let Some(i) = self.active {
+            self.slots[i].external = elapsed;
+        }
+    }
+
+    pub(crate) fn last_external(&self) -> Duration {
+        self.last_external
     }
 
     pub(crate) fn tag(&mut self, origin: u64) {
@@ -167,6 +182,7 @@ impl GpuMeter {
                 result = ms;
                 self.last = Some(sent);
                 self.last_origin = s.origin;
+                self.last_external = s.external;
             }
         }
         result
@@ -254,6 +270,12 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
             if let Some(ms) = meter.poll(&device) {
                 let origin = meter.last_origin();
                 assert!(previous < origin && origin + 1 < draw);
+                let expected = if origin.is_multiple_of(2) {
+                    Duration::from_micros(origin)
+                } else {
+                    Duration::ZERO
+                };
+                assert_eq!(meter.last_external(), expected);
                 previous = origin;
                 samples.push(ms);
             }
@@ -262,6 +284,9 @@ fn gpu_meter() -> Result<(), Box<dyn std::error::Error>> {
                 if part == 0 {
                     meter.begin(&mut enc);
                     meter.tag(draw);
+                    if draw.is_multiple_of(2) {
+                        meter.set_external(Duration::from_micros(draw));
+                    }
                 }
                 for _ in 0..passes {
                     let mut pass = enc.begin_render_pass(&RenderPassDescriptor {
