@@ -40,8 +40,6 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text);
 internal B32 uishell_rt_view_is_conversation(RD_ViewAddress view);
 WH_VIEW_UI_FUNCTION_DEF(sessions);
 WH_VIEW_UI_FUNCTION_DEF(binary);
-WH_VIEW_UI_FUNCTION_DEF(bitmap);
-WH_VIEW_UI_FUNCTION_DEF(geo3d);
 WH_VIEW_UI_FUNCTION_DEF(placeholder);
 WH_VIEW_UI_FUNCTION_DEF(watch);
 WH_VIEW_UI_FUNCTION_DEF(getting_started);
@@ -50,9 +48,6 @@ WH_VIEW_UI_FUNCTION_DEF(picker);
 // What + opens: a workspace whose one View is the picker (uishell_picker.c).
 internal CFG_Node *uishell_picker_open(CFG_Node *window, String8 group, String8 project);
 WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal);
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(shell_text);
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(bitmap);
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(geo3d);
 
 // The pending page's state: commands sent to it while it waits, replayed to
 // the View it becomes.

@@ -244,7 +244,7 @@ uishell_terminal_clipboard_host_context(UIShell_TerminalViewState *tv, B32 windo
   result.window_active = window_active;
   result.live = !rd_state->quit && !ws->workspace_zoom_open &&
     !rd_state->frame_replay.suppress_input && !rd_state->frame_replay.prepare_window && rd_state->frame_replay.fixed_dt == 0 &&
-    str8_match(view->string, str8_lit("terminal"), 0) && rd_view_state_from_view(tv->clipboard_view, 0)->user_data == tv;
+    str8_match(view->string, str8_lit("terminal"), 0) && rd_view_state_from_view(tv->clipboard_view)->user_data == tv;
   result.controller = controller;
   result.supported = supported;
   scratch_end(scratch);

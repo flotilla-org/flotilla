@@ -175,7 +175,7 @@ uishell_placement_placeholder(WheelhouseIngressPlacementProps *props, RD_ViewAdd
   String8 name = rd_view_label_from_cfg(cfg);
   if(name.size == 0) { name = cfg_node_child_from_string(cfg, str8_lit("cwd"))->first->string; }
   String8 label = name.size ? push_str8f(arena, "%S \xc2\xb7 %S", cfg->string, name) : push_str8_copy(arena, cfg->string);
-  RD_ViewState *vs = rd_view_state_from_view(view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(view);
   U32 cols = 0, rows = 0;
   if(str8_match(cfg->string, str8_lit("terminal"), 0) && uishell_terminal_view_size(vs, &cols, &rows))
   { label = push_str8f(arena, "%S \xc2\xb7 %u\xc3\x97%u", label, cols, rows); }

@@ -160,3 +160,11 @@ fn the_table_is_consistent() {
         assert!(parse(want, text).is_some(), "{name}");
     }
 }
+
+#[test]
+fn a_setting_is_a_path_in_the_scopes_that_have_it_as_one() {
+    assert!(is_path("terminal", "cwd") && is_path("terminal_fixture", "cwd") && is_path("recent_project", "path"));
+    for (scope, name) in [("terminal", "command"), ("text", "cwd"), ("nothing", "path"), ("", "")] {
+        assert!(!is_path(scope, name), "{scope} {name}");
+    }
+}

@@ -248,7 +248,7 @@ uishell_automation_observe(void *unused, WheelhouseIngressAutomationBuild *out, 
           CFG_Node *view = rd_cfg_from_view(tab->view);
           uishell_automation_wait(scratch.arena, out, tab->view, view);
           if(!str8_match(view->string, str8_lit("terminal"), 0)) { continue; }
-          RD_ViewState *vs = rd_view_state_from_view(tab->view, 0);
+          RD_ViewState *vs = rd_view_state_from_view(tab->view);
           UIShell_TerminalViewState *tv = vs != 0 && vs != &rd_nil_view_state ? vs->user_data : 0;
           WheelhouseIngressTerminal terminal = {0};
           terminal.view = uishell_automation_view(scratch.arena, view);

@@ -341,6 +341,5 @@ internal String8List md_debug_string_list_from_tree(Arena *arena, MD_Node *root)
 //~ rjf: Node Pointer List Functions
 
 internal void md_node_ptr_list_push(Arena *arena, MD_NodePtrList *list, MD_Node *node);
-internal void md_node_ptr_list_push_front(Arena *arena, MD_NodePtrList *list, MD_Node *node);
 
 #endif // MDESK_H

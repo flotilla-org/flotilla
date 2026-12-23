@@ -46,14 +46,10 @@ enum
   // Laying it out again at another size is harmless, so its drag floater
   // shows it live rather than as its texture (#253).
   RD_ViewTrait_LiveDragPreview = WHEELHOUSE_VIEW_TRAIT_LIVE_DRAG_PREVIEW,
-  // Draws a value: a Lens type of its name opens it, a watch cell or a hover
-  // evaluation can embed it, and headless tests draw it as nothing.
+  // Draws content, which headless tests draw as nothing.
   RD_ViewTrait_Visualizer = WHEELHOUSE_VIEW_TRAIT_VISUALIZER,
   // A dragged expression dropped on it becomes its expression.
   RD_ViewTrait_ExpressionDrop = WHEELHOUSE_VIEW_TRAIT_EXPRESSION_DROP,
-  // Draws its evaluated expression, from its context's `legacy_eval`: the
-  // evaluator escape hatch until the evaluator is retired (#313).
-  RD_ViewTrait_LegacyEval = WHEELHOUSE_VIEW_TRAIT_LEGACY_EVAL,
   // Declares a producer version (terminal: render generation, text: content
   // hash), so shape-only workspace preservation is safe for it.
   RD_ViewTrait_VersionedSurface = WHEELHOUSE_VIEW_TRAIT_VERSIONED_SURFACE,
@@ -118,7 +114,7 @@ struct RD_DockProposal
 
 // Docking's part of each Renderer in the registry, in its order.
 #include "uishell/uishell_renderers.h"
-#define RD_DOCK_DECLARE(name, ui, state, content, traits, width, host, expand, placeholder) \
+#define RD_DOCK_DECLARE(name, ui, state, content, traits, width, host, placeholder) \
   {str8_lit_comp(#name), traits, width, RD_DockHostKind_##host},
 read_only global RD_ViewRegistration rd_view_registrations[] =
 {

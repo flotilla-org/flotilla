@@ -182,67 +182,22 @@ The order from here is:
 1. **Continue shell-neutralizing query/config scaffolding.** Shell config registration, active slot table lookups, active command/query metadata, binding remaps, and default register-scope copying now use shell-owned boundaries. The remaining register compatibility name is explicit code now, not generated metadata, and the debugger-only tail has been removed.
 2. **Fork or shrink the register/query layer.** The live register packet and access/push/pop/scope APIs now use shell-owned names. Continue replacing stable shell-facing metadata names with shell-owned equivalents, keeping window, panel, tab, view, file path, cursor/mark, text key, UI key, expression, string, and window-manager event data.
 3. **Remove generated RAD command-table dependencies from the shell target.** With command execution name-based and app-owned slot metadata in place, keep shell command metadata in `native/src/uishell` and stop including generated RAD command metadata in the shell build once remaining type references are isolated.
-4. **Continue shrinking debugger-shaped type scaffolding.** Runtime implementations, debug parsers/converters, executable/object-format readers, the demon layer, OS demon backends, disassembler/STAP payloads, generated debug-engine command/exception metadata, debugger launch/breakpoint/trap structs, debugger-only RAD markup annotations, linker/object helper tails, and their third-party payloads have been deleted. The active eval-space bridge no longer uses debug-control memory/register callbacks, and the shell no longer includes `dbg_engine_inc.h`/`dbg_engine_ctrl.h`. The next work is reducing the remaining header/type dependencies from `dbg_info`, the remaining handle/entity subset in `dbg_engine_core`, `dbg_engine_user`, `eval`, and `eval_visualization` where they are still only serving shared RAD UI scaffolding.
+4. **Continue shrinking debugger-shaped type scaffolding.** Runtime implementations, debug parsers/converters, executable/object-format readers, the demon layer, OS demon backends, disassembler/STAP payloads, generated debug-engine command/exception metadata, debugger launch/breakpoint/trap structs, debugger-only RAD markup annotations, linker/object helper tails, and their third-party payloads have been deleted. The shell no longer includes `dbg_engine_inc.h`/`dbg_engine_ctrl.h`. The next work is reducing the remaining header/type dependencies from `dbg_info`, the remaining handle/entity subset in `dbg_engine_core` and `dbg_engine_user` where they are still only serving shared RAD UI scaffolding.
 5. **Rename the app layer.** After the shell is no longer depending on RAD command/debugger scaffolding, move remaining reusable app-shell code out of `native/src/raddbg` names where it improves clarity. Keep lower platform/window/render/font/UI/config/file/text layers intact and cross-platform.
 6. **Do not restore a local `raddbg` gate.** The required invariant is: `uishell` builds, the bundle target packages the shell app on macOS, the Windows/Linux/macOS shell platform paths remain represented, and the empty-window/panel/menu layout remains visually faithful.
 
 ## Next Cuts
 
-1. Split the evaluator boundary into shell app-state providers and debugger/RDI machinery. The shell wants expressions over app state, config, files, windows, panels, tabs, current selection, and app-provided overlays; it does not want the RDI bytecode interpreter, process/register memory spaces, debug modules, or debug-info symbol lookup.
-2. Continue moving current shell query providers out of `raddbg_eval.c` into the shell-owned provider layer. Command, view, theme, config-child, schema-expansion, and query-root registration now live in `uishell_eval.*`; the remaining work is adapting the schema/config evaluator/list wrappers and moving file-system rows. Preserve the `environment` editable string-list hook as generic scaffolding unless a shell-owned replacement exists.
-3. Keep the list/property rendering behavior, but make it consume shell provider rows instead of debugger-shaped `E_Eval`/RDI type payloads. This is the principled replacement for the remaining generic property/list dialogs, not a recreation of watch-window debugger behavior.
-4. Keep query completion and shell command metadata on shell-owned packets; do not revive the old debugger watch/query table path unless a concrete shell feature needs it.
-5. Continue replacing inherited register-slot metadata names with shell-owned equivalents, after confirming query completion and slot filling stay stable.
-6. Continue isolating the generic control-entity query/title/eval helpers so `D_EntityKind` can become shell-owned or disappear from the shell path.
-7. Re-run the shell-preprocessed command/schema/register/eval audit after each metadata cut.
-8. Remove remaining debugger-shaped headers from `uishell_main.c` only after the shell-preprocessed build proves they are no longer referenced.
-9. Continue expanding shell text/binary file views after the scaffolding cut is stable: precise wrapped-column hit testing, copy-offset variants, go-to-offset/line with shell terminology, richer find state, optional binary zoom if it remains file-view scoped, and command-palette access through shell metadata.
-10. Continue forking the panel/config path: keep RAD's panel mechanics, but make shell persistence and reset variants fully owned by `native/src/uishell`.
+1. Continue replacing inherited register-slot metadata names with shell-owned equivalents, after confirming query completion and slot filling stay stable.
+2. Continue isolating the generic control-entity query/title helpers so `D_EntityKind` can become shell-owned or disappear from the shell path.
+3. Re-run the shell-preprocessed command/register audit after each metadata cut.
+4. Remove remaining debugger-shaped headers from `uishell_main.c` only after the shell-preprocessed build proves they are no longer referenced.
+5. Continue expanding shell text/binary file views after the scaffolding cut is stable: precise wrapped-column hit testing, copy-offset variants, go-to-offset/line with shell terminology, richer find state, optional binary zoom if it remains file-view scoped, and command-palette access through shell metadata.
+6. Continue forking the panel/config path: keep RAD's panel mechanics, but make shell persistence and reset variants fully owned by `native/src/uishell`.
 
-## Evaluator Direction
+## No Evaluator
 
-The evaluator should become an app-state query layer. Its long-term input is an expression plus a shell context packet: current window, panel, tab, view, file, cursor/mark or byte selection, active query string, active lister row, and app-specific overlay state. Its output should be a generic value/list/object model that shell views can render as lists, properties, tables, text, or specialized visualizers.
-
-The provider shape should be shell-owned and small:
-
-```c
-typedef struct UIShell_EvalProvider UIShell_EvalProvider;
-struct UIShell_EvalProvider
-{
-  String8 namespace_name;
-  UIShell_EvalResolveFunc *resolve;
-  UIShell_EvalChildrenFunc *children;
-  UIShell_EvalReadFunc *read;
-  UIShell_EvalWriteFunc *write;
-};
-```
-
-The built-in providers should describe shell/application state, not debuggee state:
-
-- `query:commands`: shell command metadata and runnable command rows.
-- `query:views`: registered shell views.
-- `query:config`: config schemas and concrete settings.
-- `query:user_settings` / `query:project_settings`: editable settings rows.
-- `query:recent_projects` and future recent files.
-- `query:tabs`, `query:windows`, `query:panels`: live shell UI state.
-- file providers: file-system rows, open file content summaries, text/binary selection context.
-
-Future app providers can layer in domain state such as `query:assets`, `query:entities`, or `query:documents` without bringing back debugger concepts. Specialized views can also expose view-local providers for selection, cursor, marked ranges, filters, and view settings.
-
-The current evaluator code splits into these buckets:
-
-- Keep or rename: expression tokenization/parsing for literals and simple paths, basic value formatting, config/file/hash-store spaces, list/property expansion mechanics when they are separated from debugger types.
-- Fork into shell ownership: query namespace resolution, config/schema row production, value/type descriptors for shell rows, selection/context packets, provider registration, and row editing.
-- Delete after migration: inherited bytecode interpretation, process-memory-style reads/writes if they are replaced by shell providers, and remaining debugger-shaped value plumbing. Debug-info lookup, `DI_Key` plumbing, debug module/TLS/register evaluation context, register identifier resolution, RDI parsed-data plumbing, and `lib_rdi` have already been removed from the active shell evaluator.
-
-The near-term sequence is:
-
-1. Define `uishell_eval.*` with provider registration and a minimal value/list row model.
-2. Move the active shell query providers from `raddbg_eval.c` into `uishell_eval.*` without changing their UI behavior.
-3. Adapt list-like dialogs and preferences to consume shell provider rows.
-4. Replace shell `E_BaseCtx` setup with a shell context packet.
-5. Stop including `eval_interpret.c` in the shell unity once no active provider needs bytecode evaluation.
-6. Continue removing `dbg_info`/`arch`-shaped leftovers only if exact include/reference scans and the build prove they are no longer active.
+The evaluator is gone, and nothing takes its place as a whole. A setting is a typed value ([settings](design/settings.md)), a list is rows the core supplies ([lists](design/lists.md)), and a View's expression names what it shows ([view sources](design/view-sources.md)). Where a condition is needed, it is `rigging-condition`'s.
 
 ## Deletion Rule
 

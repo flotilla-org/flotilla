@@ -158,7 +158,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
   uishell_managed_diagnostic_frame(ws, view);
   ManagedCheck(!rd_view_has_dock(rd_view_address_from_cfg(view)) && uishell_managed_diagnostic_dock_place(ws, workspace) == UIShell_ManagedDockPlace_None,
                "a terminal View without Facets builds no dock");
-  UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(view), 0)->user_data;
+  UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(view))->user_data;
   ManagedCheck(tv && uishell_managed_diagnostic_marker(tv->session, 'A'), "original live terminal emits A");
   UIShell_RegsScope(.window = window->id, .panel = panels, .dst_panel = panels,
                    .view = rd_view_address_from_cfg(view), .dir2 = Dir2_Right)
@@ -323,7 +323,7 @@ uishell_managed_content_diagnostics(RD_WindowState *ws)
     ManagedCheck(str8_match(cfg_node_child_from_string(worktree_view, str8_lit("cwd"))->first->string, str8_lit("/tmp"), 0),
                  "materialized producer terminal saves git.root");
     uishell_managed_diagnostic_frame(ws, worktree_view);
-    UIShell_TerminalViewState *worktree_tv = rd_view_state_from_view(rd_view_address_from_cfg(worktree_view), 0)->user_data;
+    UIShell_TerminalViewState *worktree_tv = rd_view_state_from_view(rd_view_address_from_cfg(worktree_view))->user_data;
     ManagedCheck(worktree_tv && uishell_managed_diagnostic_marker(worktree_tv->session, 'W'),
                  "materialized producer terminal actually runs at git.root");
     // As in the UI frame, acknowledge the new topology before closing it.

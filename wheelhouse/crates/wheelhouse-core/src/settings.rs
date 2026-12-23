@@ -8,14 +8,12 @@ use std::sync::OnceLock;
 use foldhash::fast::FixedState;
 
 mod number;
-mod schema;
 mod table;
 #[cfg(test)]
 mod tests;
 
 use crate::FastHashMap;
 use number::{read_amount, read_count, read_switch};
-pub use schema::schemas;
 use table::SCOPES;
 
 /// What a setting holds, with its default and the range a slider gives it.
@@ -65,23 +63,11 @@ pub struct Setting {
     pub shown_when: Option<(&'static str, bool)>,
     /// A View without a value of its own takes its window's.
     pub inherited: bool,
-    pub optional: bool,
-    pub argument: bool,
     pub revertible: bool,
 }
 
 const fn setting(name: &'static str, kind: Kind) -> Setting {
-    Setting {
-        name,
-        kind,
-        label: "",
-        description: "",
-        shown_when: None,
-        inherited: false,
-        optional: false,
-        argument: true,
-        revertible: true,
-    }
+    Setting { name, kind, label: "", description: "", shown_when: None, inherited: false, revertible: true }
 }
 const fn switch(name: &'static str, default: bool) -> Setting {
     setting(name, Kind::Switch { default })
@@ -138,26 +124,10 @@ impl Setting {
         self.inherited = true;
         self
     }
-    const fn optional(mut self) -> Self {
-        self.optional = true;
-        self
-    }
-    const fn not_an_argument(mut self) -> Self {
-        self.argument = false;
-        self
-    }
     const fn no_revert(mut self) -> Self {
         self.revertible = false;
         self
     }
-}
-
-/// A command lists offer on a row of this kind of thing.
-#[derive(Clone, Copy, Debug)]
-pub struct RowCommand {
-    pub name: &'static str,
-    /// Only where the thing shows a file.
-    pub file_only: bool,
 }
 
 /// What keeps a setting: the user, the project, a window, a workspace, or a
@@ -167,8 +137,13 @@ pub struct Scope {
     pub name: &'static str,
     /// The scope whose settings this one has too, listed before its own.
     pub inherits: Option<&'static str>,
-    pub row_commands: &'static [RowCommand],
     pub settings: &'static [Setting],
+}
+
+/// Whether `scope`'s `name` is a path, which a config file keeps relative to
+/// its own folder.
+pub fn is_path(scope: &str, name: &str) -> bool {
+    find(scope, name).is_some_and(|setting| setting.kind == Kind::Path)
 }
 
 /// `name` as `scope` or a scope it inherits has it.
@@ -348,7 +323,7 @@ pub fn listed(scope: &str) -> impl Iterator<Item = &'static Setting> {
     [grandparent, parent, own].into_iter().flatten().flat_map(|scope| scope.settings).filter(|setting| setting.kind != Kind::Colors)
 }
 
-/// The scopes whose schemas may name the query's setting, in order.
+/// The scopes that may have the query's setting, in order.
 fn scopes<'a>(query: &Query<'a>) -> impl Iterator<Item = &'a str> {
     let kind = query.kind;
     LEVELS.into_iter().zip(query.levels).filter(|(_, text)| text.is_some()).filter_map(move |(level, _)| match level {

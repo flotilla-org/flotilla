@@ -5,7 +5,7 @@
 // amalgamation with its entry point replaced. Links real core/Cleat native
 // libraries and native ingress; headless WM/renderer/font backends avoid a display.
 // Tests use the real panel UI, live arrangements, commands, checker and
-// settings evaluator. OS window sizing is the fault boundary; arrangements,
+// settings. OS window sizing is the fault boundary; arrangements,
 // command dispatch and validity checking are real.
 global Rng2F32 integration_rect;
 internal Rng2F32 integration_client_rect(WM_Window window) { return integration_rect; }
@@ -220,11 +220,6 @@ entry_point(CmdLine *cmdline)
   U32 failures = 0;
   wm_init(cmdline); fp_init(); r_init(cmdline); fnt_init(); rd_init(cmdline);
   rd_state->headless_views = 1;
-  // A file View's expression is read by the evaluator.
-  e_select_cache(rd_state->eval_cache);
-  E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT}; e_select_base_ctx(&base_ctx);
-  E_IRCtx ir_ctx = {0}; e_select_ir_ctx(&ir_ctx);
-  E_InterpretCtx interpret_ctx = {0}; e_select_interpret_ctx(&interpret_ctx);
   Temp scratch = scratch_begin(0, 0);
   // Proposals copy the arrangement; native/src/shell/tests/arrangement.c checks that
   // a deep split chain copies without exhausting the C stack.
@@ -758,7 +753,7 @@ entry_point(CmdLine *cmdline)
     CFG_Node *slotted = rd_fixture_view(rd_fixture_leaf(rd_fixture_owner(workspace)), str8_lit("terminal"), str8_lit("make test"), 1);
     cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, slotted, str8_lit("session")), str8_lit("s-1"));
     WH_Renderer *terminal = wh_renderer_from_name(str8_lit("terminal"));
-    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(slotted), 0);
+    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(slotted));
     WH_ViewContext ctx = wh_view_context_from_view(scratch.arena, rd_view_address_from_cfg(slotted), terminal, rd_view_user_data(vs, terminal->state_size), r2f32p(0, 0, 64, 48));
     UIShell_WorkspaceId id = {0};
     IntegrationCheck(uishell_workspace_id_from_string(id_text, &id) && uishell_workspace_id_match(ctx.slot.workspace, id));

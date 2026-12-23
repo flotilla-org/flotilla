@@ -388,14 +388,11 @@ typedef struct BinnacleGrid BinnacleGrid;
 // Its drag floater shows it live rather than as a texture (#253).
 #define WHEELHOUSE_VIEW_TRAIT_LIVE_DRAG_PREVIEW (1 << 7)
 
-// Draws a value: a Lens type of its name opens it.
+// Draws content, which headless tests draw as nothing.
 #define WHEELHOUSE_VIEW_TRAIT_VISUALIZER (1 << 8)
 
 // A dragged expression dropped on it becomes its expression.
 #define WHEELHOUSE_VIEW_TRAIT_EXPRESSION_DROP (1 << 9)
-
-// Draws its evaluated expression from `legacy_eval` (#313).
-#define WHEELHOUSE_VIEW_TRAIT_LEGACY_EVAL (1 << 10)
 
 // Declares a producer version: shape-only preservation is safe for it.
 #define WHEELHOUSE_VIEW_TRAIT_VERSIONED_SURFACE (1 << 11)
@@ -1127,6 +1124,19 @@ typedef struct BinnacleGrid BinnacleGrid;
 // An untouched slot the provider removed: rebind is the policy its live
 // instance follows, until wheelhouse_slot_release_previous.
 #define WHEELHOUSE_OVERLAY_DEPARTED 1
+
+#define WHEELHOUSE_SOURCE_NONE 0
+
+// The app's own log.
+#define WHEELHOUSE_SOURCE_OUTPUT 1
+
+// A list; its name was written.
+#define WHEELHOUSE_SOURCE_QUERY 2
+
+// A file or folder; its path was written.
+#define WHEELHOUSE_SOURCE_FILE 3
+
+#define WHEELHOUSE_SOURCE_FOLDER 4
 
 // A section's content, new or changed (`node` is its content).
 #define WHEELHOUSE_OP_SECTION 0
@@ -5312,9 +5322,8 @@ uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
                                  uint32_t want,
                                  WheelhouseSettingValue *out);
 
-// The settings' schemas, as metadesk: each scope's name and text, which
-// live as long as the library. Returns 0 past the last.
-uint32_t wheelhouse_setting_schema(size_t index, WheelhouseText *name, WheelhouseText *schema);
+// Whether `name` in `scope` holds a path.
+uint32_t wheelhouse_setting_is_path(WheelhouseText scope, WheelhouseText name);
 
 // A registered workspace's slots. Free them with wheelhouse_slots_free.
 WheelhouseSlots *wheelhouse_slots_get(WheelhouseCore *h,
@@ -5477,6 +5486,18 @@ WheelhouseOverlay *wheelhouse_overlay_get(WheelhouseCore *h,
                                           char **error_out);
 
 void wheelhouse_overlay_free(WheelhouseOverlay *overlay);
+
+// What `expression` names, a WHEELHOUSE_SOURCE_* value, with its name or
+// path written to `out` and its length to `out_len`. Neither is ever longer
+// than `expression`.
+uint32_t wheelhouse_source_read(WheelhouseText expression,
+                                uint8_t *out,
+                                size_t capacity,
+                                size_t *out_len);
+
+// Writes the expression of a View of the file at `path` to `out`. Returns
+// its length, which may be more than `capacity`.
+size_t wheelhouse_source_of_file(WheelhouseText path, uint8_t *out, size_t capacity);
 
 // Follow the sidebar's changes. Write the subscription's ID to `out`.
 uint32_t wheelhouse_subscribe(WheelhouseCore *h, uint64_t *out, char **error_out);
