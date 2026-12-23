@@ -49,6 +49,29 @@ class TooSlow(unittest.TestCase):
                 self.assertEqual(verdicts(samples), [None] * 40)
 
 
+class Stuck(unittest.TestCase):
+    def verdicts(self, samples):
+        stuck = cache_guard.Stuck(60)
+        return [stuck.add(5 * i, *sample) for i, sample in enumerate(samples)]
+
+    def test_a_command_that_does_nothing_is_left_after_the_window_and_not_before(self):
+        # A keepalive ping is traffic, and no sign of work.
+        found = self.verdicts([(7, 1000 + 39 * (i // 6), False) for i in range(13)])
+        self.assertEqual(found[:12], [None] * 12)
+        self.assertIn("nothing in the last 60 s", found[12])
+
+    def test_one_that_works_is_kept(self):
+        cases = {
+            "a long local action or test": [(7, 0, True)] * 40,
+            "one large fetch": [(7, 1_000_000 * i, False) for i in range(40)],
+            "analysis": [(i, 0, False) for i in range(40)],
+            "a pause shorter than the window": [(7, 0, i % 10 == 0) for i in range(40)],
+        }
+        for name, samples in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.verdicts(samples), [None] * 40)
+
+
 # A stand-in for Buck2: `build` follows a script of outcomes, one a run, and the
 # rest answers from the files it leaves.
 BUCK2 = """#!{python}
@@ -75,7 +98,7 @@ if sys.argv[1] == "status":
 
 
 class Guard(unittest.TestCase):
-    def run_guard(self, script, answers=True):
+    def run_guard(self, script):
         """The exit status, Buck2's subcommands in order, the job summary, and whether the config is still there."""
         with tempfile.TemporaryDirectory() as directory:
             here = Path(directory)
@@ -84,16 +107,12 @@ class Guard(unittest.TestCase):
             fake.write_text(BUCK2.format(python=sys.executable, here=directory))
             fake.chmod(fake.stat().st_mode | stat.S_IXUSR)
             config = here / "config"
-            config.write_text(cache_guard.REMOTE + "grpc://cache:1 ;\n")
-            ask = here / "ask"
-            ask.write_text(f'#!/bin/sh\n[ "$*" = "ask --address grpc://cache:1" ] && exit {0 if answers else 1}\nexit 9\n')
-            ask.chmod(ask.stat().st_mode | stat.S_IXUSR)
+            config.write_text(cache_guard.REMOTE + "\n")
             environment = {"PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "GITHUB_STEP_SUMMARY": str(here / "summary")}
             before = os.getcwd()
             os.chdir(directory)
             try:
                 with mock.patch.dict(os.environ, environment), mock.patch.object(cache_guard, "CONFIG", config), \
-                        mock.patch.object(cache_guard, "ASK", ask), \
                         mock.patch.object(cache_guard, "INTERVAL", 0.1), contextlib.redirect_stdout(io.StringIO()), \
                         mock.patch.object(cache_guard.Watch.__init__, "__defaults__", (0.5,)):
                     code = cache_guard.guard([str(fake), "build"])
@@ -109,9 +128,8 @@ class Guard(unittest.TestCase):
         cases = {
             "it passes": ([passed], 0, ["build"], "", True),
             "it fails by itself": ([own], 7, ["build"], "", True),
-            "a fetch fails once": ([broke, passed], 0, ["build", "build"], "running the command again", True),
-            "a fetch fails, then the command by itself": ([broke, own], 7, ["build", "build"], "running the command again", True),
-            "fetches fail twice": ([broke, broke, passed], 0, ["build", "build", "kill", "build"], "without a cache", False),
+            "a fetch fails": ([broke, passed], 0, ["build", "kill", "build"], "without a cache", False),
+            "a fetch fails, then the command by itself": ([broke, own], 7, ["build", "kill", "build"], "without a cache", False),
             "the cache stops answering": ([stuck, passed], 0, ["build", "kill", "build"], "without a cache", False),
             "without the cache it fails by itself": ([stuck, own], 7, ["build", "kill", "build"], "without a cache", False),
         }
@@ -121,12 +139,6 @@ class Guard(unittest.TestCase):
                 self.assertEqual((found[0], found[1], found[3]), (code, ran, kept))
                 self.assertIn(said, found[2])
                 self.assertEqual(bool(said), bool(found[2]))
-
-    def test_a_failed_fetch_from_a_server_that_is_gone_leaves_it_at_once(self):
-        script = [{"fetch": True, "code": 3}, {"fetch": False, "code": 0}]
-        code, ran, said, kept = self.run_guard(script, answers=False)
-        self.assertEqual((code, ran, kept), (0, ["build", "kill", "build"], False))
-        self.assertIn("without a cache", said)
 
 
 if __name__ == "__main__":

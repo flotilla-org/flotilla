@@ -8,17 +8,18 @@ Buck2 takes a failed lookup in the cache for a miss, but not the rest: an output
 it found and then cannot fetch fails the build, and a server that stops
 answering is waited for without end. Under the config `buck2/cache.sh remote`
 writes, this runs COMMAND, watches the calls Buck2 has waiting on the cache
-(`buck2 status --snapshot`), and:
+(`buck2 status --snapshot`). It leaves the cache when an output could not be
+fetched, which Buck2's client has tried five times by then, or when calls have
+waited through WINDOW with next to nothing to show for it, or Buck2 did nothing at
+all for as long: it removes the config, stops the daemon and runs COMMAND without a cache, from the start.
 
-- runs COMMAND again as it is, once, when it failed for an output Buck2 could
-  not fetch: the daemon keeps what is built, and a dropped connection comes back;
-- leaves the cache when that fails too, when a fetch fails and the server does
-  not answer (`buck2/cache.sh ask`), or when calls have waited through WINDOW
-  with next to nothing to show for it: it removes the config, stops the daemon
-  and runs COMMAND without a cache, from the start.
+The watch is there because nothing in Buck2 ends such a wait. Its gRPC keepalive,
+on by default, asks only whether the connection lives: a proxy before a server
+that hangs answers for it, and a call that has to connect again has no limit.
 
-Either way it says so, in the log and in GitHub's job summary. Any other failure
-is COMMAND's own, and so is its exit status. Without that config (no cache, or one on loopback) it only runs COMMAND.
+It says so in the log and in GitHub's job summary. Any other failure is COMMAND's
+own, and so is its exit status. Without that config (no cache, or one on
+loopback) it only runs COMMAND.
 """
 import json
 import os
@@ -33,8 +34,7 @@ sys.dont_write_bytecode = True
 import timing
 
 CONFIG = Path.home() / ".buckconfig.d" / "flotilla-action-cache"
-REMOTE = "# Written by buck2/cache.sh remote --address "
-ASK = Path(__file__).parent / "cache.sh"
+REMOTE = "# Written by buck2/cache.sh remote"
 INTERVAL = 5
 # The cache is too slow when, for WINDOW seconds, some call was always waiting,
 # a call took over MAX_WAIT seconds, and less than MIN_RATE bytes a second
@@ -86,6 +86,23 @@ class Watch:
                 f"in the last {elapsed:.0f} s")
 
 
+class Stuck:
+    """Whether a command does nothing at all, for the wait the counts of calls leave
+    out: Buck2 asks for the server's capabilities, once a command, before any."""
+
+    def __init__(self, window=WINDOW):
+        self.window = window
+        self.since = None
+
+    def add(self, now, closed, moved, running):
+        """Take a sample: the spans the command has finished, the bytes it has moved,
+        and whether it runs a local action or test. The reason to leave, or None."""
+        if self.since is None or running or closed != self.since[1] or not 0 <= moved - self.since[2] < 1e6:
+            self.since = (now, closed, moved)
+        elapsed = now - self.since[0]
+        return f"Buck2 ran, finished and fetched nothing in the last {elapsed:.0f} s" if elapsed >= self.window else None
+
+
 def buck2(*args, limit):
     """Buck2's output, or None when it fails or takes longer than `limit` seconds."""
     try:
@@ -102,18 +119,20 @@ def status():
         return {}
 
 
-def failed_fetches(log):
-    """How many of the command's errors, by its log, are outputs it could not fetch from the cache."""
+def runs_something(state):
+    """Whether Buck2 has a local action or test running: its forkserver's children, or no command at all."""
+    if not state.get("active_commands") or not state.get("forkserver_pid"):
+        return True
+    return subprocess.run(["pgrep", "-P", str(state["forkserver_pid"])], stdout=subprocess.DEVNULL).returncode != 1
+
+
+def fetch_failed(log):
+    """Whether one of the command's errors, by its log, is an output it could not fetch from the cache."""
     with subprocess.Popen([timing.buck2(), "log", "show", str(log)], stdout=subprocess.PIPE,
                           stderr=subprocess.DEVNULL, text=True, errors="replace") as process:
-        return sum("Remote Execution Error on" in line and bool(re.search(r'"(ActionError|Result)":\{', line))
-                   for line in process.stdout)
-
-
-def answers():
-    """Whether the server the config names answers a lookup."""
-    address = CONFIG.read_text(encoding="utf-8").removeprefix(REMOTE).split()[0]
-    return subprocess.run([ASK, "ask", "--address", address], stdout=subprocess.DEVNULL).returncode == 0
+        # A list, so that the log is read to its end.
+        return any(["Remote Execution Error on" in line and bool(re.search(r'"(ActionError|Result)":\{', line))
+                    for line in process.stdout])
 
 
 def say(message):
@@ -147,18 +166,20 @@ def attempt(command):
         sys.exit(128 + number)
     for number in (signal.SIGINT, signal.SIGTERM):
         signal.signal(number, stop)
-    watch = Watch()
-    failed = 0
+    watch, stuck = Watch(), Stuck()
     while True:
         try:
             return child.wait(INTERVAL), None
         except subprocess.TimeoutExpired:
             pass
-        snapshot = status().get("snapshot") or {}
-        reason = watch.add(time.monotonic(), snapshot)
-        before, failed = failed, sum(snapshot.get(f"{call}_finished_with_error", 0) for call in FETCHES)
-        if failed > before and not answers():
-            reason = f"{failed} fetches failed, and it does not answer"
+        now, state = time.monotonic(), status()
+        snapshot = state.get("snapshot") or {}
+        closed = sum((command.get("stats") or {}).get("closed_spans", 0) for command in state.get("active_commands") or [])
+        moved = sum(snapshot.get(f"{kind}_bytes", 0) for kind in ("re_download", "re_upload", "http_download"))
+        reason = watch.add(now, snapshot) or stuck.add(now, closed, moved, runs_something(state))
+        failed = sum(snapshot.get(f"{call}_finished_with_error", 0) for call in FETCHES)
+        if failed:
+            reason = f"{failed} outputs could not be fetched"
         if reason:
             end(child)
             return None, reason
@@ -176,23 +197,15 @@ def leave():
 
 
 def guard(command):
-    for last in (False, True):
-        before = set(timing.logs_since(timing.LOG_DIR, 0))
-        code, reason = attempt(command)
-        if code == 0:
-            return 0
-        if reason is None:
-            fetches = sum(failed_fetches(log)
-                          for log in timing.logs_since(timing.LOG_DIR, 0) if log not in before)
-            if not fetches:
-                return code
-            reason = "outputs could not be fetched"
-            if not last and answers():
-                say(f"some {reason}; running the command again.")
-                continue
-        say(f"too slow or gone ({reason}). Building without a cache from here, from the start.")
-        leave()
-        return attempt(command)[0]
+    before = set(timing.logs_since(timing.LOG_DIR, 0))
+    code, reason = attempt(command)
+    if code and any(fetch_failed(log) for log in timing.logs_since(timing.LOG_DIR, 0) if log not in before):
+        reason = "outputs could not be fetched"
+    if reason is None:
+        return code
+    say(f"too slow or gone ({reason}). Building without a cache from here, from the start.")
+    leave()
+    return attempt(command)[0]
 
 
 def main():

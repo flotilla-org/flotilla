@@ -35,8 +35,6 @@
 #       Buck2's daemon reads it from its own environment, so the first buck2
 #       command must have it too. A build that uses the server runs under
 #       buck2/cache_guard.py, which goes on without it when it fails
-#   buck2/cache.sh ask --address grpcs://HOST:PORT
-#       only ask it the one lookup: status 1 when it gives no answer
 #   buck2/cache.sh stop [--dir DIR]
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
@@ -129,11 +127,8 @@ probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotill
 # Whether the cache answers a lookup: found (0) or not found (5).
 answers() {
   local status
-  for _ in 1 2; do
-    status="$(call ActionCache/GetActionResult "$probe_lookup" || true)"
-    if [[ $status == 0 || $status == 5 ]]; then return 0; fi
-    sleep 1
-  done
+  status="$(call ActionCache/GetActionResult "$probe_lookup" || true)"
+  if [[ $status == 0 || $status == 5 ]]; then return 0; fi
   echo "buck2/cache.sh: no answer from $address (${status:+gRPC status }${status:-no response})" >&2
   return 1
 }
@@ -182,9 +177,8 @@ case "$command" in
       ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
     ;;
-  ask | remote)
-    [[ $address =~ ^grpcs?://[^/]+:[0-9]+$ ]] || die "$command needs --address grpcs://HOST:PORT"
-    if [[ $command == ask ]]; then answers && exit; exit 1; fi
+  remote)
+    [[ $address =~ ^grpcs?://[^/]+:[0-9]+$ ]] || die "remote needs --address grpcs://HOST:PORT"
     [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
     [[ -z $authorization_env || $authorization_env =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || die "--authorization-env takes a variable's name"
     key="$(salt)"
@@ -208,7 +202,7 @@ case "$command" in
     # `materializations`: a build fetches what a local action or a test reads,
     # and leaves the rest of its targets' outputs on the server.
     printf '%s\n' \
-      "# Written by buck2/cache.sh remote --address $address ; removed by buck2/cache.sh stop." \
+      "# Written by buck2/cache.sh remote; removed by buck2/cache.sh stop." \
       "[buck2_re_client]" \
       "engine_address = $host" \
       "action_cache_address = $host" \
