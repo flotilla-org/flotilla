@@ -71,6 +71,18 @@ impl Fleet {
         answer["outcomes"][0].clone()
     }
 
+    /// Waits on `convoy` until its question has the message it waits in.
+    async fn wait_asked(&self, convoy: &str) {
+        let mut answer = Value::Null;
+        for _ in 0..40 {
+            answer = self.wait(convoy, 30).await;
+            if answer["question"]["message"].is_string() {
+                return;
+            }
+        }
+        panic!("{convoy} asks nothing: {answer}");
+    }
+
     /// Waits on `convoy`, whose question was just answered, until it lands: no wait on the way
     /// shows a question. Its answer at the landing.
     async fn wait_answered(&self, convoy: &str) -> Value {
@@ -329,6 +341,11 @@ async fn one_wait_spans_convoys_of_two_homes() {
     for (named, asks) in
         [([&quiet, &elsewhere], [None, Some("Which file?")]), ([&own, &elsewhere], [Some("Which line?"), Some("Which file?")])]
     {
+        if named[0] == &own {
+            // `elsewhere` asks by now, so a wait on both answers at once and lets no time pass:
+            // only a wait on `own` alone waits for its question.
+            here.wait_asked(&own).await;
+        }
         let mut answers = Vec::new();
         for _ in 0..40 {
             answers = here.wait_all(&named.map(String::as_str), 30).await;

@@ -157,6 +157,10 @@ async fn a_question_waits_until_it_is_answered() {
 
     let asked = send(&fleet, "status", ("fleet:lab/role:operator", &seat), "How far are you?", "reply").await;
     fleet.wait_row("its receipt", "message", "", |row| text(row, "resource.name") == asked && text(row, "state") == "Awaiting").await;
+    // The answer before it reaches the crew too, by a receipt of its own that nothing orders before
+    // this one's; until then it waits beside it.
+    let its = format!("address == {}", json!(reply));
+    fleet.wait_row("the answer's receipt", "inbox", &its, |row| text(row, "state") == "over").await;
     let theirs = format!("to == {} && state == \"waiting\"", json!(seat));
     let theirs: Vec<_> = fleet.rows("inbox", &theirs).await.iter().map(|row| text(row, "address").to_owned()).collect();
     assert_eq!(theirs, [asked], "delivered to the agent, its question still waits on it");

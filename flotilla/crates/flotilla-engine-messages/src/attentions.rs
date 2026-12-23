@@ -25,6 +25,7 @@ use super::{
     attention::{convoy_of, Attention, Cause, Read},
     moot,
     roles::FleetRoles,
+    sweep::already_ended,
     MessagePrimitives,
 };
 
@@ -341,7 +342,8 @@ impl MessagePrimitives {
         Ok(Read { address: child(&project, Kind::Role, role)?, revision: ensure.metadata.resource_version })
     }
 
-    /// Withdraws the open ones homed here, each on its subject's authority; the others stay.
+    /// Withdraws the open ones homed here, each on its subject's authority; the others stay, as does
+    /// one that ends first.
     async fn withdraw_open(&self, held: Vec<Held>) -> Result<(), String> {
         for held in held.into_iter().filter(Held::pending) {
             if held.home != self.home {
@@ -353,8 +355,17 @@ impl MessagePrimitives {
             let authority = held.subject_address.clone();
             self.world.update(|world| world.authority.put(&flotilla_state_machines::Ref::new(authority.as_str()), true));
             let reason = DropReason::Withdrawn { by: held.sender_address.clone(), authority };
-            self.inbox.drop(held.message.name(), reason).await.map_err(|error| error.to_string())?;
-            let _ = self.attention_changes.send(());
+            match self.inbox.drop(held.message.name(), reason).await {
+                Ok(()) => {
+                    let _ = self.attention_changes.send(());
+                }
+                // It ended after it was read here, as by a person's receipt or the sweep at its
+                // convoy's end: nothing is left to withdraw.
+                Err(error) if already_ended(&error) => {
+                    tracing::debug!(message_name = held.message.name(), "an attention to withdraw had ended already");
+                }
+                Err(error) => return Err(error.to_string()),
+            }
         }
         Ok(())
     }
