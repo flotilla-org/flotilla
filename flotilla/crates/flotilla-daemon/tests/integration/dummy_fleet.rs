@@ -2402,9 +2402,14 @@ fn resume_with(name: &str, prompt: &str) -> CommandAction {
 // settles; the harness takes a prompt typed mid-turn when its turn ends, as Claude Code does.
 #[tokio::test(start_paused = true)]
 async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
-    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").agent("turn_delay_ms = 60000").start().await;
+    // Its turns make no tool calls, so only the prompt's own hook says a turn started (#5356).
+    let agent = "turn_delay_ms = 60000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
+    let fleet = TestDaemon::builder().change_request("merge_after_ms = 86400000\n").agent(agent).start().await;
     let name = idle_coder(&fleet).await;
-    // A first brief starts a turn, and the crew's session reads working.
+    let idle = |row: &Row| text(row, "convoy") == name && text(row, "activity") == "Idle";
+    fleet.wait_row("the coder idle at its prompt", "agent_session", "", idle).await;
+    // A first brief, in the instant the last turn ended, starts a turn, and the crew's session
+    // reads working.
     let turns = fleet.counts().turns_received;
     let first = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
     assert!(!matches!(first, CommandValue::Error { .. }), "{first:?}");

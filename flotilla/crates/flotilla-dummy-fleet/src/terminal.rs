@@ -789,15 +789,20 @@ mod tests {
         tokio::time::timeout(ACT_WITHIN, recorded.recv()).await.expect("crew acts").expect("port open")
     }
 
-    /// Wait until the session shows idle, then a few turns' length more, after which a crew
-    /// with nothing to act on has sent everything it will.
-    async fn settle(fleet: &DummyFleet) {
+    /// Wait until the session shows idle.
+    async fn idle(fleet: &DummyFleet) {
         let idle = async {
             while fleet.sessions.get(SESSION).is_some_and(|session| session.working()) {
                 tokio::time::sleep(Duration::from_millis(5)).await;
             }
         };
         tokio::time::timeout(ACT_WITHIN, idle).await.expect("the crew goes idle");
+    }
+
+    /// Wait until the session shows idle, then a few turns' length more, after which a crew
+    /// with nothing to act on has sent everything it will.
+    async fn settle(fleet: &DummyFleet) {
+        idle(fleet).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
 
@@ -858,9 +863,12 @@ mod tests {
     // script's order. It stalls proposing failure at its failure rate; at its
     // stall rate it stalls proposing resumption and continues after the next
     // turn; it publishes a ledger and waits for promise settlement; it shows as
-    // working from a turn's delivery until it has acted, and idle afterwards.
+    // working from a turn's delivery until it has acted, and idle afterwards. Its
+    // hooks report each turn it takes up, whether the turn reached it working or
+    // idle at its prompt (#5356).
     // The generator spans every script, peers present and absent, zero to two
-    // handoff refusals, and each failure/stall/clean outcome.
+    // handoff refusals, each failure/stall/clean outcome, and turns delivered to a
+    // working and to an idle crew.
     // Short turns keep a case to a fraction of a second, so the property affords more
     // cases than the default profile to reach the rarer script/refusal pairs.
     #[test]
@@ -879,6 +887,7 @@ mod tests {
         let handoff_refusals = tc.draw(gs::integers::<usize>().min_value(0).max_value(4));
         let failed = tc.draw(gs::booleans());
         let stalled = tc.draw(gs::booleans());
+        let delivered_idle = tc.draw(gs::booleans());
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("runtime");
         runtime.block_on(async {
             let agent = DummyAgentConfig {
@@ -925,6 +934,9 @@ mod tests {
                 let peer_turn = resumed || unblocked || (command.starts_with("handoff:") && !responder);
                 seen.push(command);
                 if peer_turn {
+                    if delivered_idle {
+                        idle(&fleet).await;
+                    }
                     // Guidance after a stall, or the peer's answer to a handoff.
                     let turn = if resumed || unblocked {
                         "[from the operator (supervisor)]\n\nCarry on."
