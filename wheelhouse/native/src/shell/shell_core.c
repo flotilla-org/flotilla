@@ -6916,7 +6916,14 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             //- rjf: build tab view
             UI_Parent(view_container_box) if(!rd_view_address_is_nil(selected_tab)) ProfScope("build tab view")
             {
+              // Some views read the pointer and the events themselves, whatever
+              // their boxes are given: while arranging there are none.
+              UI_EventList no_events = {0}, *events = ui_state->events;
+              Vec2F32 mouse = ui_state->mouse;
+              if(arranging) { ui_state->events = &no_events; ui_state->mouse = v2f32(-10000, -10000); }
               rd_view_ui(view_rect);
+              ui_state->events = events;
+              ui_state->mouse = mouse;
             }
             
             //- rjf: accept expression drops
