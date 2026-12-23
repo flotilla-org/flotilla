@@ -1,0 +1,79 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Arrange mode sketch 1</title><style>
+*{box-sizing:border-box}
+body{--ground:#131313;--panel:#1e1e1e;--raise:#2b2b2b;--ink:#e8e8e8;--mute:#a3a3a3;--sel:#30343c;--acc:#7aa7e0;--bad:#e58a80;--rule:#3a3a3a;margin:0;background:#0b0b0b;color:var(--ink);font:13.5px/1.45 -apple-system,system-ui,sans-serif;height:100vh;display:flex;flex-direction:column;overflow:hidden}
+body.light{--ground:#e7e7e4;--panel:#fcfcfb;--raise:#ecece9;--ink:#1c1c1c;--mute:#61615d;--sel:#d5d9e2;--acc:#2f62a8;--bad:#a8372a;--rule:#cfcfca;background:#d4d4d0}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;text-align:left}
+button:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
+.sw{display:flex;gap:4px 22px;padding:10px 14px 2px;flex-wrap:wrap;color:var(--mute)}.sw div{display:flex;gap:2px;align-items:center}
+.sw button{padding:4px 10px;border-radius:99px}.sw [aria-pressed=true]{background:var(--raise);color:var(--ink)}.sw .off{opacity:.4;pointer-events:none}
+.note{padding:2px 16px 10px;color:var(--mute);min-height:42px;max-width:900px}
+.w{flex:1;min-height:0;margin:0 14px 14px;border-radius:10px;background:var(--ground);display:flex;overflow:hidden;position:relative}
+.side{width:210px;flex:none;display:flex;flex-direction:column;padding:10px 8px 6px}
+.side .list{flex:1;overflow:auto;min-height:0}.side h3{font-size:12px;font-weight:500;color:var(--mute);margin:10px 0 3px;padding:0 10px}
+.i{display:block;width:100%;padding:5px 10px;border-radius:8px}.i.on{background:var(--sel)}
+.foot{display:flex;gap:2px;align-items:center;padding-top:6px}
+.ic{width:32px;height:30px;border-radius:8px;display:grid;place-items:center;color:var(--mute)}.ic:hover,.ic[aria-pressed=true]{background:var(--raise);color:var(--ink)}.ic svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.foot .sp{flex:1}.stat{height:26px;padding:0 9px;border-radius:99px;background:var(--raise);font-size:12.5px;white-space:nowrap}.stat.bad{color:var(--bad)}
+.strip{width:38px;flex:none;padding:10px 3px;display:flex;flex-direction:column;gap:2px}
+.area{flex:1;min-width:0;display:grid;grid-template-columns:minmax(0,var(--split,58%)) 8px minmax(0,1fr);grid-template-rows:minmax(0,1fr);padding:8px 8px 8px 0;transition:none}
+.div{cursor:col-resize;border-radius:4px;touch-action:none}.div:hover,.arr .div{background:var(--rule)}.arr .div{margin:10px 2px}
+.p{position:relative;min-width:0;min-height:0;display:flex;flex-direction:column;border-radius:12px;overflow:hidden;background:var(--panel)}
+.arr .p{outline:1px solid var(--rule);outline-offset:-1px}.p.over{outline:2px solid var(--acc)!important}
+.tb{height:36px;flex:none;display:flex;align-items:center;gap:1px;padding:0 5px;background:var(--raise);overflow:hidden;z-index:3}
+.tb.float{position:absolute;left:0;right:0;top:0}
+.tb .grip{cursor:grab;padding:4px 8px;border-radius:7px;font-weight:550;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;flex:0 1 auto;min-width:50px}.tb .grip::before{content:"⠿";color:var(--mute);margin-right:7px}
+.tb .sp{flex:1}.tb .ic{width:29px;height:28px;flex:none}
+.hold{flex:1;min-height:0;position:relative;overflow:hidden;display:flex}
+.body{flex:1;min-width:0;min-height:0;position:relative;overflow:hidden;transform-origin:50% 0}
+.term{font:12.5px/18px ui-monospace,Menlo,monospace;padding:10px 12px;height:100%;white-space:pre-wrap;overflow:hidden;overflow-wrap:anywhere}
+.size{position:absolute;right:10px;bottom:8px;font:12px ui-monospace,Menlo,monospace;background:var(--raise);padding:2px 8px;border-radius:7px;color:var(--mute)}
+.demo{height:100%;display:flex;flex-direction:column}.demo header{display:flex;justify-content:space-between;align-items:center;padding:9px 12px;border-bottom:1px solid var(--rule)}
+.demo header button{background:var(--acc);color:#0c1420;border-radius:7px;padding:4px 12px}.light .demo header button{color:#fff}.demo main{padding:16px 14px;color:var(--mute)}
+.dots{position:absolute;right:8px;top:8px;z-index:4;padding:1px 12px 6px;border-radius:8px;background:var(--raise);opacity:0}.p:hover .dots,.dots:focus{opacity:1}
+.dock{width:150px;flex:none;border-left:1px solid var(--rule);padding:12px;color:var(--mute)}
+.pop{position:absolute;z-index:9;background:var(--raise);border:1px solid var(--rule);border-radius:12px;padding:6px;min-width:190px}.pop button{display:block;width:100%;padding:6px 10px;border-radius:8px}.pop button:hover{background:var(--sel)}
+.nt{left:10px;bottom:46px;width:min(400px,92%);padding:8px}.nt section{padding:9px 10px}.nt section+section{border-top:1px solid var(--rule)}.nt p{margin:0 0 5px;overflow-wrap:anywhere}.nt small{color:var(--mute);font-size:12.5px}.nt section div{display:flex;gap:4px;justify-content:space-between;align-items:center}.nt section button{width:auto;padding:3px 9px;color:var(--acc)}
+@media(max-width:760px){.side{width:150px}.foot{flex-wrap:wrap}}
+</style><div class="sw" id="sw"></div><div class="note" id="note" aria-live="polite"></div><div class="w" id="w"></div><script>
+const I={home:'M3 11 12 4l9 7M6 9.5V20h12V9.5',inbox:'M4 13h5l1.5 3h3L15 13h5M4 13 6.5 5h11L20 13v6H4z',gear:'M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4',arr:'M4 4h7v16H4zM15 4h5v7h-5zM15 15h5v5h-5z',right:'M4 5h16v14H4zM13 5v14M16.500 12h1',down:'M4 5h16v14H4zM4 13h16',dock:'M4 5h16v14H4zM15 5v14',swap:'M5 8h13l-3-3M19 16H6l3 3',max:'M5 10V5h5M19 14v5h-5',more:'M6 12h.01M12 12h.01M18 12h.01',x:'M6 6l12 12M18 6 6 18',term:'M5 8l4 4-4 4M12 16h6',web:'M4 5h16v14H4zM4 9h16'};
+const ic=(k,l,f,p)=>`<button class="ic" title="${l}" aria-label="${l}" ${p===undefined?'':`aria-pressed="${p}"`} onclick="${f}"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${I[k]}"/></svg></button>`;
+let way='mode',room='scale',on=false,light=false,split=58,order=['term','demo'],closed=[],dock={},maxed=null,notes=false,menu=null,saves=0,msg='';
+let N=[{t:'Could not read the pull requests of flotilla-org/flotilla.work: GitHub answered 502.',w:'Pull requests, 2 minutes ago',bad:1},{t:'Reconnected to feta after 14 seconds.',w:'Fleet, 9 minutes ago'}];
+const names={term:'Terminal: coder',demo:'Demo: harbour page'};
+const text='$ cargo test -p harbour\n   Compiling harbour v0.3.0\n    Finished in 41s\nrunning 38 tests\n......................................\ntest result: ok. 38 passed; 0 failed; finished in 2.10s\n\n● The page now keeps its place when a boat arrives. I changed three files and added a test for a boat that arrives while the list is scrolled.\n\n● The demo is running in the other panel. Press Save there to see the notice.\n\n> ';
+const $=i=>document.getElementById(i);
+const about={hover:'What we have now. “⋯” appears when the pointer is over a panel. Try to press Save in the demo: the “⋯” is on top of it.',mode:'Nothing sits on the content. Turn on Arrange from the foot of the sidebar, or press A. Each panel then gets a bar: drag it by its name, or use the buttons. Esc leaves.',hold:'Nothing sits on the content. The bars are there only while you hold Option (Alt).'};
+const rooms={scale:'Scale: the view keeps its size and is drawn smaller, so the program in it never notices.',resize:'Resize: the view really gets shorter. Watch the rows change, which makes a terminal program redraw.',cover:'Cover: the bar lies over the top of the view. Nothing moves, but the first lines are hidden.'};
+const bar=k=>`<div class="tb ${room==='cover'?'float':''}"><button class="grip" data-k="${k}">${names[k]}</button><span class="sp"></span>${ic('swap','Swap sides','swap()')}${ic('dock','Show or hide the side panel',`dock['${k}']=!dock['${k}'];draw()`,!!dock[k])}${ic('max','Fill the workspace',`maxed=maxed?null:'${k}';draw()`,maxed===k)}${ic('more','More',`openMenu(event,'${k}')`)}${ic('x','Close',`shut('${k}')`)}</div>`;
+const body=k=>k==='term'?`<div class="term" id="term"></div><div class="size" id="size"></div>`:`<div class="demo"><header><b>Harbour</b><button onclick="saves++;draw()">Save</button></header><main>${saves?`Saved ${saves} time${saves>1?'s':''}.`:'Nothing saved yet.'}</main></div>`;
+const panel=k=>`<section class="p" data-p="${k}">${on?bar(k):''}<div class="hold"><div class="body">${body(k)}</div>${dock[k]?'<aside class="dock">Side panel: files, notes, to-dos</aside>':''}</div>${way==='hover'?`<button class="dots" aria-label="Panel menu" onclick="openMenu(event,'${k}')">…</button>`:''}</section>`;
+const b=(cur,v,t,f,off)=>`<button class="${off?'off':''}" aria-pressed="${cur===v}" onclick="${f}='${v}';${f==='way'?'on=false;':''}draw()">${t}</button>`;
+function draw(){
+ document.body.className=light?'light':'';
+ $('sw').innerHTML=`<div>Controls ${b(way,'mode','Arrange mode','way')}${b(way,'hold','Hold a key','way')}${b(way,'hover','⋯ on hover (now)','way')}</div><div>Room for the bar ${['scale','resize','cover'].map(r=>b(room,r,r[0].toUpperCase()+r.slice(1),'room',way==='hover')).join('')}</div><div><button onclick="light=!light;draw()">${light?'Dark':'Light'}</button><button onclick="N.unshift({t:'Hand to daemon failed: the daemon on feta is older than this app and has no such call. Update it, then try again.',w:'Terminal: coder, just now',bad:1});draw()">Raise an error</button></div>`;
+ $('note').textContent=msg||about[way]+(on?' '+rooms[room]:'');
+ const vis=(maxed?[maxed]:order).filter(k=>!closed.includes(k)),bad=N.filter(n=>n.bad).length;
+ $('w').className='w '+(on?'arr':'');
+ $('w').innerHTML=`<nav class="side"><div class="list"><h3>flotilla</h3><button class="i on">Harbour page</button><button class="i">Read the settings once</button><button class="i">Smaller images</button><h3>Workspaces</h3><button class="i">Terminal</button></div>
+ <div class="foot">${ic('home','Home','say(\'Home would open its own workspace.\')')}${ic('inbox','Inbox','say(\'Inbox would open its own workspace.\')')}${ic('gear','Settings','say(\'Settings would open its own workspace.\')')}${way==='mode'?ic('arr','Arrange (A)','toggle()',on):''}<span class="sp"></span>${N.length?`<button class="stat ${bad?'bad':''}" aria-expanded="${notes}" onclick="notes=!notes;draw()">${bad?bad+(bad>1?' problems':' problem'):N.length+' new'}</button>`:''}</div></nav>
+ <div class="strip">${['term','demo'].map(k=>ic(k==='term'?'term':'web',names[k]+(closed.includes(k)?' (closed: click to open)':'. Right-click for its menu'),`closed=closed.filter(x=>x!=='${k}');maxed=null;draw()`,!closed.includes(k)).replace('<button','<button data-s="'+k+'"')).join('')}</div>
+ <div class="area" style="${vis.length<2?'grid-template-columns:minmax(0,1fr)':`--split:${split}%`}">${vis.map(panel).join('<div class="div" id="div"></div>')||'<p class="note">Both views are closed. Open one from the strip.</p>'}</div>
+ ${notes&&N.length?`<div class="pop nt" role="dialog" aria-label="Notices">${N.map((n,i)=>`<section><p>${n.t}</p><div><small>${n.w}</small><button onclick="N.splice(${i},1);draw()">Dismiss</button></div></section>`).join('')}</div>`:''}
+ ${menu?`<div class="pop" style="left:${menu.x}px;top:${menu.y}px">${[['Fill the workspace',`maxed=maxed?null:'${menu.k}'`],['Show or hide the side panel',`dock['${menu.k}']=!dock['${menu.k}']`],['Close',`closed.push('${menu.k}');maxed=null`]].map(m=>`<button onclick="${m[1]};menu=null;draw()">${m[0]}</button>`).join('')}</div>`:''}`;
+ fit();wire()}
+function fit(){
+ // Scale: lay the view out at the size it has without the bar, and draw it smaller.
+ document.querySelectorAll('.hold').forEach(h=>{const v=h.firstElementChild;if(on&&room==='scale'){const H=h.clientHeight,s=H/(H+36);v.style.cssText=`flex:none;width:${v.clientWidth}px;height:${H+36}px;transform:scale(${s})`}});
+ const t=$('term');if(t){t.textContent=text;$('size').textContent=Math.floor((t.clientWidth-24)/7.53)+' × '+Math.floor((t.clientHeight-20)/18)}}
+function wire(){
+ const a=document.querySelector('.area'),d=$('div');
+ if(d)d.onpointerdown=e=>{d.setPointerCapture(e.pointerId);d.onpointermove=m=>{const r=a.getBoundingClientRect();split=Math.min(80,Math.max(20,(m.clientX-r.left)/r.width*100));a.style.setProperty('--split',split+'%');if(!(on&&room==='scale'))fit()};d.onpointerup=()=>draw()};
+ document.querySelectorAll('.grip').forEach(g=>g.onpointerdown=e=>{g.setPointerCapture(e.pointerId);const at=m=>document.elementsFromPoint(m.clientX,m.clientY).map(x=>x.closest('.p')).find(Boolean);let to=null;g.onpointermove=m=>{to=at(m);document.querySelectorAll('.p').forEach(p=>p.classList.toggle('over',p===to&&p.dataset.p!==g.dataset.k))};g.onpointerup=()=>{if(to&&to.dataset.p!==g.dataset.k)order.reverse();draw()}});
+ document.querySelectorAll('[data-s]').forEach(s=>s.oncontextmenu=e=>{e.preventDefault();openMenu(e,s.dataset.s)})}
+function openMenu(e,k){e.stopPropagation();const r=$('w').getBoundingClientRect();menu={k,x:Math.max(4,Math.min(e.clientX-r.left,r.width-235)),y:Math.min(e.clientY-r.top+10,r.height-120)};draw()}
+function toggle(){on=!on;msg='';draw()}function swap(){order.reverse();draw()}function shut(k){closed.push(k);maxed=null;draw()}
+function say(t){msg=t;draw();setTimeout(()=>{if(msg===t){msg='';draw()}},4000)}
+addEventListener('keydown',e=>{if(e.key==='Escape'){on=false;menu=null;notes=false;draw()}else if(way==='mode'&&e.key.toLowerCase()==='a'&&!e.metaKey&&!e.ctrlKey){toggle()}else if(way==='hold'&&e.key==='Alt'&&!on){e.preventDefault();on=true;draw()}});
+addEventListener('keyup',e=>{if(way==='hold'&&e.key==='Alt'){on=false;draw()}});addEventListener('blur',()=>{if(way==='hold'&&on){on=false;draw()}});
+addEventListener('click',e=>{if(menu&&!e.target.closest('.pop')&&!e.target.closest('[aria-label=More],.dots')){menu=null;draw()}});addEventListener('resize',draw);draw()
+</script></html>
