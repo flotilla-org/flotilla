@@ -108,6 +108,139 @@ rustfmt_check(
 )
 
 export_file(
+    name = "prism-panels.Cargo.toml",
+    src = "crates/panels/Cargo.toml",
+    mode = "reference",
+)
+
+rust_library(
+    name = "prism-panels",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**", "crates/panels/tests/**", "crates/panels/benches/**"]),
+    crate = "prism_panels",
+    crate_root = "crates/panels/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_panels",
+        "CARGO_MANIFEST_DIR": "$(location :prism-panels.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-panels",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
+    ],
+    deps = [
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    doctests = False,
+    incremental_enabled = incremental(),
+    visibility = ["PUBLIC"],
+)
+
+rust_test(
+    name = "prism-panels-unittest",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**"]),
+    crate = "prism_panels",
+    crate_root = "crates/panels/src/lib.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "prism_panels",
+        "CARGO_MANIFEST_DIR": "$(location :prism-panels.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-panels",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
+    ],
+    deps = [
+        "//third-party:serde",
+        "//third-party:serde_json",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "prism/crates/panels",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rust_binary(
+    name = "prism-panels-example-pick_cost",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**"]),
+    crate = "pick_cost",
+    crate_root = "crates/panels/examples/pick_cost.rs",
+    edition = "2021",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "pick_cost",
+        "CARGO_MANIFEST_DIR": "$(location :prism-panels.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "",
+        "CARGO_PKG_NAME": "prism-panels",
+        "CARGO_PKG_REPOSITORY": "",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+    },
+    rustc_flags = [
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values(\"render\",\"study\"))",
+    ],
+    deps = [
+        "//third-party:serde",
+        "//third-party:serde_json",
+        ":prism-panels",
+    ],
+    named_deps = {},
+    incremental_enabled = incremental(),
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
+rustfmt_check(
+    name = "prism-panels-rustfmt",
+    srcs = glob(["crates/panels/**"], exclude = ["crates/panels/target/**", "crates/panels/**/node_modules/**"]),
+    roots = {
+        "2021": ["crates/panels/examples/pick_cost.rs", "crates/panels/src/lib.rs"],
+    },
+    config = None,
+)
+
+export_file(
     name = "prism-world.Cargo.toml",
     src = "crates/world/Cargo.toml",
     mode = "reference",

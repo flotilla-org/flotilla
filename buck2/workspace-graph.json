@@ -599,6 +599,7 @@
 "primeorder 0.13.6": {"dependencies": ["elliptic-curve 0.13.8"]},
 "prism-core 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "serde 1.0.230", "serde_json 1.0.157", "wgpu 30.0.2"], "directory": "prism/crates/core"},
 "prism-overview 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "pollster 0.4.0", "prism-core 0.1.0", "prism-world 0.1.0", "wgpu 30.0.2", "wheelhouse-core 0.1.0"], "directory": "wheelhouse/crates/prism-overview"},
+"prism-panels 0.1.0": {"binaries": [], "dependencies": ["glam 0.33.12", "prism-world 0.1.0", "serde 1.0.230", "serde_json 1.0.157"], "directory": "prism/crates/panels"},
 "prism-world 0.1.0": {"binaries": [], "dependencies": ["bytemuck 1.25.2", "glam 0.33.12", "prism-core 0.1.0", "wgpu 30.0.2"], "directory": "prism/crates/world"},
 "proc-macro-crate 3.5.0": {"dependencies": ["toml_edit 0.25.22+spec-1.1.0"]},
 "proc-macro2 1.0.107": {"dependencies": ["unicode-ident 1.0.27"]},
