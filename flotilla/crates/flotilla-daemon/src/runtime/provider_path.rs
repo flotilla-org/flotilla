@@ -46,11 +46,22 @@ const SHARED_TOOL_LAYOUT: EnvironmentToolProviderKind = SSH_HOST_PROVIDER_KIND;
 /// The `PATH` a vessel's tools prepend to when the vessel has none of its own.
 const DEFAULT_PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
+/// Why an environment goes through its provider.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Occasion {
+    /// Its vessel is being made: what fails or is missing refuses it.
+    First,
+    /// Its vessel runs, its crew aboard, and this daemon takes it up again. A failure is tried
+    /// again later, and never costs it its backing.
+    Again,
+}
+
 /// Provision `name` through its own provider, then deliver its vessel layer.
 pub(super) async fn provision(
     state: &Arc<ControllerRuntimeState>,
     name: &str,
     spec: &EnvironmentSpec,
+    occasion: Occasion,
 ) -> Result<EnvironmentProvisioning, EnvironmentProvisionError> {
     let provider = state.provider_for_environment(name).await?;
     // A cloud vessel's composed image is read from the fleet image cache with its pull credential.
@@ -68,7 +79,7 @@ pub(super) async fn provision(
     // its pre-session clone included. A purser it cannot use fails it; it never runs open.
     if let Some(scope) = spec.cloud_sandbox.as_ref().and_then(|cloud| cloud.capture.as_deref()) {
         if let Err(error) = capture(state, name, scope, &handle).await {
-            return Err(discard(state, &handle, name, error).await);
+            return Err(discard(state, &handle, name, error, occasion).await);
         }
     }
     // A cloud backing's Ready status records its provider's facts: a provider
@@ -79,7 +90,7 @@ pub(super) async fn provision(
             Some(descriptor) => Some(descriptor),
             None => {
                 let error = format!("cloud provider for {name} reported no provider descriptor");
-                return Err(discard(state, &handle, name, error).await);
+                return Err(discard(state, &handle, name, error, occasion).await);
             }
         },
     };
@@ -99,29 +110,33 @@ pub(super) async fn provision(
                     warn!(environment = %id, %error, "daemon forward unavailable; HTTP hooks wait for the next launch");
                 }
             }
-            let (bag, registry) = probe_provisioned_environment(state, &id, &handle).await?;
+            let mut probed = probe_provisioned_environment(state, &id, &handle).await?;
+            if occasion == Occasion::Again {
+                probed = probed.whole()?;
+            }
             if let Some(cloud) = &spec.cloud_sandbox {
                 let factories = &state.daemon.discovery_runtime().factories;
                 let accounts = factories.account_variables();
-                verify_cloud_image_needs(
-                    &cloud.probe_needs,
-                    &cloud.image,
-                    &handle,
-                    &bag,
-                    &accounts,
-                    &factories.harnesses(&GuestProbeEnvironment(&bag)),
-                )
-                .await?;
+                let harnesses = factories.harnesses(&GuestProbeEnvironment(&probed.bag));
+                let verified =
+                    verify_cloud_image_needs(&cloud.probe_needs, &cloud.image, &handle, &probed.bag, &accounts, &harnesses).await;
+                match verified {
+                    Err(error) if occasion == Occasion::First => return Err(probed.lacking(error)),
+                    Err(error) => {
+                        warn!(environment = %id, %error, "a running vessel's image needs were not verified; it is taken up all the same")
+                    }
+                    Ok(()) => {}
+                }
             }
             state
                 .daemon
-                .register_provisioned_environment(id.clone(), Arc::clone(&handle), bag, Some(registry))
+                .register_provisioned_environment(id.clone(), Arc::clone(&handle), probed.bag, Some(probed.registry))
                 .map_err(|error| format!("failed to register provisioned environment {id}: {error}"))
         }
         .await;
         if let Err(error) = delivered {
             // A retained backing keeps its socket for the retry; a discarded one does not.
-            let error = discard(state, &handle, name, error).await;
+            let error = discard(state, &handle, name, error, occasion).await;
             if let (EnvironmentProvisionError::Failed(_), Some(sockets)) = (&error, &state.environment_sockets) {
                 sockets.remove(&id).await?;
             }
@@ -150,8 +165,17 @@ pub(super) async fn provision(
     Ok(facts)
 }
 
-/// Discards a vessel that failed set-up, with its purser client when its backing goes.
-async fn discard(state: &ControllerRuntimeState, handle: &EnvironmentHandle, name: &str, error: String) -> EnvironmentProvisionError {
+/// Discards a new vessel that failed set-up, with its purser client when its backing goes.
+async fn discard(
+    state: &ControllerRuntimeState,
+    handle: &EnvironmentHandle,
+    name: &str,
+    error: String,
+    occasion: Occasion,
+) -> EnvironmentProvisionError {
+    if occasion == Occasion::Again {
+        return EnvironmentProvisionError::RetryAdoption(error);
+    }
     let error = discard_failed_environment(handle, state.credential_store.as_deref(), state.agent_material.as_deref(), name, error).await;
     if let (EnvironmentProvisionError::Failed(message), Some(purser)) = (&error, &state.purser) {
         if let Err(released) = purser.release(name).await {
