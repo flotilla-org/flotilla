@@ -1,5 +1,6 @@
 //! Marshalling the core can't see: what C reads from snapshots and effects.
 use super::*;
+use crate::following::*;
 use crate::tables::*;
 use binnacle_core::{Action as GridAction, Axis, Key};
 use std::ffi::CStr;
@@ -2008,6 +2009,64 @@ fn host_documents_reach_c_and_pin() {
         assert!(error.is_null());
         assert_eq!(wheelhouse_slot_pin(h, id.into(), text(&docked), &mut error), 0, "pinned already");
         wheelhouse_string_free(error);
+        wheelhouse_destroy(h);
+    }
+}
+
+// A following slot through C: it plans to the item's own text, reads back
+// what it follows and the item's draft, and round-trips its spec.
+#[test]
+fn a_following_slot_reaches_c() {
+    unsafe {
+        let mut error = ptr::null_mut();
+        let h = create(include_str!("../../wheelhouse-core/tests/fixtures/abbreviation.kdl"));
+        let id = WorkspaceId::from_bytes([5; 16]);
+        assert_eq!(wheelhouse_workspace_register(h, id.into(), &mut error), 1);
+        let workspace = WorkspaceInput { id: id.into(), position: 0, name: text("desk"), selected: 1 };
+        assert_eq!(wheelhouse_observe(h, &workspace, 1, ptr::null(), 0, &mut error), 1);
+        let mut list: ViewSpecView = std::mem::zeroed();
+        list.content = WHEELHOUSE_SLOT_FILE;
+        list.path = text("/list");
+        assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:0"), &list, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
+        let mut key = Bytes { data: ptr::null_mut(), len: 0 };
+        assert_eq!(wheelhouse_slot_add_selection(h, id.into(), text("u:0"), 0, &mut key, &mut error), 1);
+        assert_eq!(slice(key.data, key.len).unwrap(), b"u:1");
+        wheelhouse_bytes_free(key);
+
+        let mut followed = MaybeUninit::<FollowedView>::uninit();
+        assert_eq!(wheelhouse_followed(h, id.into(), text("u:0"), followed.as_mut_ptr()), 0, "the list follows nothing");
+        let about = [EntityView { provider: text("p"), kind: text("vessel"), id: text("gone") }];
+        let selection = SelectionView {
+            item: text("m:1"),
+            title: text("Which file?"),
+            about: about.as_ptr(),
+            about_count: 1,
+            text: text("# Which file?"),
+        };
+        assert_eq!(wheelhouse_select(h, id.into(), text("u:0"), &selection, &mut error), 1);
+        assert_eq!(wheelhouse_draft_set(h, text("m:1"), text("that one"), &mut error), 1);
+        assert_eq!(wheelhouse_followed(h, id.into(), text("u:1"), followed.as_mut_ptr()), 1);
+        let shown = followed.assume_init_ref();
+        assert_eq!((shown.state, shown.has_opens), (WHEELHOUSE_FOLLOW_SHOWING, 0));
+        assert_eq!([shown.of, shown.item, shown.title, shown.draft].map(|t| t.read().unwrap()), ["u:0", "m:1", "Which file?", "that one"]);
+        let plan = wheelhouse_slot_plan(h, id.into(), text("u:1"), text(""), &mut error);
+        assert_eq!(((*plan).state, (*plan).recipe.content), (WHEELHOUSE_CONTENT_UPDATING, WHEELHOUSE_SLOT_TEXT));
+        assert_eq!((*plan).recipe.text.read().unwrap(), "# Which file?");
+        wheelhouse_slot_plan_free(plan);
+        assert_eq!(wheelhouse_following_shows(h, id.into(), text("u:0"), 1.0, 2.0), WHEELHOUSE_SHOWING_FOLLOWED);
+        assert_eq!(wheelhouse_selection_enter(h, id.into(), text("u:0"), 1), 1);
+        assert_eq!(wheelhouse_following_shows(h, id.into(), text("u:0"), 1.0, 2.0), WHEELHOUSE_SHOWING_FOLLOWER);
+
+        let mut spec: ViewSpecView = std::mem::zeroed();
+        spec.content = WHEELHOUSE_SLOT_SELECTION;
+        spec.relative_to = text("u:0");
+        assert_eq!(wheelhouse_slot_set(h, id.into(), text("u:1"), &spec, WHEELHOUSE_REBIND_REPLACE, &mut error), 1);
+        let slots = wheelhouse_slots_get(h, id.into(), &mut error);
+        let slot = &slice((*slots).slots, (*slots).slot_count).unwrap()[1];
+        assert_eq!((slot.spec.content, slot.spec.relative_to.read().unwrap()), (WHEELHOUSE_SLOT_SELECTION, "u:0".into()));
+        assert_eq!(wheelhouse_slot_follows_provider(slot), 1, "its spec is not the View's to set");
+        wheelhouse_slots_free(slots);
+        assert!(error.is_null());
         wheelhouse_destroy(h);
     }
 }

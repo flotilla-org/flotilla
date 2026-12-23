@@ -456,6 +456,7 @@ uishell_dispatch_file_command(String8 name)
 
 internal void uishell_rt_toggle_source(RD_ViewAddress view);
 internal void uishell_rt_open_thread(RD_ViewAddress view, String8 thread);
+internal void uishell_follow_beside(RD_ViewAddress view);
 
 internal B32
 uishell_dispatch_viewer_command(String8 name)
@@ -516,6 +517,10 @@ uishell_dispatch_viewer_command(String8 name)
     {
       uishell_push_cmd_current(str8_lit("build_tab"));
     }
+  }
+  else if(str8_match(name, str8_lit("follow_selection"), 0))
+  {
+    uishell_follow_beside(uishell_regs()->view);
   }
   else if(str8_match(name, str8_lit("toggle_markdown_source"), 0))
   {

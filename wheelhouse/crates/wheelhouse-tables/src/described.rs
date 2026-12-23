@@ -19,6 +19,7 @@ use binnacle_layout::{JsonId, Layout};
 
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
+use crate::selecting::{field, Item};
 use crate::watcher::{Came, Watcher};
 use crate::Align;
 
@@ -304,6 +305,27 @@ impl Described {
         let hidden = &mut layout.view.get_or_insert_with(Default::default).cols.hidden;
         hidden.extend(untitled.map(|c| JsonId::from(c.name())));
         layout
+    }
+
+    /// Row `row` as a selection's item: its subject, its caption (its first
+    /// column without one), and its titled fields.
+    pub fn read_item(&self, row: Key, item: &mut Item) {
+        if let Some(address) = self.source.row_subject(row) {
+            item.address.push_str(address);
+            if let Some(kind) = self.source.row_subject_kind(row) {
+                item.about.push((kind.to_owned(), address.to_owned()));
+            }
+        }
+        let columns = self.source.columns();
+        let caption = columns.iter().find(|c| c.roles().iter().any(|role| role == "caption")).or(columns.first());
+        if let Some(caption) = caption {
+            self.cell_into(row, caption.key(), &mut item.title);
+        }
+        for column in columns.iter().filter(|c| c.title().is_some()) {
+            let mut value = String::new();
+            self.cell_into(row, column.key(), &mut value);
+            field(column.header(), &value, &mut item.text);
+        }
     }
 
     /// What to say about the table above it, if anything: connecting,

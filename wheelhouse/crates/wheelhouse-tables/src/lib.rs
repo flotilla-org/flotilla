@@ -11,6 +11,7 @@ mod menu;
 mod opens;
 mod provider;
 mod readiness;
+mod selecting;
 mod subjects;
 mod watcher;
 
@@ -18,6 +19,7 @@ pub use described::{Link, Wake};
 pub use menu::{Chip, MenuValue, MenuView};
 pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
+pub use selecting::Item;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
@@ -265,6 +267,7 @@ pub struct Table {
     /// When the table said, at its last tick, that it would change by
     /// itself (a live table's tick, a relative date).
     due: Option<Duration>,
+    selecting: selecting::Selecting,
 }
 
 /// How long the status line says a copy failed.
@@ -430,7 +433,18 @@ fn records_source(rows: &[Record]) -> MemorySource<Record> {
 
 impl Table {
     fn new(kind: Kind, metrics: Metrics) -> Table {
-        Table { kind, metrics, find: Find::default(), quick: None, menu: None, copied: None, note: None, revision: 0, due: None }
+        Table {
+            kind,
+            metrics,
+            find: Find::default(),
+            quick: None,
+            menu: None,
+            copied: None,
+            note: None,
+            revision: 0,
+            due: None,
+            selecting: Default::default(),
+        }
     }
 
     /// The table named `name` (one of [`NAMES`]) and a Grid set up for it,
@@ -648,6 +662,7 @@ impl Table {
         let quick = &mut self.quick;
         let mut copy = None;
         let mut invoked = Vec::new();
+        let focused = &mut self.selecting.focused;
         let mut effects = 0u64;
         // The last step answered, unless a new query came after it.
         let step = std::cell::Cell::new(None);
@@ -669,6 +684,10 @@ impl Table {
                     step.set(None);
                     pass_on(stamped);
                 }
+                Effect::FocusChanged { row, .. } => {
+                    *focused = Some(*row);
+                    pass_on(stamped);
+                }
                 // A verb runs here; the host sees every action run all the same.
                 Effect::ActionInvoked { action, rows, values } => {
                     invoked.push((action.clone(), rows.clone(), values.clone()));
@@ -688,6 +707,7 @@ impl Table {
             Kind::Described(d) => {
                 recording(&mut d.source, grid, &mut seen);
                 for (action, rows, values) in &invoked {
+                    self.selecting.acted = rows.last().copied();
                     d.invoke(grid, action, rows, values);
                 }
                 d.serve();

@@ -234,6 +234,34 @@ impl WorkspaceSlots {
         self.slots().into_iter().map(|slot| slot.key).collect()
     }
 
+    /// The slot whose selection slot `key` shows, if it follows one: only
+    /// the user makes such a slot. Allocates nothing.
+    pub fn followed(&self, key: &str) -> Option<&str> {
+        let spec = match self.user.iter().find(|slot| slot.key == key) {
+            Some(slot) => &slot.spec,
+            None => self.edits.get(key)?.overridden()?,
+        };
+        match &spec.content {
+            Content::Selection { of } => Some(of),
+            _ => None,
+        }
+    }
+
+    /// Whether `key` is a live slot, as [`slots`](Self::slots) lists them.
+    /// Allocates nothing.
+    pub fn has(&self, key: &str) -> bool {
+        if self.user.iter().any(|slot| slot.key == key) {
+            return true;
+        }
+        let edit = self.edits.get(key);
+        match self.baseline.as_ref().and_then(|baseline| baseline.slot(key)) {
+            Some(slot) => !edit
+                .and_then(|edit| edit.content.as_ref())
+                .is_some_and(|content| content.change == ContentChange::Tombstone && content.against == slot.spec),
+            None => edit.is_some_and(|edit| edit.overridden().is_some()),
+        }
+    }
+
     /// Baseline slots the user removed, which are hidden.
     pub fn hidden(&self) -> BTreeSet<String> {
         let live = self.keys();
@@ -266,7 +294,7 @@ impl WorkspaceSlots {
     /// anything changed.
     pub fn set(&mut self, key: &str, spec: ViewSpec, rebind: RebindPolicy) -> Result<bool, String> {
         check_spec(&spec)?;
-        if matches!(&spec.content, Content::HostDocument { relative_to, .. } if relative_to == key) {
+        if matches!(&spec.content, Content::HostDocument { relative_to: other, .. } | Content::Selection { of: other } if other == key) {
             return Err(format!("slot {key:?} can't be its own host"));
         }
         if let Some(id) = key.strip_prefix(USER_PREFIX) {
@@ -458,6 +486,12 @@ pub(crate) fn check_key(id: &str) -> Result<(), String> {
     }
 }
 
+/// A slot another slot's View Spec names.
+fn check_slot(key: &str) -> Result<(), String> {
+    let id = [USER_PREFIX, TEMPLATE_PREFIX].iter().find_map(|prefix| key.strip_prefix(prefix)).unwrap_or(key);
+    check_key(id).map_err(|_| format!("a view spec's host {key:?} is no slot key"))
+}
+
 fn check_spec(spec: &ViewSpec) -> Result<(), String> {
     use suggested_layout::{CommandLine, LocalRecipe};
     let empty = |what: &str| Err(format!("a view spec needs {what}"));
@@ -475,9 +509,9 @@ fn check_spec(spec: &ViewSpec) -> Result<(), String> {
             CommandLine::Argv(argv) if argv.is_empty() => return empty("a command"),
             _ => {}
         },
+        Content::Selection { of } => check_slot(of)?,
         Content::HostDocument { relative_to, key } => {
-            let host = [USER_PREFIX, TEMPLATE_PREFIX].iter().find_map(|prefix| relative_to.strip_prefix(prefix)).unwrap_or(relative_to);
-            check_key(host).map_err(|_| format!("a view spec's host {relative_to:?} is no slot key"))?;
+            check_slot(relative_to)?;
             if key.is_empty() {
                 return empty("a document key");
             }

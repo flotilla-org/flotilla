@@ -1302,7 +1302,8 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   CFG_Node *view = rd_cfg_from_view(ctx->settings.view);
   String8 name = str8_skip_chop_whitespace(rd_expr_from_cfg(view));
   F32 line = ui_top_font_size()*1.6f;
-  F32 digit = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, str8_lit("0")).x;
+  // A font that measures nothing still gives columns a width.
+  F32 digit = Max(fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, str8_lit("0")).x, 1.f);
 
   // The table follows the View's expression: open, reopen or close.
   if(state->table && !str8_match(name, str8(state->name, state->name_size), 0))
@@ -1319,6 +1320,8 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     if(!state->abi_mismatch)
     {
       state->table = uishell_table_open(name, line, digit);
+      String8 selected = wh_view_setting(ctx, str8_lit("selected"));
+      if(selected.size) { wheelhouse_table_select(state->table, (WheelhouseText){selected.str, selected.size}); }
       state->line = line;
       state->digit = digit;
       MemoryCopy(state->name, name.str, name.size);
@@ -1497,10 +1500,13 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   Vec2F32 mouse = sub_2f32(ui_mouse(), box->rect.p0);
   U32 mods = uishell_table_mods(wm_get_modifiers());
   B32 inside = ui_hovering(sig) || ui_dragging(sig);
+  B32 clicked_row = 0;
   if(ui_pressed(sig))
   {
     uishell_cmd("focus_panel");
     state->filter_focused = 0;
+    clicked_row = mouse.y >= state->scrolling[Axis2_Y].min && mouse.y < state->scrolling[Axis2_Y].max;
+    if(clicked_row) { wheelhouse_table_choose(state->table); }
     BinnaclePointerEvent e = {BINNACLE_POINTER_DOWN, mouse.x, mouse.y, BINNACLE_BUTTON_PRIMARY, mods, ui_double_clicked(sig) ? 2u : 1u};
     binnacle_grid_pointer(grid, e);
   }
@@ -1584,6 +1590,12 @@ WH_VIEW_UI_FUNCTION_DEF(table)
         ui_eat_event(evt);
         continue;
       }
+      // Enter goes on into the View that follows this one, if any does.
+      if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Accept || evt->key == WM_Key_Return) && evt->modifiers == 0)
+      {
+        wheelhouse_table_choose(state->table);
+        if(uishell_follow_enter(ctx->settings.view)) { ui_eat_event(evt); continue; }
+      }
       if(uishell_table_key(grid, evt)) { ui_eat_event(evt); }
     }
   }
@@ -1592,6 +1604,8 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   U64 now = now_time_us();
   if(str8_match(name, uishell_table_subjects, 0)) { wheelhouse_table_sync_subjects(state->table, uishell_table_core()); }
   U64 wake = wheelhouse_table_frame(state->table, grid_dim.x, grid_dim.y, now);
+  uishell_follow_report(ctx->settings.view, state->table);
+  if(clicked_row) { uishell_follow_clicked(ctx->settings.view); }
   WheelhouseText copied = wheelhouse_table_take_copy(state->table);
   if(copied.data != 0) { wm_set_clipboard_text(uishell_table_text(copied)); }
   // What came this frame can change the status line laid out above.

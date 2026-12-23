@@ -98,7 +98,8 @@ StaticAssert(WH_Content_Command == 1<<WHEELHOUSE_SLOT_COMMAND && WH_Content_File
              WH_Content_Url == 1<<WHEELHOUSE_SLOT_URL && WH_Content_Jackstay == 1<<WHEELHOUSE_SLOT_JACKSTAY &&
              WH_Content_Facet == 1<<WHEELHOUSE_SLOT_FACET && WH_Content_CleatSession == 1<<WHEELHOUSE_SLOT_CLEAT_BINDING &&
              WH_Content_AgentSession == 1<<WHEELHOUSE_SLOT_AGENT_SESSION &&
-             WH_Content_HostDocument == 1<<WHEELHOUSE_SLOT_HOST_DOCUMENT && WH_Content_AgentDocument == 1<<WHEELHOUSE_SLOT_AGENT_DOCUMENT,
+             WH_Content_HostDocument == 1<<WHEELHOUSE_SLOT_HOST_DOCUMENT && WH_Content_AgentDocument == 1<<WHEELHOUSE_SLOT_AGENT_DOCUMENT &&
+             WH_Content_Selection == 1<<WHEELHOUSE_SLOT_SELECTION && WH_Content_Text == 1<<WHEELHOUSE_SLOT_TEXT,
              uishell_store_content_kinds);
 
 // Terminal View settings that name a Cleat endpoint, in the order of
@@ -226,6 +227,11 @@ read_only global String8 uishell_store_runtime_keys[] =
   str8_lit_comp("facets"),
   // That entity's name, for its tab's title.
   str8_lit_comp("entity_label"),
+  // The Slot whose selection it shows, by key, and an item's own text.
+  str8_lit_comp("follows"),
+  str8_lit_comp("markdown"),
+  // It is one of a View and its follower that don't both fit.
+  str8_lit_comp("fills_room"),
 };
 
 internal U64 uishell_store_view_spec_hash(CFG_Node *view);
@@ -441,6 +447,13 @@ uishell_store_spec_from_view(Arena *arena, CFG_Node *view, UIShell_ViewSpec *spe
     for(U64 i = 0; i < ArrayCount(keys); i++) { taken[(*taken_count)++] = keys[i]; }
     return 1;
   }
+  if(str8_match(kind, str8_lit("rich_text"), 0) && uishell_store_setting(view, str8_lit("markdown")).size)
+  {
+    spec->content = WHEELHOUSE_SLOT_TEXT;
+    spec->text = uishell_store_setting(view, str8_lit("markdown"));
+    taken[(*taken_count)++] = str8_lit("markdown");
+    return 1;
+  }
   if(str8_match(kind, str8_lit("rich_text"), 0) && uishell_store_setting(view, str8_lit("agent_thread")).size)
   {
     spec->content = WHEELHOUSE_SLOT_AGENT_SESSION;
@@ -595,6 +608,7 @@ uishell_store_spec_from_core(Arena *arena, WheelhouseViewSpec *s)
   spec.agent_host = uishell_sidebar_string(s->agent_host);
   spec.relative_to = uishell_sidebar_string(s->relative_to);
   spec.document_key = uishell_sidebar_string(s->document_key);
+  spec.text = uishell_sidebar_string(s->text);
   return spec;
 }
 
@@ -627,6 +641,7 @@ uishell_store_core_spec(UIShell_ViewSpec *spec)
   s.agent_host = uishell_sidebar_text(spec->agent_host);
   s.relative_to = uishell_sidebar_text(spec->relative_to);
   s.document_key = uishell_sidebar_text(spec->document_key);
+  s.text = uishell_sidebar_text(spec->text);
   return s;
 }
 
@@ -644,7 +659,8 @@ uishell_store_spec_match(UIShell_ViewSpec *a, UIShell_ViewSpec *b)
           str8_match(a->cleat_runtime_root, b->cleat_runtime_root, 0) && str8_match(a->cleat_daemon, b->cleat_daemon, 0) &&
           str8_match(a->cleat_session, b->cleat_session, 0) && str8_match(a->agent_thread, b->agent_thread, 0) &&
           str8_match(a->agent_transport, b->agent_transport, 0) && str8_match(a->agent_host, b->agent_host, 0) &&
-          str8_match(a->relative_to, b->relative_to, 0) && str8_match(a->document_key, b->document_key, 0));
+          str8_match(a->relative_to, b->relative_to, 0) && str8_match(a->document_key, b->document_key, 0) &&
+          str8_match(a->text, b->text, 0));
 }
 
 internal U64
@@ -677,6 +693,7 @@ uishell_store_spec_hash(U64 hash, UIShell_ViewSpec *spec)
     hash = uishell_store_hash_text(hash, spec->relative_to);
     hash = uishell_store_hash_text(hash, spec->document_key);
   }
+  if(spec->text.size) { hash = uishell_store_hash_text(hash, spec->text); }
   return hash*33 + spec->has_cwd;
 }
 
@@ -712,7 +729,7 @@ uishell_store_unshown(Arena *arena, String8 key, UIShell_ViewSpec *spec)
 {
   switch(spec->content)
   {
-    case WHEELHOUSE_SLOT_COMMAND: case WHEELHOUSE_SLOT_FILE: return str8_zero();
+    case WHEELHOUSE_SLOT_COMMAND: case WHEELHOUSE_SLOT_FILE: case WHEELHOUSE_SLOT_SELECTION: case WHEELHOUSE_SLOT_TEXT: return str8_zero();
     case WHEELHOUSE_SLOT_CLEAT_BINDING:
     {
       // A Binding is a socket on this machine: without one (no Tender runtime
@@ -847,6 +864,13 @@ uishell_store_view_from_spec(CFG_Node *owner, String8 key, UIShell_ViewSpec *spe
       String8 value = *uishell_store_cleat_fields(spec, i);
       if(value.size) { uishell_store_set_setting(view, uishell_store_cleat_keys[i], value); }
     }
+  }
+  if(!unshown.size && spec->content == WHEELHOUSE_SLOT_TEXT) { uishell_store_set_setting(view, str8_lit("markdown"), spec->text); }
+  if(!unshown.size && spec->content == WHEELHOUSE_SLOT_SELECTION)
+  {
+    uishell_store_set_setting(view, str8_lit("follows"), spec->relative_to);
+    uishell_store_mark_follows(view, 1);
+    uishell_store_set_setting(view, str8_lit("content_state"), str8_lit("held"));
   }
   if(spec && spec->content == WHEELHOUSE_SLOT_HOST_DOCUMENT)
   {
@@ -1916,7 +1940,9 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
   B32 shows = uishell_store_view_shows(arena, view, key, &recipe);
   B32 terminal = str8_match(view->string, str8_lit("terminal"), 0);
   if(!shows && terminal && uishell_managed_daemon_backed(view)) { keep_previous = 1; }
-  if(str8_match(view->string, str8_lit("placeholder"), 0) || switching) { keep_previous = 0; }
+  // A View that follows a selection changes in place, and adds no tab.
+  B32 follows = uishell_store_setting(view, str8_lit("follows")).size != 0;
+  if(str8_match(view->string, str8_lit("placeholder"), 0) || switching || follows) { keep_previous = 0; }
   // A Cleat session is attached to, not started: its View is a new one.
   B32 in_place = !shows && terminal && str8_match(kind, view->string, 0) && !keep_previous &&
                  recipe.content != WHEELHOUSE_SLOT_CLEAT_BINDING;
@@ -1942,8 +1968,8 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
     // hosting a terminal.
     CFG_Node *label = cfg_node_child_from_string(rd_view_presentation_from_view(replaced), str8_lit("label"));
     String8 carried_label = push_str8_copy(arena, label->first->string);
-    String8 carried[] = {str8_lit("resource_id"), str8_lit("follows_provider"), str8_lit("daemon"), str8_lit("daemon_name")};
-    U64 carried_count = str8_match(next->string, str8_lit("terminal"), 0) ? ArrayCount(carried) : 2;
+    String8 carried[] = {str8_lit("resource_id"), str8_lit("follows_provider"), str8_lit("follows"), str8_lit("daemon"), str8_lit("daemon_name")};
+    U64 carried_count = str8_match(next->string, str8_lit("terminal"), 0) ? ArrayCount(carried) : 3;
     for(U64 i = 0; i < carried_count; i++)
     {
       CFG_Node *c = cfg_node_child_from_string(view, carried[i]);
@@ -2068,6 +2094,14 @@ uishell_store_plan_owner(UIShell_SidebarState *state, CFG_Node *owner)
     String8 applied = push_str8_copy(arena, uishell_store_setting(view, str8_lit("applied")));
     String8 facet = str8_zero(), facets = str8_zero(), label = str8_zero();
     uishell_store_facets(arena, state, workspace, key, &facet, &facets, &label);
+    // A View that follows a selection is named by the item it shows. Saved
+    // Views come back without either.
+    WheelhouseFollowed followed = {0};
+    if(wheelhouse_followed(state->core, workspace, uishell_sidebar_text(key), &followed))
+    {
+      if(!uishell_store_setting(view, str8_lit("follows")).size) { uishell_store_set_setting(view, str8_lit("follows"), uishell_sidebar_string(followed.of)); }
+      label = push_str8_copy(arena, uishell_sidebar_string(followed.title));
+    }
     String8 shown_facet = uishell_store_setting(view, str8_lit("facet"));
     B32 switching = shown_facet.size && facet.size && !str8_match(shown_facet, facet, 0);
     char *error = 0;

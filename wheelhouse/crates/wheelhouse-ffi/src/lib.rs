@@ -40,6 +40,7 @@ pub mod composer;
 pub mod dashboard;
 pub mod dock;
 pub mod documents;
+pub mod following;
 pub mod image;
 /// cbindgen:ignore
 pub mod jackstay;

@@ -1,0 +1,200 @@
+//! What a table has selected, for a View that follows it
+//! (docs/core/sidebar-design/following-panels.md): the focused row, as an
+//! item with a title and what it is about.
+use std::fmt::Write;
+
+use binnacle_core::{Axis, Grid, Key, ParamValue};
+
+use crate::{Kind, Table};
+
+/// A row as an item of a selection.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Item {
+    /// Its subject's address, or its table's name and its Key without one.
+    pub address: String,
+    pub title: String,
+    /// The subjects it is about, kind then address, the best to show first.
+    pub about: Vec<(String, String)>,
+    /// Its fields, as Markdown.
+    pub text: String,
+}
+
+/// A selection as last reported.
+#[derive(Debug, Default)]
+pub(crate) struct Selecting {
+    /// The row focus is on, as the Grid last said.
+    pub(crate) focused: Option<Key>,
+    row: Option<Key>,
+    item: Item,
+    revision: u64,
+    /// Where focus fell when the row left by another's doing: the item stays
+    /// until focus moves on from there, so nothing typed for it is taken
+    /// away.
+    fell_to: Option<Key>,
+    /// The row a verb was run on here, or that was left for the one focus fell
+    /// to: once it is gone, the next is taken up.
+    pub(crate) acted: Option<Key>,
+    /// The item to select once its row is held.
+    wanted: Option<String>,
+}
+
+impl Table {
+    /// Selects the row of `address`, now or when it comes. A choice made
+    /// meanwhile stands.
+    pub fn select(&mut self, address: &str) {
+        self.selecting.wanted = Some(address.to_owned());
+        self.selecting.revision = u64::MAX;
+    }
+
+    /// The user chose the focused row, though focus was on it already.
+    pub fn choose(&mut self) {
+        if self.selecting.fell_to.take().is_some() {
+            self.selecting.acted = self.selecting.row;
+            self.selecting.revision = u64::MAX;
+        }
+        self.selecting.wanted = None;
+    }
+
+    /// Whether what is selected changed since the last call: after each
+    /// frame. While nothing did, it compares two numbers.
+    pub fn poll_selection(&mut self, grid: &mut Grid) -> bool {
+        let at = self.selecting.fell_to.or(self.selecting.row);
+        if self.selecting.revision == self.revision && at == self.selecting.focused {
+            return false;
+        }
+        self.selecting.revision = self.revision;
+        if let Some(row) = self.selecting.wanted.as_deref().and_then(|address| self.row_of(address)) {
+            self.selecting.wanted = None;
+            if let Some(&col) = self.window(Axis::Cols, 0..1).0.first() {
+                grid.set_focus(row, col);
+                self.selecting.focused = Some(row);
+            }
+        }
+        let focused = self.selecting.focused.filter(|&row| self.holds(row));
+        if let Some(left) = self.selecting.row.filter(|&row| !self.holds(row)) {
+            let acted = self.selecting.acted == Some(left);
+            // Focus falls to the row now in its place, or the last, once the
+            // Grid has read which that is.
+            if focused.is_none() && !(acted && self.is_empty()) {
+                return false;
+            }
+            if !acted && self.selecting.fell_to.is_none_or(|at| Some(at) == focused) {
+                self.selecting.fell_to = focused;
+                return false;
+            }
+        }
+        self.selecting.fell_to = None;
+        let mut item = std::mem::take(&mut self.selecting.item);
+        let before = self.selecting.row.map(|_| item.clone());
+        if let Some(row) = focused {
+            self.read_item(row, &mut item);
+        }
+        let changed = before.as_ref() != focused.map(|_| &item);
+        self.selecting.item = item;
+        self.selecting.row = focused;
+        if changed {
+            self.selecting.acted = None;
+        }
+        changed
+    }
+
+    /// The item selected, as [`Table::poll_selection`] last had it.
+    pub fn selected(&self) -> Option<&Item> {
+        self.selecting.row.map(|_| &self.selecting.item)
+    }
+
+    /// The selected item's row.
+    pub fn selected_row(&self) -> Option<Key> {
+        self.selecting.row
+    }
+
+    /// Runs `verb` on the selected item with `values`: whether its server
+    /// offers it.
+    pub fn act(&mut self, verb: &str, values: &[(String, ParamValue)], grid: &mut Grid) -> bool {
+        let (Some(row), Kind::Described(d)) = (self.selecting.row, &mut self.kind) else { return false };
+        let ran = d.invoke(grid, verb, &[row], values);
+        if ran {
+            self.selecting.acted = Some(row);
+        }
+        ran
+    }
+
+    /// The selected row left and focus has not said where it fell: the next
+    /// pump does.
+    pub fn settling(&self) -> bool {
+        !self.is_empty() && self.selecting.focused.is_some_and(|row| !self.holds(row))
+    }
+
+    fn is_empty(&self) -> bool {
+        matches!(&self.kind, Kind::Described(d) if d.source.row_count() == 0)
+    }
+
+    fn holds(&self, row: Key) -> bool {
+        match &self.kind {
+            Kind::Described(d) => d.source.row_keys().contains(&row),
+            Kind::Records { rows, .. } => (row.0 as usize) < rows.len(),
+            Kind::Cells(cells) => (row.0 as usize) < cells.rows.len(),
+            Kind::Live(live) => (row.0 as usize) < live.rows.len(),
+            Kind::Huge(_) => true,
+        }
+    }
+
+    fn row_of(&self, address: &str) -> Option<Key> {
+        match &self.kind {
+            Kind::Described(d) => d.source.row_keys().iter().copied().find(|&row| d.source.row_subject(row) == Some(address)),
+            _ => address.strip_prefix("row:")?.parse().ok().map(Key).filter(|&row| self.holds(row)),
+        }
+    }
+
+    fn read_item(&mut self, row: Key, item: &mut Item) {
+        item.address.clear();
+        item.title.clear();
+        item.about.clear();
+        item.text.clear();
+        if let Kind::Described(d) = &self.kind {
+            d.read_item(row, item);
+        }
+        if item.address.is_empty() {
+            let _ = write!(item.address, "row:{}", row.0);
+        }
+        // A given table's rows say what they are in their cells alone.
+        let cols = match &self.kind {
+            Kind::Described(_) => return,
+            Kind::Huge(_) => 0..1,
+            _ => 0..16,
+        };
+        for (position, col) in cols.clone().zip(self.window(Axis::Cols, cols).0) {
+            let value = self.cell(row, col).text;
+            if item.title.is_empty() {
+                item.title.push_str(&value);
+            }
+            let name = self.header(Axis::Cols, col, position);
+            field(&name, &value, &mut item.text);
+        }
+    }
+}
+
+/// One field of an item's text: a line for a short value, a paragraph of its
+/// own for one that runs over lines.
+pub(crate) fn field(name: &str, value: &str, out: &mut String) {
+    if value.is_empty() {
+        return;
+    }
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("**");
+    escape(name, out);
+    out.push_str("** ");
+    escape(value, out);
+}
+
+/// `text` as Markdown that reads as it is.
+fn escape(text: &str, out: &mut String) {
+    for c in text.chars() {
+        if c.is_ascii_punctuation() {
+            out.push('\\');
+        }
+        out.push(c);
+    }
+}

@@ -48,6 +48,30 @@ pub struct WheelhouseTable {
     chips: Vec<Chip>,
     /// What the last wheelhouse_table_window filled.
     window: Window,
+    /// What the last wheelhouse_table_selection read.
+    about: Vec<WheelhouseTableSubject>,
+}
+
+/// A subject a row names: its kind and its address.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct WheelhouseTableSubject {
+    pub kind: Text,
+    pub address: Text,
+}
+
+/// The selected row as an item, borrowed from the table until the next call
+/// on it.
+#[repr(C)]
+pub struct WheelhouseTableSelection {
+    /// Its subject's address.
+    pub item: Text,
+    pub title: Text,
+    /// What it is about, the best to show first.
+    pub about: *const WheelhouseTableSubject,
+    pub about_count: usize,
+    /// Its fields, as Markdown.
+    pub text: Text,
 }
 
 /// One item a host shows on an axis, as its binnacle Snapshot's strip has
@@ -229,7 +253,15 @@ pub unsafe extern "C" fn wheelhouse_table_open(
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
+    Box::into_raw(Box::new(WheelhouseTable {
+        table,
+        grid,
+        text: String::new(),
+        menu: None,
+        chips: Vec::new(),
+        window: Window::default(),
+        about: Vec::new(),
+    }))
 }
 
 /// Opens a table of row_count rows of column_count plain-text cells, row by
@@ -270,7 +302,15 @@ pub unsafe extern "C" fn wheelhouse_table_open_cells(
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
+    Box::into_raw(Box::new(WheelhouseTable {
+        table,
+        grid,
+        text: String::new(),
+        menu: None,
+        chips: Vec::new(),
+        window: Window::default(),
+        about: Vec::new(),
+    }))
 }
 
 /// Opens a debug table of core's workspace subjects (wheelhouse#975), a row
@@ -287,7 +327,15 @@ pub unsafe extern "C" fn wheelhouse_table_open_subjects(core: *mut WheelhouseCor
         return ptr::null_mut();
     };
     let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable { table, grid, text: String::new(), menu: None, chips: Vec::new(), window: Window::default() }))
+    Box::into_raw(Box::new(WheelhouseTable {
+        table,
+        grid,
+        text: String::new(),
+        menu: None,
+        chips: Vec::new(),
+        window: Window::default(),
+        about: Vec::new(),
+    }))
 }
 
 /// Brings a subjects table up to core's subjects, before
@@ -349,8 +397,69 @@ pub unsafe extern "C" fn wheelhouse_table_frame(table: *mut WheelhouseTable, wid
         // A tick's notices can ask for more answers.
         source.pump(grid, &mut *pass_on);
         source.fill(grid, Viewport::new(width, height));
+        if source.settling() {
+            source.pump(grid, &mut *pass_on);
+        }
     });
     wake.map_or(WHEELHOUSE_TABLE_NEVER, |d| d.as_micros().min(u64::MAX as u128 - 1) as u64)
+}
+
+/// Selects the row whose subject has address item, now or when it comes: a
+/// View restores what it had selected with this.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_select(table: *mut WheelhouseTable, item: Text) {
+    // SAFETY: the caller's contract.
+    if let (Some(t), Ok(item)) = (unsafe { table.as_mut() }, unsafe { item.borrow() }) {
+        t.table.select(item);
+    }
+}
+
+/// The user chose the focused row (a press on it, or Enter). It is selected
+/// already, unless focus fell to it as the selected one left.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_choose(table: *mut WheelhouseTable) {
+    // SAFETY: the caller's contract.
+    if let Some(t) = unsafe { table.as_mut() } {
+        t.table.choose();
+    }
+}
+
+/// Whether what is selected changed since the last call: after each
+/// wheelhouse_table_frame. An idle one compares and allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_poll_selection(table: *mut WheelhouseTable) -> u32 {
+    // SAFETY: the caller's contract.
+    let Some((t, grid)) = (unsafe { table_and_grid(table) }) else {
+        return 0;
+    };
+    t.table.poll_selection(grid) as u32
+}
+
+/// Reads the selected row, as wheelhouse_table_poll_selection last found it;
+/// 0, writing nothing, when none is.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_selection(table: *mut WheelhouseTable, out: *mut WheelhouseTableSelection) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some(t), false) = (unsafe { table.as_mut() }, out.is_null()) else {
+        return 0;
+    };
+    let Some(item) = t.table.selected() else {
+        return 0;
+    };
+    t.about.clear();
+    t.about.extend(
+        (item.about.iter()).map(|(kind, address)| WheelhouseTableSubject { kind: Text::borrowed(kind), address: Text::borrowed(address) }),
+    );
+    let selection = WheelhouseTableSelection {
+        item: Text::borrowed(&item.address),
+        title: Text::borrowed(&item.title),
+        about: nonnull(&t.about),
+        about_count: t.about.len(),
+        text: Text::borrowed(&item.text),
+    };
+    // SAFETY: the caller's contract.
+    unsafe { out.write(selection) };
+    1
 }
 
 /// What to show about the table above it (a described table connecting,

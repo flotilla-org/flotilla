@@ -517,6 +517,21 @@ typedef struct BinnacleGrid BinnacleGrid;
 // The layout a workspace shows now.
 #define WHEELHOUSE_LAYOUT_CURRENT 2
 
+// The followed View has nothing selected.
+#define WHEELHOUSE_FOLLOW_NOTHING 0
+
+#define WHEELHOUSE_FOLLOW_SHOWING 1
+
+// The followed slot is gone: its follower keeps the item it showed, if any.
+#define WHEELHOUSE_FOLLOW_CLOSED 2
+
+// Both the followed View and its follower fit.
+#define WHEELHOUSE_SHOWING_BOTH 0
+
+#define WHEELHOUSE_SHOWING_FOLLOWED 1
+
+#define WHEELHOUSE_SHOWING_FOLLOWER 2
+
 // The widest or tallest image wh_image_decode accepts, in pixels.
 #define WH_IMAGE_MAX_DIMENSION 16384
 
@@ -1070,6 +1085,14 @@ typedef struct BinnacleGrid BinnacleGrid;
 // State document document_key of an agent thread, reached as
 // WHEELHOUSE_SLOT_AGENT_SESSION's is: a subagent's, or a pinned View's.
 #define WHEELHOUSE_SLOT_AGENT_DOCUMENT 8
+
+// What the slot relative_to has selected (wheelhouse_select): HELD while it
+// has nothing. A plan resolves it to what the item is about, or to
+// WHEELHOUSE_SLOT_TEXT.
+#define WHEELHOUSE_SLOT_SELECTION 9
+
+// Markdown by value (text).
+#define WHEELHOUSE_SLOT_TEXT 10
 
 // A rebind closes the instance it replaces.
 #define WHEELHOUSE_REBIND_REPLACE 0
@@ -2112,10 +2135,13 @@ typedef struct {
   WheelhouseText agent_transport;
   WheelhouseText agent_host;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
+  // WHEELHOUSE_SLOT_SELECTION: the followed slot's.
   WheelhouseText relative_to;
   // WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
   // document's key, such as "checklist".
   WheelhouseText document_key;
+  // WHEELHOUSE_SLOT_TEXT: the Markdown.
+  WheelhouseText text;
 } WheelhouseViewSpec;
 
 // One of a workspace's tabs, for wheelhouse_workspace_sync.
@@ -2171,6 +2197,37 @@ typedef struct {
   const WheelhouseNote *notes;
   size_t note_count;
 } WheelhouseSidebarArrangement;
+
+// What a View has selected.
+typedef struct {
+  // The item's own address: a draft typed for it is kept by this.
+  WheelhouseText item;
+  WheelhouseText title;
+  // What the item is about, the best to show first: a follower shows the
+  // first that opens.
+  const WheelhouseEntity *about;
+  size_t about_count;
+  // The item itself, as Markdown, shown when nothing it is about opens.
+  WheelhouseText text;
+} WheelhouseSelection;
+
+// What a following slot shows. Its text is the core's, valid until the next
+// call that changes the sidebar.
+typedef struct {
+  // WHEELHOUSE_FOLLOW_*.
+  uint32_t state;
+  // The followed slot's key.
+  WheelhouseText of;
+  // Empty when nothing is shown, as are title and draft.
+  WheelhouseText item;
+  WheelhouseText title;
+  // What was typed for the item and not sent.
+  WheelhouseText draft;
+  // What is shown of what the item is about; without it, the item's own
+  // text shows.
+  uint32_t has_opens;
+  WheelhouseEntity opens;
+} WheelhouseFollowed;
 
 // alloc returns size bytes aligned to align, or NULL. The library never
 // frees them. alloc must not call back into the library.
@@ -3231,6 +3288,25 @@ typedef struct {
   const WheelhouseStripEntry *entries;
   size_t count;
 } WheelhouseStrip;
+
+// A subject a row names: its kind and its address.
+typedef struct {
+  WheelhouseText kind;
+  WheelhouseText address;
+} WheelhouseTableSubject;
+
+// The selected row as an item, borrowed from the table until the next call
+// on it.
+typedef struct {
+  // Its subject's address.
+  WheelhouseText item;
+  WheelhouseText title;
+  // What it is about, the best to show first.
+  const WheelhouseTableSubject *about;
+  size_t about_count;
+  // Its fields, as Markdown.
+  WheelhouseText text;
+} WheelhouseTableSelection;
 
 // A cell's text and its WHEELHOUSE_TABLE_ALIGN_*.
 typedef struct {
@@ -4336,6 +4412,58 @@ uint64_t wheelhouse_semantic_stamp(WheelhouseCore *h);
 // Core made again starts its stamp's clock again, so a host comparing
 // stamps across frames compares this too. 0 for a NULL handle.
 uint64_t wheelhouse_core_identity(WheelhouseCore *h);
+
+// Add the user's own slot showing what slot `of` has selected
+// (WHEELHOUSE_SLOT_SELECTION), keyed as wheelhouse_slot_add_host_document's
+// is; the key goes to key_out.
+uint32_t wheelhouse_slot_add_selection(WheelhouseCore *h,
+                                       WheelhouseWorkspaceId workspace,
+                                       WheelhouseText of,
+                                       uint64_t at_least,
+                                       WheelhouseBytes *key_out,
+                                       char **error_out);
+
+// Report what slot `of`'s View has selected (NULL: nothing), once each time
+// that changes. A View that closes reports nothing.
+uint32_t wheelhouse_select(WheelhouseCore *h,
+                           WheelhouseWorkspaceId workspace,
+                           WheelhouseText of,
+                           const WheelhouseSelection *selection,
+                           char **error_out);
+
+// Whether slot `of`'s View has reported a selection: a View that outlives
+// the core it told reports to the next. Allocates nothing.
+uint32_t wheelhouse_selection_known(WheelhouseCore *h,
+                                    WheelhouseWorkspaceId workspace,
+                                    WheelhouseText of);
+
+// What slot `key` shows of the selection it follows: 0, writing nothing,
+// for a slot that follows none. Cheap enough to read every frame.
+uint32_t wheelhouse_followed(WheelhouseCore *h,
+                             WheelhouseWorkspaceId workspace,
+                             WheelhouseText key,
+                             WheelhouseFollowed *out);
+
+// Keep `text` as what is typed for `item`; empty drops it.
+uint32_t wheelhouse_draft_set(WheelhouseCore *h,
+                              WheelhouseText item,
+                              WheelhouseText text,
+                              char **error_out);
+
+// Bring slot `of`'s follower in front (`entered`), or `of` itself again,
+// where only one of them fits. Returns whether it changed.
+uint32_t wheelhouse_selection_enter(WheelhouseCore *h,
+                                    WheelhouseWorkspaceId workspace,
+                                    WheelhouseText of,
+                                    uint32_t entered);
+
+// WHEELHOUSE_SHOWING_*: which of slot `of` and its follower show in `room`,
+// when side by side they need `least`.
+uint32_t wheelhouse_following_shows(WheelhouseCore *h,
+                                    WheelhouseWorkspaceId workspace,
+                                    WheelhouseText of,
+                                    float room,
+                                    float least);
 
 // Decodes a PNG to 8-bit RGBA as stb_image, which this replaced, did:
 // 16-bit samples keep their high byte, gamma and colour profiles are
@@ -5672,6 +5800,22 @@ void wheelhouse_table_set_metrics(WheelhouseTable *table, float line, float digi
 // binnacle_grid_snapshot after it. Returns the microseconds until the
 // table changes by itself, or WHEELHOUSE_TABLE_NEVER.
 uint64_t wheelhouse_table_frame(WheelhouseTable *table, float width, float height, uint64_t now_us);
+
+// Selects the row whose subject has address item, now or when it comes: a
+// View restores what it had selected with this.
+void wheelhouse_table_select(WheelhouseTable *table, WheelhouseText item);
+
+// The user chose the focused row (a press on it, or Enter). It is selected
+// already, unless focus fell to it as the selected one left.
+void wheelhouse_table_choose(WheelhouseTable *table);
+
+// Whether what is selected changed since the last call: after each
+// wheelhouse_table_frame. An idle one compares and allocates nothing.
+uint32_t wheelhouse_table_poll_selection(WheelhouseTable *table);
+
+// Reads the selected row, as wheelhouse_table_poll_selection last found it;
+// 0, writing nothing, when none is.
+uint32_t wheelhouse_table_selection(WheelhouseTable *table, WheelhouseTableSelection *out);
 
 // What to show about the table above it (a described table connecting,
 // retrying, failed or partly shown), valid until the next call on table;

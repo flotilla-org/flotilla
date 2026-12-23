@@ -351,8 +351,9 @@ pub fn content_kind(spec: &ViewSpec) -> String {
         Content::ProviderFacet { facet, .. } => facet.clone(),
         Content::Local(LocalRecipe::Command { .. } | LocalRecipe::CleatBinding { .. }) => "terminal".into(),
         Content::Local(LocalRecipe::Jackstay { .. }) => "jackstay".into(),
-        Content::Local(LocalRecipe::File { .. }) => "text".into(),
+        Content::Local(LocalRecipe::File { .. } | LocalRecipe::Text { .. }) => "text".into(),
         Content::Local(LocalRecipe::AgentSession { .. } | LocalRecipe::AgentBinding { .. }) => "conversation".into(),
+        Content::Selection { .. } => "selection".into(),
         Content::HostDocument { .. } | Content::Local(LocalRecipe::AgentDocument { .. } | LocalRecipe::AgentBindingDocument { .. }) => {
             "document".into()
         }

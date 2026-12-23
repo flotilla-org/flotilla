@@ -4860,7 +4860,7 @@ impl ControllerState {
         let fields = slots.iter().map(|slot| {
             let (facet, entity) = match &slot.spec.content {
                 Content::ProviderFacet { entity, facet } => (Some(facet.as_str()), Some(entity)),
-                Content::Local(_) | Content::HostDocument { .. } => (None, None),
+                Content::Local(_) | Content::HostDocument { .. } | Content::Selection { .. } => (None, None),
             };
             crate::workspace_layout::SlotFields {
                 key: &slot.key,

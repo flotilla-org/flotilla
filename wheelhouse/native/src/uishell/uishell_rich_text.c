@@ -6213,7 +6213,8 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   String8 agent_transport = wh_view_setting(ctx, str8_lit("agent_transport"));
   String8 agent_host = wh_view_setting(ctx, str8_lit("agent_host"));
   B32 agent = agent_endpoint.size != 0 && agent_thread.size != 0 && agent_endpoint.size <= sizeof(s->agent_endpoint);
-  String8 path = agent ? str8_zero() : rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
+  String8 markdown = agent ? str8_zero() : wh_view_setting(ctx, str8_lit("markdown"));
+  String8 path = agent || markdown.size ? str8_zero() : rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
   String8 thread = agent ? str8_zero() : wh_view_setting(ctx, str8_lit("thread"));
   if((!str8_match(path, str8(s->path, s->path_size), 0) || !str8_match(thread, s->thread, 0)) && path.size <= sizeof(s->path))
   {
@@ -6235,12 +6236,13 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   }
   else
   {
-    U128 hash = path.size ? c_hash_from_key(fs_key_from_path(path, 0), 0) : u128_zero();
+    U128 hash = markdown.size ? u128_hash_from_str8(markdown) : path.size ? c_hash_from_key(fs_key_from_path(path, 0), 0) : u128_zero();
+    if(markdown.size) { props.modified = 1; props.size = markdown.size; }
     B32 empty_file = props.modified != 0 && props.size == 0;
     if((!u128_match(hash, u128_zero()) || empty_file) && (s->doc == 0 || !u128_match(hash, s->loaded_hash)))
     {
       Access *access = access_open();
-      String8 data = u128_match(hash, u128_zero()) ? str8_zero() : c_data_from_hash(access, hash);
+      String8 data = markdown.size ? markdown : u128_match(hash, u128_zero()) ? str8_zero() : c_data_from_hash(access, hash);
       if(s->doc == 0)
       {
         s->doc = wheelhouse_rich_text_open(uishell_rt_wt(data), &error);
@@ -6338,8 +6340,8 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   rd_store_view_loading_info(0, 0, 0);
 
   //- The bar: the file, find's state and the source toggle.
-  F32 bar_h = floor_f32(line*1.3f);
-  UI_Parent(root) UI_PrefHeight(ui_px(bar_h, 1)) UI_PrefWidth(ui_px(dim.x, 1)) UI_Row
+  F32 bar_h = markdown.size ? 0 : floor_f32(line*1.3f);
+  if(bar_h > 0) UI_Parent(root) UI_PrefHeight(ui_px(bar_h, 1)) UI_PrefWidth(ui_px(dim.x, 1)) UI_Row
     UI_PrefWidth(ui_text_dim(10, 1))
   {
     UI_TagF("weak") ui_label(str8_skip_last_slash(path));

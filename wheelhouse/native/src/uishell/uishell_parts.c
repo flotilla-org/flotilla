@@ -259,7 +259,7 @@ uishell_page_end(UIShell_Look *l, UI_Box *root, UIShell_PageFocus *focus, F32 he
     root->default_nav_focus_next_active_key = hot;
     rd_request_frame();
   }
-  if(reached && !ui_box_is_nil(box) && box->fixed_size.y > 0)
+  if(reached && !ui_box_is_nil(box) && box->fixed_size.y > 0 && (root->flags & UI_BoxFlag_ViewScrollY))
   {
     F32 y0 = 0;
     for(UI_Box *b = box; b != root && !ui_box_is_nil(b); b = b->parent) { y0 += b->fixed_position.y; }

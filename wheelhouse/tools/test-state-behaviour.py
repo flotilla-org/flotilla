@@ -100,8 +100,9 @@ binary = args.binary.resolve() if args.binary else compile_harness()
 # its convoy and the convoy's agent session, described as flotillad
 # describes them. The scenario starts it on a socket (its first argument)
 # and stops it.
-def described(fields, key, kind, facets=(), parent=None):
-    schema = {'fields': [{'name': name, 'type': 'string', 'roles': roles} for name, roles in fields],
+def described(fields, key, kind, facets=(), parent=None, titles={}):
+    schema = {'fields': [{'name': name, 'type': 'string', 'roles': roles} | ({'title': titles[name]} if name in titles else {})
+                         for name, roles in fields],
               'primaryKey': key, 'subject': {'kind': kind, 'field': 'address'}, 'facets': list(facets)}
     if parent:
         schema['foreignKeys'] = [{'fields': [parent[0]], 'reference': {'resource': parent[1], 'fields': ['metadata.name']},
@@ -122,6 +123,11 @@ FLOTILLAD_TABLES = {
                                 facets=[SESSION_SHELL], parent=('convoy', 'convoys')),
                       [{'resource.home': 'feta', 'resource.name': 's1', 'convoy': 'c1', 'role': 'coder', 'state': 'Live',
                         'address': 'host:feta/convoy:c1/role:coder/session:s1'}]),
+    # No provider reads this one: a table View opens it.
+    'harbours': (described([('name', ['caption']), ('notes', []), ('address', [])], ['name'], 'harbour',
+                            titles={'name': 'Name', 'notes': 'Notes'}),
+                 [{'name': 'Leith', 'notes': 'Deep water', 'address': 'harbour:leith'},
+                  {'name': 'Troon', 'notes': 'Tidal', 'address': 'harbour:troon'}]),
 }
 fake_tables = args.fake_tables.resolve() if args.fake_tables else build_fake_tables()
 
@@ -182,6 +188,13 @@ views_dir.mkdir()
 run_scenario(views_dir, '--state_phase:views_save')
 run_scenario(views_dir, '--state_phase:views_restart')
 fresh = (fresh_dir/'fresh_restart.txt').read_text().splitlines()
+
+# A View that follows a table's selection, across a restart and the table's
+# close.
+follow_dir = BUILD / 'state_behaviour_follow'
+shutil.rmtree(follow_dir, ignore_errors=True)
+follow_dir.mkdir()
+run_scenario(follow_dir, '--state_phase:follow')
 
 # A profile main wrote before the core kept workspaces' Life (#631): its
 # `save` phase's files, given `lives_with` on two workspaces (one with

@@ -1356,7 +1356,7 @@ wh_slot_host_placeholder_ui(Arena *arena, WH_Renderer *renderer, WH_ViewContext 
 }
 
 internal void
-wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
+wh_slot_host_content_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
 {
   if(ctx->status & WH_SlotStatus_Waiting)
   {
@@ -1378,6 +1378,16 @@ wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
     UI_TagF("bad_pop") UI_Rect(r2f32p(0, 0, dim_2f32(ctx->rect).x, thickness))
     { ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###slot_host_unverified"); }
   }
+}
+
+internal void
+wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
+{
+  // A Slot that follows a selection has its item's header over its content.
+  UIShell_FollowFrame follow = {0};
+  B32 follows = uishell_follow_begin(&follow, ctx);
+  if(!follow.empty) { wh_slot_host_content_ui(renderer, ctx, vs); }
+  if(follows) { uishell_follow_end(&follow, ctx); }
 }
 
 internal void *
@@ -5729,11 +5739,13 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 // After the tab list renderer: section headers draw their lists with it.
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
+#include "uishell/uishell_follow.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
 {
   rd_boundary_resize_show(scratch.arena, mount);
+  uishell_follow_make_room(mount, content_rect);
   RD_PanelTree panel_tree = mount->panel_tree;
   // Lazy measurement handles drags started by a View during this build and
   // keeps non-drag frames free of docking geometry work.

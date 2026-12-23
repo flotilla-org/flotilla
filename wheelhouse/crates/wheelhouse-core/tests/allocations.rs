@@ -9,8 +9,10 @@ use std::hint::black_box;
 
 use binnacle_group::items::ItemSource;
 use common::{entity, patch, text, worker, Feed, CONFIG};
+use wheelhouse_core::following::Selection;
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::subject_source::{Narrowed, Polled};
+use wheelhouse_core::suggested_layout::{Content, LocalRecipe, RebindPolicy, ViewSpec};
 use wheelhouse_core::{Sidebar, WorkspaceId};
 
 struct Counting;
@@ -226,4 +228,40 @@ fn rotating_a_cached_overview_reuses_the_spatial_inputs() {
     assert_ne!(start, nav.pose().yaw);
     eprintln!("first spatial refresh {busy}, 1000 rotating frames {rotating}");
     assert_eq!(rotating, 0);
+}
+
+// A View that follows a selection costs an idle frame nothing: what it
+// follows, its item's draft and which of the two shows are read by borrow,
+// and a selection reported again unchanged is only compared.
+#[test]
+fn an_idle_frame_of_a_following_view_allocates_nothing() {
+    let mut sidebar = session();
+    let desk = local();
+    let list = ViewSpec { content: Content::Local(LocalRecipe::File { path: "/list".into() }), presentation: None, role: None };
+    sidebar.set_slot(desk, "u:0", list, RebindPolicy::Replace).unwrap();
+    let panel = sidebar.add_selection_slot(desk, "u:0", 0).unwrap();
+    let about = [entity("vessel", "gone"), entity("vessel", "v")];
+    let items: Vec<String> = (0..100).map(|n| format!("project:p/item:{n:03}")).collect();
+    let selection = |item| Selection { item, title: "Which file?", about: &about, text: "Which file is it in?" };
+    sidebar.select(desk, "u:0", Some(&selection(&items[0])));
+    sidebar.set_draft(&items[0], "the first");
+    let idle = allocations(|| {
+        for _ in 0..1000 {
+            assert!(!sidebar.select(desk, "u:0", Some(&selection(&items[0]))));
+            let (_, of, selected) = sidebar.followed(desk, &panel).unwrap();
+            black_box((sidebar.draft(&selected.unwrap().item), sidebar.selection_opens(desk, of)));
+            black_box(sidebar.following_shows(desk, of, 900.0, 700.0));
+            black_box(sidebar.content_revision());
+        }
+    });
+    // Its text is copied into what the last selection used.
+    let busy = allocations(|| {
+        for item in &items[1..] {
+            assert!(sidebar.select(desk, "u:0", Some(&selection(item))));
+        }
+    });
+    eprintln!("1000 idle frames: {idle} allocations; 99 changed selections: {busy}");
+    assert_eq!(idle, 0);
+    // The entities it is about are cloned, two strings each.
+    assert!(busy <= 99 * 2 * 3, "{busy}");
 }
