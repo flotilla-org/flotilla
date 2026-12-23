@@ -2,16 +2,13 @@
 //! running commands and touching files on this machine as a vessel's agent
 //! would in its vessel. Drydock's own agent is tested where its client is.
 use super::client::*;
-use super::{
-    super::{DirEntry, FileFollow},
-    AgentConnector, EntryKind,
-};
+use super::{AgentConnector, DirEntry, EntryKind, FileFollow, HostVesselAgent, VesselAgent};
 use async_trait::async_trait;
 use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use std::{
     collections::BTreeMap,
     io,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -24,6 +21,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// The digest-pinned tools image a [`MemoryLink`] names.
 pub(crate) const TOOLS_IMAGE: &str = "registry.test/drydock-tools@sha256:0000000000000000000000000000000000000000000000000000000000000000";
 
+/// Where a container's agent serves its sockets. On this machine it may be a live vessel's own.
+const RUN: &str = "/run/drydock";
+
 #[derive(Default)]
 pub(crate) struct MemoryAgent(Arc<Agent>);
 
@@ -35,13 +35,21 @@ pub(crate) struct Agent {
     /// Whom each command asked to run as, in order.
     users: Mutex<Vec<Option<flotilla_resources::EnvironmentUser>>>,
     /// Whom each directory was made for or given to.
-    directories: Mutex<BTreeMap<std::path::PathBuf, Option<flotilla_resources::EnvironmentUser>>>,
+    directories: Mutex<BTreeMap<PathBuf, Option<flotilla_resources::EnvironmentUser>>>,
+    /// The host's directory for its container's [`RUN`].
+    run: Option<PathBuf>,
     stopped: AtomicBool,
 }
 
 impl MemoryAgent {
     pub(crate) fn new() -> Arc<Self> {
         Arc::default()
+    }
+    /// The agent of a container whose run directory is mounted from `run`.
+    pub(crate) fn in_container(run: PathBuf) -> Arc<Self> {
+        let mut agent = Agent::default();
+        agent.run = Some(run);
+        Arc::new(Self(Arc::new(agent)))
     }
     /// The agent stops answering, as a dead one does.
     pub(crate) fn stop(&self) {
@@ -73,6 +81,9 @@ impl Agent {
             true => Err(io::Error::new(io::ErrorKind::ConnectionRefused, "memory agent stopped")),
             false => Ok(()),
         }
+    }
+    fn files(&self) -> HostVesselAgent {
+        HostVesselAgent::new(Arc::new(flotilla_provider_runtime::ProcessCommandRunner))
     }
     fn command(&self, exec: &Exec) -> tokio::process::Command {
         self.users.lock().expect("users").push(exec.user);
@@ -163,6 +174,7 @@ impl AgentClient for Agent {
     }
     async fn run_with_input(&self, exec: Exec, input: Vec<u8>, limit: usize) -> io::Result<Output> {
         self.live()?;
+        let _busy = flotilla_provider_runtime::busy::busy();
         let mut child = self.command(&exec).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn()?;
         let mut stdin = child.stdin.take().expect("piped stdin");
         let (written, output) = tokio::join!(
@@ -214,10 +226,13 @@ impl AgentClient for Agent {
         Ok(())
     }
     async fn list(&self, path: &Path) -> io::Result<Vec<DirEntry>> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, format!("the memory agent does not list {}", path.display())))
+        self.live()?;
+        let listed = self.files().list_dir(path).await.map_err(io::Error::other)?;
+        listed.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, path.display().to_string()))
     }
-    async fn follow_file(&self, path: &Path, _start: u64) -> io::Result<FileFollow> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, format!("the memory agent does not follow {}", path.display())))
+    async fn follow_file(&self, path: &Path, start: u64) -> io::Result<FileFollow> {
+        self.live()?;
+        self.files().follow_file(path, start).await.map_err(io::Error::other)
     }
     async fn read_bytes(&self, path: &Path, limit: u64) -> io::Result<Vec<u8>> {
         self.live()?;
@@ -277,16 +292,21 @@ impl AgentClient for Agent {
         let Endpoint::Unix(host) = endpoint else {
             return Err(io::Error::new(io::ErrorKind::Unsupported, "the memory agent reaches Unix endpoints only"));
         };
+        let unix = match (forward.unix.strip_prefix(RUN), &self.run) {
+            (Ok(socket), Some(run)) => run.join(socket),
+            (Ok(_), None) => return Err(io::Error::new(io::ErrorKind::PermissionDenied, "the memory agent has no run directory")),
+            (Err(_), _) => forward.unix,
+        };
         // As drydock's agent does, it makes the socket's directory itself.
-        if let Some(directory) = forward.unix.parent() {
+        if let Some(directory) = unix.parent() {
             use std::os::unix::fs::DirBuilderExt;
             match std::fs::DirBuilder::new().mode(0o700).create(directory) {
                 Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
                 _ => {}
             }
         }
-        let _ = std::fs::remove_file(&forward.unix);
-        let listener = tokio::net::UnixListener::bind(&forward.unix)?;
+        let _ = std::fs::remove_file(&unix);
+        let listener = tokio::net::UnixListener::bind(&unix)?;
         let task = tokio::spawn(async move {
             while let Ok((mut guest, _)) = listener.accept().await {
                 let host = host.clone();

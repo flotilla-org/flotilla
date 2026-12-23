@@ -143,6 +143,8 @@ mod ssh_host_harness;
 mod supervisor_turns;
 mod tender_events;
 mod terminal;
+#[cfg(unix)]
+mod vessel_agent;
 mod vessel_seats;
 mod work_credentials;
 
