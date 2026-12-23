@@ -4854,7 +4854,7 @@ void wheelhouse_settings_free(WheelhouseSettings *h);
 
 // Reads a setting as `want`, a WHEELHOUSE_SETTING_SWITCH to _TEXT. Returns
 // 0, with `out` zeroed, when the setting isn't of that type; a count may be
-// read as an amount, and any as text. With a NULL handle nothing is reported.
+// read as an amount, and any as text.
 uint32_t wheelhouse_setting_read(WheelhouseSettings *h,
                                  const WheelhouseSettingQuery *query,
                                  uint32_t want,

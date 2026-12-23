@@ -68,7 +68,7 @@ pub unsafe extern "C" fn wheelhouse_settings_free(h: *mut WheelhouseSettings) {
 
 /// Reads a setting as `want`, a WHEELHOUSE_SETTING_SWITCH to _TEXT. Returns
 /// 0, with `out` zeroed, when the setting isn't of that type; a count may be
-/// read as an amount, and any as text. With a NULL handle nothing is reported.
+/// read as an amount, and any as text.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_setting_read(
     h: *mut WheelhouseSettings,
@@ -100,10 +100,7 @@ pub unsafe extern "C" fn wheelhouse_setting_read(
         own: query.own != 0,
         declared: query.declared.as_ref().copied(),
     };
-    let mut unheard = Settings::default();
-    let quiet = h.is_null();
-    let settings = if quiet { &mut unheard } else { &mut (*h).0 };
-    let Ok(reading) = settings.read(&asked) else { return 0 };
+    let Ok(reading) = (*h).0.read(&asked) else { return 0 };
     let out = &mut *out;
     match reading.value {
         Value::Switch(on) => out.on = on as u32,
@@ -111,7 +108,7 @@ pub unsafe extern "C" fn wheelhouse_setting_read(
         Value::Amount(amount) => out.amount = amount,
         Value::Text(text) => out.text = reading.level.map_or(Text::borrowed(text), |level| query.saved[level as usize]),
     }
-    if let Some(message) = reading.message.filter(|_| !quiet) {
+    if let Some(message) = reading.message {
         out.message = Text::borrowed(message);
     }
     1

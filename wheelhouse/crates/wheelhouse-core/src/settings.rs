@@ -14,9 +14,9 @@ mod table;
 mod tests;
 
 use crate::FastHashMap;
-pub use number::{read_amount, read_count, read_switch};
+use number::{read_amount, read_count, read_switch};
 pub use schema::schemas;
-pub use table::SCOPES;
+use table::SCOPES;
 
 /// What a setting holds, with its default and the range a slider gives it.
 /// A saved value outside the range is still used.
@@ -172,7 +172,7 @@ pub struct Scope {
 }
 
 /// `name` as `scope` or a scope it inherits has it.
-pub fn find(scope: &str, name: &str) -> Option<&'static Setting> {
+fn find(scope: &str, name: &str) -> Option<&'static Setting> {
     static INDEX: OnceLock<FastHashMap<(&str, &str), &Setting>> = OnceLock::new();
     let index = INDEX.get_or_init(|| {
         let mut index = FastHashMap::default();
