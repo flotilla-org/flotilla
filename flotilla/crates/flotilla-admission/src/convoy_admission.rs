@@ -27,8 +27,8 @@ use flotilla_protocol::result_set::ConvoyChangeRequest;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::{
     AgentOverride, CanonicalHostId, CommandValue, ConvoyNaming, ConvoyStartIntent, EnvironmentId, FulfilmentAllocation,
-    FulfilmentAllocationCandidate, PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate, PrincipalRef,
-    SourceKind, ViewAddress,
+    FulfilmentAllocationCandidate, LifecycleReading, PlacementDecision, PlacementRefusal, PlacementTargetHost, PlacementViableCandidate,
+    PrincipalRef, SourceKind, ViewAddress,
 };
 use flotilla_provider_runtime::{CommandRunner, ObservationError};
 use flotilla_resources::account_access::PendingBinding;
