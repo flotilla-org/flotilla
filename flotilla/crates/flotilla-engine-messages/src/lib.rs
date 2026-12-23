@@ -17,6 +17,7 @@ pub mod framing;
 pub mod held_roles;
 pub mod keyed_reads;
 mod moot;
+mod phase_changes;
 pub mod ports;
 mod principal_roles;
 pub mod records;
@@ -1672,7 +1673,7 @@ impl MessagePrimitives {
 
     /// Records that `consumer` took message `id` by `transport`, its receipt and then its deliver:
     /// whether the message is the consumer's, or had ended first, as one withdrawn meanwhile has.
-    /// The sweep delivers a committed receipt too (#4310), so a deliver refused because the sweep's
+    /// The sweep delivers a committed receipt too, so a deliver refused because the sweep's
     /// came first is a message taken.
     pub async fn receive_delivered(&self, consumer: &Receiver, id: &str, transport: Transport) -> Result<bool, String> {
         let taken = match self.inbox.receive(consumer, id, transport).await {

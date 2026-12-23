@@ -1012,3 +1012,77 @@ async fn a_graceful_stop_records_the_receipt_of_a_turn_in_flight() {
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1);
     tokio::time::timeout(Duration::from_secs(1), task).await.expect("delivery ends at the stop").expect("delivery task");
 }
+
+// Behaviour: a message that waits for another crew's phase settles once the crew reaches it,
+// though no commit writes a phase: one is reached as the crew's session starts to run, the other
+// by a note its home holds only in memory.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_on_a_crews_phase_settles_when_its_session_or_its_notes_reach_it() {
+    use flotilla_crew::leaf_engine::Party;
+    use flotilla_protocol::{Leaf, LeafAddress, LeafOperator};
+    let crew = engine_crew("claude-code", lossy_pool()).await;
+    let watched = admit_convoy(
+        &crew.daemon,
+        flotilla_engine_convoys_testkit::convoy(
+            NAMESPACE,
+            "watched",
+            ConvoySpec::builder().workflow_ref("test".into()).project_ref(NAMESPACE.into()).build(),
+            flotilla_engine_convoys_testkit::single_agent("coder"),
+        ),
+    )
+    .await;
+    let session = request_crew_session(&crew.daemon, &crew.profile, "claude-code", &watched, "watched-agent");
+    let reaches = |phase: &str| Leaf {
+        address: LeafAddress::Work { convoy: watched.clone(), work: "work".into() },
+        field_path: ".crew.coder.phase".into(),
+        operator: LeafOperator::Equal,
+        literal: phase.into(),
+    };
+    let messages: &dyn flotilla_messaging::EngineMessages = crew.primitives.as_ref();
+    let sender = Party::fleet("turn-rules").inbox(messages, NAMESPACE, NAMESPACE).await.expect("the sender's inbox");
+    let person = Party::Person("alice".into()).inbox(messages, NAMESPACE, NAMESPACE).await.expect("a person's inbox");
+    for phase in ["Working", "Stalled"] {
+        let mut intent = flotilla_messaging::Intent::new(sender.clone(), person.clone(), MessageRelation::System, phase);
+        let condition = flotilla_resources::address::leaf_condition(&reaches(phase), Some(NAMESPACE), &[]).expect("a condition");
+        intent.expectation = flotilla_messaging::IntentExpectation::Outcome { condition };
+        crew.daemon.publish_message(NAMESPACE, phase, &intent).await.expect("send");
+    }
+    let settled = async || {
+        // Long enough for every pass a change wakes; nothing here waits on time.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+        let mut settled = Vec::new();
+        for name in ["Working", "Stalled"] {
+            let message = crew.primitives.view_for_person(NAMESPACE, name).await.expect("message view");
+            if message.object.status.is_some_and(|status| status.phase == MessagePhase::OutcomeMet) {
+                settled.push(name);
+            }
+        }
+        settled
+    };
+    let delivery = tokio::spawn(crew.delivery().run(Arc::new(ControllerLoadMetrics::default())));
+    assert!(settled().await.is_empty(), "the crew has not started");
+
+    run_crew_session(&crew.daemon, "claude-code", &session, "watched-agent");
+    assert_eq!(settled().await, ["Working"], "its session runs");
+
+    let stall = flotilla_resources::StalledCondition {
+        leaves: vec![reaches("Done")],
+        maker: None,
+        evidence: "stopped".into(),
+        source: flotilla_resources::StallEvidenceSource::Crew,
+        cause: None,
+        began_at: crew.now(),
+        rung: flotilla_resources::StallRung::Operator,
+        supervisor: None,
+        supervision_message: None,
+        supervision_index: None,
+        supervision_exhausted: false,
+        reason: None,
+        proposed_disposition: None,
+        nudge_history: Vec::new(),
+    };
+    let reads = crew.daemon.lifecycle_reads();
+    reads.convoys().expect("convoys").memory().update(&watched, |notes| notes.stalls.set(stall));
+    assert_eq!(settled().await, ["Working", "Stalled"], "its home notes the stall");
+    delivery.abort();
+}

@@ -203,11 +203,27 @@ struct Causes {
     heard: bool,
     /// A held turn's agent showed it took a turn up.
     evidence: bool,
+    /// The notes on a convoy an open message has a condition on changed.
+    noted: bool,
+}
+
+/// Resolves once the notes change on a convoy that one of the `open` messages has a condition on.
+async fn noted(notes: &mut Option<tokio::sync::broadcast::Receiver<String>>, open: &OpenMessages) {
+    use tokio::sync::broadcast::error::RecvError;
+    while let Some(changes) = notes {
+        match changes.recv().await {
+            Ok(launch) if open.conditional_on(&launch) => return,
+            Ok(_) => {}
+            Err(RecvError::Lagged(_)) => return,
+            Err(RecvError::Closed) => *notes = None,
+        }
+    }
+    std::future::pending().await
 }
 
 impl Default for Causes {
     fn default() -> Self {
-        Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false }
+        Self { all: true, kinds: BTreeSet::new(), heard: false, evidence: false, noted: false }
     }
 }
 
@@ -347,6 +363,9 @@ impl MessageDelivery {
         stops.running.store(true, std::sync::atomic::Ordering::SeqCst);
         let mut stop = stops.requested.subscribe();
         let mut failures = 0_u32;
+        // A convoy's phases also follow notes held only in memory, which no commit tells of.
+        let reads = self.state.daemon.lifecycle_reads();
+        let mut notes = reads.convoys().ok().map(|convoys| convoys.memory().subscribe());
         loop {
             metrics.wakes.increment();
             metrics.woke("pass");
@@ -381,6 +400,9 @@ impl MessageDelivery {
                 () = wake.notified() => {}
                 () = self.taken.woken() => {}
                 Ok(()) = self.logs_ended.changed() => {}
+                () = noted(&mut notes, &self.open) => {
+                    self.causes.lock().unwrap_or_else(std::sync::PoisonError::into_inner).noted = true;
+                }
                 () = async {
                     match next {
                         Some(wait) => tokio::time::sleep(wait).await,
@@ -603,6 +625,7 @@ impl MessageDelivery {
             || collected
             || rebinding
             || causes.heard
+            || causes.noted
             || admitted
             || touched(&self.kinds.receipts)
             || touched(&self.kinds.conditions)
@@ -1484,7 +1507,7 @@ struct DeliveryKinds {
     /// The session, feeder, vessel and convoy launches role routing reads.
     routing: BTreeSet<flotilla_schema::KindCode>,
     /// The convoys whose ends withdraw messages pending to their seats, and the records the
-    /// conditions read.
+    /// conditions read, those a convoy's phases are composed from among them.
     conditions: BTreeSet<flotilla_schema::KindCode>,
 }
 
@@ -1506,6 +1529,8 @@ impl DeliveryKinds {
         routing.insert(Resource::<Convoy>::CODE);
         routing.extend(reads.feeders().map(|feeders| feeders.codes()).unwrap_or_default());
         routing.extend(reads.vessels().map(|vessels| vessels.codes()).unwrap_or_default());
+        let mut conditions = routing.clone();
+        conditions.extend([forge_observation::ChangeRequestRecord::CODE, forge_observation::IssueRecord::CODE, ArtifactRecord::CODE]);
         Self {
             roles: BTreeSet::from([FleetDesignationDefinition::CODE]),
             people: BTreeSet::from([ProjectDefinition::CODE]),
@@ -1515,12 +1540,7 @@ impl DeliveryKinds {
             agents: BTreeSet::from([Resource::<AgentSession>::CODE]),
             terminals,
             routing,
-            conditions: BTreeSet::from([
-                Resource::<Convoy>::CODE,
-                forge_observation::ChangeRequestRecord::CODE,
-                forge_observation::IssueRecord::CODE,
-                ArtifactRecord::CODE,
-            ]),
+            conditions,
         }
     }
 

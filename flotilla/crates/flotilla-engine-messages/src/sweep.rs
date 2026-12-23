@@ -6,8 +6,8 @@
 //! home's open messages, and notes the replies and supersessions that name
 //! them. It keeps which records each open message waits on and when each is
 //! next due, so a sweep reads only the open messages something happened to:
-//! one written, answered, taken or superseded, one whose convoy or condition's
-//! subject was written, one whose inbox was bound or unbound, one now due, and
+//! one written, answered, taken or superseded, one whose convoy or a record its condition's
+//! subject is composed from was written, one whose inbox was bound or unbound, one now due, and
 //! one an earlier sweep could not finish.
 
 use std::{
@@ -17,7 +17,10 @@ use std::{
 
 use flotilla_address::Address;
 use flotilla_engine_store::views::Views;
-use flotilla_resources::convoy::engine::{convoy_records, launch_address, seat_address};
+use flotilla_resources::{
+    convoy::engine::{convoy_records, launch_address, seat_address},
+    lifecycle_reads::LifecycleReads,
+};
 use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::{
@@ -29,12 +32,17 @@ use flotilla_state_machines::{
         },
         person::Person,
         service::Service,
-        vessel::Vessel,
     },
     Ref, Resource, Source,
 };
 
-use super::{awaiting::AwaitingReplies, moot, roles::FleetRoles, MessagePrimitives};
+use super::{
+    awaiting::AwaitingReplies,
+    moot,
+    phase_changes::{Changed, PhaseChanges},
+    roles::FleetRoles,
+    MessagePrimitives,
+};
 use flotilla_inbox::{InboxBackend, Observations};
 
 /// How many messages one sweep withdraws because they no longer tell a person anything.
@@ -146,6 +154,8 @@ pub struct OpenMessages {
     until_ended: Keyed<String>,
     /// The open messages with a condition on each record, by the record's name.
     conditional: Keyed<String>,
+    /// The convoy launches whose composed phases changed, once their changes are followed.
+    phases: Option<PhaseChanges>,
     /// What each open message to a person says, the latest of each.
     told: moot::Told,
     /// How many of the inboxes' bindings and unbindings were followed.
@@ -205,6 +215,8 @@ struct LogSources {
     service: Arc<flotilla_schema_sqlite::stream::Service>,
     awaiting: Arc<AwaitingReplies>,
     world: Arc<super::GateWorld>,
+    /// None until composition installs them; no condition is read before then either.
+    lifecycle: Option<Arc<dyn LifecycleReads>>,
 }
 
 impl LogSources {
@@ -214,6 +226,7 @@ impl LogSources {
             service: Arc::clone(primitives.service()),
             awaiting: Arc::clone(primitives.awaiting()),
             world: Arc::clone(primitives.world()),
+            lifecycle: primitives.keyed_reads().lifecycle().ok(),
         }
     }
 }
@@ -252,7 +265,36 @@ impl OpenMessages {
         refreshed
     }
 
+    /// Whether an open message has a condition on convoy launch `launch`.
+    pub fn conditional_on(&self, launch: &str) -> bool {
+        self.conditional.names.contains_key(launch)
+    }
+
+    /// Makes due the messages with a condition on a launch whose composed phases may have changed.
+    fn follow_phases(&mut self, reads: &dyn LifecycleReads) {
+        let wants = !self.conditional.names.is_empty();
+        let changed = match &mut self.phases {
+            Some(phases) => phases.pass(reads, wants).unwrap_or_else(|error| {
+                tracing::debug!(%error, "the convoys' changes could not be read; every condition is looked at again");
+                Changed::Any
+            }),
+            None => {
+                self.phases = PhaseChanges::open(reads);
+                Changed::Any
+            }
+        };
+        match changed {
+            Changed::Launches(launches) => {
+                self.due.extend(launches.iter().flat_map(|launch| self.conditional.named(launch.as_str())).cloned());
+            }
+            Changed::Any => self.due.extend(self.conditional.keys.keys().cloned()),
+        }
+    }
+
     fn refresh_from(&mut self, primitives: &LogSources) -> Result<(), String> {
+        if let Some(reads) = &primitives.lifecycle {
+            self.follow_phases(reads.as_ref());
+        }
         let own = primitives.home.clone();
         let views = Views::of(&primitives.service.store()).map_err(|error| error.to_string())?;
         let read = views.read().map_err(|error| error.to_string())?;
@@ -260,7 +302,6 @@ impl OpenMessages {
             Resource::<Message>::CODE,
             Resource::<AwaitingReply>::CODE,
             Resource::<Convoy>::CODE,
-            Resource::<Vessel>::CODE,
             Resource::<AgentSession>::CODE,
             Resource::<Person>::CODE,
             Resource::<Service>::CODE,
@@ -303,17 +344,12 @@ impl OpenMessages {
             } else if [Resource::<AgentSession>::CODE, Resource::<Person>::CODE, Resource::<Service>::CODE].contains(&identity.kind) {
                 let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
                 self.receipts(&views, &own, &identity, since)?;
-            } else if identity.kind == Resource::<Vessel>::CODE {
-                if let Some(vessel) = read.get::<Resource<Vessel>>(&identity.name, &identity.home) {
-                    self.due.extend(self.conditional.named(vessel.spec().convoy.name.as_str()).cloned());
+            } else if identity.kind == Resource::<Convoy>::CODE {
+                if read.get::<Resource<Convoy>>(&identity.name, &identity.home).is_none_or(|convoy| ended(convoy.label())) {
+                    self.due.extend(self.until_ended.named(&identity.name).cloned());
                 }
             } else {
                 self.due.extend(self.conditional.named(&identity.name).cloned());
-                if identity.kind == Resource::<Convoy>::CODE
-                    && read.get::<Resource<Convoy>>(&identity.name, &identity.home).is_none_or(|convoy| ended(convoy.label()))
-                {
-                    self.due.extend(self.until_ended.named(&identity.name).cloned());
-                }
             }
         }
         // A home loaded from a checkpoint names no change before it.
