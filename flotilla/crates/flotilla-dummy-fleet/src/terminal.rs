@@ -895,15 +895,9 @@ mod tests {
                 FakeDaemon::serve(&fleet, "env-a", "https://forge.dummy.invalid/dummy/fleet/pulls/", handoff_refusals).await;
             let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
             let working = || fleet.sessions.get(SESSION).expect("session").working();
-            pool.ensure_session(
-                SESSION,
-                "flotilla-dummy-crew",
-                &ExecutionEnvironmentPath::new("/tmp"),
-                &launch_environment(&script),
-                &[],
-            )
-            .await
-            .expect("launch");
+            pool.ensure_session(SESSION, "flotilla-dummy-crew", &ExecutionEnvironmentPath::new("/tmp"), &launch_environment(&script), &[])
+                .await
+                .expect("launch");
             assert!(working(), "the launch prompt is the first turn");
 
             let expected = expected_commands(&script, handoff_refusals, failed, stalled);
@@ -1006,15 +1000,9 @@ mod tests {
             FakeDaemon::serve(&fleet, "env-a", "https://fake-forge.test:3443/github/flotilla-org/flotilla/pulls/", 0).await;
         let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
         let script = CrewScript::coder(None, "flotilla-org/flotilla".into());
-        pool.ensure_session(
-            SESSION,
-            "flotilla-dummy-crew",
-            &ExecutionEnvironmentPath::new("/tmp"),
-            &launch_environment(&script),
-            &[],
-        )
-        .await
-        .expect("launch");
+        pool.ensure_session(SESSION, "flotilla-dummy-crew", &ExecutionEnvironmentPath::new("/tmp"), &launch_environment(&script), &[])
+            .await
+            .expect("launch");
         assert_eq!(next(&mut recorded).await, "stall:resume", "a refused open stalls after its retries");
         assert_eq!(fake.refusals().1, 3, "each attempt reached the forge and was refused");
         let repo = RepoRef::new("github", "flotilla-org", "flotilla");
