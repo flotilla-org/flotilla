@@ -7,6 +7,8 @@
 //! next launch, and each checkout names the launch it was made from. Nothing here is stored in
 //! this shape.
 
+use std::collections::BTreeMap;
+
 use crate::lifecycle_reads::RecordChange;
 use flotilla_protocol::LifecycleReading;
 
@@ -25,6 +27,8 @@ pub struct CloneRecord {
     /// When this launch was requested.
     pub requested_at: chrono::DateTime<chrono::Utc>,
     pub reading: LifecycleReading,
+    /// It gave up because its remote refused this host access to the repository.
+    pub refused: bool,
     /// The remote's default branch, as the launch found it when it was realised.
     pub default_branch: Option<String>,
 }
@@ -34,6 +38,36 @@ impl CloneRecord {
     pub fn clone_name(&self) -> &str {
         launched(&self.name)
     }
+}
+
+/// What is said of clone launch `launch` of `url` on `host`, which gave up for `cause`.
+pub fn gave_up(launch: &str, url: &str, host: &str, cause: &str) -> String {
+    format!("clone {launch} of {url} on {host} gave up: {cause}")
+}
+
+/// The newest of `launches`, all held at one home, by the clone each is a launch of.
+pub fn newest_launches(launches: Vec<CloneRecord>) -> BTreeMap<String, CloneRecord> {
+    newest(launches, |launch| launch.clone_name().to_owned())
+}
+
+/// The refused launches among `launches` that still stand, by the environment each is in: of the
+/// clones of one repository there, the launch requested last, when it was refused.
+pub fn standing_refusals(launches: Vec<CloneRecord>) -> BTreeMap<String, CloneRecord> {
+    let mut newest = newest(launches, |launch| launch.spec.env_ref.clone());
+    newest.retain(|_, launch| launch.refused);
+    newest
+}
+
+fn newest(launches: Vec<CloneRecord>, group: impl Fn(&CloneRecord) -> String) -> BTreeMap<String, CloneRecord> {
+    let order = |record: &CloneRecord| (record.requested_at, crate::launch_name::LaunchName::number_of(&record.name));
+    let mut newest = BTreeMap::<String, CloneRecord>::new();
+    for launch in launches {
+        let group = group(&launch);
+        if newest.get(&group).is_none_or(|held| order(held) < order(&launch)) {
+            newest.insert(group, launch);
+        }
+    }
+    newest
 }
 
 /// The clone a launch (`<clone>#<n>`) is of; a name with no launch number is a clone's own.

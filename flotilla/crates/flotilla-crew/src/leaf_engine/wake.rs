@@ -1470,7 +1470,9 @@ fn checkout_dependency(checkout: &str) -> String {
 /// its next try stands for it: a retrying clone stalls once it has not tried again within the
 /// ceiling's duration (it waits on a fact that has not come).
 ///
-/// A launch whose attempts are spent, or that gave up, has no next try: its launch's request time
+/// A launch that gave up has no row: its checkout gives up with it, and so does the vessel.
+///
+/// A launch whose attempts are spent has no next try: its launch's request time
 /// (`requested`) stands for its first failure. The retry is read from the launch alone, never from
 /// the pass's clock, so every pass over an unchanged launch reads the same row and the stall noted
 /// from it is noted once (#4848): a time read afresh made each pass's note a new one, whose write
@@ -1487,7 +1489,6 @@ fn clone_retry(reading: &LifecycleReading, requested: DateTime<Utc>) -> Option<C
             first_failure_at: requested,
             disposition: ControllerRetryDisposition::Retryable { next_attempt_at: requested },
         }),
-        LifecycleReading::GaveUp { cause } => Some(ControllerRetry::terminal(None, requested, cause.clone())),
         _ => None,
     }
 }
@@ -1571,7 +1572,7 @@ mod clone_retry_tests {
 
     // Each clone reading's stall evidence: a fresh retry none, a retry that has not tried again
     // within the ceiling's duration and a launch whose attempts are spent "retrying without
-    // progress", a launch that gave up its cause, and a ready clone no row.
+    // progress", and a launch that gave up, or a ready clone, no row.
     #[test]
     fn clone_readings_judge_as_controller_retries() {
         let now = "2026-08-23T14:00:00Z".parse::<chrono::DateTime<Utc>>().expect("instant");
@@ -1585,7 +1586,7 @@ mod clone_retry_tests {
             Some(Some("retrying without progress".into()))
         );
         assert_eq!(stall(LifecycleReading::Exhausted { cause: "network".into() }), Some(Some("retrying without progress".into())));
-        assert_eq!(stall(LifecycleReading::GaveUp { cause: "repository not found".into() }), Some(Some("repository not found".into())));
+        assert_eq!(stall(LifecycleReading::GaveUp { cause: "repository not found".into() }), None);
         assert_eq!(stall(LifecycleReading::Ready { identity: "/clone".into() }), None);
         assert_eq!(stall(LifecycleReading::InProgress), None);
     }

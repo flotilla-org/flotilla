@@ -37,7 +37,7 @@ use crate::{
     stored::{
         clone::{CloneFacts, CloneKind, CloneRequest},
         environment::EnvironmentKind,
-        host::{HostObservation, Value},
+        host::{HostObservation, HostRecord, Value},
     },
 };
 
@@ -62,6 +62,9 @@ pub enum CloneFailure {
     Transport,
     /// The host's disk is full.
     DiskFull,
+    /// The remote refused this host access to the repository: another try on the same credential
+    /// cannot succeed.
+    Refused,
     /// Its inputs are wrong: another try on the same inputs cannot succeed.
     Misconfigured,
     /// Anything else.
@@ -74,18 +77,17 @@ pub fn classify(message: &str) -> CloneFailure {
     let any = |needles: &[&str]| needles.iter().any(|needle| message.contains(needle));
     if any(&["no space left on device", "disk quota exceeded"]) {
         CloneFailure::DiskFull
+    } else if any(&["already exists but is not a reusable clone", "already exists with origin", "does not appear to be a git repository"]) {
+        CloneFailure::Misconfigured
     } else if any(&[
-        "already exists but is not a reusable clone",
-        "already exists with origin",
         "repository not found",
-        "does not appear to be a git repository",
         "authentication failed",
         "could not read username",
         "permission denied (publickey",
         "the requested url returned error: 403",
         "the requested url returned error: 404",
     ]) {
-        CloneFailure::Misconfigured
+        CloneFailure::Refused
     } else if any(&[
         "could not resolve host",
         "could not resolve hostname",
@@ -137,6 +139,13 @@ pub(crate) fn environment_host(read: &Reading, name: &str, home: &str) -> Option
     host_provider(&found.value.spec().provider).map(|(host, _)| host.to_owned())
 }
 
+/// The name a person knows the host of environment `name` by: its display name, else its record's.
+pub(crate) fn environment_host_name(read: &Reading, name: &str, home: &str) -> Option<String> {
+    let host = environment_host(read, name, home)?;
+    let display = read.get::<HostRecord>(&host, home).map(|found| found.value.display_name.to_string());
+    Some(display.filter(|display| !display.is_empty()).unwrap_or(host))
+}
+
 #[async_trait]
 impl<R> Actuator<CloneKind> for CloneActuator<R>
 where
@@ -169,6 +178,7 @@ where
                 Ok(request.path.to_string())
             }
             Err(message) => Err(match classify(&message) {
+                CloneFailure::Refused => ProviderFailure::new(Cause::new(CauseCategory::Refused, message), false),
                 CloneFailure::Misconfigured => ProviderFailure::new(Cause::new(CauseCategory::Misconfigured, message), false),
                 CloneFailure::Transport => {
                     if let Some(remote) = remote_host(&request.url) {
@@ -228,7 +238,7 @@ mod tests {
         assert_eq!(classify("fatal: unable to access 'https://h/r/': Could not resolve host: h"), CloneFailure::Transport);
         assert_eq!(classify("ssh: connect to host h port 22: Connection refused"), CloneFailure::Transport);
         assert_eq!(classify("error: could not write: No space left on device"), CloneFailure::DiskFull);
-        assert_eq!(classify("remote: Repository not found."), CloneFailure::Misconfigured);
+        assert_eq!(classify("remote: Repository not found."), CloneFailure::Refused);
         assert_eq!(classify("clone target /w/r already exists with origin x, expected y"), CloneFailure::Misconfigured);
         assert_eq!(classify("fatal: early EOF"), CloneFailure::Other);
     }
