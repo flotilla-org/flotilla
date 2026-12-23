@@ -579,7 +579,7 @@ impl MessagePrimitives {
     /// - a passed deadline expires it, with the bound consumer's host's stream
     ///   watermark as `AppliedThrough` (a consumer homed here is applied through now);
     /// - an inbox left unbound past its threshold drops it as undeliverable; one whose crew runs at
-    ///   another home is bound there.
+    ///   another home is bound there, and unbound since that crew's last session ended.
     ///
     /// A refused edge is evidence not yet observed; the next sweep retries.
     pub async fn sweep(&self, namespace: &str, now: Timestamp, index: &mut OpenMessages) -> Result<SweepReport, String> {
@@ -657,14 +657,20 @@ impl MessagePrimitives {
         let state = message.state().clone();
         // While its inbox is unbound, since when: a bound inbox's message is never undeliverable,
         // so its drop is not tried, pass after pass (#4869); its unbinding rebinds and sweeps.
-        let unbound = match binding {
+        let mut unbound = match binding {
             Some(InboxBinding::Unbound { since }) if state == MessageState::Pending => Some(since.max(message.since())),
             _ => None,
         };
-        let bound_at = match unbound {
-            Some(_) => self.running_elsewhere(&spec.inbox)?,
-            None => BTreeSet::new(),
-        };
+        let mut bound_at = BTreeSet::new();
+        if let Some(since) = &mut unbound {
+            for session in self.sessions_holding(&spec.inbox)? {
+                match session.ended {
+                    Some(ended) => *since = (*since).max(ended),
+                    None if session.home != self.home() => _ = bound_at.insert(session.home),
+                    None => {}
+                }
+            }
+        }
         let unbound = unbound.filter(|_| bound_at.is_empty());
         // Dropped as undeliverable once strictly past the threshold, and expired past the deadline.
         let undeliverable = unbound.map(|since| since.saturating_add(spec.unbound_after).saturating_add(1));

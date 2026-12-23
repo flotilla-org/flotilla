@@ -11,7 +11,7 @@ use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::views::{Found, ViewRead};
 use flotilla_inbox::{InboxBackend, Observations, Rules};
 use flotilla_resources::convoy::engine::{convoy_records, seat_address, standing_name};
-use flotilla_schema::{reads::carry, CreatedAt};
+use flotilla_schema::{reads::carry, CreatedAt, Timestamp};
 use flotilla_schema_sqlite::StoreError;
 use flotilla_state_machines::{
     machines::{
@@ -23,8 +23,6 @@ use flotilla_state_machines::{
     Ref, Resource, Source, Transport, WriteError,
 };
 
-use futures::TryStreamExt;
-
 use super::MessagePrimitives;
 
 /// One session of a crew.
@@ -34,7 +32,8 @@ pub struct CrewSession {
     /// The home of the host it runs at.
     pub home: String,
     pub created_at: CreatedAt,
-    pub ended: bool,
+    /// When it ended, if it has.
+    pub ended: Option<Timestamp>,
 }
 
 /// A message waiting for a crew.
@@ -65,7 +64,7 @@ fn sessions_of(read: &ViewRead, convoy: &ConvoyId, role: &str) -> Result<Vec<Cre
         .map(|session| CrewSession {
             home: session.home.to_string(),
             created_at: session.created_at,
-            ended: session.value.state().end_reason().is_some(),
+            ended: session.value.state().end_reason().map(|_| session.value.since()),
             name: session.name,
         })
         .collect();
@@ -130,12 +129,6 @@ impl MessagePrimitives {
         sessions_holding(&self.read().map_err(|error| error.to_string())?, inbox)
     }
 
-    /// The other homes where a crew that holds `inbox` runs now, as this one has heard.
-    pub(crate) fn running_elsewhere(&self, inbox: &Address) -> Result<BTreeSet<String>, String> {
-        let sessions = self.sessions_holding(inbox)?;
-        Ok(sessions.into_iter().filter(|session| !session.ended && session.home != self.home).map(|session| session.home).collect())
-    }
-
     /// The messages waiting in `inboxes` that crew session `consumer` here may be given now,
     /// whichever home stores them, in the order they were sent. While a session of its crew at
     /// another home has not ended, that session may take what it was given: until then this one is
@@ -157,47 +150,30 @@ impl MessagePrimitives {
             _ => Vec::new(),
         };
         let mut due = Due::default();
-        let mut waiting = Vec::new();
-        if crew.iter().any(|session| session.home != self.home) {
-            let others: Vec<_> = crew.iter().filter(|session| session.home != self.home && !session.ended).collect();
-            if others.iter().any(|session| session.created_at > own.created_at) {
-                return Ok(due);
+        let others: Vec<_> = crew.iter().filter(|session| session.home != self.home && session.ended.is_none()).collect();
+        if others.iter().any(|session| session.created_at > own.created_at) {
+            return Ok(due);
+        }
+        let mut waiting = self.waiting_at(&read, inboxes, &crew, held)?;
+        for home in read.homes().filter(|_| !held.is_empty()) {
+            for inbox in inboxes {
+                let pending =
+                    read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
+                due.held.extend(pending.into_iter().filter(|name| held.contains(*name)).map(|name| MessageRef::new(name, home)));
             }
-            waiting = self.waiting_at(&read, inboxes, &crew, read.homes())?;
-            let ready = |at: CreatedAt, home: &str| others.is_empty() || (home == self.home && at > own.created_at);
+        }
+        if !others.is_empty() {
+            let ready = |at: CreatedAt, home: &str| home == self.home && at > own.created_at;
             if self.settling(others.iter().copied()) {
                 let first_held = waiting.iter().position(|(at, waiting)| !ready(*at, &waiting.message.home));
                 waiting.truncate(first_held.unwrap_or(waiting.len()));
             }
             waiting.retain(|(at, waiting)| ready(*at, &waiting.message.home));
-        } else {
-            // The inbox here knows every receipt for its own, as no session elsewhere has any.
-            let mut latest = CreatedAt(i64::MIN);
-            for inbox in inboxes {
-                let mut pending = self.inbox.pending(inbox, consumer, rules).await.map_err(|error| error.to_string())?;
-                while let Some(item) = pending.try_next().await.map_err(|error| error.to_string())? {
-                    let message = MessageRef::new(item.message.as_str(), self.home.as_str());
-                    if item.mode != Transport::Turn {
-                        // Received as it was read.
-                        self.note(consumer, &message, item.mode, false).await;
-                    } else if held.contains(&item.message) {
-                        due.held.push(message);
-                    } else if let Some(resource) = self.message(&item.message).await.map_err(|error| error.to_string())? {
-                        // A pending message's state is as old as it is.
-                        latest = latest.max(CreatedAt(resource.since().0));
-                        waiting.push((latest, Waiting { message, resource }));
-                    }
-                }
-            }
-            waiting.extend(self.waiting_at(&read, inboxes, &crew, read.homes().filter(|home| *home != self.home))?);
-            waiting.sort_by_key(|(at, _)| *at);
         }
         for (_, waiting) in waiting {
             let mode = flotilla_inbox::mode_of(&waiting.message.name, waiting.resource.spec(), rules);
             if mode != Transport::Turn {
-                self.note(consumer, &waiting.message, mode, true).await;
-            } else if held.contains(&*waiting.message.name) {
-                due.held.push(waiting.message);
+                self.note(consumer, &waiting.message, mode).await;
             } else {
                 due.turns.push(waiting);
             }
@@ -211,23 +187,15 @@ impl MessagePrimitives {
         sessions.all(|session| session.home == self.home || followed.contains(&session.home))
     }
 
-    /// Records the delivery of `message`, which its rule only notes, and its receipt where `receive`.
-    async fn note(&self, consumer: &Receiver, message: &MessageRef, mode: Transport, receive: bool) {
-        let received = if receive { self.receive(consumer, message, mode).await } else { Ok(()) };
-        let noted = match received {
+    /// Records the receipt and delivery of `message`, which its rule only notes.
+    async fn note(&self, consumer: &Receiver, message: &MessageRef, mode: Transport) {
+        let noted = match self.receive(consumer, message, mode).await {
             Ok(()) => self.record_delivery(consumer, message, mode).await,
             Err(error) => Err(error),
         };
         if let Err(error) = noted {
             tracing::warn!(message_id = %message.name, %error, "a notify or mute message was not received");
         }
-    }
-
-    /// `message` as its home's records have it here.
-    pub fn at_its_home(&self, message: &MessageRef) -> Result<Option<Waiting>, String> {
-        let read = self.read().map_err(|error| error.to_string())?;
-        let held = read.get::<Resource<Message>>(&message.name, &message.home);
-        Ok(held.map(|held| Waiting { message: message.clone(), resource: Resource::clone(&held) }))
     }
 
     /// The messages waiting in the inboxes of the crew that session `name` here is of.
@@ -239,29 +207,29 @@ impl MessagePrimitives {
             (Some(convoy), Some(role)) => sessions_of(&read, convoy, role)?,
             _ => Vec::new(),
         };
-        Ok(self.waiting_at(&read, &inboxes, &crew, read.homes())?.into_iter().map(|(_, waiting)| waiting).collect())
+        Ok(self.waiting_at(&read, &inboxes, &crew, &BTreeSet::new())?.into_iter().map(|(_, waiting)| waiting).collect())
     }
 
-    /// The messages pending at `homes` in `inboxes` for `crew` that no session received, each with when it
-    /// was sent, in that order: a home's own in the order it admitted them.
-    fn waiting_at<'a>(
+    /// The messages pending at every home in `inboxes` for `crew` that no session received, but those
+    /// `held`, which are not read, each with when it was sent, in that order: a home's own in the order it admitted them.
+    fn waiting_at(
         &self,
         read: &ViewRead,
         inboxes: &BTreeSet<Address>,
         crew: &[CrewSession],
-        homes: impl Iterator<Item = &'a str>,
+        held: &BTreeSet<String>,
     ) -> Result<Vec<(CreatedAt, Waiting)>, String> {
         let first = crew.first().map(|session| session.created_at);
         let mut waiting = Vec::new();
-        for home in homes {
+        for home in read.homes() {
             for inbox in inboxes {
                 // Another crew may have held a project's role before this one, where this one never ran.
                 let seat = inbox.get(AddressKind::Convoy).is_some();
                 let ran_there = home == self.home || crew.iter().any(|session| session.home == home);
-                let pending = read
-                    .query_at::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home)
-                    .map_err(|error| error.to_string())?;
-                waiting.extend(pending.into_iter().filter(|message| {
+                let pending =
+                    read.names_at(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending), home).map_err(|error| error.to_string())?;
+                let pending = pending.into_iter().filter(|name| !held.contains(*name));
+                waiting.extend(pending.filter_map(|name| read.found::<Resource<Message>>(name, home)).filter(|message| {
                     home == self.home || (!crew.is_empty() && (seat || ran_there || first.is_some_and(|first| message.created_at >= first)))
                 }));
             }
@@ -306,9 +274,9 @@ impl MessagePrimitives {
             .map_err(|error| error.to_string())
     }
 
-    /// Whether no session has received message `name`, stored here.
-    pub fn unreceived(&self, name: &str) -> Result<bool, String> {
-        Ok(self.receivers(&MessageRef::new(name, self.home.as_str()))?.is_empty())
+    /// Whether no session has received `message`.
+    pub fn unreceived(&self, message: &MessageRef) -> Result<bool, String> {
+        Ok(self.receivers(message)?.is_empty())
     }
 
     /// Records that `consumer`, a crew session here, received `message`: on the session's record,
@@ -368,14 +336,14 @@ impl MessagePrimitives {
             return Ok(None);
         }
         let sessions = sessions_holding(read, &resource.spec().inbox)?;
-        let mut running = sessions.iter().rev().filter(|session| !session.ended);
+        let mut running = sessions.iter().rev().filter(|session| session.ended.is_none());
         let Some(newest) = running.next() else { return Ok(None) };
         let earlier: Vec<_> = running.filter(|session| session.home != newest.home).collect();
         let ready = |at: CreatedAt, home: &str| home == newest.home && at > newest.created_at;
         if ready(created, home) {
             let Some(last) = earlier.first().filter(|_| self.settling(earlier.iter().copied())) else { return Ok(None) };
             let inboxes = BTreeSet::from([resource.spec().inbox.clone()]);
-            let waiting = self.waiting_at(read, &inboxes, &sessions, read.homes())?;
+            let waiting = self.waiting_at(read, &inboxes, &sessions, &BTreeSet::new())?;
             let behind = waiting.iter().any(|(at, waiting)| *at < created && !ready(*at, &waiting.message.home));
             return Ok(behind.then(|| {
                 let host = self.host_named(&last.home);

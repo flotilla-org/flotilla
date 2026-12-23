@@ -429,13 +429,13 @@ async fn read_typing_turns(count: usize) -> (u64, u64) {
 }
 
 // Behaviour: typing a session's due turns loads each once and frames it as the engine holds it,
-// converting none to the old shape. Each is read once from the views; the other row is its key
-// resolved by the one sweep that looks at it, for the receipts its log holds, which the views do
-// not.
+// converting none to the old shape, however many passes follow. Four rows each: the pass that types
+// it reads it, and resolves its key for the receipts its log holds, which the views do not; the
+// sweep that looks at it does both once more.
 #[tokio::test(start_paused = true)]
 async fn typing_a_turn_loads_each_due_message_once_and_converts_none() {
-    assert_eq!(read_typing_turns(5).await, (10, 0), "five due turns");
-    assert_eq!(read_typing_turns(60).await, (120, 0), "sixty due turns");
+    assert_eq!(read_typing_turns(5).await, (20, 0), "five due turns");
+    assert_eq!(read_typing_turns(60).await, (240, 0), "sixty due turns");
 }
 
 /// The store reads of the pass that types one turn to one crew, with `idle` crews running beside

@@ -8,7 +8,9 @@ use chrono::{DateTime, TimeDelta};
 use serde_json::Value;
 
 use super::*;
-use crate::runtime::session_logs::AgentFiles;
+use crate::runtime::{primitives::delivery_rules, session_logs::AgentFiles};
+use flotilla_state_machines::Transport;
+
 use flotilla_environment::environment::{
     host_direct::HostVesselAgent,
     vessel_ops::{RunnerVesselAgent, UnavailableAgent},
@@ -290,6 +292,16 @@ impl Playback {
         let facts = flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent.clone()), ..Default::default() };
         away.engine.engine.terminals.ready(&launch, "away-agent", &facts);
         launch
+    }
+
+    /// Launch `launch` at `away` ends, and this home hears of it.
+    async fn end_away(&self, away: &flotilla_engine_convoys_testkit::EngineHome, launch: &str) {
+        away.engine.engine.terminals.exited(launch, "rolled");
+        let ended = Timestamp::from_datetime(&self.crew.now());
+        let reason = flotilla_state_machines::machines::agent_session::EndReason::Lost;
+        away.messages.primitives().sessions().end(launch, reason, ended).expect("its session ends");
+        self.hears(away);
+        self.settle().await;
     }
 
     /// What waits for a person of messages a crew session could not confirm: the session, the messages
@@ -803,16 +815,60 @@ async fn a_message_a_launch_on_another_host_could_not_confirm_is_closed_where_it
     let launch = crew.launch_away(&away, &agent);
     crew.hears(&away);
     crew.assert_waiting(&["waiting"], "while that launch runs").await;
-    away.engine.engine.terminals.exited(&launch, "rolled");
-    let ended = Timestamp::from_datetime(&crew.crew.now());
-    let reason = flotilla_state_machines::machines::agent_session::EndReason::Lost;
-    away.messages.primitives().sessions().end(&launch, reason, ended).expect("its session ends");
-    crew.hears(&away);
-    crew.settle().await;
+    crew.end_away(&away, &launch).await;
     crew.assert_told(&launch, &["waiting"], UNRECORDED, "its launch ended").await;
     crew.relaunch();
     crew.settle().await;
     assert!(crew.typed().await.is_empty(), "the next launch here is not typed it");
+}
+
+// Its launch here is still being torn down as a newer one starts on another host.
+#[tokio::test(start_paused = true)]
+async fn a_launch_is_typed_nothing_once_its_crew_has_a_newer_one_on_another_host() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
+    flotilla_provisioning_testkit::replicate_home(&crew.crew.daemon.decided_store(), crew.crew.primitives.home(), away.service());
+    crew.stop_daemon().await;
+    crew.send_unseen(&["waiting"]).await;
+    crew.launch_away(&away, &crew.agent);
+    crew.hears(&away);
+    crew.start_daemon().await;
+    crew.assert_waiting(&["waiting"], "it is the newer launch's").await;
+}
+
+// Between two launches on another host the crew runs nowhere: a message that has waited here for
+// longer than an inbox may go unbound is not undeliverable then, and the next launch takes it.
+#[tokio::test(start_paused = true)]
+async fn a_message_long_waiting_for_a_crew_on_another_host_outlives_a_launch_there() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    crew.end(&crew.crew.launch).await;
+    crew.send_unseen(&["waiting"]).await;
+    let away = flotilla_engine_convoys_testkit::EngineHome::open_in("away", NAMESPACE);
+    let here = crew.crew.daemon.decided_store();
+    flotilla_provisioning_testkit::replicate_home(&here, crew.crew.primitives.home(), away.service());
+    let launch = crew.launch_away(&away, &crew.agent);
+    crew.hears(&away);
+    tokio::time::sleep(Duration::from_secs(25 * 3600)).await;
+    crew.hears(&away);
+    crew.assert_waiting(&["waiting"], "while that launch runs").await;
+    crew.end_away(&away, &launch).await;
+    crew.assert_waiting(&["waiting"], "once that launch ended").await;
+
+    let next = crew.launch_away(&away, &crew.agent);
+    flotilla_provisioning_testkit::replicate_home(&here, crew.crew.primitives.home(), away.service());
+    let there = away.messages.primitives();
+    let inbox = crew.crew.intent_to(&crew.crew.convoy, "principal:operator", MessageRelation::Supervisor, "").await.inbox;
+    let (consumer, inboxes, rules) = (there.consumer(&next), BTreeSet::from([inbox]), delivery_rules());
+    let due = there.waiting_for(&consumer, &inboxes, &rules, &BTreeSet::new()).await.expect("what is due");
+    let [waiting] = due.turns.as_slice() else { panic!("the next launch is due it: {due:?}") };
+    there.receive(&consumer, &waiting.message, Transport::Turn).await.expect("its receipt");
+    let due = there.waiting_for(&consumer, &inboxes, &rules, &BTreeSet::new()).await.expect("what is due");
+    assert!(due.turns.is_empty(), "it is due once: {due:?}");
+    flotilla_provisioning_testkit::other_home::replicate_home_tail(away.service(), "away", &here);
+    crew.settle().await;
+    assert_eq!(crew.received_by("waiting").await, Some(next));
 }
 
 /// A vessel with an agent of the test's choosing.

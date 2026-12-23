@@ -447,11 +447,6 @@ impl RemoteCommandRouter {
         if route.home == *self.daemon.node_id() {
             return Ok(());
         }
-        // The caller and this host may differ on where a crew that is moving runs.
-        if self.daemon.may_admit_for_crew(&command.action)? {
-            command.node_id = None;
-            return Ok(());
-        }
         Err(DispatcherError::new(DispatcherErrorClass::Conflict, self.runs_at(command.description(), &route.home).await))
     }
 

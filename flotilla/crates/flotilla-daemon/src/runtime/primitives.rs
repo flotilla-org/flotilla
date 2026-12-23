@@ -1550,7 +1550,7 @@ impl MessageDelivery {
                 let Some(message) = self.primitives.message(name).await.map_err(|error| error.to_string())? else { continue };
                 let sent = flotilla_engine_messages::view::since(&message);
                 if let Some((crew, _)) = blind.iter().find(|(_, ended)| sent < *ended) {
-                    if self.primitives.unreceived(name)? {
+                    if self.primitives.unreceived(&MessageRef::new(name.as_str(), self.primitives.home()))? {
                         closing.entry(crew.clone()).or_default().push(name.clone());
                     }
                 }
@@ -1568,7 +1568,7 @@ impl MessageDelivery {
         let reads = self.state.daemon.lifecycle_reads();
         let terminals = reads.terminals()?;
         let mut blind = Vec::new();
-        for session in sessions.iter().filter(|session| session.ended && session.home != home) {
+        for session in sessions.iter().filter(|session| session.ended.is_some() && session.home != home) {
             let Some(launch) = terminals.get(&session.name, Some(&session.home))? else { continue };
             if let (Some(why), Some(ended)) = (unrecorded(&launch), launch.ended_at()) {
                 blind.push((Unconfirmable { session: session.name.clone(), why, typed: TypedInto::Elsewhere }, ended));
@@ -1668,7 +1668,11 @@ impl MessageDelivery {
         }
         let mut loaded = Vec::new();
         for message in &held {
-            loaded.extend(self.primitives.at_its_home(message)?);
+            if !self.primitives.unreceived(message)? {
+                continue;
+            }
+            let found = self.primitives.load_at(message.name.to_string(), message.home.to_string()).map_err(|error| error.to_string())?;
+            loaded.extend(found.map(|(_, _, resource)| Waiting { message: message.clone(), resource }));
         }
         let held = loaded;
         let headers = self.headers(&held, roles, records).await?;

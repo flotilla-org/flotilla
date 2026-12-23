@@ -2471,7 +2471,7 @@ impl MessagePrimitives {
     }
 
     /// The message `id` homed at `home`, with its home and when it was created.
-    fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
+    pub fn load_at(&self, id: String, home: String) -> Result<Option<(String, CreatedAt, Resource<Message>)>, ResourceError> {
         let read = self.read().map_err(|error| ResourceError::other(error.to_string()))?;
         let found = read.found::<Resource<Message>>(&id, &home).map_err(|error| ResourceError::other(error.to_string()))?;
         Ok(found.map(|found| (home, found.created_at, Resource::clone(&found.value))))

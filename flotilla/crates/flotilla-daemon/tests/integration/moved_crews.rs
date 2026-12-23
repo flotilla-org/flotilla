@@ -10,10 +10,9 @@ use std::{
 };
 
 use bytes::Bytes;
-use flotilla_core::owner_calls::Called;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::{call::CommandCall, commands::CommandValue, table::Row, Command, CommandAction};
+use flotilla_protocol::{commands::CommandValue, table::Row, Command, CommandAction};
 use flotilla_resources::{FulfilmentKind, Host, Message, ResourceObject};
 use futures::stream::BoxStream;
 use object_store::{
@@ -484,28 +483,6 @@ async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
     role.tell_from(&role.new, "from-the-new-host").await;
     let (moved, _) = role.launched(&role.new).await;
     role.received_once_by(&moved, &["from-the-old-host", "from-the-new-host"]).await;
-}
-
-// Behaviour: hosts differ for a moment on where a crew that is moving runs. A host asked to store a
-// message for a crew it places elsewhere does, and the crew receives it once where it runs.
-#[tokio::test(start_paused = true)]
-async fn a_message_stored_where_its_crew_does_not_run_reaches_the_crew() {
-    let role = Move::ready(TERMINAL, LONG_TURNS).await;
-    let (launch, _) = role.launched(&role.old.fleet).await;
-    let call = || CommandCall {
-        command: Command::builder().action(message_to(&role.convoy, "misplaced", &said("misplaced"))).build(),
-        on_behalf_of: None,
-    };
-    let (called, _) = role.old.fleet.call_home(&role.new.home(), call()).await;
-    assert!(
-        matches!(&called, Called::Answered(value, _) if !matches!(**value, CommandValue::Error { .. })),
-        "the host asked admits it: {called:?}"
-    );
-    let message = role.settled("misplaced").await;
-    assert_eq!((text(&message, "resource.home"), text(&message, "receiver_id")), (&*role.new.home(), &*launch));
-    role.taken_up_once(&["misplaced"]).await;
-    let (again, _) = role.new.call_home(&role.old.fleet.home(), call()).await;
-    assert!(matches!(&again, Called::Refused(_)), "the home that holds it is named to a repeat: {again:?}");
 }
 
 // Behaviour: the new host records what its launch takes up while the message's own host is down, and
