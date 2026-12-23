@@ -284,6 +284,8 @@ pub fn default_structure() -> Structure {
 #[derive(Clone, Debug, PartialEq, serde::Deserialize)]
 pub struct Facts {
     pub id: String,
+    #[serde(default)]
+    pub title: String,
     pub kind: String,
     pub status: String,
     pub project: Option<String>,

@@ -117,6 +117,7 @@ pub const CARD: u32 = 8;
 pub const OVERLAY: u32 = 9;
 pub const TILE: u32 = 10;
 pub const TAB: u32 = 11;
+pub const MARK: u32 = 12;
 
 pub const ACTIVE: u32 = 2;
 pub const FOCUSED: u32 = 4;
@@ -161,7 +162,7 @@ impl<'a> Parts<'a> {
             PANEL | TAB_STRIP => self.owned(),
             VIEW | TAB => self.owned() && !self.key.is_empty(),
             ROW => !self.key.is_empty() && !self.row.is_empty(),
-            SECTION | CARD | OVERLAY => !self.key.is_empty(),
+            SECTION | CARD | OVERLAY | MARK => !self.key.is_empty(),
             _ => false,
         }
     }
@@ -198,6 +199,7 @@ impl<'a> Parts<'a> {
             ROW => write!(out, "window/{id}/section/{}/row/{}", self.key, self.row),
             CARD => write!(out, "window/{id}/card/{}", self.key),
             OVERLAY => write!(out, "window/{id}/overlay/{}", self.key),
+            MARK => write!(out, "window/{id}/overview/mark/{}", self.key),
             TILE => write!(out, "window/{id}/overview/tile/{}", WorkspaceId::from_bytes(self.other)),
             _ => Err(fmt::Error),
         }

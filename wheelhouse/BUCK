@@ -10,7 +10,7 @@ export_file(
 
 rust_library(
     name = "prism-overview",
-    srcs = glob(["tools/prism-overview/**", "crates/wheelhouse-core/examples/fourth.json"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**", "tools/prism-overview/tests/**", "tools/prism-overview/benches/**"]),
+    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**", "tools/prism-overview/tests/**", "tools/prism-overview/benches/**"]),
     crate = "prism_overview",
     crate_root = "tools/prism-overview/src/lib.rs",
     edition = "2021",
@@ -51,7 +51,7 @@ rust_library(
 
 rust_test(
     name = "prism-overview-unittest",
-    srcs = glob(["tools/prism-overview/**", "crates/wheelhouse-core/examples/fourth.json"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
+    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
     crate = "prism_overview",
     crate_root = "tools/prism-overview/src/lib.rs",
     edition = "2021",
@@ -98,7 +98,7 @@ rust_test(
 
 rustfmt_check(
     name = "prism-overview-rustfmt",
-    srcs = glob(["tools/prism-overview/**", "crates/wheelhouse-core/examples/fourth.json"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
+    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
     roots = {
         "2021": ["tools/prism-overview/src/lib.rs"],
     },
@@ -1934,7 +1934,7 @@ rust_library(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -1987,7 +1987,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2051,7 +2051,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2116,7 +2116,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2181,7 +2181,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2246,7 +2246,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2311,7 +2311,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2376,7 +2376,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2441,7 +2441,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2506,7 +2506,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2571,7 +2571,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2636,7 +2636,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2701,7 +2701,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2831,7 +2831,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2896,7 +2896,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -2960,7 +2960,7 @@ rust_binary(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",
@@ -3018,7 +3018,7 @@ rust_test(
     },
     rustc_flags = [
         "--check-cfg=cfg(docsrs,test)",
-        "--check-cfg=cfg(feature,values(\"default\",\"json\"))",
+        "--check-cfg=cfg(feature,values(\"default\",\"json\",\"prism\"))",
     ],
     deps = [
         "//binnacle:binnacle-core",

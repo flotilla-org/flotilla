@@ -587,6 +587,54 @@ typedef struct BinnacleGrid BinnacleGrid;
 // A grid packing: a treemap, a rectangle per group by its tile count.
 #define WHEELHOUSE_OVERVIEW_TREEMAP 1
 
+#define WHEELHOUSE_PRESENTATION_WORKSPACES 15
+
+#define WHEELHOUSE_PRESENTATION_RESUME 16
+
+#define WHEELHOUSE_PRESENTATION_CHOOSE_LOCAL 18
+
+#define WHEELHOUSE_PRESENTATION_CHOOSE_PROFILE 17
+
+#define WHEELHOUSE_PRESENTATION_SELECT 14
+
+#define WHEELHOUSE_PRESENTATION_DEFAULTS 19
+
+#define WHEELHOUSE_PRESENTATION_LOAD 1
+
+#define WHEELHOUSE_PRESENTATION_NEXT 2
+
+#define WHEELHOUSE_PRESENTATION_PREV 3
+
+#define WHEELHOUSE_PRESENTATION_REVERT 4
+
+#define WHEELHOUSE_PRESENTATION_UPDATE 5
+
+#define WHEELHOUSE_PRESENTATION_COPY 6
+
+#define WHEELHOUSE_PRESENTATION_ADD 7
+
+#define WHEELHOUSE_PRESENTATION_REMOVE 8
+
+#define WHEELHOUSE_PRESENTATION_EARLIER 9
+
+#define WHEELHOUSE_PRESENTATION_FIELD 10
+
+#define WHEELHOUSE_PRESENTATION_PROFILE 11
+
+#define WHEELHOUSE_PRESENTATION_LOCAL 12
+
+#define WHEELHOUSE_PRESENTATION_INHERIT 13
+
+#define WHEELHOUSE_MOTION_STATIC 0
+
+#define WHEELHOUSE_MOTION_CPU 1
+
+#define WHEELHOUSE_MOTION_RESIDENT 2
+
+#if defined(WH_PRISM)
+#define WHEELHOUSE_PANEL_ATLAS_EDGE 2048
+#endif
+
 // How a row is set: one of its choices, any number of them, or a text.
 #define WHEELHOUSE_PICKER_ONE 0
 
@@ -2184,6 +2232,16 @@ typedef struct {
   uint32_t compact;
 } WheelhouseLocalIntent;
 
+// An ordered overlay for the current sidebar snapshot. Increment revision
+// when any row changes. Rows supply display facts, never activation rights.
+typedef struct {
+  uint64_t revision;
+  WheelhouseText provider;
+  WheelhouseText section;
+  const WheelhouseText *rows;
+  size_t len;
+} WheelhouseOverviewRows;
+
 // A rectangle of the scene.
 typedef struct {
   double x0;
@@ -2351,6 +2409,75 @@ typedef struct {
   uint64_t item;
   uint32_t active;
 } WheelhouseOverviewCursor;
+
+typedef struct {
+  WheelhouseText title;
+  WheelhouseText profile;
+  size_t count;
+  uint32_t edited;
+} WheelhousePresentationRow;
+
+typedef struct {
+  uint64_t parent;
+  uint32_t children_layout;
+  uint64_t id;
+  size_t depth;
+  WheelhouseText path;
+  WheelhouseText text;
+  WheelhouseOverviewRect rect;
+  size_t group;
+} WheelhouseCaption;
+
+typedef struct {
+  WheelhouseText top;
+  WheelhouseText inside;
+  WheelhouseText axis_x;
+  WheelhouseText axis_y;
+  WheelhouseText axis_z;
+  WheelhouseText description;
+  size_t selected;
+  size_t count;
+} WheelhousePresentationStyle;
+
+typedef struct {
+  uint32_t children_layout;
+  double z;
+  double x;
+  double y;
+  double size;
+  double spend;
+  double prs;
+  double revenue;
+} WheelhousePlotPoint;
+
+// Index rows use y and extent for top and height. Discs use centre and diameter.
+typedef struct {
+  WheelhousePlotPoint point;
+  float x;
+  float y;
+  float extent;
+} WheelhouseSummaryMark;
+
+// Revision and branch of the retained image, independent of presentation time.
+typedef struct {
+  uint64_t requested;
+  uint64_t shown;
+  uint64_t branch;
+} WheelhouseSpatialProgress;
+
+// One rectangle in source coordinates and its transform for drawing and picking.
+typedef struct {
+  float bounds[4];
+  float clip[16];
+  uint32_t visible;
+} WheelhousePanel;
+
+typedef struct {
+  size_t count;
+  size_t first_cluster;
+  uint32_t uses_clusters;
+  float sphere[16];
+} WheelhouseProjection;
 
 // A workflow a start can run.
 typedef struct {
@@ -4194,6 +4321,17 @@ uint32_t wheelhouse_overview_update(WheelhouseCore *h,
                                     uint32_t motion,
                                     char **error_out);
 
+// As wheelhouse_overview_update, with optional host-provided display rows.
+// Non-null input requires the json feature and a nonzero revision.
+// Each row is a JSON pair of an attention boolean and a Facts object.
+uint32_t wheelhouse_overview_update_rows(WheelhouseCore *h,
+                                         WheelhouseWorkspaceId current_workspace,
+                                         double aspect,
+                                         double now_ms,
+                                         uint32_t motion,
+                                         const WheelhouseOverviewRows *source,
+                                         char **error_out);
+
 // Show the overview, with the current workspace's row slid into view.
 uint32_t wheelhouse_overview_open(WheelhouseCore *h, double now_ms, char **error_out);
 
@@ -4316,8 +4454,13 @@ WheelhouseOverviewFrame *wheelhouse_overview_frame(WheelhouseCore *h,
 
 void wheelhouse_overview_frame_free(WheelhouseOverviewFrame *frame);
 
-// Refresh the per-window scene after overview update.
+// Prepare the portable navigation view with a flat Z axis.
 uint32_t wheelhouse_navigation_prepare(WheelhouseCore *h, WheelhouseSpatialInputs *out);
+
+// Refresh the per-window scene after overview update. Enable depth for a bound Z axis.
+uint32_t wheelhouse_spatial_prepare(WheelhouseCore *h,
+                                    uint32_t depth,
+                                    WheelhouseSpatialInputs *out);
 
 // Resolve the displayed occurrence at the prepared revision. Inspect leaves the path unchanged.
 uint32_t wheelhouse_spatial_activate(WheelhouseCore *h,
@@ -4364,6 +4507,138 @@ size_t wheelhouse_overview_focus(const WheelhouseOverviewFrame *frame,
                                  double aspect,
                                  int32_t dx,
                                  int32_t dy);
+
+// Navigate displayed labels or group marks. Both borrowed arrays hold
+// count entries in the same order. No entry is implicitly selected.
+size_t wheelhouse_overview_mark_focus(const WheelhouseOverviewCursor *keys,
+                                      const WheelhouseOverviewRect *targets,
+                                      size_t count,
+                                      WheelhouseOverviewCursor *cursor,
+                                      double aspect,
+                                      int32_t dx,
+                                      int32_t dy);
+
+// Apply before borrowing the overview frame. Failed loads leave the previous book intact.
+uint32_t wheelhouse_presentation_edit(WheelhouseCore *h,
+                                      uint32_t op,
+                                      size_t row,
+                                      uint64_t group,
+                                      WheelhouseText json,
+                                      double now,
+                                      char **error);
+
+// Borrowed until the next edit. SIZE_MAX reads the presentation, level count reads members.
+uint32_t wheelhouse_presentation_row(WheelhouseCore *h,
+                                     size_t row,
+                                     uint64_t group,
+                                     WheelhousePresentationRow *out);
+
+WheelhouseText wheelhouse_presentation_json(WheelhouseCore *h);
+
+uint32_t wheelhouse_presentation_find_caption(WheelhouseCore *h,
+                                              uint64_t id,
+                                              WheelhouseCaption *out);
+
+size_t wheelhouse_presentation_caption(WheelhouseCore *h, size_t i, WheelhouseCaption *out);
+
+WheelhouseText wheelhouse_presentation_name(WheelhouseCore *h, size_t index, uint32_t *selected);
+
+// Borrowed until the next presentation edit. Empty past the last choice.
+WheelhouseText wheelhouse_presentation_choice(WheelhouseCore *h, size_t level, size_t index);
+
+uint32_t wheelhouse_presentation_style(WheelhouseCore *h, WheelhousePresentationStyle *out);
+
+uint32_t wheelhouse_presentation_point(WheelhouseCore *h, size_t i, WheelhousePlotPoint *out);
+
+// Fill one mark per displayed group, in frame order, and two axis maxima.
+// Refuse stale frames and mismatched storage without writing any output.
+uint32_t wheelhouse_presentation_summary(WheelhouseCore *h,
+                                         uint64_t revision,
+                                         float width,
+                                         float height,
+                                         WheelhouseSummaryMark *marks,
+                                         size_t count,
+                                         double *maximum);
+
+#if defined(WH_PRISM)
+// Create one window's renderer. The wake callback must stay valid until the
+// worker exits and may run off the UI thread. Release with wh_prism_free.
+void *wheelhouse_spatial_open(uint32_t pooled,
+                              uint32_t models,
+                              uint32_t motion,
+                              void (*wake)(void));
+#endif
+
+#if defined(WH_PRISM)
+// Submit through the optional macOS Prism worker. The caller retains any
+// returned Metal texture before the next call. Progress is optional and valid on success. A negative result requests fallback.
+int32_t wheelhouse_spatial_render(WheelhouseCore *h,
+                                  void *layer,
+                                  uint32_t width,
+                                  uint32_t height,
+                                  const void **texture,
+                                  WheelhouseSpatialProgress *progress);
+#endif
+
+#if defined(WH_PRISM)
+// Render the flat atlas from the original allocation returned by
+// wheelhouse_overview_frame. Do not pass a copy or a freed frame.
+// The caller owns the layer exclusively and retains any returned texture
+// before the next submission. -2 skips an unsupported frame without
+// disabling the worker. Counts are live, card and closed, in that order.
+int32_t wheelhouse_flat_render(WheelhouseCore *h,
+                               void *layer,
+                               const WheelhouseOverviewFrame *frame,
+                               const void **texture,
+                               size_t *counts);
+#endif
+
+#if defined(WH_PRISM)
+// Project the original live overview frame into caller-owned frame storage.
+// Provide capacity for max(group_count, cluster_count) panels. Only the
+// returned count is initialized. The projection owns no references.
+uint32_t wheelhouse_project_panels(const WheelhouseOverviewFrame *frame,
+                                   uint32_t nested,
+                                   uint32_t mode,
+                                   float aspect,
+                                   float yaw,
+                                   float pitch,
+                                   float zoom,
+                                   WheelhousePanel *panels,
+                                   size_t capacity,
+                                   WheelhouseProjection *projection);
+#endif
+
+#if defined(WH_PRISM)
+// Pick the nearest visible panel from the exact matrices used for drawing.
+// On success write the source-space point and return the panel index.
+size_t wheelhouse_pick_panel(const WheelhousePanel *panels,
+                             size_t count,
+                             float x,
+                             float y,
+                             float *point);
+#endif
+
+#if defined(WH_PRISM)
+// Write one demand flag per tile into caller storage. Pass the frame
+// and panels used to draw the atlas. Uncertain visibility stays live.
+uint32_t wheelhouse_panel_previews(const WheelhouseOverviewFrame *frame,
+                                   const WheelhouseProjection *projection,
+                                   const WheelhousePanel *panels,
+                                   uint8_t *output,
+                                   size_t capacity);
+#endif
+
+#if defined(WH_PRISM)
+// Derive placement annotations in one pass from the displayed panels.
+// Supply the original frame and its projection. Write one viewport rect
+// per tile, empty for a hidden occurrence. No pointers survive this call.
+uint32_t wheelhouse_panel_targets(const WheelhouseOverviewFrame *frame,
+                                  const WheelhouseProjection *projection,
+                                  const WheelhousePanel *panels,
+                                  WheelhouseOverviewRect *output,
+                                  size_t capacity);
+#endif
 
 // What the picker in `workspace` shows, asking flotilla for a preview when
 // its choices changed; `wake` (if not NULL) is called from another thread

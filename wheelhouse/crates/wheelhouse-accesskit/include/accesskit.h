@@ -41,6 +41,7 @@ extern void wheelhouse_accesskit_update(WheelhouseAccessKit *, uint64_t key, con
 #define WHEELHOUSE_ACCESSKIT_ACTIVATE_ROW 3u
 #define WHEELHOUSE_ACCESSKIT_RUN_ITEM 4u
 #define WHEELHOUSE_ACCESSKIT_OPEN_WORKSPACE 5u
+#define WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK 6u
 typedef struct {
   uint32_t route;
   uint32_t focus;

@@ -34,6 +34,7 @@ jobs:
       pull-requests: read  # the ci:macos and ci:full labels, read live
       actions: read  # the test times earlier runs recorded
     outputs:
+      prism: ${{ steps.gate.outputs.selected == 'true' && steps.gate.outputs.macos == 'true' }}
       windows: ${{ steps.buck.outputs.windows }}
       macos: ${{ steps.buck.outputs.macos }}
       base: ${{ steps.base.outputs.base }}
@@ -157,6 +158,18 @@ jobs:
           path: ${{ runner.temp }}/linux-test-plan
           overwrite: true
           retention-days: 14
+
+  prism:
+    name: 'wheelhouse: Prism feature isolation and Metal bridge'
+    needs: select
+    if: needs.select.outputs.prism == 'true'
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # Buck tests the workspace configuration. Check each consumer in isolation too.
+      - run: bash wheelhouse/ci/check-prism.sh
 
   fresh:
     name: 'Buck2: generated files'

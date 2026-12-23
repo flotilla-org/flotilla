@@ -138,6 +138,7 @@ pub struct Metrics {
     pub x: Option<f64>,
     pub y: Option<f64>,
     pub z: Option<f64>,
+    pub size: f64,
 }
 impl Tree {
     pub(super) fn resolve(
@@ -199,6 +200,7 @@ impl Tree {
                         x: axis("bindings.x"),
                         y: axis("bindings.y"),
                         z: axis("bindings.z"),
+                        size: axis("bindings.size").unwrap_or(1.),
                     });
                     layout.groups.push(Group {
                         id: id.0,
@@ -351,6 +353,11 @@ pub struct Book {
     encoded: String,
 }
 impl Book {
+    /// The bundled profiles use the same format and validation as user documents.
+    pub fn builtin() -> Result<Self, String> {
+        Self::read(include_str!("presentations.json"))
+    }
+
     pub fn read(json: &str) -> Result<Self, String> {
         #[derive(Deserialize)]
         #[serde(deny_unknown_fields)]

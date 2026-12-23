@@ -35,6 +35,7 @@ pub const PLACEMENT_CARD: u32 = 8;
 pub const PLACEMENT_OVERLAY: u32 = 9;
 pub const PLACEMENT_TILE: u32 = 10;
 pub const PLACEMENT_TAB: u32 = 11;
+pub const PLACEMENT_MARK: u32 = 12;
 
 const STATES: [(u32, State); 5] = [
     (PLACEMENT_VISIBLE, State::Visible),
@@ -58,6 +59,7 @@ pub fn kind(code: u32) -> Option<Kind> {
         PLACEMENT_OVERLAY => Kind::Overlay,
         PLACEMENT_TILE => Kind::Tile,
         PLACEMENT_TAB => Kind::Tab,
+        PLACEMENT_MARK => Kind::OverviewMark,
         _ => return None,
     })
 }
@@ -96,7 +98,7 @@ impl IdParts<'_> {
             PLACEMENT_PANEL | PLACEMENT_TAB_STRIP => self.owner().is_some(),
             PLACEMENT_VIEW | PLACEMENT_TAB => self.owner().is_some() && !self.key.is_empty(),
             PLACEMENT_ROW => !self.key.is_empty() && !self.row.is_empty(),
-            PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY => !self.key.is_empty(),
+            PLACEMENT_SECTION | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK => !self.key.is_empty(),
             _ => false,
         }
     }
@@ -123,6 +125,7 @@ impl IdParts<'_> {
             PLACEMENT_ROW => format!("window/{id}/section/{key}/row/{}", self.row),
             PLACEMENT_CARD => format!("window/{id}/card/{key}"),
             PLACEMENT_OVERLAY => format!("window/{id}/overlay/{key}"),
+            PLACEMENT_MARK => format!("window/{id}/overview/mark/{key}"),
             PLACEMENT_TILE => format!("window/{id}/overview/tile/{}", WorkspaceId::from_bytes(self.other)),
             _ => return None,
         })

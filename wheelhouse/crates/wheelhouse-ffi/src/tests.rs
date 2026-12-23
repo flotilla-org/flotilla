@@ -1567,8 +1567,15 @@ fn the_overview_frame_names_its_items_and_activating_one_focuses_it() {
         // Panning moves the camera, not what is drawn.
         assert_eq!(wheelhouse_overview_pan(h, 0.0, 0.1, &mut error), 1);
         assert_eq!(read(6000.0), at_rest);
+        // A renderer may still be showing the last settled frame during a flight.
+        assert_eq!(wheelhouse_overview_close(h, 6100.0, &mut error), 1);
+        let _ = read(7500.0);
+        assert_eq!(wheelhouse_overview_open(h, 8000.0, &mut error), 1);
+        let moving = wheelhouse_overview_frame(h, 8016.0, &mut error);
+        assert_eq!((*moving).flying, 1);
+        wheelhouse_overview_frame_free(moving);
         let two = tiles.iter().find(|t| t.2 == second).unwrap().0;
-        assert_eq!(wheelhouse_overview_activate(h, two, 6000.0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_activate(h, two, 8016.0, &mut error), 1);
         let effects = wheelhouse_effects_take(h, &mut error);
         assert_eq!(wheelhouse_effects_count(effects), 1);
         let mut effect = MaybeUninit::<EffectView>::uninit();
@@ -1576,8 +1583,8 @@ fn the_overview_frame_names_its_items_and_activating_one_focuses_it() {
         let effect = effect.assume_init();
         assert_eq!((effect.kind, WorkspaceId::from(effect.workspace_id)), (WHEELHOUSE_EFFECT_FOCUS, second));
         wheelhouse_effects_release(effects);
-        assert!(read(6000.0).0 > version, "the current tile changed, which is drawn");
-        assert_eq!(wheelhouse_overview_activate(h, 12345, 6000.0, &mut error), 0, "no such item");
+        assert!(read(8016.0).0 > version, "the current tile changed, which is drawn");
+        assert_eq!(wheelhouse_overview_activate(h, 12345, 8016.0, &mut error), 0, "no such item");
         assert!(error.is_null());
         wheelhouse_destroy(h);
     }
@@ -2069,6 +2076,78 @@ fn no_two_cores_share_an_identity() {
     }
 }
 
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[test]
+fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
+    unsafe {
+        let h = create("");
+        let mut error = ptr::null_mut();
+        let workspaces = [1u8, 2].map(|i| WorkspaceInput {
+            id: WorkspaceId::from_bytes([i; 16]).into(),
+            position: (i - 1).into(),
+            name: text(if i == 1 { "one" } else { "two" }),
+            selected: u32::from(i == 1),
+        });
+        assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 2, ptr::null(), 0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_update(h, workspaces[0].id, 1.6, 0.0, 1, &mut error), 1);
+        assert_eq!(wheelhouse_overview_open(h, 0.0, &mut error), 1);
+        assert_eq!(wheelhouse_overview_zoom_group(h, 0, 5000.0, &mut error), 1);
+        let frame = wheelhouse_overview_frame(h, 6000.0, &mut error);
+        assert_eq!((*frame).mode, WHEELHOUSE_OVERVIEW_GROUP);
+        let mut pages = [WheelhousePanel::default(); 2];
+        let mut out = MaybeUninit::uninit();
+        let mut project =
+            |capacity| wheelhouse_project_panels(frame, 1, 1, 1.6, 0., 0., 1., pages.as_mut_ptr(), capacity, out.as_mut_ptr());
+        assert_eq!(project(1), 0);
+        assert_eq!(project(2), 1);
+        let plan = out.assume_init();
+        assert_eq!((plan.count, plan.uses_clusters), (2, 1));
+        let mut targets = [WheelhouseOverviewRect { x0: -1., y0: -1., x1: -1., y1: -1. }; 2];
+        assert_eq!((*frame).tile_count, 2);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 1), 0);
+        assert_eq!(targets[0].x0, -1.);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 2), 1);
+        for (i, rect) in targets.iter().enumerate() {
+            assert!(0. <= rect.x0 && rect.x0 < rect.x1 && rect.x1 <= 1.);
+            assert!(0. <= rect.y0 && rect.y0 < rect.y1 && rect.y1 <= 1.);
+            let mut point = [0.; 2];
+            let x = (rect.x0 + rect.x1 - 1.) as f32;
+            let y = (1. - rect.y0 - rect.y1) as f32;
+            let index = wheelhouse_pick_panel(pages.as_ptr(), 2, x, y, point.as_mut_ptr());
+            let tile = &*(*frame).tiles.add(i);
+            assert_eq!(index, tile.cluster);
+            let [x, y] = point.map(f64::from);
+            assert!(x >= tile.rect.x0 && x <= tile.rect.x1 && y >= tile.rect.y0 && y <= tile.rect.y1);
+        }
+        let mut cursor = WheelhouseOverviewCursor::default();
+        let step = |cursor: &mut WheelhouseOverviewCursor, rects: &[WheelhouseOverviewRect], dx| {
+            wheelhouse_overview_focus(frame, rects.as_ptr(), rects.len(), cursor, 1.6, dx, 0)
+        };
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
+        assert_eq!(step(&mut cursor, &targets, 1), 1);
+        assert_eq!(cursor.item, (*(*frame).tiles.add(1)).item_id);
+        assert_eq!(step(&mut cursor, &targets, 0), 1);
+        let mut different_occurrence = cursor;
+        different_occurrence.cluster ^= 1;
+        assert_eq!(step(&mut different_occurrence, &targets, 0), usize::MAX);
+        targets[1].x1 = targets[1].x0;
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
+        assert_eq!(cursor.active, 0);
+        assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 2), 1);
+        assert_eq!(step(&mut cursor, &targets, 0), usize::MAX);
+        wheelhouse_overview_frame_free(frame);
+        wheelhouse_destroy(h);
+        for (i, p) in pages.iter().enumerate() {
+            assert_eq!(p.visible, 1);
+            let (x, y) = (p.clip[12] / p.clip[15], p.clip[13] / p.clip[15]);
+            let mut at = [0.; 2];
+            assert_eq!(wheelhouse_pick_panel(pages.as_ptr(), 2, x, y, at.as_mut_ptr()), i);
+            let [left, top, right, bottom] = p.bounds;
+            assert!((at[0] - (left + right) * 0.5).abs() < 0.001 && (at[1] - (top + bottom) * 0.5).abs() < 0.001);
+        }
+    }
+}
+
 /// A detached command's failure reaches its caller as what it said on
 /// stderr, which is how flotilla's refusal of a picker's start comes back.
 #[cfg(unix)]
@@ -2082,4 +2161,57 @@ fn a_detached_commands_failure_reports_its_stderr() {
     let (sent, failed) = std::sync::mpsc::channel();
     spawn_reporting(&["true".to_owned()], move |reason| sent.send(reason).unwrap()).unwrap();
     assert!(failed.recv_timeout(std::time::Duration::from_secs(10)).is_err(), "a success reports nothing");
+}
+
+#[cfg(all(target_os = "macos", feature = "prism"))]
+#[test]
+fn overview_nested_cluster_indices_are_local_to_the_projected_group() {
+    use wheelhouse_core::overview::{entries, OverviewStep};
+    use wheelhouse_core::{EntityRef, PlacementKey};
+    unsafe {
+        let h = create("");
+        let mut error = ptr::null_mut();
+        let workspaces = [1u8, 2].map(|i| WorkspaceInput {
+            id: WorkspaceId::from_bytes([i; 16]).into(),
+            position: (i - 1).into(),
+            name: text("member"),
+            selected: u32::from(i == 1),
+        });
+        assert_eq!(wheelhouse_observe(h, workspaces.as_ptr(), 2, ptr::null(), 0, &mut error), 1);
+        let mut rows = entries(&(*h).sidebar.snapshot_shared().surface);
+        for (row, name) in rows.iter_mut().zip(["east", "west"]) {
+            row.unplaced = false;
+            row.section = "Projects".into();
+            let entity = EntityRef::new("fleet", "project", name);
+            row.path = vec![OverviewStep { key: PlacementKey::Subject(entity.clone()), entity, label: name.into() }];
+        }
+        (*h).overview.update(rows, Some(WorkspaceId::from_bytes([1; 16])), 1.6, 0.);
+        assert_eq!(wheelhouse_overview_open(h, 0., &mut error), 1);
+        for group in 0..2 {
+            assert_eq!(wheelhouse_overview_zoom_group(h, group, 5000., &mut error), 1);
+            let frame = wheelhouse_overview_frame(h, 6000., &mut error);
+            assert_eq!(((*frame).group_count, (*frame).tile_count), (2, 2));
+            let mut pages = [WheelhousePanel::default(); 2];
+            let mut out = MaybeUninit::uninit();
+            assert_eq!(wheelhouse_project_panels(frame, 1, 1, 1.6, 0., 0., 1., pages.as_mut_ptr(), 2, out.as_mut_ptr()), 1);
+            let plan = out.assume_init();
+            assert_eq!((plan.first_cluster, plan.count, plan.uses_clusters), (group, 1, 1));
+            // Let both tiles fit in the same panel. Geometry cannot disambiguate siblings.
+            let tiles = std::slice::from_raw_parts((*frame).tiles, 2);
+            pages[0].bounds = [
+                tiles[0].rect.x0.min(tiles[1].rect.x0) as f32,
+                tiles[0].rect.y0.min(tiles[1].rect.y0) as f32,
+                tiles[0].rect.x1.max(tiles[1].rect.x1) as f32,
+                tiles[0].rect.y1.max(tiles[1].rect.y1) as f32,
+            ];
+            let mut targets = [WheelhouseOverviewRect { x0: 0., y0: 0., x1: 0., y1: 0. }; 2];
+            assert_eq!(wheelhouse_panel_targets(frame, &plan, pages.as_ptr(), targets.as_mut_ptr(), 2), 1);
+            for (tile, rect) in tiles.iter().zip(targets) {
+                assert_eq!(tile.cluster, 0);
+                assert_eq!(rect.x0 < rect.x1, tile.group == group);
+            }
+            wheelhouse_overview_frame_free(frame);
+        }
+        wheelhouse_destroy(h);
+    }
 }

@@ -1,0 +1,10 @@
+{
+  "name": "Expedition",
+  "levels": [
+    { "by": "project", "profile": "3D Scatter" },
+    { "by": "convoy", "profile": "Grid" },
+    { "by": "kind", "profile": "Strip" }
+  ],
+  "members": "Grid",
+  "kinds": []
+}

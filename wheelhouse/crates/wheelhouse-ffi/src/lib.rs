@@ -166,7 +166,9 @@ pub struct WheelhouseCore {
     overview: wheelhouse_core::overview::OverviewWindow,
     navigation: Navigation,
     spatial_inputs: SpatialInputs,
-    overview_revision: Option<u64>,
+    resolved_presentation: overview::ResolvedPresentation,
+    presentation_book: Option<wheelhouse_core::overview::document::Book>,
+    overview_revision: Option<(u64, u64)>,
     /// The subjects' version the overview last read.
     overview_subjects: Option<Version>,
     /// The level menu wheelhouse_level_menu last read, and the key and
@@ -310,6 +312,8 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             overview: Default::default(),
             navigation: Default::default(),
             spatial_inputs: Default::default(),
+            resolved_presentation: Default::default(),
+            presentation_book: None,
             overview_revision: None,
             overview_subjects: None,
             level_menu: vec![],
