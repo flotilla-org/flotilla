@@ -682,8 +682,6 @@ mod tests {
             r#ref: None,
             project_ref: "flotilla".to_string(),
             adopted_checkout_refs: BTreeMap::new(),
-            issues: vec![],
-            change_request: None,
             instruction: None,
             promises: Vec::new(),
             features: Default::default(),

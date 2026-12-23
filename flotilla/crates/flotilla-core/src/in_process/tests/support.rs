@@ -806,7 +806,7 @@ pub(super) fn claim_crew(role: &str) -> flotilla_resources::CrewSpec {
     flotilla_resources::CrewSpec::builder()
         .role(role.to_string())
         .source(flotilla_resources::CrewSource::Tool { command: "test".into() })
-        .completion_conditions(vec![flotilla_resources::CrewCompletionExpectation::artifact_exists(
+        .completion_conditions(vec![flotilla_resources::CompletionCondition::artifact_exists(
             role,
             "decision-ledger",
             flotilla_resources::ArtifactSubjectBinding::Convoy,

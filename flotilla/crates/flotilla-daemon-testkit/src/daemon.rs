@@ -378,7 +378,7 @@ async fn compose(
     let directory = flotilla_protocol::DaemonHostPath::new(dir.path().join("env"));
     let front_door = EnvironmentFrontDoor::for_daemon(&daemon, hooks.clone(), directory, shutdown_rx);
     // Built before the runtime installs the engine's ports, as flotillad's server builds it.
-    let main_http = MainHttp::for_daemon(&daemon, hooks.clone(), dir.path().join("flotilla.sock"));
+    let main_http = MainHttp::for_daemon(&daemon, hooks.clone());
     let options = RuntimeOptions {
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),

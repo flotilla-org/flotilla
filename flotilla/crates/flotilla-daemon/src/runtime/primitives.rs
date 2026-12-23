@@ -1182,10 +1182,9 @@ impl MessageDelivery {
     }
 
     /// Confirms held turns the agent took up (#3108): its AgentSession began working after the
-    /// turn was submitted, or this daemon saw a prompt submit or tool call after it, or, for a
-    /// notify-only Codex crew, its next completion. A turn whose hold ran out, or whose messages
-    /// were superseded, is no longer held. One typed into a launch being torn down is settled at its
-    /// end ([`Self::settle_held`]).
+    /// turn was submitted, or this daemon saw a prompt submit or tool call after it. A turn whose
+    /// hold ran out, or whose messages were superseded, is no longer held. One typed into a launch
+    /// being torn down is settled at its end ([`Self::settle_held`]).
     async fn confirm_held_turns(&mut self) {
         for turn in &mut self.held_turns {
             turn.members.retain(|message| self.held.is_held(message));
@@ -1220,15 +1219,8 @@ impl MessageDelivery {
 
     /// Whether the launch held turn `turn` was typed into took it up, by that launch's own evidence.
     fn took_up(&self, turn: &InFlight) -> Result<bool, String> {
-        let reads = self.state.daemon.lifecycle_reads();
-        let agent = reads.agent_sessions()?.read(&turn.consumer.id, None)?;
-        if agent.as_ref().is_some_and(|agent| agent.took_up_after(turn.submitted_at)) {
-            return Ok(true);
-        }
-        let terminals = reads.terminals()?;
-        let Some(launch) = terminals.get(&turn.consumer.id, None)? else { return Ok(false) };
-        let terminal = launch.read_view(&self.namespace, None, terminals.observations().get(&launch.name).as_ref(), None);
-        Ok(terminal.status.is_some_and(|status| status.codex_completed_after(agent.as_ref(), turn.submitted_at)))
+        let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
+        Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at)))
     }
 
     /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession

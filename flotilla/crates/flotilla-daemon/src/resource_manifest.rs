@@ -36,15 +36,6 @@ pub use flotilla_resources::definition_provenance::{
 };
 pub const LAST_APPLIED_HASH_ANNOTATION: &str = "flotilla.work/last-applied-hash";
 pub const MANIFEST_BASELINE_HASH_ANNOTATION: &str = "flotilla.work/manifest-baseline-hash";
-// Shim `legacy-manifest-state-annotations`: state annotations written before ManifestRoot, read
-// and cleaned up. Retires when no stored definition carries them.
-const LEGACY_STATE_ANNOTATIONS: [&str; 5] = [
-    "flotilla.work/manifest-refusal",
-    "flotilla.work/manifest-live-hash",
-    "flotilla.work/manifest-desired-hash",
-    "flotilla.work/manifest-suspend",
-    "flotilla.work/manifest-resolution",
-];
 
 pub(crate) type LoadedManifestFile = (PathBuf, Result<Vec<Value>, String>);
 
@@ -798,7 +789,6 @@ impl ResourceManifestReconciler {
             // The explicit registration transfers a legacy-generated Project.
             // Unrelated unmanaged objects retain the ordinary adoption refusal.
             preserve_external_metadata(&mut document, &existing)?;
-            clear_manifest_state(&mut document)?;
             self.apply_manifest_document(document).await?;
             report.updated += 1;
             let hash = self.stored_spec_hash(identity).await?;
@@ -815,7 +805,6 @@ impl ResourceManifestReconciler {
                     match resolution.action {
                         ResolutionAction::Sync => {
                             preserve_external_metadata(&mut document, &existing)?;
-                            clear_manifest_state(&mut document)?;
                             self.apply_manifest_document(document).await.map_err(|error| format!("{identity}: {error}"))?;
                             Ok(ResolutionOutcome::Synced)
                         }
@@ -853,7 +842,6 @@ impl ResourceManifestReconciler {
                             }
                             let mut adopted = refreshed;
                             stamp_manifest_metadata(&mut adopted, &self.source, path, revision, &self.root_name(), &fresh_hash)?;
-                            clear_manifest_state(&mut adopted)?;
                             self.apply_manifest_document(adopted).await.map_err(|error| format!("{identity}: {error}"))?;
                             Ok(ResolutionOutcome::Adopted)
                         }
@@ -906,13 +894,11 @@ impl ResourceManifestReconciler {
                 && ((self.binding.is_none()
                     && document["metadata"]["annotations"].get(crate::charter_delegation::CHARTER_REVISION).is_none())
                     || annotations.get(MANIFEST_REVISION_ANNOTATION).map(String::as_str) == Some(revision))
-                && annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION).map(String::as_str) == Some(self.root_name().as_str())
-                && LEGACY_STATE_ANNOTATIONS.iter().all(|key| !annotations.contains_key(*key));
+                && annotations.get(MANIFEST_RECONCILER_ROOT_ANNOTATION).map(String::as_str) == Some(self.root_name().as_str());
             if settled {
                 report.unchanged += 1;
             } else {
                 preserve_external_metadata(&mut document, &existing)?;
-                clear_manifest_state(&mut document)?;
                 self.apply_manifest_document(document).await.map_err(|error| format!("{identity}: {error}"))?;
                 report.updated += 1;
             }
@@ -959,7 +945,6 @@ impl ResourceManifestReconciler {
             report.unchanged += 1;
         } else {
             preserve_external_metadata(&mut document, &existing)?;
-            clear_manifest_state(&mut document)?;
             self.apply_manifest_document(document).await.map_err(|error| format!("{identity}: {error}"))?;
             report.updated += 1;
         }
@@ -1215,18 +1200,6 @@ fn stamp_manifest_metadata(
     insert_metadata_value(metadata, "annotations", MANIFEST_RECONCILER_ROOT_ANNOTATION, reconciler_root)?;
     insert_metadata_value(metadata, "annotations", MANIFEST_BASELINE_HASH_ANNOTATION, hash)?;
     insert_metadata_value(metadata, "annotations", LAST_APPLIED_HASH_ANNOTATION, hash)
-}
-
-fn clear_manifest_state(document: &mut Value) -> Result<(), String> {
-    let annotations = document
-        .get_mut("metadata")
-        .and_then(|metadata| metadata.get_mut("annotations"))
-        .and_then(Value::as_object_mut)
-        .ok_or_else(|| "missing or non-object metadata.annotations".to_string())?;
-    for key in LEGACY_STATE_ANNOTATIONS {
-        annotations.remove(key);
-    }
-    Ok(())
 }
 
 fn insert_metadata_value(metadata: &mut Map<String, Value>, field: &str, key: &str, value: &str) -> Result<(), String> {
@@ -1633,13 +1606,13 @@ mod tests {
     }
 
     fn manifest(name: &str, pool: &str) -> String {
-        format!(
-            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: {name}\nspec:\n  host_ref: host\n  pool: {pool}\n  realisation: host_direct\n"
-        )
+        manifest_with_cost(name, pool, "owned_idle")
     }
 
     fn manifest_with_cost(name: &str, pool: &str, cost_class: &str) -> String {
-        format!("{}  cost_class: {cost_class}\n", manifest(name, pool))
+        format!(
+            "apiVersion: flotilla.work/v1\nkind: FulfilmentKind\nmetadata:\n  name: {name}\nspec:\n  host_ref: host\n  pool: {pool}\n  realisation: host_direct\n  cost_class: {cost_class}\n"
+        )
     }
 
     fn kind_spec(pool: &str) -> FulfilmentKindSpec {
@@ -1961,7 +1934,6 @@ mod tests {
         assert!(status.stalled.expect("stall").evidence.contains("policy.yaml"));
         let after = policies.get(NAMESPACE, "colliding").await.expect("managed object");
         assert_eq!(after.metadata.resource_version, unmanaged.metadata.resource_version);
-        assert!(!after.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
     }
 
     #[tokio::test]
@@ -1985,7 +1957,6 @@ mod tests {
 
         assert_eq!(report.drifted, 1);
         assert_eq!(object.spec.pool, "live-edit");
-        assert!(!object.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
         let root = test_root(&backend).await;
         let status = root.status.expect("status");
         assert_eq!(status.documents[&key("drifted")].phase, DocumentPhase::Drifted);
@@ -2108,7 +2079,6 @@ mod tests {
         assert!(report.errors.is_empty(), "sync errors: {:?}", report.errors);
         assert_eq!(report.updated, 1, "report={report:?}, synced={synced:?}");
         assert_eq!(synced.spec.pool, "manifest");
-        assert!(!synced.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
         assert_eq!(
             test_root(&reconciler.reads).await.status.expect("status").documents[&key("sync-me")].resolved_token.as_deref(),
             Some(token.as_str())
@@ -2310,7 +2280,6 @@ mod tests {
         assert_eq!(report.unmanaged, 1);
         assert_eq!(object.spec.pool, "live");
         assert!(!object.metadata.labels.contains_key(MANAGED_BY_LABEL));
-        assert!(!object.metadata.annotations.contains_key("flotilla.work/manifest-refusal"));
         let status = test_root(&backend).await.status.expect("status");
         assert_eq!(status.documents[&key("unmanaged")].phase, DocumentPhase::Refused);
         assert!(status.stalled.expect("stall").evidence.contains("unmanaged"));
@@ -2716,7 +2685,7 @@ mod registered_charter_tests {
             .build();
         let layers = backend.listed::<flotilla_resources::ImageLayer>();
         layers
-            .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::named(other.resource_name()), other.clone().into())
+            .apply("flotilla", flotilla_store::kind_ports::ApplyMeta::named(other.resource_name()), other.clone())
             .await
             .expect("other layer");
         let mut reconciler =
@@ -2733,7 +2702,7 @@ mod registered_charter_tests {
             .find(|name| name.starts_with("project-app-app-native-1.0.0-"))
             .expect("project layer applied");
         let applied = layers.get("flotilla", &name).await.expect("project layer");
-        assert_eq!(applied.spec.current().expect("current").project.as_deref(), Some("app"));
+        assert_eq!(applied.spec.project.as_deref(), Some("app"));
         registration["spec"]["charter"]["files"] = serde_json::json!({});
         std::fs::write(&path, serde_json::to_string(&registration).expect("encode")).expect("remove layer");
         reconciler.reconcile_once().await.expect("opt out");

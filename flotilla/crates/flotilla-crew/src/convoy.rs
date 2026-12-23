@@ -395,8 +395,8 @@ impl ConvoyReconciler {
     async fn forge_specs(&self, convoy: &ResourceObject<Convoy>) -> Result<Vec<flotilla_resources::ForgeSpec>, ResourceError> {
         let Some(forges) = &self.forges else { return Ok(Vec::new()) };
         let mut services = BTreeSet::new();
-        services.extend(convoy.spec.declared_subjects().unwrap_or_default().into_iter().map(|declared| declared.subject.source.service));
-        services.extend(convoy.spec.issues.iter().map(|issue| issue.reference.source.service.clone()));
+        services.extend(convoy.spec.subjects.iter().cloned().map(|declared| declared.subject.source.service));
+        services.extend(convoy.spec.issues().map(|issue| issue.reference.source.service.clone()));
         if let Some(status) = &convoy.status {
             services.extend(status.subjects.iter().map(|linked| linked.subject.source.service.clone()));
             services.extend(status.unlinked_subjects.iter().map(|subject| subject.source.service.clone()));

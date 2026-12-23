@@ -43,11 +43,11 @@ class UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def canary_image(image):
-    """Probe an explicitly selected built image; never a retired tag fallback."""
+    """Probe an explicitly selected built image, as a literal pinned by digest; never a retired
+    tag fallback."""
     if not isinstance(image, str) or not re.fullmatch(r'(?:[^\s@]+@)?sha256:[0-9a-f]{64}', image):
         raise CanaryFailure('FLEET_CANARY_IMAGE must name a built local image ID or registry reference pinned by digest')
-    return {'composition': {'selection': {'base': image, 'utilities': None, 'harness': None, 'project': None},
-                            'literal_base': image, 'needs': [], 'layers': []}}
+    return image
 
 
 class Commands:
@@ -437,7 +437,7 @@ class Canary:
         self.apply('CredentialGrant', 'fleet-canary-registry', {
             'selector': {'projects': ['fleet-canary']}, 'credentials': [REGISTRY_CREDENTIAL]})
         self.apply('FulfilmentKind', 'fleet-canary', {
-            'host_ref': host, 'pool': 'cleat', 'realisation': 'docker_per_vessel',
+            'host_ref': host, 'pool': 'cleat', 'cost_class': 'owned_idle', 'realisation': 'docker_per_vessel',
             'image': image})
         # A literal image offers the adapters its host probed it for.
         self.wait('host probes the canary image for its harness', lambda: any(

@@ -173,9 +173,7 @@ fn pin_args(layer: &ImageLayerSpec, architecture: &str) -> Result<Vec<String>, S
         let artifact = declared
             .artifact(architecture)
             .ok_or_else(|| format!("image layer `{}`: pin `{pin}` has no artifact for architecture `{architecture}`", layer.name))?;
-        // Emitted as declared. A previous-shape `{arch}` template survives conversion verbatim
-        // (shim `image-pin-url-sha256`), and only its own fragment's `sed` resolves it; the
-        // stdlib fragments no longer substitute.
+        // Emitted as declared.
         args.push(arg_line(&format!("PIN_{name}_URL"), &artifact.url, &layer.name)?);
         args.push(arg_line(&format!("PIN_{name}_SHA256"), &artifact.sha256, &layer.name)?);
         args.push(arg_line(&format!("PIN_{name}_UNPACK"), artifact.unpack.as_str(), &layer.name)?);
@@ -183,8 +181,7 @@ fn pin_args(layer: &ImageLayerSpec, architecture: &str) -> Result<Vec<String>, S
     Ok(args)
 }
 
-/// Values are emitted verbatim when they need no quoting (including `{arch}`
-/// placeholders). Others are double-quoted with Dockerfile escapes so `$`,
+/// Values are emitted verbatim when they need no quoting. Others are double-quoted with Dockerfile escapes so `$`,
 /// quotes and whitespace stay literal. Control characters cannot be expressed.
 fn arg_line(key: &str, value: &str, layer: &str) -> Result<String, String> {
     if value.chars().any(char::is_control) {

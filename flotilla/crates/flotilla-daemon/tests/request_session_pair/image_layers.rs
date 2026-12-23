@@ -100,7 +100,7 @@ async fn composed_image_routing_row(issuer: usize, satisfiable: bool) {
     for spec in &catalogue {
         reads
             .keyed::<ImageLayer>()
-            .apply("flotilla", ApplyMeta::named(spec.resource_name()), spec.clone().into())
+            .apply("flotilla", ApplyMeta::named(spec.resource_name()), spec.clone())
             .await
             .expect("layer definition");
     }

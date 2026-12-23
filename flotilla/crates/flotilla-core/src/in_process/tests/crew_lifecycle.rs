@@ -226,10 +226,14 @@ async fn landing_done_crew_with_idle_session_has_no_actor_stall() {
             .workspace_slug("flotilla".into())
             .subpaths(Vec::new())
             .build()])
-        .change_request(
-            flotilla_resources::BoundChangeRequest::builder().id("1392".into()).repository_ref(repository).title("test".into()).build(),
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(
+                flotilla_resources::BoundChangeRequest::builder().id("1392".into()).repository_ref(repository).title("test".into()).build(),
+            ),
         )
-        .build();
+        .expect("subjects");
     let convoys = resources.listed::<ResourceConvoy>();
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::Table(indexmap::IndexMap::from([(
@@ -333,10 +337,14 @@ async fn stale_change_request_observation_stalls_landing_convoy() {
             .workspace_slug("flotilla".into())
             .subpaths(Vec::new())
             .build()])
-        .change_request(
-            flotilla_resources::BoundChangeRequest::builder().id("1391".into()).repository_ref(repository).title("test".into()).build(),
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(
+                flotilla_resources::BoundChangeRequest::builder().id("1391".into()).repository_ref(repository).title("test".into()).build(),
+            ),
         )
-        .build();
+        .expect("subjects");
     let convoys = resources.listed::<ResourceConvoy>();
     let mut snapshot = stall_workflow_snapshot(vec![claim_crew("coder")]);
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::Table(indexmap::IndexMap::from([(

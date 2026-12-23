@@ -40,15 +40,6 @@ pub struct ClaudeCodeParser;
 pub struct CodexParser;
 
 #[derive(Deserialize)]
-struct CodexNotifyPayload {
-    #[serde(rename = "type")]
-    kind: String,
-    #[serde(rename = "thread-id")]
-    thread_id: Option<String>,
-    cwd: Option<String>,
-}
-
-#[derive(Deserialize)]
 struct CodexNativePayload {
     session_id: String,
     hook_event_name: String,
@@ -60,47 +51,30 @@ struct CodexNativePayload {
 
 impl HarnessHookParser for CodexParser {
     fn parse_event(&self, event_type: &str, payload: &[u8]) -> Result<ParsedHookEvent, String> {
-        if event_type != "notify" {
-            let (native, normalized) = if event_type == "subagent-stop" {
-                ("SubagentStop", AgentEventType::NoChange)
-            } else {
-                CODEX_HOOK_SUBSCRIPTIONS
-                    .iter()
-                    .find(|(_, event, _)| *event == event_type)
-                    .map(|(native, _, normalized)| (*native, normalized.clone()))
-                    .ok_or_else(|| format!("unknown Codex event type: {event_type}"))?
-            };
-            let parsed: CodexNativePayload =
-                serde_json::from_slice(payload).map_err(|error| format!("failed to parse Codex hook payload: {error}"))?;
-            if parsed.session_id.is_empty() || parsed.hook_event_name != native {
-                return Err("Codex hook requires a session_id and matching hook_event_name".into());
-            }
-            // Child tool/prompt hooks carry the parent's session_id. They must
-            // not change the parent's lifecycle or acknowledge its held input.
-            let event_type = if parsed.agent_id.is_some() { AgentEventType::NoChange } else { normalized };
-            return Ok(ParsedHookEvent {
-                event_type,
-                session_id: Some(parsed.session_id),
-                model: parsed.model,
-                cwd: Some(parsed.cwd),
-                transcript_path: parsed.transcript_path,
-                native_codex_hook: true,
-                stop_notice: None,
-                usage: Vec::new(),
-            });
+        let (native, normalized) = if event_type == "subagent-stop" {
+            ("SubagentStop", AgentEventType::NoChange)
+        } else {
+            CODEX_HOOK_SUBSCRIPTIONS
+                .iter()
+                .find(|(_, event, _)| *event == event_type)
+                .map(|(native, _, normalized)| (*native, normalized.clone()))
+                .ok_or_else(|| format!("unknown Codex event type: {event_type}"))?
+        };
+        let parsed: CodexNativePayload =
+            serde_json::from_slice(payload).map_err(|error| format!("failed to parse Codex hook payload: {error}"))?;
+        if parsed.session_id.is_empty() || parsed.hook_event_name != native {
+            return Err("Codex hook requires a session_id and matching hook_event_name".into());
         }
-        // Shim `codex-notify-payload`: accepts homes and running crews installed with Codex's
-        // notify hook. Retires when no crew home or running crew uses notify.
-        let parsed: CodexNotifyPayload =
-            serde_json::from_slice(payload).map_err(|error| format!("failed to parse Codex notify payload: {error}"))?;
-        let event_type = if parsed.kind == "agent-turn-complete" { AgentEventType::Idle } else { AgentEventType::NoChange };
+        // Child tool/prompt hooks carry the parent's session_id. They must
+        // not change the parent's lifecycle or acknowledge its held input.
+        let event_type = if parsed.agent_id.is_some() { AgentEventType::NoChange } else { normalized };
         Ok(ParsedHookEvent {
             event_type,
-            session_id: parsed.thread_id,
-            model: None,
-            cwd: parsed.cwd,
-            transcript_path: None,
-            native_codex_hook: false,
+            session_id: Some(parsed.session_id),
+            model: parsed.model,
+            cwd: Some(parsed.cwd),
+            transcript_path: parsed.transcript_path,
+            native_codex_hook: true,
             stop_notice: None,
             usage: Vec::new(),
         })
@@ -344,7 +318,6 @@ pub const CLAUDE_CODE_STATUS_LINE: &str = "statusLine";
 /// Marks a hook command as Flotilla's, so installers can recognise entries they
 /// own without re-parsing the command line.
 pub const CLAUDE_CODE_HOOK_COMMAND_PREFIX: &str = "flotilla hook claude-code";
-pub const CODEX_NOTIFY_COMMAND: &[&str] = &["flotilla", "hook", "codex", "notify"];
 
 /// The environment variable carrying a session's hook credential to Claude Code's HTTP
 /// hooks. Claude Code interpolates only the variables a hook lists in `allowedEnvVars`,
@@ -508,9 +481,9 @@ const CODEX_HOOK_SUBSCRIPTIONS: &[(&str, &str, AgentEventType)] = &[
     ("Interrupt", "interrupt", AgentEventType::Interrupted),
 ];
 
-/// Invocation overrides keep hooks wired even when an old crew home has notify.
+/// Invocation overrides that wire Flotilla's native hooks.
 pub fn codex_hook_overrides() -> Vec<String> {
-    let mut overrides = vec!["notify=[]".into(), "features.hooks=true".into()];
+    let mut overrides = vec!["features.hooks=true".into()];
     for (native, event, _) in CODEX_HOOK_SUBSCRIPTIONS {
         overrides.push(format!("hooks.{native}=[{{hooks=[{{type=\"command\",command=\"flotilla hook codex {event}\"}}]}}]"));
     }
@@ -553,17 +526,9 @@ fn codex_hook_state_key(source: &str, event: &str, group: usize) -> String {
     format!("{source}:{}:{group}:0", event.replace('-', "_"))
 }
 
-/// Install/remove only Flotilla's handlers, preserving other native hooks and
-/// unrelated notify integrations. Accept Flotilla's own notify (shim `codex-notify-payload`).
+/// Install/remove only Flotilla's handlers, preserving other native hooks.
 pub fn update_codex_hooks(document: &mut toml_edit::DocumentMut, install: bool, source: &std::path::Path) -> Result<(), String> {
     use toml_edit::{Array, InlineTable, Item, Value};
-    let own_notify = document
-        .get("notify")
-        .and_then(Item::as_array)
-        .is_some_and(|array| array.iter().map(Value::as_str).eq(CODEX_NOTIFY_COMMAND.iter().copied().map(Some)));
-    if own_notify {
-        document.remove("notify");
-    }
     if install {
         if document.get("hooks").is_none() {
             document["hooks"] = Item::Table(toml_edit::Table::new());
@@ -666,11 +631,7 @@ pub fn hook_event_name(harness: &AgentHarness, event: &str) -> Option<&'static s
             .find(|s| s.event == event)
             .map(|s| s.hook)
             .or_else(|| (event == CLAUDE_CODE_STATUS_LINE_EVENT).then_some(CLAUDE_CODE_STATUS_LINE)),
-        AgentHarness::Codex => CODEX_HOOK_SUBSCRIPTIONS
-            .iter()
-            .find(|(_, e, _)| *e == event)
-            .map(|(native, _, _)| *native)
-            .or_else(|| (event == "notify").then_some("agent-turn-complete")),
+        AgentHarness::Codex => CODEX_HOOK_SUBSCRIPTIONS.iter().find(|(_, e, _)| *e == event).map(|(native, _, _)| *native),
         _ => None,
     }
 }
@@ -1079,21 +1040,20 @@ mod tests {
     }
 
     // Configuration glue: both supported TOML spellings preserve unrelated
-    // commands, migrate legacy notify, remain idempotent, and trust only ours.
+    // commands, remain idempotent, and trust only ours.
     #[test]
-    fn native_codex_install_migrates_and_preserves_user_hooks() {
+    fn native_codex_install_preserves_user_hooks() {
         for custom in [
             "[hooks]\nStop = [{hooks=[{type=\"command\",command=\"custom\"}]}]\n",
             "[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype=\"command\"\ncommand=\"custom\"\n",
         ] {
-            let source = format!("notify = [\"flotilla\",\"hook\",\"codex\",\"notify\"]\n# user config\nmodel=\"gpt-test\"\n{custom}");
+            let source = format!("# user config\nmodel=\"gpt-test\"\n{custom}");
             let mut document = source.parse::<toml_edit::DocumentMut>().unwrap();
             let path = std::path::Path::new("/home/user/.codex/config.toml");
             update_codex_hooks(&mut document, true, path).unwrap();
             let first = document.to_string();
             update_codex_hooks(&mut document, true, path).unwrap();
             assert_eq!(document.to_string(), first);
-            assert!(document.get("notify").is_none());
             assert_eq!(document["hooks"]["Stop"].as_array().unwrap().len(), 2);
             assert!(first.contains("trusted_hash"));
             update_codex_hooks(&mut document, false, path).unwrap();
@@ -1103,19 +1063,6 @@ mod tests {
             assert!(removed.contains("# user config"));
             assert_eq!(document["model"].as_str(), Some("gpt-test"));
         }
-    }
-
-    #[test]
-    fn codex_turn_completion_maps_to_idle() {
-        let payload = br#"{"type":"agent-turn-complete","thread-id":"thread-1","cwd":"/repo"}"#;
-        let parsed = CodexParser.parse_event("notify", payload).expect("Codex notify");
-        assert_eq!(parsed.event_type, AgentEventType::Idle);
-        assert_eq!(parsed.session_id.as_deref(), Some("thread-1"));
-        assert_eq!(parsed.cwd.as_deref(), Some("/repo"));
-        assert_eq!(
-            CodexParser.parse_event("notify", br#"{"type":"other"}"#).expect("unknown notification").event_type,
-            AgentEventType::NoChange
-        );
     }
 
     #[test]

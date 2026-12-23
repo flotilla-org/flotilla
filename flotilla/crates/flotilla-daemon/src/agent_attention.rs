@@ -13,22 +13,19 @@ use flotilla_resources::{
 pub(crate) const AGENT_HOOKS: &str = "agent hooks";
 
 /// Records a hook's attention on session `session_name`'s newest launch here, when it adds to
-/// what is held. A native Codex hook also records that the harness reports native hooks. A tool
+/// what is held. A tool
 /// call is progress the daemon keeps in memory, not attention (#3108).
 pub(crate) fn observe_hook_attention(
     terminals: &dyn TerminalRecords,
     session_name: &str,
     state: TerminalAttentionState,
-    native_codex: bool,
 ) -> Result<(), String> {
     let launch = terminals
         .get(session_name, Some(terminals.home()))?
         .ok_or_else(|| format!("terminal session {session_name} has no launch here"))?;
-    let adapter = launch.agent().map(|agent| agent.adapter.clone());
     let attention = TerminalAttention { state, as_of: flotilla_resources::clock::now(), source: TerminalAttentionSource::Hook };
     terminals.observations().update(&launch.name, |observation| {
-        observation.codex_native_hooks |= native_codex;
-        observation.observe_attention(attention, adapter.as_deref());
+        observation.observe_attention(attention);
     });
     Ok(())
 }
@@ -130,7 +127,7 @@ mod tests {
         let terminals = TerminalsFixture::default();
         let (launch, before) = session_with_newer_attention(&terminals);
         let session = terminals.record(&launch).session_name().to_owned();
-        observe_hook_attention(terminals.terminals.as_ref(), &session, TerminalAttentionState::Idle, false).expect("observe");
+        observe_hook_attention(terminals.terminals.as_ref(), &session, TerminalAttentionState::Idle).expect("observe");
         assert_eq!(terminals.terminals.observations().get(&launch), before);
     }
 }

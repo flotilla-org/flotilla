@@ -664,9 +664,6 @@ backend = "claude"
 [ai_utility.claude]
 implementation = "api"
 
-[presentation_manager]
-backend = "zellij"
-
 [vcs.git]
 checkout_path = "/tmp/{{ branch }}"
 "#;
@@ -705,21 +702,6 @@ fn provider_preferences_preserve_backend_strings() {
         let config: FlotillaConfig = toml::from_str(&format!("[terminal_pool]\nbackend = '{backend}'\n")).expect("config loads");
         assert_eq!(config.terminal_pool.preference.backend.as_deref(), Some(backend));
     }
-}
-
-// The retired key must load without changing active config or being written back.
-#[hegel::test]
-fn retired_presentation_manager_config_is_accepted_and_dropped(tc: hegel::TestCase) {
-    use hegel::generators as gs;
-    let legacy = tc.draw(gs::integers::<usize>().min_value(0).max_value(3));
-    let value = ["backend = 'cmux'", "backend = 'zellij'", "backend = 'unknown'\nnested = { extra = [1, 2] }", ""][legacy];
-    let source = format!("[terminal_pool]\nbackend = 'cleat'\n[presentation_manager]\n{value}\n");
-    let config: FlotillaConfig = toml::from_str(&source).expect("retired config loads");
-    let serialized = toml::to_string(&config).expect("config serializes");
-    assert!(!serialized.contains("presentation_manager"), "retired key must be dropped");
-    assert_eq!(config.terminal_pool.preference.backend.as_deref(), Some("cleat"));
-    let active: FlotillaConfig = toml::from_str("[terminal_pool]\nbackend = 'cleat'\n").expect("active config");
-    assert_eq!(serialized, toml::to_string(&active).expect("active serialization"));
 }
 
 // ADR 0047: previous daemon config still decodes; an explicit naming model is preserved.
@@ -783,7 +765,6 @@ async fn config_loaders_share_read_parse_warning_and_cache_policy() {
         (Missing, None),
         (Contents(""), None),
         (Contents("[vcs.git]\ncheckout_path = 'custom'\n[convoy]\nauto_attach = false"), None),
-        (Contents("[presentation_manager]\nbackend = 'zellij'"), None),
         (Contents("[invalid"), Some("failed to parse config; using defaults")),
         (Directory, Some("failed to read config; using defaults")),
     ] {

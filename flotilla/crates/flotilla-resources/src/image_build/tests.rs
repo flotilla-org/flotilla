@@ -79,11 +79,3 @@ fn cache_inventory_isolates_provider_instances(tc: hegel::TestCase) {
     let encoded = serde_json::to_value(&inventory).expect("encode inventory");
     assert_eq!(serde_json::from_value::<LocalImageInventories>(encoded).expect("decode inventory"), inventory);
 }
-
-// ADR 0047: the previous generation's host-only inventory remains decodable
-// without being attributed to a specific provider.
-#[test]
-fn legacy_host_inventory_decodes_without_claiming_a_cache() {
-    let inventory: LocalImageInventories = serde_json::from_str(r#"["sha256:old"]"#).expect("old inventory");
-    assert!(inventory.0.is_empty());
-}

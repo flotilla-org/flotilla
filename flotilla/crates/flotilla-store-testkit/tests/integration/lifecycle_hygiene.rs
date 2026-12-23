@@ -2,26 +2,10 @@ use flotilla_resources::ResumeIntent;
 use std::collections::BTreeMap;
 
 use flotilla_resources::{
-    CheckoutPhase, ConvoyPhase, ConvoyStatus, ConvoyStatusPatch, CrewWorkPhase, CrewWorkState, StatusPatch, TurnDeliveryEpisode,
-    TurnDeliveryOutcome, TurnDeliveryRung, VesselPhase, WorkPhase, WorkState,
+    ConvoyPhase, ConvoyStatus, ConvoyStatusPatch, CrewWorkPhase, CrewWorkState, StatusPatch, TurnDeliveryEpisode, TurnDeliveryOutcome,
+    TurnDeliveryRung, WorkPhase, WorkState,
 };
 use hegel::generators as gs;
-
-// ADR 0047: previous-generation phase names decode into live phases, but writes
-// use only the new spelling. Every retired phase is covered.
-#[test]
-fn retired_phases_decode_but_are_never_written() {
-    fn decodes<T: serde::de::DeserializeOwned + serde::Serialize + PartialEq + std::fmt::Debug>(old: &str, new: T, spelling: &str) {
-        let value: T = serde_json::from_value(serde_json::json!(old)).expect("previous generation decodes");
-        assert_eq!(value, new);
-        assert_eq!(serde_json::to_value(value).expect("serialize"), serde_json::json!(spelling));
-    }
-    decodes("Anchored", ConvoyPhase::Landing, "Landing");
-    decodes("Cancelled", ConvoyPhase::Abandoned, "Abandoned");
-    decodes("TearingDown", VesselPhase::Interrupted, "Interrupted");
-    decodes("Preparing", CheckoutPhase::Pending, "Pending");
-    decodes("Terminating", CheckoutPhase::Gone, "Gone");
-}
 
 // Resume and turn delivery cannot silently reopen any terminal convoy, even
 // when stale controller patches or queued follow-ups arrive after settlement.

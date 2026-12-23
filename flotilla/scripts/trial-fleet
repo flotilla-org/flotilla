@@ -786,7 +786,7 @@ class Trial:
         if self.cache is not None:
             self.declare_image_cache()
         self.apply('FulfilmentKind', 'trial', {
-            'host_ref': '', 'pool': 'cleat', 'grants': ['platform:linux', 'network:open'],
+            'host_ref': '', 'pool': 'cleat', 'cost_class': 'owned_idle', 'grants': ['platform:linux', 'network:open'],
             'realisation': 'drydock', 'drydock': self.drydock, 'provider': self.instance, 'size': CLOUD_SIZE,
             **({'image': self.image} if self.image else {})})
         self.apply('WorkflowTemplate', 'trial', workflow_spec(self.args.until))

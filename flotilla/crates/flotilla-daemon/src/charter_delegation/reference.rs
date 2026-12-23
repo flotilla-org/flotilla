@@ -213,7 +213,7 @@ pub(super) async fn expand_registered_charters(
                         let primary = other.metadata.deletion_timestamp.is_none()
                             && other.metadata.labels.get(flotilla_resources::MANAGED_BY_LABEL).map(String::as_str)
                                 == Some(PROJECT_IMAGE_MANAGER)
-                            && other.spec.current().is_some_and(|spec| spec.project.as_deref() == Some(project.as_str()));
+                            && other.spec.project.as_deref() == Some(project.as_str());
                         if primary {
                             return Err(format!(
                                 "project `{ns}/{project}` defines its image layer twice: `{PROJECT_IMAGE_LAYER_PATH}/` in its primary \
@@ -357,9 +357,8 @@ pub(super) async fn expand_registered_charters(
                     "Repository" => repository_in_scope(object_name, &in_scope, catalog),
                     // Only the delegated project's own project-source layer,
                     // under its conventional name.
-                    "ImageLayer" => serde_json::from_value::<flotilla_resources::ImageLayerResourceSpec>(document.value["spec"].clone())
+                    "ImageLayer" => serde_json::from_value::<flotilla_resources::ImageLayerSpec>(document.value["spec"].clone())
                         .ok()
-                        .and_then(flotilla_resources::ImageLayerResourceSpec::into_current)
                         .is_some_and(|layer| {
                             layer.source == flotilla_resources::ImageLayerSource::Project
                                 && layer.project.as_deref() == Some(project.as_str())

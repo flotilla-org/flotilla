@@ -1,7 +1,6 @@
 //! How a listener authenticated the caller. Each listener attaches one [`CallerAuth`] to the
 //! request before routing; routes read it and never inspect the transport (ADR 0065).
 
-use std::path::{Path, PathBuf};
 #[cfg(test)]
 use std::{collections::HashMap, sync::Arc};
 
@@ -28,7 +27,7 @@ use crate::server::{
 pub(super) struct PeerEvidence {
     pub caller: CommandCaller,
     pub claims: HashMap<String, String>,
-    pub mounts: Option<caller::PeerMounts>,
+    pub mounts: Option<String>,
 }
 
 #[cfg(test)]
@@ -148,8 +147,7 @@ impl FromRequestParts<RouterState> for VerbCaller {
             return Err(encoding.error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is unavailable"));
         };
         let namespace = daemon.provisioning_namespace().await;
-        let socket_path = router.commands.as_ref().map(|commands| commands.socket_path());
-        match command_caller_claiming(daemon, &namespace, socket_path, &authenticated, &in_band).await {
+        match command_caller_claiming(daemon, &namespace, &authenticated, &in_band).await {
             Ok(resolved) => Ok(Self { caller: resolved.caller, namespace }),
             Err((status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), message)) => {
                 Err(encoding.error_code(status, "unauthorized", message))
@@ -166,22 +164,20 @@ impl FromRequestParts<RouterState> for VerbCaller {
 pub(super) async fn command_caller(
     daemon: &InProcessDaemon,
     namespace: &str,
-    socket_path: Option<&Path>,
     authenticated: &CallerAuth,
 ) -> Result<CallerResolution, (StatusCode, String)> {
-    command_caller_claiming(daemon, namespace, socket_path, authenticated, &Default::default()).await
+    command_caller_claiming(daemon, namespace, authenticated, &Default::default()).await
 }
 
 /// [`command_caller`], with the claims an environment's caller states in-band beside its peer's.
 async fn command_caller_claiming(
     daemon: &InProcessDaemon,
     namespace: &str,
-    socket_path: Option<&Path>,
     authenticated: &CallerAuth,
     in_band: &std::collections::BTreeMap<String, String>,
 ) -> Result<CallerResolution, (StatusCode, String)> {
     match authenticated {
-        CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, namespace, *peer, socket_path.map(Path::to_path_buf)).await,
+        CallerAuth::Socket(Some(peer)) => main_socket_caller(daemon, namespace, *peer).await,
         CallerAuth::Socket(None) => Err((StatusCode::FORBIDDEN, "CallerIdentityUnavailable: socket peer credentials unavailable".into())),
         CallerAuth::Environment { environment, peer } => {
             let crews =
@@ -223,7 +219,6 @@ async fn main_socket_caller(
     daemon: &InProcessDaemon,
     namespace: &str,
     peer: PeerCredential,
-    socket_path: Option<PathBuf>,
 ) -> Result<CallerResolution, (StatusCode, String)> {
     #[cfg(test)]
     let injected_evidence = INJECTED_EVIDENCE.try_with(Arc::clone).ok();
@@ -231,29 +226,17 @@ async fn main_socket_caller(
     let evidence = tokio::task::spawn_blocking(move || {
         #[cfg(test)]
         if let Some(evidence) = injected_evidence {
-            return Ok((
-                evidence.caller.clone(),
-                evidence.claims.clone(),
-                evidence
-                    .mounts
-                    .as_ref()
-                    .map(|m| caller::PeerMounts { mountinfo: m.mountinfo.clone(), legacy_main_directory: m.legacy_main_directory }),
-            ));
+            return Ok((evidence.caller.clone(), evidence.claims.clone(), evidence.mounts.clone()));
         }
         let claims = caller::claims_from_peer(Some(peer));
         let caller = caller::caller_from_peer(Some(peer), &namespace)?;
-        let mounts = caller
-            .process
-            .as_ref()
-            .filter(|p| p.container.is_some())
-            .map(|p| caller::peer_mounts(p.pid, socket_path.as_deref()))
-            .transpose()?;
+        let mounts = caller.process.as_ref().filter(|p| p.container.is_some()).map(|p| caller::mountinfo(p.pid)).transpose()?;
         Ok::<_, String>((caller, claims, mounts))
     })
     .await;
     match evidence {
         Ok(Ok((caller, claims, mounts))) => {
-            caller::resolve_main_caller(daemon, caller, &claims, mounts.as_ref()).await.map_err(|error| (StatusCode::FORBIDDEN, error))
+            caller::resolve_main_caller(daemon, caller, &claims, mounts.as_deref()).await.map_err(|error| (StatusCode::FORBIDDEN, error))
         }
         Ok(Err(error)) => Err((StatusCode::FORBIDDEN, error)),
         Err(error) => Err((StatusCode::INTERNAL_SERVER_ERROR, error.to_string())),

@@ -969,7 +969,7 @@ async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
 fn escalation_shape(snapshot: &mut WorkflowSnapshot, operator: bool, collocated: bool, bound: bool, receiver: &str) {
     // This scenario escalates an ordinary convoy settlement obligation.
     snapshot.exit = Some(flotilla_resources::ExitDeclaration::standard_table());
-    snapshot.vessels[0].crew[0].completion_conditions = vec![flotilla_resources::CrewCompletionExpectation::artifact_exists(
+    snapshot.vessels[0].crew[0].completion_conditions = vec![flotilla_resources::CompletionCondition::artifact_exists(
         "coder",
         "decision-ledger",
         flotilla_resources::ArtifactSubjectBinding::Convoy,

@@ -193,7 +193,7 @@ pub fn running_issues<'a>(
     convoys
         .into_iter()
         .filter(|convoy| active_crew_count(convoy.status.as_ref()) > 0)
-        .flat_map(|convoy| convoy.spec.issues.iter().map(|issue| issue.reference.clone()))
+        .flat_map(|convoy| convoy.spec.issues().map(|issue| issue.reference.clone()))
         .collect()
 }
 

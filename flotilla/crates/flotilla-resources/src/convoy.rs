@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{IssueRef, IssueState, Leaf, LeafAddress, LeafOperator, PlacementDecision, PrincipalRef, Relationship, Subject};
 pub use flotilla_protocol::{StallProposedDisposition, StallReason, StallRung, TurnDeliveryRung};
-use serde::{de::Error as _, Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize};
 
 use crate::{
     resource::define_resource,
@@ -46,19 +46,8 @@ define_resource!(
         "status.subjects.*.subject",
         "spec.repositories.*.repo_ref",
         "metadata.annotations.\"flotilla.work/ensured-from\"",
-    ],
-    indexed_values = legacy_subjects
+    ]
 );
-
-/// Stored N-generation Convoy specs may still carry legacy issues and a bound request: the
-/// subject path indexes the subjects they declare, without rewriting the stored body.
-fn legacy_subjects(spec: &ConvoySpec, path: &str) -> Option<Vec<String>> {
-    if path != "spec.subjects.*.subject" || (spec.change_request.is_none() && spec.issues.is_empty()) {
-        return None;
-    }
-    let subjects = spec.declared_subjects().ok()?;
-    Some(subjects.into_iter().filter_map(|entry| serde_json::to_value(entry.subject).ok()).map(|subject| subject.to_string()).collect())
-}
 
 /// The frozen admission decision is a creation input, like the prepared snapshots.
 /// Keeping it in metadata lets every authoritative backend seed the existing
@@ -129,9 +118,6 @@ pub fn adopted_checkout(convoy: &crate::ResourceObject<Convoy>) -> Result<Option
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VesselPlacementPin {
-    // Shim `pin-policy-ref-alias`: reads the field's old name `policy_ref`. Retires when no stored
-    // convoy status holds it.
-    #[serde(alias = "policy_ref")]
     pub kind_ref: String,
     pub decision: PlacementDecision,
 }
@@ -165,51 +151,62 @@ pub fn placement_decisions(convoy: &ResourceObject<Convoy>) -> Vec<PlacementDeci
         .collect()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, bon::Builder)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct ConvoySpec {
     /// Repository explicitly continued at admission. Other members use fresh branches.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub continuation: Option<RepositoryKey>,
     pub workflow_ref: String,
     /// Stable human-facing role within `project_ref`.
     #[builder(default)]
+    #[serde(default)]
     pub role: String,
     /// Monotonic incarnation number within `{project_ref, role}`.
     #[builder(default)]
+    #[serde(default)]
     pub generation: u64,
     #[builder(default)]
+    #[serde(default)]
     pub dispatching_principal_ref: PrincipalRef,
     #[builder(default)]
+    #[serde(default)]
     pub inputs: BTreeMap<String, InputValue>,
     /// A FulfilmentKind's name.
+    #[serde(default)]
     pub placement_policy: Option<String>,
     #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub repositories: Vec<ConvoyRepositorySpec>,
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     pub r#ref: Option<String>,
     /// The [`Project`](crate::Project) the convoy belongs to, whose repository set was
     /// snapshotted at admission.
     pub project_ref: String,
     #[builder(default)]
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
     #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subjects: Vec<DeclaredSubject>,
-    #[builder(default)]
-    pub issues: Vec<ConvoyIssue>,
-    /// Change request explicitly bound when the convoy was admitted.
-    pub change_request: Option<BoundChangeRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instruction: Option<String>,
     /// Dispatch-supplied promises, resolved against the admitted workflow and
     /// frozen at admission (ADR 0061). Bootstrap seeds them as open promises.
     #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub promises: Vec<promises::DispatchPromise>,
     /// The features admission fixed (#4783): the issues' labels and the dispatcher's
     /// `--feature`s, which shaped each role's model and harness draw.
     #[builder(default)]
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub features: Vec<crate::ConvoyFeature>,
     /// What people call the convoy (#4959): set at start, changed in place by `convoy rename`.
     /// The name and address never change; readers show the name when it is absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     /// The session and thread that started the convoy (#4959): absent when a person or an
     /// ensure started it. Fixed at admission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<flotilla_protocol::StartedBy>,
 }
 
@@ -285,12 +282,12 @@ pub fn convoy_subject_rows(
     context: &flotilla_protocol::ReferenceContext,
 ) -> Vec<flotilla_protocol::result_set::ConvoySubjectRow> {
     let mut rows = Vec::new();
-    for entry in convoy.spec.declared_subjects().unwrap_or_default() {
+    for entry in &convoy.spec.subjects {
         rows.push(flotilla_protocol::result_set::ConvoySubjectRow {
             url: entry.subject.url(context),
             short: entry.subject.short(context),
             repository_key: None,
-            subject: entry.subject,
+            subject: entry.subject.clone(),
             relationship: entry.relationship,
             declared: true,
         });
@@ -314,14 +311,14 @@ pub fn convoy_subject_rows(
 /// judgement. Distinct requests, including two in one repository, do not.
 pub fn subject_relationship_conflicts(convoy: &ResourceObject<Convoy>) -> Vec<Subject> {
     let mut relationships = BTreeMap::<Subject, BTreeSet<Relationship>>::new();
-    let declared = convoy.spec.declared_subjects().unwrap_or_default();
+    let declared = &convoy.spec.subjects;
     let adopted = declared
         .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
         .map(|entry| entry.subject.clone())
         .collect::<BTreeSet<_>>();
     for entry in declared {
-        relationships.entry(entry.subject).or_default().insert(entry.relationship);
+        relationships.entry(entry.subject.clone()).or_default().insert(entry.relationship);
     }
     for entry in convoy.status.iter().flat_map(|status| &status.subjects) {
         // Working on a declared adopted request also produces work on it,
@@ -342,155 +339,58 @@ pub fn subject_relationship_conflicts(convoy: &ResourceObject<Convoy>) -> Vec<Su
         .collect()
 }
 
-/// Shim `convoy-spec-issues-change-request`: reads the pre-subject `issues` and `change_request`
-/// fields into subjects. Retires when no stored convoy spec holds them.
-#[derive(Serialize, Deserialize)]
-struct ConvoySpecRecord {
-    // The optional intent is absent for fresh provisioning.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    continuation: Option<RepositoryKey>,
-    workflow_ref: String,
-    #[serde(default)]
-    role: String,
-    #[serde(default)]
-    generation: u64,
-    #[serde(default)]
-    dispatching_principal_ref: PrincipalRef,
-    #[serde(default)]
-    inputs: BTreeMap<String, InputValue>,
-    #[serde(default)]
-    placement_policy: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    repositories: Vec<ConvoyRepositorySpec>,
-    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
-    r#ref: Option<String>,
-    project_ref: String,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    subjects: Vec<DeclaredSubject>,
-    #[serde(default, skip_serializing)]
-    issues: Vec<ConvoyIssue>,
-    #[serde(default, skip_serializing)]
-    change_request: Option<BoundChangeRequest>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    instruction: Option<String>,
-    // Additive (ADR 0047): previous-generation specs decode with no dispatch promises.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    promises: Vec<promises::DispatchPromise>,
-    // Additive (#4783): previous-generation specs decode with no features.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    features: Vec<crate::ConvoyFeature>,
-    // Additive (#4959): previous-generation specs decode with no title and no starter.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    started_by: Option<flotilla_protocol::StartedBy>,
-}
-
 impl ConvoySpec {
-    pub fn declared_subjects(&self) -> Result<Vec<DeclaredSubject>, String> {
-        let mut subjects = self.subjects.clone();
-        for issue in &self.issues {
-            // Opaque tracker ids stay as recorded; only forge issues have
-            // an address.
+    /// The issues admission carried, as their declared subjects record them.
+    pub fn issues(&self) -> impl Iterator<Item = &ConvoyIssue> {
+        self.subjects.iter().filter_map(|entry| entry.issue.as_ref())
+    }
+
+    /// The change request explicitly bound when the convoy was admitted, as its declared subject
+    /// records it.
+    pub fn change_request(&self) -> Option<&BoundChangeRequest> {
+        self.subjects.iter().find_map(|entry| entry.change_request.as_ref())
+    }
+
+    /// Declare the issues admission carries and the change request it binds as subjects: each
+    /// issue is worked on, and the change request is produced in the continued repository and
+    /// adopted elsewhere.
+    pub fn declare_subjects(&mut self, issues: Vec<ConvoyIssue>, change_request: Option<BoundChangeRequest>) -> Result<(), String> {
+        for issue in issues {
+            // Opaque tracker ids stay as recorded; only forge issues have an address.
             let subject = Subject {
                 kind: flotilla_protocol::SubjectKind::Issue,
                 source: crate::address::issue_subject_source(&issue.reference.source),
                 id: issue.reference.id.clone(),
             };
-            if !subjects.iter().any(|entry| entry.subject == subject && entry.relationship == Relationship::WorksOn) {
-                subjects.push(DeclaredSubject {
+            if !self.subjects.iter().any(|entry| entry.subject == subject && entry.relationship == Relationship::WorksOn) {
+                self.subjects.push(DeclaredSubject {
                     subject,
                     relationship: Relationship::WorksOn,
-                    issue: Some(issue.clone()),
+                    issue: Some(issue),
                     change_request: None,
                 });
             }
         }
-        if let Some(bound) = &self.change_request {
+        if let Some(bound) = change_request {
             let repository = self
                 .repositories
                 .iter()
                 .find(|repo| repo.repo_ref == bound.repository_ref)
                 .ok_or_else(|| format!("bound change request repository {} is absent from convoy", bound.repository_ref))?;
-            // The spec serializer derives this subject with no Forge list at
-            // hand; the subject keeps the spelling earlier records used.
             let subject = crate::address::remote_change_request_subject(&repository.url, &bound.id, &[])?;
             let relationship =
                 if self.continuation.as_ref() == Some(&bound.repository_ref) { Relationship::Produces } else { Relationship::Adopts };
-            if !subjects.iter().any(|entry| entry.subject == subject && entry.relationship == relationship) {
-                subjects.push(DeclaredSubject { subject, relationship, issue: None, change_request: Some(bound.clone()) });
+            if !self.subjects.iter().any(|entry| entry.subject == subject && entry.relationship == relationship) {
+                self.subjects.push(DeclaredSubject { subject, relationship, issue: None, change_request: Some(bound) });
             }
         }
-        Ok(subjects)
+        Ok(())
     }
-}
 
-impl Serialize for ConvoySpec {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        use serde::ser::Error as _;
-        ConvoySpecRecord {
-            continuation: self.continuation.clone(),
-            workflow_ref: self.workflow_ref.clone(),
-            role: self.role.clone(),
-            generation: self.generation,
-            dispatching_principal_ref: self.dispatching_principal_ref.clone(),
-            inputs: self.inputs.clone(),
-            placement_policy: self.placement_policy.clone(),
-            repositories: self.repositories.clone(),
-            r#ref: self.r#ref.clone(),
-            project_ref: self.project_ref.clone(),
-            adopted_checkout_refs: self.adopted_checkout_refs.clone(),
-            subjects: self.declared_subjects().map_err(S::Error::custom)?,
-            issues: Vec::new(),
-            change_request: None,
-            instruction: self.instruction.clone(),
-            promises: self.promises.clone(),
-            features: self.features.clone(),
-            title: self.title.clone(),
-            started_by: self.started_by.clone(),
-        }
-        .serialize(serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for ConvoySpec {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let record = ConvoySpecRecord::deserialize(deserializer)?;
-        let mut spec = Self {
-            continuation: record.continuation,
-            workflow_ref: record.workflow_ref,
-            role: record.role,
-            generation: record.generation,
-            dispatching_principal_ref: record.dispatching_principal_ref,
-            inputs: record.inputs,
-            placement_policy: record.placement_policy,
-            repositories: record.repositories,
-            r#ref: record.r#ref,
-            project_ref: record.project_ref,
-            adopted_checkout_refs: record.adopted_checkout_refs,
-            subjects: record.subjects,
-            issues: record.issues,
-            change_request: record.change_request,
-            instruction: record.instruction,
-            promises: record.promises,
-            features: record.features,
-            title: record.title,
-            started_by: record.started_by,
-        };
-        for issue in spec.subjects.iter().filter_map(|entry| entry.issue.as_ref()) {
-            if !spec.issues.iter().any(|existing| existing.reference == issue.reference) {
-                spec.issues.push(issue.clone());
-            }
-        }
-        if spec.change_request.is_none() {
-            spec.change_request = spec.subjects.iter().find_map(|entry| entry.change_request.clone());
-        }
-        if spec.subjects.is_empty() && (!spec.issues.is_empty() || spec.change_request.is_some()) {
-            spec.subjects = spec.declared_subjects().map_err(D::Error::custom)?;
-        }
-        Ok(spec)
+    /// This spec with `issues` and `change_request` declared as its subjects.
+    pub fn with_subjects(mut self, issues: Vec<ConvoyIssue>, change_request: Option<BoundChangeRequest>) -> Result<Self, String> {
+        self.declare_subjects(issues, change_request)?;
+        Ok(self)
     }
 }
 
@@ -516,10 +416,10 @@ pub fn observed_change_request_subjects(
     let expected = expected_checkout_refs(convoy, checkouts.keys().map(String::as_str));
     let adopted = convoy
         .spec
-        .declared_subjects()?
-        .into_iter()
+        .subjects
+        .iter()
         .filter(|entry| entry.relationship == Relationship::Adopts)
-        .map(|entry| entry.subject)
+        .map(|entry| entry.subject.clone())
         .collect::<Vec<_>>();
     let mut subjects = Vec::new();
     for name in expected {
@@ -624,7 +524,7 @@ pub fn bound_change_request_address(
     convoy: &crate::ResourceObject<Convoy>,
     forges: &[crate::ForgeSpec],
 ) -> Result<Option<flotilla_address::Address>, String> {
-    let Some(bound) = &convoy.spec.change_request else { return Ok(None) };
+    let Some(bound) = convoy.spec.change_request() else { return Ok(None) };
     let repository = convoy
         .spec
         .repositories
@@ -696,9 +596,9 @@ pub fn select_convoy_child_sources<T: Resource + Clone>(
 ///
 /// The convoy's declared and discovered subject set is the sole source of
 /// change-request settlement obligations.
-pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Result<Vec<Subject>, String> {
+pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Vec<Subject> {
     let mut subjects = Vec::new();
-    let declared = convoy.spec.declared_subjects()?;
+    let declared = &convoy.spec.subjects;
     let discovered = convoy.status.iter().flat_map(|status| &status.subjects);
     let superseded = declared
         .iter()
@@ -721,7 +621,7 @@ pub fn active_change_request_subjects(convoy: &ResourceObject<Convoy>) -> Result
             subjects.push(subject.clone());
         }
     }
-    Ok(subjects)
+    subjects
 }
 
 /// An active change-request subject whose address does not resolve, such as
@@ -748,7 +648,7 @@ fn change_request_addresses(
 ) -> Result<(Vec<LeafAddress>, Vec<UnresolvedChangeRequestSubject>), String> {
     let mut addresses = Vec::new();
     let mut unresolved = Vec::new();
-    for subject in active_change_request_subjects(convoy)? {
+    for subject in active_change_request_subjects(convoy) {
         match crate::address::subject_address(&subject, forges).and_then(|address| crate::address::leaf_for(&address)) {
             Ok(address) if !addresses.contains(&address) => addresses.push(address),
             Ok(_) => {}
@@ -824,8 +724,7 @@ pub fn instantiate_turn_delivery(
     let issues = if rules.iter().any(|(_, _, subject)| *subject == SubjectVariable::Issue) {
         convoy
             .spec
-            .issues
-            .iter()
+            .issues()
             .map(|issue| {
                 crate::address::issue_reference_address(&issue.reference, forges).and_then(|address| crate::address::leaf_for(&address))
             })
@@ -1024,10 +923,9 @@ pub struct DiscoveredSubject {
 }
 
 impl ConvoyStatus {
-    /// Durable holds, including previous-generation refusal episodes that predate
-    /// the explicit state field. Surfaces share this projection without inventing policy.
+    /// Durable holds. Surfaces share this projection without inventing policy.
     pub fn turn_delivery_holds(&self) -> Vec<ConvoyAttention> {
-        self.turn_deliveries.iter().filter_map(|(source, delivery)| delivery.held(source)).collect()
+        self.turn_deliveries.values().filter_map(TurnDeliveryStatus::held).collect()
     }
 
     /// Whether shared attention originates from turn delivery rather than settlement.
@@ -1116,7 +1014,6 @@ pub enum InputValue {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(remote = "Self")]
 pub struct ConvoyStatus {
     /// ADR 0047: remove this decoder default one fleet roll after deployment.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1206,35 +1103,6 @@ pub struct ConvoyStatus {
     pub turn_deliveries: BTreeMap<String, TurnDeliveryStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attention: Option<ConvoyAttention>,
-}
-
-// Keep one serde field definition while allowing decode-time lifecycle repair.
-impl Serialize for ConvoyStatus {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        Self::serialize(self, serializer)
-    }
-}
-
-impl<'de> Deserialize<'de> for ConvoyStatus {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let mut status = Self::deserialize(deserializer)?;
-        // Shim `abandoned-crew-phase-normalize`: older abandonment left crew phases active. Retires
-        // when no stored abandoned convoy holds an active crew phase. Never invent an authority:
-        // only abandoned vessel work carries attributable evidence.
-        if status.phase == ConvoyPhase::Abandoned {
-            for (vessel, crew) in &mut status.crew_work {
-                let work = status.work.get(vessel).filter(|work| work.phase == WorkPhase::Abandoned);
-                for state in crew.values_mut().filter(|state| !state.phase.is_terminal()) {
-                    state.phase = CrewWorkPhase::Failed;
-                    state.completion_authority =
-                        work.map_or(WorkCompletionAuthority::Unattributed, |work| work.completion_authority.clone());
-                    state.finished_at = state.finished_at.or(work.and_then(|work| work.finished_at)).or(status.finished_at);
-                    state.message = work.and_then(|work| work.message.clone()).or_else(|| status.message.clone());
-                }
-            }
-        }
-        Ok(status)
-    }
 }
 
 /// Frozen completion claims that triggered the existing Active → Landing rule.
@@ -1389,8 +1257,6 @@ pub struct StalledCondition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervisor: Option<StallSupervisor>,
     /// Canonical receiver-homed escalation identity, available before replication.
-    // Shim `supervision-message-reconstruct`: a stall condition without it reconstructs its
-    // producer key. Retires when no stored stall condition lacks it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supervision_message: Option<flotilla_protocol::ResourceRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1575,16 +1441,9 @@ impl TurnDeliveryStatus {
         self.episodes.drain(..excess);
     }
 
-    /// The source's standing hold: the explicit state field, or (shim `refusal-episode-as-hold`)
-    /// an older status's refusal that is still the latest episode, which retires when no stored
-    /// delivery holds a refusal episode. A later delivery supersedes a refusal.
-    pub fn held(&self, source: &str) -> Option<ConvoyAttention> {
-        self.hold.clone().or_else(|| match self.episodes.last().map(|episode| &episode.outcome) {
-            Some(TurnDeliveryOutcome::Refused { reason, refused_at, .. }) => {
-                Some(ConvoyAttention { source: source.to_string(), reason: reason.clone(), raised_at: *refused_at })
-            }
-            _ => None,
-        })
+    /// The source's standing hold.
+    pub fn held(&self) -> Option<ConvoyAttention> {
+        self.hold.clone()
     }
 }
 
@@ -1648,9 +1507,6 @@ fn clear_stall_for_crew(status: &mut ConvoyStatus, vessel: &str, role: &str) {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
 pub struct TurnDeliveryEpisode {
-    /// Shim `episode-head-sha-alias`: reads the field's old name `head_sha`. Retires when no
-    /// stored delivery episode holds it.
-    #[serde(alias = "head_sha")]
     pub subject_revision: String,
     pub evidence_at: DateTime<Utc>,
     pub judged_claim_at: DateTime<Utc>,
@@ -1733,13 +1589,9 @@ pub enum ConvoyPhase {
     Pending,
     Active,
     Interrupted,
-    // Shim `convoy-phase-anchored-cancelled-alias`: reads the old phase names `Anchored` and
-    // `Cancelled`. Retires when no stored convoy holds them.
-    #[serde(alias = "Anchored")]
     Landing,
     Landed,
     Failed,
-    #[serde(alias = "Cancelled")]
     Abandoned,
     /// Ended, where how it ended is not held here: a retired launch restored without its end's
     /// log entry.
@@ -2738,7 +2590,7 @@ impl ConvoyStatusPatch {
                     .into_iter()
                     .flat_map(|snapshot| &snapshot.turn_delivery)
                     .filter(|(_, rule)| rule.to.vessel == *vessel && rule.to.role == *role)
-                    .filter(|(source, _)| status.turn_deliveries.get(*source).is_some_and(|delivery| delivery.held(source).is_some()))
+                    .filter(|(source, _)| status.turn_deliveries.get(*source).is_some_and(|delivery| delivery.held().is_some()))
                     .map(|(source, _)| source.clone())
                     .collect();
                 for source in held_sources {
@@ -3673,83 +3525,6 @@ mod subject_tests {
         }
     }
 
-    // Previous-generation abandoned records decode to terminal crew work;
-    // live/other terminal convoys and already-terminal claims remain unchanged.
-    #[hegel::test]
-    fn abandoned_stored_crew_is_normalized(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        // Span every convoy/crew phase, empty and mixed crew maps, missing
-        // work evidence, and optional prior timestamps. No external boundaries.
-        let phases = [
-            ConvoyPhase::Pending,
-            ConvoyPhase::Active,
-            ConvoyPhase::Interrupted,
-            ConvoyPhase::Landing,
-            ConvoyPhase::Landed,
-            ConvoyPhase::Failed,
-            ConvoyPhase::Abandoned,
-        ];
-        let at = DateTime::from_timestamp(100, 0).unwrap();
-        let mut status = ConvoyStatus {
-            phase: phases[tc.draw(gs::integers::<usize>().min_value(0).max_value(phases.len() - 1))],
-            finished_at: Some(at),
-            message: Some("abandoned by operator: stop".into()),
-            ..Default::default()
-        };
-        let has_work = tc.draw(gs::booleans());
-        if has_work {
-            status.work.insert(
-                "work".into(),
-                WorkState::builder()
-                    .phase(WorkPhase::Abandoned)
-                    .completion_authority(WorkCompletionAuthority::HumanOverride)
-                    .finished_at(at)
-                    .message("stop".into())
-                    .build(),
-            );
-        }
-        if tc.draw(gs::booleans()) {
-            for phase in [
-                CrewWorkPhase::Pending,
-                CrewWorkPhase::Working,
-                CrewWorkPhase::Interrupted,
-                CrewWorkPhase::Stalled,
-                CrewWorkPhase::Done,
-                CrewWorkPhase::HandedBack,
-                CrewWorkPhase::Failed,
-            ] {
-                status.crew_work.entry("work".into()).or_default().insert(
-                    format!("{phase:?}"),
-                    CrewWorkState::builder()
-                        .phase(phase)
-                        .maybe_finished_at(tc.draw(gs::booleans()).then_some(at))
-                        .message("prior".into())
-                        .build(),
-                );
-            }
-        }
-        // Old writers omit the new authority field; default is skipped on write.
-        let encoded = serde_json::to_value(&status).unwrap();
-        let decoded: ConvoyStatus = serde_json::from_value(encoded).unwrap();
-        for (vessel, crew) in &decoded.crew_work {
-            for (role, state) in crew {
-                let prior = &status.crew_work[vessel][role];
-                if status.phase == ConvoyPhase::Abandoned && !prior.phase.is_terminal() {
-                    assert_eq!(state.phase, CrewWorkPhase::Failed);
-                    assert_eq!(state.finished_at, Some(at));
-                    assert_eq!(
-                        state.completion_authority,
-                        if has_work { WorkCompletionAuthority::HumanOverride } else { WorkCompletionAuthority::Unattributed }
-                    );
-                    assert_eq!(state.message.as_deref(), Some(if has_work { "stop" } else { "abandoned by operator: stop" }));
-                } else {
-                    assert_eq!(state, prior);
-                }
-            }
-        }
-        assert_eq!(serde_json::from_value::<ConvoyStatus>(serde_json::to_value(&decoded).unwrap()).unwrap(), decoded);
-    }
-
     // #3118: repeating the same report during one stall episode must retain
     // its identity and consumed rung, so the judge cannot notify again.
     #[test]
@@ -3917,48 +3692,6 @@ mod subject_tests {
     }
 
     #[test]
-    fn legacy_subject_fields_decode_and_write_only_the_new_set() {
-        let old = serde_json::json!({
-            "workflow_ref": "interactive",
-            "project_ref": "flotilla",
-            "repositories": [{
-                "url": "https://github.com/flotilla-org/flotilla",
-                "repo_ref": "github-flotilla",
-                "source_ref": "main",
-                "target_ref": "main",
-                "workspace_slug": "flotilla"
-            }],
-            "issues": [{
-                "reference": {"source": {"service": "github.com", "scope": "flotilla-org/flotilla"}, "id": "2182"},
-                "snapshot": {"title": "Convoy subjects", "state": "open", "as_of": "2026-09-29T00:00:00Z"}
-            }],
-            "change_request": {"id": "2184", "repository_ref": "github-flotilla", "title": "ADR 49"}
-        });
-        let spec: ConvoySpec = serde_json::from_value(old).expect("old convoy spec decodes");
-        assert_eq!(spec.subjects.len(), 2);
-        assert!(spec.subjects.iter().any(|entry| entry.relationship == Relationship::WorksOn));
-        assert!(spec.subjects.iter().any(|entry| entry.relationship == Relationship::Adopts));
-        let written = serde_json::to_value(&spec).expect("serialize new shape");
-        assert!(written.get("issues").is_none());
-        assert!(written.get("change_request").is_none());
-        let decoded: ConvoySpec = serde_json::from_value(written).expect("new convoy spec decodes");
-        assert_eq!(decoded.issues, spec.issues);
-        assert_eq!(decoded.change_request, spec.change_request);
-
-        let opaque = serde_json::json!({
-            "workflow_ref": "interactive",
-            "project_ref": "flotilla",
-            "issues": [{
-                "reference": {"source": {"service": "tracker.example", "scope": "team/project"}, "id": "ABC-42"},
-                "snapshot": {"title": "Opaque issue", "state": "open", "as_of": "2026-09-29T00:00:00Z"}
-            }]
-        });
-        let spec: ConvoySpec = serde_json::from_value(opaque).expect("opaque prior-generation issue decodes");
-        assert_eq!(spec.subjects[0].subject.id, "ABC-42");
-        serde_json::to_value(spec).expect("opaque issue writes in new set");
-    }
-
-    #[test]
     fn discovery_refreshes_sources_and_unlink_suppresses_refresh() {
         let subject = Subject {
             kind: flotilla_protocol::SubjectKind::ChangeRequest,
@@ -4054,24 +3787,19 @@ mod turn_delivery_hold_release_tests {
         TurnDeliveryEpisode::builder().subject_revision(revision.into()).evidence_at(at).judged_claim_at(at).outcome(outcome).build()
     }
 
-    // #3565: a delivery for a new subject revision releases the source's hold,
-    // both the state field and a previous-generation refusal episode, while
+    // #3565: a delivery for a new subject revision releases the source's hold, while
     // unrelated attention survives a suppressed (no new turn) admission.
     #[test]
     fn new_revision_delivery_releases_a_latched_hold() {
         let at = DateTime::<Utc>::UNIX_EPOCH;
-        for (explicit, new_turn) in [(true, true), (false, true), (true, false), (false, false)] {
+        for new_turn in [true, false] {
             let refused = TurnDeliveryOutcome::Refused { reason: "episode limit".into(), refused_at: at, hold_executed: true };
             let hold = ConvoyAttention { source: "checks-settled".into(), reason: "episode limit".into(), raised_at: at };
             let mut status = ConvoyStatus {
                 attention: Some(hold.clone()),
                 turn_deliveries: BTreeMap::from([(
                     "checks-settled".into(),
-                    TurnDeliveryStatus {
-                        hold: explicit.then(|| hold.clone()),
-                        episodes: vec![episode("old", refused)],
-                        ..Default::default()
-                    },
+                    TurnDeliveryStatus { hold: Some(hold.clone()), episodes: vec![episode("old", refused)], ..Default::default() },
                 )]),
                 ..Default::default()
             };
@@ -4090,8 +3818,8 @@ mod turn_delivery_hold_release_tests {
                 prompt: "continue".into(),
             }
             .apply(&mut status);
-            assert!(status.turn_delivery_holds().is_empty(), "explicit={explicit} new_turn={new_turn}");
-            assert!(status.attention.is_none(), "explicit={explicit} new_turn={new_turn}");
+            assert!(status.turn_delivery_holds().is_empty(), "new_turn={new_turn}");
+            assert!(status.attention.is_none(), "new_turn={new_turn}");
         }
         let other = ConvoyAttention { source: "operator".into(), reason: "look".into(), raised_at: at };
         let mut status = ConvoyStatus { attention: Some(other.clone()), ..Default::default() };

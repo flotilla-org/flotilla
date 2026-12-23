@@ -227,11 +227,7 @@ impl HttpDoors {
         let mut metrics = metrics.map(Vec::into_iter);
         let routers: Vec<_> = hosts
             .iter()
-            .enumerate()
-            .map(|(index, home)| {
-                let socket = sockets.path().join(format!("{index}.sock"));
-                flotilla_daemon::server::MainHttp::for_daemon(home, flotilla_daemon::server::HookEndpoint::default(), socket)
-            })
+            .map(|home| flotilla_daemon::server::MainHttp::for_daemon(home, flotilla_daemon::server::HookEndpoint::default()))
             .collect();
         for (index, (caller, holds)) in hosts.iter().zip(holds).enumerate() {
             let replication = metrics.as_mut().and_then(Iterator::next).map(|metrics| Replication::new(Arc::clone(caller), holds, metrics));

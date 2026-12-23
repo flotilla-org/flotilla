@@ -123,9 +123,7 @@ pub struct TurnDeliveryTarget {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum HoldAct {
-    /// State-only hold. Shim `hold-act-cr-comment-alias`: reads the old name
-    /// `change-request-comment`, dropping its body. Retires when no stored workflow snapshot holds it.
-    #[serde(alias = "change-request-comment")]
+    /// State-only hold.
     State,
 }
 
@@ -586,7 +584,6 @@ impl std::fmt::Display for Stance {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
-#[serde(from = "CrewSpecRecord")]
 pub struct CrewSpec {
     pub role: String,
     #[builder(default)]
@@ -602,7 +599,7 @@ pub struct CrewSpec {
     // These are not new template promises; stock templates never author them.
     #[builder(default)]
     #[serde(default, rename = "legacy_checks", skip_serializing_if = "Vec::is_empty")]
-    pub completion_conditions: Vec<CrewCompletionExpectation>,
+    pub completion_conditions: Vec<CompletionCondition>,
     /// Template obligations owned by this role. Admission freezes the declarations
     /// and exclusions together; excluded obligations are never seeded into status.
     #[builder(default)]
@@ -658,111 +655,17 @@ impl TemplatePromise {
     }
 }
 
-// Shim `crew-completion-conditions-decoder`: reads `completion_conditions` (and its old name
-// `completion_expectations`) into promises. Retires when no stored workflow template or frozen
-// convoy snapshot holds them. This record also decodes frozen Convoy snapshots.
-#[derive(Deserialize)]
-struct CrewSpecRecord {
-    role: String,
-    #[serde(default)]
-    skills: crate::ResolvedSkills,
-    #[serde(default)]
-    needs: BTreeSet<CapabilityNeed>,
-    #[serde(flatten)]
-    source: CrewSource,
-    #[serde(default, alias = "completion_expectations")]
-    completion_conditions: Vec<CrewCompletionExpectation>,
-    #[serde(default)]
-    legacy_checks: Vec<CrewCompletionExpectation>,
-    #[serde(default)]
-    promises: Vec<TemplatePromise>,
-    #[serde(default)]
-    promise_exclusions: Vec<crate::promises::PromiseKind>,
-    #[serde(default)]
-    deliverer: bool,
-    #[serde(default)]
-    labels: BTreeMap<String, String>,
-}
-
-/// Shim `crew-home-key-label`: the interim caller-home label some frozen crews carry, dropped on
-/// decode; vessel delivery derives each crew's home at launch. Retires when no stored frozen
-/// crew carries it.
-const RETIRED_CREW_HOME_KEY_LABEL: &str = "flotilla.work/requester-home-key";
-
-impl From<CrewSpecRecord> for CrewSpec {
-    fn from(mut record: CrewSpecRecord) -> Self {
-        record.labels.remove(RETIRED_CREW_HOME_KEY_LABEL);
-        for expectation in record.completion_conditions {
-            match expectation {
-                CrewCompletionExpectation::Legacy(LegacyCompletionExpectation::DecisionLedger) => {
-                    let promise = TemplatePromise::decision_ledger(&record.role);
-                    if !record.promises.contains(&promise) {
-                        record.promises.push(promise);
-                    }
-                }
-                CrewCompletionExpectation::Condition(CompletionCondition::Artifact {
-                    ref producer,
-                    ref kind,
-                    about: ArtifactSubjectBinding::Convoy,
-                    ref field_path,
-                    operator: LeafOperator::Equal,
-                    ref literal,
-                }) if producer == &record.role && kind == "decision-ledger" && field_path == ".exists" && literal == "true" => {
-                    let promise = TemplatePromise::decision_ledger(&record.role);
-                    if !record.promises.contains(&promise) {
-                        record.promises.push(promise);
-                    }
-                }
-                CrewCompletionExpectation::Legacy(LegacyCompletionExpectation::ChangeRequestReady) => record.deliverer = true,
-                CrewCompletionExpectation::Condition(CompletionCondition::ChangeRequest {
-                    ref field_path,
-                    operator: LeafOperator::Equal,
-                    ref literal,
-                    optional_when_absent: true,
-                }) if field_path == ".ready" && literal == "true" => record.deliverer = true,
-                condition => record.legacy_checks.push(condition),
-            }
-        }
-        Self {
-            role: record.role,
-            skills: record.skills,
-            needs: record.needs,
-            source: record.source,
-            completion_conditions: record.legacy_checks,
-            promises: record.promises,
-            promise_exclusions: record.promise_exclusions,
-            deliverer: record.deliverer,
-            labels: record.labels,
-        }
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum CrewCompletionExpectation {
-    Condition(CompletionCondition),
-    // Decode-only compatibility with workflow snapshots written before ADR 0043.
-    Legacy(LegacyCompletionExpectation),
-}
-
-impl CrewCompletionExpectation {
+impl CompletionCondition {
     pub fn artifact_exists(producer: &str, kind: &str, about: ArtifactSubjectBinding) -> Self {
-        Self::Condition(CompletionCondition::Artifact {
+        Self::Artifact {
             producer: producer.to_string(),
             kind: kind.to_string(),
             about,
             field_path: ".exists".to_string(),
             operator: LeafOperator::Equal,
             literal: "true".to_string(),
-        })
+        }
     }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum LegacyCompletionExpectation {
-    DecisionLedger,
-    ChangeRequestReady,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -869,16 +772,6 @@ pub struct Selector {
 impl Selector {
     pub fn for_capability(capability: impl Into<String>) -> Self {
         Self { capability: capability.into(), adapter: None, model: None, shape: None }
-    }
-}
-
-/// Shim `builtin-workflow-name-alias`: Project and dispatch references to the retired builtin
-/// names read as `single-agent`; project-scoped materialized workflows keep precedence at
-/// admission. Retires when no stored Project or authored manifest names them.
-pub fn current_builtin_workflow_name(name: &str) -> &str {
-    match name {
-        "single-agent-contained" | "single-agent-trusted" => "single-agent",
-        _ => name,
     }
 }
 
@@ -1432,8 +1325,7 @@ fn validate_vessel(
 
     for process in &vessel.crew {
         validate_promises(&vessel.name, process, errors);
-        for expectation in &process.completion_conditions {
-            let CrewCompletionExpectation::Condition(condition) = expectation else { continue };
+        for condition in &process.completion_conditions {
             let (address, field_path, operator, literal) = match condition {
                 CompletionCondition::Artifact { producer, kind, field_path, operator, literal, .. } => (
                     flotilla_protocol::LeafAddress::Artifact {
@@ -1714,20 +1606,6 @@ mod tests {
         assert_eq!(serde_json::from_value::<crate::WorkflowSnapshot>(stored).expect("decode snapshot without rules"), snapshot);
     }
 
-    // ADR 0047, #3964: a frozen crew written by r879 carries #3953's caller-home label.
-    // It decodes with the label dropped, keeps the crew's own labels, and is never written back.
-    #[test]
-    fn retired_crew_home_label_is_accepted_and_dropped() {
-        let mut crew = crew("coder", agent("code"));
-        crew.labels.insert("team".into(), "kept".into());
-        let written = serde_json::to_value(&crew).expect("serialize crew");
-        let mut stored = written.clone();
-        stored["labels"]["flotilla.work/requester-home-key"] = serde_json::json!("agent-homes/requesters/c/coder/claude");
-
-        let decoded: CrewSpec = serde_json::from_value(stored).expect("r879 crew decodes");
-        assert_eq!(serde_json::to_value(&decoded).expect("serialize crew"), written);
-    }
-
     // ADR 0062: a leg declares capability needs; previous records omit them,
     // and an empty set is not written.
     #[test]
@@ -1940,22 +1818,6 @@ mod tests {
 }
 
 #[cfg(test)]
-mod state_hold_compatibility_tests {
-    use super::HoldAct;
-    // ADR 0047/#2758: previous-generation stored comments decode as state-only
-    // holds and write only the new shape. Bodies, including empty ones, are retired.
-    #[hegel::test]
-    fn previous_hold_comments_decode_to_state(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let body = "legacy body ".repeat(tc.draw(gs::integers::<usize>().min_value(0).max_value(8)));
-        let hold: HoldAct =
-            serde_json::from_value(serde_json::json!({"kind": "change-request-comment", "body": body})).expect("legacy hold");
-        assert_eq!(hold, HoldAct::State);
-        assert_eq!(serde_json::to_value(hold).expect("new hold"), serde_json::json!({"kind": "state"}));
-    }
-}
-
-#[cfg(test)]
 mod promise_template_tests {
     use super::*;
     use crate::{
@@ -2060,34 +1922,6 @@ mod promise_template_tests {
             promises::apply(&mut status, &vessel, &role, &operation);
         }
         assert!(promises::template_declarations(&status).is_empty());
-    }
-
-    // ADR 0047: both previous field spellings and both historical condition
-    // representations map to promises in frozen snapshots and only write new keys.
-    #[hegel::test]
-    fn previous_conditions_decode_as_promises(tc: hegel::TestCase) {
-        use hegel::generators as gs;
-        let legacy_names = tc.draw(gs::booleans());
-        let legacy_key = tc.draw(gs::booleans());
-        let role = format!("owner-{}", tc.draw(gs::integers::<usize>().min_value(0).max_value(32)));
-        let conditions = if legacy_names {
-            serde_json::json!(["decision-ledger", "change-request-ready"])
-        } else {
-            serde_json::json!([
-                {"subject":"artifact","producer":role,"kind":"decision-ledger","about":"convoy","field_path":".exists","operator":"==","literal":"true"},
-                {"subject":"change-request","field_path":".ready","operator":"==","literal":"true","optional_when_absent":true}
-            ])
-        };
-        let mut stored = serde_json::json!({"role":role,"selector":{"capability":"code"}});
-        stored[if legacy_key { "completion_expectations" } else { "completion_conditions" }] = conditions;
-        let crew: CrewSpec = serde_json::from_value(stored).expect("old crew");
-        assert_eq!(crew.promises, vec![TemplatePromise::decision_ledger(&role)]);
-        assert!(crew.deliverer);
-        assert!(crew.completion_conditions.is_empty());
-        let rewritten = serde_json::to_value(&crew).expect("new crew");
-        assert!(rewritten.get("completion_conditions").is_none());
-        assert!(rewritten.get("completion_expectations").is_none());
-        assert_eq!(serde_json::from_value::<CrewSpec>(rewritten).expect("new decode"), crew);
     }
 
     // Exclusions must name actual declarations; invalid owner/kind and duplicate

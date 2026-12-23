@@ -2912,8 +2912,8 @@ impl InProcessDaemon {
             let refreshed = convoys.get(&namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
             let relationships = refreshed
                 .spec
-                .declared_subjects()?
-                .into_iter()
+                .subjects
+                .iter()
                 .filter(|entry| entry.subject == subject)
                 .map(|entry| entry.relationship)
                 .chain(
@@ -3494,10 +3494,10 @@ impl InProcessDaemon {
         let mut errors = Vec::new();
         let adopted = convoy
             .spec
-            .declared_subjects()?
-            .into_iter()
+            .subjects
+            .iter()
             .filter(|entry| entry.relationship == flotilla_protocol::Relationship::Adopts)
-            .map(|entry| entry.subject)
+            .map(|entry| entry.subject.clone())
             .collect::<Vec<_>>();
         // Subjects keep the spelling they were recorded with; one request is
         // one subject whatever its spelling.
@@ -5862,7 +5862,7 @@ impl InProcessDaemon {
                 repositories.iter().map(|repository| &repository.object.spec),
                 &forges,
             )?;
-            services.extend(convoy.spec.issues.iter().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
+            services.extend(convoy.spec.issues().map(|issue| issue.reference.source.service.trim_end_matches('/').to_string()));
             explanation.warnings.extend(failures.into_iter().filter(|(service, _)| services.contains(service)).map(|(_, error)| error));
         }
         match self.message_primitives().delivery_wait(&namespace).await {
@@ -5929,8 +5929,7 @@ impl InProcessDaemon {
         let occupancy = MissionOccupancy::collect(&board, policy, convoys.iter().map(|source| &source.object))?;
         convoy
             .spec
-            .issues
-            .iter()
+            .issues()
             .map(|served| {
                 let mut score = board.score(&issue_from_convoy(served), policy)?;
                 occupancy.apply(&mut score);

@@ -1938,7 +1938,7 @@ impl ReadProjections<'_> {
         artifacts.sort_by(|a, b| a.kind.cmp(&b.kind).then(a.address.cmp(&b.address)));
 
         let messages = message_views(&*self.reads.messages, namespace, receivers.as_ref(), Some(&convoy), &receiver_aliases).await?;
-        let mut warnings: Vec<_> = convoy.spec.issues.iter().flat_map(|issue| issue.placement_needs().1).collect();
+        let mut warnings: Vec<_> = convoy.spec.issues().flat_map(|issue| issue.placement_needs().1).collect();
         let mut host_names = selected_vessels
             .values()
             .filter_map(|vessel| {

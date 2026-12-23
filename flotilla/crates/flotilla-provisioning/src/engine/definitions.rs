@@ -25,8 +25,8 @@ use flotilla_resources::{
     definitions::{origin, stamp, DefinitionOrigin},
     engine_records::{KindRecords, LogPosition, Record, Since, Ticks, WriteError},
     repository::forge_service_url_key,
-    ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer,
-    ImageLayerResourceSpec, Resource, WorkflowTemplate,
+    ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge, ImageLayer, ImageLayerSpec,
+    Resource, WorkflowTemplate,
 };
 use flotilla_schema::{Kind, KindCode, NewChange, Text, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
@@ -61,10 +61,6 @@ trait Definition: Kind + PartialEq + Sized + Send + Sync + 'static {
         None
     }
     fn spec(&self) -> SpecOf<Self>;
-    /// Whether `spec` is retired: admissible, but stored as nothing.
-    fn retired(_spec: &SpecOf<Self>) -> bool {
-        false
-    }
 }
 
 /// The spec of the resource kind definition kind `K` is served as.
@@ -106,18 +102,11 @@ whole!(
 
 impl Definition for ImageLayerDefinition {
     type Resource = ImageLayer;
-    fn build(_: Option<String>, spec: ImageLayerResourceSpec) -> Result<Self, String> {
-        match spec {
-            ImageLayerResourceSpec::Current(layer) => ImageLayerDefinition::new(&layer),
-            // Handled before building: see `EngineDefinitions::apply`.
-            ImageLayerResourceSpec::Retired => Err("a retired ImageLayer has no stored form".into()),
-        }
+    fn build(_: Option<String>, spec: ImageLayerSpec) -> Result<Self, String> {
+        ImageLayerDefinition::new(&spec)
     }
-    fn spec(&self) -> ImageLayerResourceSpec {
-        ImageLayerResourceSpec::Current(Box::new(ImageLayerDefinition::spec(self).clone()))
-    }
-    fn retired(spec: &ImageLayerResourceSpec) -> bool {
-        spec.is_retired()
+    fn spec(&self) -> ImageLayerSpec {
+        ImageLayerDefinition::spec(self).clone()
     }
 }
 
@@ -398,24 +387,6 @@ impl<R: Defined> KindRecords<R> for EngineDefinitions {
         spec: &R::Spec,
     ) -> Result<Record<R>, WriteError> {
         let origin = provenance::resolve_stamped_root(&self.reads, &self.home, origin(labels, annotations)?)?;
-        if R::Stored::retired(spec) {
-            // Shim `retired-staged-image-layer`: retired layers stay admissible, so that older
-            // manifests still apply, and are inert for resolution. The import drops them; so does
-            // a write: this home's copy is removed, and the written value is returned unstored.
-            self.remove::<R::Stored>(name)?;
-            let (labels, annotations) = stamp(&origin);
-            return Ok(Record {
-                name: name.to_owned(),
-                home: self.home.clone(),
-                version: 0,
-                // Not stored, so created by this write.
-                created_at: self.clock.now(),
-                labels,
-                annotations,
-                spec: spec.clone(),
-                status: None,
-            });
-        }
         self.write::<R::Stored>(name, version, origin, spec)
     }
 

@@ -239,15 +239,7 @@ impl DockerControllerRuntime {
         let mut environment_variables = spec
             .env
             .iter()
-            .filter(|(name, _)| {
-                !matches!(
-                    name.as_str(),
-                    CREDENTIAL_REFS_ENV
-                        | CREDENTIAL_SCOPES_ENV
-                        | CREDENTIAL_PERMISSIONS_ENV
-                        | flotilla_resources::RETIRED_CREW_HOME_KEYS_ENV
-                )
-            })
+            .filter(|(name, _)| !matches!(name.as_str(), CREDENTIAL_REFS_ENV | CREDENTIAL_SCOPES_ENV | CREDENTIAL_PERMISSIONS_ENV))
             .map(|(name, value)| (name.clone(), value.clone()))
             .collect::<Vec<_>>();
         let credential_config_fragments = match &self.state.credential_store {

@@ -77,8 +77,6 @@ pub async fn single_task_convoy(
         r#ref: Some(git_ref.to_string()),
         project_ref: namespace.to_string(),
         adopted_checkout_refs: BTreeMap::new(),
-        issues: Vec::new(),
-        change_request: None,
         instruction: None,
         promises: Vec::new(),
         features: Default::default(),

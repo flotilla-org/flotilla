@@ -11,7 +11,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use super::{image_identity, ImageLayerResourceSpec, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
+use super::{image_identity, ImageLayerSource, ImageLayerSpec, ImageLayerTier};
 
 /// A project's (or the installation default's) image selection.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -34,11 +34,6 @@ pub struct ImageCatalogue {
 impl ImageCatalogue {
     pub fn new(layers: impl IntoIterator<Item = ImageLayerSpec>) -> Self {
         Self { layers: layers.into_iter().collect() }
-    }
-
-    /// Stored specs; retired records are dropped.
-    pub fn from_specs<'a>(specs: impl IntoIterator<Item = &'a ImageLayerResourceSpec>) -> Self {
-        Self::new(specs.into_iter().filter_map(|spec| spec.current().cloned()))
     }
 
     pub fn layers(&self) -> &[ImageLayerSpec] {

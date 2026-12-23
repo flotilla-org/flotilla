@@ -1,6 +1,5 @@
 name: flotilla
-# The workflow and image match the hand-registered Project's effective settings. Its retired
-# single-agent-contained alias resolves to single-agent (current_builtin_workflow_name).
+# The workflow and image match the hand-registered Project's effective settings.
 default_workflow: single-agent
 image:
   layers: [rust, node]

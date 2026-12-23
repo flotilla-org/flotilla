@@ -2334,8 +2334,7 @@ impl Aggregator {
             .issues(
                 convoy
                     .spec
-                    .issues
-                    .iter()
+                    .issues()
                     .map(|issue| flotilla_protocol::result_set::ConvoyIssueRow {
                         reference: issue.reference.clone(),
                         title: issue.snapshot.title.clone(),
@@ -6609,11 +6608,11 @@ mod hold_attention_tests {
 
     use super::*;
 
-    fn refusal_delivery(attention: &flotilla_resources::ConvoyAttention, explicit_hold: bool) -> flotilla_resources::TurnDeliveryStatus {
+    fn refusal_delivery(attention: &flotilla_resources::ConvoyAttention) -> flotilla_resources::TurnDeliveryStatus {
         use flotilla_resources::{TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryStatus};
         let now = attention.raised_at;
         TurnDeliveryStatus {
-            hold: explicit_hold.then_some(attention.clone()),
+            hold: Some(attention.clone()),
             episodes: (0..3)
                 .map(|revision| {
                     TurnDeliveryEpisode::builder()
@@ -6634,7 +6633,7 @@ mod hold_attention_tests {
 
     // #3079: terminal rows ignore delivery attention while preserving unrelated
     // attention and durable refusal history. Exhaust all terminal and non-terminal phases,
-    // explicit/legacy holds, and shared delivery/unrelated/empty attention slots.
+    // and shared delivery/unrelated/empty attention slots.
     #[tokio::test(start_paused = true)]
     async fn terminal_delivery_attention_projection() {
         use flotilla_resources::ConvoyAttention;
@@ -6647,42 +6646,40 @@ mod hold_attention_tests {
             ResourceConvoyPhase::Interrupted,
             ResourceConvoyPhase::Landing,
         ] {
-            for explicit_hold in [false, true] {
-                for source in [
-                    None,
-                    Some("actionable-review"),
-                    Some(ConvoyAttention::QUEUED_TURN_SOURCE),
-                    Some(ConvoyAttention::MISSING_TURN_HOOK_SOURCE),
-                    Some("settlement"),
-                ] {
-                    let state = AggregatorProjectionState::new();
-                    let (event_tx, _) = broadcast::channel(8);
-                    let (mut aggregator, _engine) =
-                        super::tests::with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
-                    let mut convoy = super::tests::convoy_with_vessel("held").await;
-                    let status = convoy.status.as_mut().expect("status");
-                    status.phase = phase;
-                    let now = flotilla_resources::clock::now();
-                    let attention =
-                        ConvoyAttention { source: "actionable-review".into(), reason: "three consecutive refusals".into(), raised_at: now };
-                    status.attention = source.map(|source| ConvoyAttention { source: source.into(), ..attention.clone() });
-                    let delivery = refusal_delivery(&attention, explicit_hold);
-                    status.turn_deliveries.insert("actionable-review".into(), delivery.clone());
-                    aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
-                    let result = state.result_set().await;
-                    let row = &result.rows.as_convoys().expect("convoys")[0];
-                    assert_eq!(
-                        row.surface_state == SurfaceState::NeedsYou,
-                        !phase.is_terminal() || source == Some("settlement"),
-                        "{phase:?}, explicit={explicit_hold}, source={source:?}"
-                    );
-                    assert_eq!(row.phase, Some(convoy_phase(phase)));
-                    if phase.is_terminal() && source != Some("settlement") {
-                        assert!(row.message.is_none(), "stale delivery reason must not label the terminal row");
-                    }
-                    let stored = aggregator.convoys.values().next().expect("convoy");
-                    assert_eq!(stored.object.status.as_ref().unwrap().turn_deliveries["actionable-review"], delivery);
+            for source in [
+                None,
+                Some("actionable-review"),
+                Some(ConvoyAttention::QUEUED_TURN_SOURCE),
+                Some(ConvoyAttention::MISSING_TURN_HOOK_SOURCE),
+                Some("settlement"),
+            ] {
+                let state = AggregatorProjectionState::new();
+                let (event_tx, _) = broadcast::channel(8);
+                let (mut aggregator, _engine) =
+                    super::tests::with_convoy_engine(Aggregator::new(state.clone(), HostName::new("local"), event_tx));
+                let mut convoy = super::tests::convoy_with_vessel("held").await;
+                let status = convoy.status.as_mut().expect("status");
+                status.phase = phase;
+                let now = flotilla_resources::clock::now();
+                let attention =
+                    ConvoyAttention { source: "actionable-review".into(), reason: "three consecutive refusals".into(), raised_at: now };
+                status.attention = source.map(|source| ConvoyAttention { source: source.into(), ..attention.clone() });
+                let delivery = refusal_delivery(&attention);
+                status.turn_deliveries.insert("actionable-review".into(), delivery.clone());
+                aggregator.apply_convoy_event(WatchEvent::Added(convoy)).await;
+                let result = state.result_set().await;
+                let row = &result.rows.as_convoys().expect("convoys")[0];
+                assert_eq!(
+                    row.surface_state == SurfaceState::NeedsYou,
+                    !phase.is_terminal() || source == Some("settlement"),
+                    "{phase:?}, source={source:?}"
+                );
+                assert_eq!(row.phase, Some(convoy_phase(phase)));
+                if phase.is_terminal() && source != Some("settlement") {
+                    assert!(row.message.is_none(), "stale delivery reason must not label the terminal row");
                 }
+                let stored = aggregator.convoys.values().next().expect("convoy");
+                assert_eq!(stored.object.status.as_ref().unwrap().turn_deliveries["actionable-review"], delivery);
             }
         }
     }

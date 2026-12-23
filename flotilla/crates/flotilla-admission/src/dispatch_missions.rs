@@ -30,7 +30,7 @@ impl MissionOccupancy {
             }
             result.project_active += count;
             let mut served_missions = BTreeSet::new();
-            for served in &convoy.spec.issues {
+            for served in convoy.spec.issues() {
                 let score = board.score(&issue_from_convoy(served), policy)?;
                 served_missions.insert((score.mission, score.attributes.priority));
             }
@@ -541,7 +541,12 @@ mod tests {
         let convoy = flotilla_engine_convoys_testkit::convoy(
             "ns",
             "mixed",
-            ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("p".into()).issues(served).build(),
+            ConvoySpec::builder()
+                .workflow_ref("workflow".into())
+                .project_ref("p".into())
+                .build()
+                .with_subjects(served, None)
+                .expect("subjects"),
             ConvoyStatus {
                 crew_work: BTreeMap::from([(
                     "work".into(),

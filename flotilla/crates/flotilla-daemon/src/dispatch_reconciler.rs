@@ -385,8 +385,7 @@ impl DispatchReconciler {
         let previous_queue = project.status.as_ref().map(|status| status.dispatch_queue.as_slice()).unwrap_or_default();
         let live =
             existing.iter().filter(|convoy| !convoy.status.as_ref().is_some_and(|status| status.phase.is_terminal())).collect::<Vec<_>>();
-        let dispatched =
-            live.iter().flat_map(|convoy| convoy.spec.issues.iter().map(|issue| issue.reference.clone())).collect::<HashSet<_>>();
+        let dispatched = live.iter().flat_map(|convoy| convoy.spec.issues().map(|issue| issue.reference.clone())).collect::<HashSet<_>>();
         let previous_by_issue = previous_queue.iter().map(|entry| (entry.issue.clone(), entry)).collect::<BTreeMap<_, _>>();
 
         let input = boards[&project.metadata.name].as_ref().map_err(Clone::clone)?;
@@ -569,7 +568,7 @@ impl DispatchReconciler {
         let mut queued = previous_queue.iter().map(|entry| (&entry.issue, entry)).collect::<BTreeMap<_, _>>();
         let mut observed = 0;
         for convoy in live {
-            for issue in &convoy.spec.issues {
+            for issue in convoy.spec.issues() {
                 let Some(queue_entry) = queued.remove(&issue.reference) else { continue };
                 let workflow = pinned_workflow_ref(convoy);
                 let time_from_ready =
@@ -1184,7 +1183,12 @@ mod tests {
                     r#ref: Some("fix-2".to_string()),
                     project_ref: "widgets".to_string(),
                     adopted_checkout_refs: Default::default(),
-                    issues: vec![ConvoyIssue {
+                    instruction: None,
+                    promises: Vec::new(),
+                    features: Default::default(),
+                }
+                .with_subjects(
+                    vec![ConvoyIssue {
                         reference: ready.reference.clone(),
                         repository_ref: None,
                         snapshot: IssueSnapshot {
@@ -1195,11 +1199,9 @@ mod tests {
                             as_of: ready.as_of,
                         },
                     }],
-                    change_request: None,
-                    instruction: None,
-                    promises: Vec::new(),
-                    features: Default::default(),
-                },
+                    None,
+                )
+                .expect("subjects"),
                 single_agent("coder"),
             )
             .await;
@@ -1254,7 +1256,12 @@ mod tests {
                     r#ref: Some("fix-2".to_string()),
                     project_ref: "widgets".to_string(),
                     adopted_checkout_refs: Default::default(),
-                    issues: vec![ConvoyIssue {
+                    instruction: None,
+                    promises: Vec::new(),
+                    features: Default::default(),
+                }
+                .with_subjects(
+                    vec![ConvoyIssue {
                         reference: dispatched.reference,
                         repository_ref: None,
                         snapshot: IssueSnapshot {
@@ -1265,11 +1272,9 @@ mod tests {
                             as_of: dispatched.as_of,
                         },
                     }],
-                    change_request: None,
-                    instruction: None,
-                    promises: Vec::new(),
-                    features: Default::default(),
-                },
+                    None,
+                )
+                .expect("subjects"),
                 single_agent("coder"),
             )
             .await;
