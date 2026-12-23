@@ -3529,10 +3529,17 @@ impl InProcessDaemon {
             }
         }
         for repository in &convoy.spec.repositories {
-            // Once a checkout exists, its owning environment resolves live
-            // branch/upstream facts. The provisioning ref is no longer evidence
-            // of the branch the crew is working on, even before it opens a PR.
-            if checkouts.values().any(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
+            // A checkout's inspection names a change request only once the convoy is associated
+            // with one, and that one is then the evidence. Until then the forge observers' record
+            // of the convoy's branch is all that finds a PR its crew opened and has not submitted
+            // (#5193).
+            let mut checked_out = false;
+            let mut named = false;
+            for checkout in checkouts.values().filter(|checkout| checkout.spec.repo_ref() == &repository.repo_ref) {
+                checked_out = true;
+                named |= checkout.inspection().is_some_and(|inspection| inspection.change_request.is_some());
+            }
+            if named {
                 continue;
             }
             match self.admission.resolve_convoy_change_request(std::slice::from_ref(&repository.repo_ref), branch, None).await {
@@ -3548,6 +3555,10 @@ impl InProcessDaemon {
                     }
                 }
                 Ok(_) => {}
+                // A checkout completes the scan its landing waits for, whether or not the records read.
+                Err(error) if checked_out => {
+                    tracing::warn!(convoy = convoy_name, %branch, repository = %repository.repo_ref, %error, "a checked out branch's change request record did not read");
+                }
                 Err(error) => errors.push(error),
             }
         }
@@ -4426,6 +4437,7 @@ impl InProcessDaemon {
             manifest_roots: &*self.manifest_roots,
             attentions: self.attentions(),
             decisions: self.admission.decision_documents(),
+            change_request_branches: self.change_request_branches.get().map(|branches| &**branches),
         }
     }
 

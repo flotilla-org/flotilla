@@ -24,6 +24,7 @@ mod primitives;
 mod provider_path;
 mod purser;
 mod remotes;
+mod restore;
 mod role_consumer;
 mod seed;
 mod session_logs;
@@ -323,6 +324,10 @@ impl DaemonRuntime {
             Arc::clone(&daemon.discovery_runtime().http),
             config.state_dir().as_path().to_path_buf(),
         ));
+        // `flotilla-work` sources mint on this host's relay install; without `[relay]` they are not held here.
+        if let Some(relay) = &relay {
+            credential_store.set_flotilla_work(relay.clone());
+        }
         // Cleanup must precede admitting commands that can mint new staging files.
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
@@ -995,10 +1000,11 @@ fn spawn_controller_loops(
     controllers.extend(spawn_clone_controller(&state, provisioning));
     let checkout = spawn_checkout_controller(&state, provisioning, &mut controllers);
     controllers.extend(checkout);
+    // Before the controllers that launch crews, which rebuild their homes from its stores.
+    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     let terminal = spawn_terminal_controller(&state, provisioning, &mut controllers);
     let feeders = spawn_feeder_controller(&state, provisioning, &mut controllers);
     controllers.push(feeder_activity::spawn_feeder_activity(Arc::clone(&state)));
-    controllers.extend(session_logs::spawn_session_logs(Arc::clone(&state), session_log_stores));
     controllers.extend(terminal);
     controllers.extend(feeders);
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
@@ -1885,53 +1891,6 @@ fn session_lineage(reads: &dyn flotilla_resources::lifecycle_reads::LifecycleRea
     };
     let Some(at) = launches.iter().position(|record| record.name == vessel) else { return own };
     launches[..=at].iter().map(|record| session.replacen(vessel, &record.name, 1)).collect()
-}
-
-/// The harness thread launch `launch` of a crew aboard vessel launch `vessel` continues (#4742):
-/// the one its newest earlier launch was identified with, where `harness`'s connector says its
-/// `shape` resumes. Its earlier launches include those aboard its work's earlier vessel launches
-/// in its convoy, as a standing convoy relaunched in place runs them (#4957). None starts a new
-/// thread, as an unreadable record does: a crew is never kept from launching by it.
-async fn earlier_thread(
-    daemon: &InProcessDaemon,
-    harness: &str,
-    shape: &str,
-    launch: &str,
-    vessel: &str,
-) -> Option<flotilla_agent::adapter::ResumedThread> {
-    let launcher = flotilla_protocol::agent_choice::launcher(harness)?;
-    if !launcher.resumes(&flotilla_agent_connector::ShapeId::new(shape)) {
-        return None;
-    }
-    let sessions = Arc::clone(daemon.message_primitives().sessions());
-    let reads = daemon.lifecycle_reads();
-    let (named, recorded, vessel) = (launch.to_owned(), harness.to_owned(), vessel.to_owned());
-    let found = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
-        let lineage = session_lineage(&*reads, &named, &vessel);
-        sessions.earlier_thread_in(&lineage, &named, &recorded)
-    }))
-    .await;
-    let earlier = match found {
-        Ok(Ok(earlier)) => earlier?,
-        Ok(Err(error)) => {
-            warn!(%launch, %error, "the crew's earlier thread could not be read; it starts a new one");
-            return None;
-        }
-        Err(error) => {
-            warn!(%launch, %error, "the read of the crew's earlier thread did not finish; it starts a new one");
-            return None;
-        }
-    };
-    match flotilla_agent_connector::ThreadId::new(earlier.thread) {
-        Ok(thread) => {
-            info!(%launch, %harness, %thread, started_by = %earlier.started_by, "the launch continues its crew's earlier thread");
-            Some(flotilla_agent::adapter::ResumedThread { thread, started_by: earlier.started_by })
-        }
-        Err(error) => {
-            warn!(%launch, %error, "the crew's earlier thread cannot be resumed; it starts a new one");
-            None
-        }
-    }
 }
 
 /// Each new feeder launch's AgentSession, created with the launch and named as it, for its role

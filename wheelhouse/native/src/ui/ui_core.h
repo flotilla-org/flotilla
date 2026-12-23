@@ -1325,6 +1325,7 @@ internal void     ui_set_next_rect(Rng2F32 rect);
 internal UI_Size  ui_push_pref_size(Axis2 axis, UI_Size v);
 internal UI_Size  ui_pop_pref_size(Axis2 axis);
 internal UI_Size  ui_set_next_pref_size(Axis2 axis, UI_Size v);
+internal F32      ui_corner_radius_fit(Rng2F32 rect, F32 radius);
 internal void     ui_push_corner_radius(F32 v);
 internal void     ui_pop_corner_radius(void);
 internal void     ui_push_tagf(char *fmt, ...);

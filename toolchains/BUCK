@@ -87,7 +87,17 @@ RELEASE_RUSTC_FLAGS = [
 system_rust_toolchain(
     name = "rust",
     default_edition = "2021",
-    rustc_flags = RELEASE_RUSTC_FLAGS,
+    # A wasm module is optimized in every build, as `wasm-pack --release` built
+    # it: unoptimized, it made binnacle's web tests cost twice the CPU, and one
+    # ran past Vitest's 5 s on a busy runner (#5178). It keeps its assertions.
+    rustc_flags = select({
+        "DEFAULT": [],
+        "prelude//cpu:wasm32": [
+            "-Copt-level=3",
+            "-Cdebug-assertions=on",
+            "-Coverflow-checks=on",
+        ],
+    }) + RELEASE_RUSTC_FLAGS,
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,
     visibility = ["PUBLIC"],

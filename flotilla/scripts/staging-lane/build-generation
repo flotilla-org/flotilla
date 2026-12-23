@@ -107,7 +107,7 @@ source "$scripts/setup-linux-toolchain.sh"
 since=$(date +%s)
 if [[ -x "$ORCH/buck2/cache.sh" ]]; then
   BUCK2_CACHE_TOOLS="$BUCK2_CACHE/tools" "$ORCH/buck2/cache.sh" start --dir "$BUCK2_CACHE" --max-size 40 \
-    --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml"
+    --salt "$BUILDER_IMAGE" --salt-file "$PWD/sources/tree/rust-toolchain.toml" --salt "$PWD/sources/tree"
 fi
 # Buck keeps only its last dozen event logs, fewer than the candidate's Buck commands, so
 # build-candidate.sh writes each command's log here as well (FLEET_BUCK2_EVENT_LOGS).

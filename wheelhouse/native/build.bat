@@ -129,22 +129,13 @@ if "%wheelhouse%"=="1" (
   python tools\embed-sidebar-fixture.py || exit /b 1
 )
 
-set jackstay_link=
 if "%wheelhouse%"=="1" (
   if "%WHEELHOUSE_JACKSTAY_DIR%"=="" (set jackstay_dir=%root%..\jackstay) else (set jackstay_dir=%WHEELHOUSE_JACKSTAY_DIR%)
-  set "jackstay_manifest=!jackstay_dir!\crates\jackstay\Cargo.toml"
-  set "jackstay_target_dir=%WHEELHOUSE_JACKSTAY_TARGET_DIR%"
-  if not defined jackstay_target_dir for /f "delims=" %%i in ('python "%root%tools\cargo_target.py" "!jackstay_manifest!"') do set "jackstay_target_dir=%%i"
-  if not defined jackstay_target_dir exit /b 1
-  for %%i in ("!jackstay_target_dir!") do set "jackstay_target_dir=%%~fi"
-  set jackstay_lib_dir=!jackstay_target_dir!\!cargo_profile!
   echo [jackstay: !jackstay_dir!]
-  rem Jackstay views connect by Local Endpoint (ADR 0011): named pipes on Windows.
-  rem backend-windows adds the D3D11 frame calls (C ABI 0.10+) the view imports.
+  rem The session and Jackstay's C ABI (with backend-windows: the D3D11 calls)
+  rem are in wheelhouse_ffi.dll; only Jackstay's headers come from its checkout.
   if not exist "!jackstay_dir!\crates\jackstay\include\jackstay_handshake.h" (echo [ERROR] no Jackstay checkout at !jackstay_dir! ^(set WHEELHOUSE_JACKSTAY_DIR^) && exit /b 1)
-  cargo build --manifest-path "!jackstay_manifest!" -p jackstay --features backend-windows --locked --target-dir "!jackstay_target_dir!" !cargo_profile_flags! || exit /b 1
   set auto_compile_flags=!auto_compile_flags! -DWHEELHOUSE_JACKSTAY=1 -I"!jackstay_dir!\crates\jackstay\include"
-  set jackstay_link="!jackstay_lib_dir!\jackstay.dll.lib"
 )
 
 :: --- Compile/Link Line Definitions ------------------------------------------
@@ -251,7 +242,7 @@ if "%wheelhouse%"=="1" if "%embed_stale%"=="1" (
   copy /y ..\native\src\shell\shell_embed.c shell_embed.c.last >nul || exit /b 1
   copy /y ..\native\src\shell\generated\shell.embed.meta.c shell.embed.meta.c.last >nul || exit /b 1
 )
-if "%wheelhouse%"=="1"                    set didbuild=1 && %compile% ..\native\src\uishell\uishell_main.c shell_embed.obj            %compile_link% %link_icon% %cleat_link% %core_link% %jackstay_link% %out%wheelhouse.exe || exit /b 1
+if "%wheelhouse%"=="1"                    set didbuild=1 && %compile% ..\native\src\uishell\uishell_main.c shell_embed.obj            %compile_link% %link_icon% %cleat_link% %core_link% %out%wheelhouse.exe || exit /b 1
 if "%wheelhouse%"=="1" if "%cleat%"=="1"  copy /y "!cleat_lib_dir!\cleat.dll" . >nul || exit /b 1
 rem cleat.dll imports ghostty-vt.dll when built with the ghostty-vt feature; without it
 rem next to the exe the loader fails and the app hangs at start with no window
@@ -269,7 +260,6 @@ if "%wheelhouse%"=="1" if "%cleat%"=="1" for %%f in (conpty.dll OpenConsole.exe 
 if "%wheelhouse%"=="1" copy /y "!core_lib_dir!\wheelhouse_ffi.dll" . >nul
 if "%wheelhouse%"=="1" copy /y "!core_lib_dir!\wheelhouse_ingress.dll" . >nul
 if "%wheelhouse%"=="1" if defined accesskit_package copy /y "!core_lib_dir!\wheelhouse_accesskit.dll" . >nul
-if "%wheelhouse%"=="1" copy /y "!jackstay_lib_dir!\jackstay.dll" . >nul || (echo [ERROR] copying jackstay.dll failed && exit /b 1)
 popd
 
 :: --- Warn On No Builds ------------------------------------------------------

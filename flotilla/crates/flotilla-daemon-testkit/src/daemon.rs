@@ -328,9 +328,9 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     detectors.push(Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)));
     let factories = &mut discovery.factories;
     factories.change_requests =
-        vec![Box::new(GitHubChangeRequestFactory), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubChangeRequestFactory::default()), Box::new(ForgejoChangeRequestFactory::new(Arc::clone(&forges.http)))];
     factories.issue_trackers =
-        vec![Box::new(GitHubIssueProviderFactory), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
+        vec![Box::new(GitHubIssueProviderFactory::default()), Box::new(ForgejoIssueProviderFactory::new(Arc::clone(&forges.http)))];
     discovery
 }
 

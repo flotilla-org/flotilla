@@ -832,6 +832,8 @@ struct RD_WindowState
   U64 chrome_section_header_frame; // 1 + last frame the sidebar built the Workspaces entry niche; 0 = never
   F32 chrome_leading_px;  // pixel extent of the title bar's left zone (decorations + leading buttons)
   F32 chrome_trailing_px; // pixel extent of the right zone (trailing buttons + window controls)
+  // Whether the visible workspace shows its tool strip, as this frame began.
+  B32 tool_strip_shown;
 
   // rjf: menu bar state
   UIShell_ConsumedChord edit_chord_held[WM_Key_COUNT];
@@ -1928,6 +1930,8 @@ internal void rd_frame(void);
 
 internal F32 rd_dock_target_width(Arena *arena, RD_PanelAddress destination, Dir2 dir, RD_ViewAddress view, B32 *unavailable);
 internal F32 rd_panel_inset_px(F32 font_size);
+// Whether the window shows the theme's ground behind its panels.
+internal B32 rd_panels_on_ground(void);
 
 internal B32 rd_dock_move_allowed(Arena *arena, char *operation, RD_ViewAddress view, RD_PanelAddress destination, Dir2 dir);
 

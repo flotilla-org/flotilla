@@ -50,4 +50,5 @@ command = compiler + [
     '-L'+str(cleat), '-lcleat', '-Wl,-rpath,'+str(cleat), '-lpthread', '-lm', '-ldl',
     '-Wl,--gc-sections', '-o', str(BUILD/'docking_integration')]
 subprocess.run(command, check=True)
-subprocess.run([str(BUILD/'docking_integration'), '--async_thread_count:1'], cwd=ROOT, check=True, timeout=45)
+for look in 'cards', 'classic':
+    subprocess.run([str(BUILD/'docking_integration'), '--async_thread_count:1', '--look:' + look], cwd=ROOT, check=True, timeout=45)

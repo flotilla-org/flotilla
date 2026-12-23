@@ -150,6 +150,12 @@ flag = "panel"
 prefix = "panel"
 os = ["linux", "macos", "windows"]
 
+[[diagnostic]]
+flag = "panel"
+prefix = "panel-classic"
+args = ["--panel_look:classic"]
+os = ["linux", "macos"]
+
 # A panel's tab edge and side strip width survive a relaunch (#858): the
 # first run sets and saves them; the second, on the same profile, finds them.
 # Not on Windows, whose runner passes no args.
@@ -186,6 +192,12 @@ prefix = "rich-text-queue"
 args = ['--rich_text_screenshot:"$task_dir/rich-text-queue.ppm"']
 os = ["linux", "macos", "windows"]
 
+# The page parts on a sample page that uses each of them (docs/design/page-parts.md).
+[[diagnostic]]
+flag = "page_parts"
+prefix = "page-parts"
+os = ["linux", "macos", "windows"]
+
 # The text view's token lookup and its 10k-line timing test (#622), and
 # the visual lines it lays out each frame as that file grows, narrows and
 # is rewritten (#890).
@@ -218,8 +230,11 @@ os = ["macos", "windows"]
 command = 'python3 tools/validate-terminal-fixture-ppm.py "$task_dir/terminal.ppm"'
 os = ["macos"]
 
+# Its X clients come and go. Xvfb resets when the last one leaves, and drops a
+# client that connects meanwhile, unless told -noreset (#5239). -s replaces xvfb-run's
+# own screen, so it is named again.
 [[diagnostic]]
-command = "timeout 120s xvfb-run -a python3 tools/test-x11-popup.py"
+command = "timeout 120s xvfb-run -a -s '-screen 0 1280x1024x24 -noreset' python3 tools/test-x11-popup.py"
 env = { WHEELHOUSE_BINARY = "$binary" }
 os = ["linux"]
 

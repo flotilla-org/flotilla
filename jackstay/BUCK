@@ -2,6 +2,12 @@
 load("//buck2:defs.bzl", "buildscript_run", "compile_fail_diagnostics", "incremental", "rustfmt_check")
 load(":targets.bzl", "targets")
 
+export_file(
+    name = "jackstay.Cargo.toml",
+    src = "crates/jackstay/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "jackstay-build-script-build",
     srcs = glob(["crates/jackstay/**"], exclude = ["crates/jackstay/target/**", "crates/jackstay/**/node_modules/**", "crates/jackstay/tests/**", "crates/jackstay/benches/**"]),
@@ -20,7 +26,7 @@ rust_binary(
         ],
     }),
     env = {
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -111,7 +117,7 @@ rust_library(
     }),
     env = {
         "CARGO_CRATE_NAME": "jackstay",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -172,7 +178,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "jackstay",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -240,7 +246,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_admission",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -310,7 +316,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_arena",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -380,7 +386,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_cleanup",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -450,7 +456,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_cpu_server_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -520,7 +526,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_d3d11_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -590,7 +596,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -660,7 +666,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_producer_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -730,7 +736,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_reconfiguration",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -800,7 +806,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_release",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -870,7 +876,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_retirement",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -940,7 +946,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_session",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1010,7 +1016,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_socket",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1080,7 +1086,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_wait",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1150,7 +1156,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "acquisition_writer",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1220,7 +1226,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "affordances_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1290,7 +1296,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "handshake",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1360,7 +1366,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "handshake_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1430,7 +1436,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "input_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1500,7 +1506,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "input_sessions",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1570,7 +1576,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "input_transport",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1640,7 +1646,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "local_ffi_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1710,7 +1716,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_macos",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1780,7 +1786,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1850,7 +1856,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1920,7 +1926,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -1990,7 +1996,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2060,7 +2066,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "playback",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2130,7 +2136,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "playback_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2200,7 +2206,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "recording",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2270,7 +2276,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "scroll_metadata",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2340,7 +2346,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "swift_bindings",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2410,7 +2416,7 @@ rust_test(
     }),
     env = {
         "CARGO_CRATE_NAME": "wgc_capture_windows",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2480,7 +2486,7 @@ rust_binary(
     }),
     env = {
         "CARGO_CRATE_NAME": "d3d11_source",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2546,7 +2552,7 @@ rust_binary(
     }),
     env = {
         "CARGO_CRATE_NAME": "swift_writer_export",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2609,7 +2615,7 @@ rust_binary(
     }),
     env = {
         "CARGO_CRATE_NAME": "wgc_session_watch",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2665,6 +2671,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "jackstay-graph.Cargo.toml",
+    src = "crates/jackstay-graph/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "jackstay-graph",
     srcs = glob(["crates/jackstay-graph/**"], exclude = ["crates/jackstay-graph/target/**", "crates/jackstay-graph/**/node_modules/**", "crates/jackstay-graph/tests/**", "crates/jackstay-graph/benches/**"]),
@@ -2674,7 +2686,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_graph",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-graph",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-graph.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Graph-manager vocabulary for Jackstay publications: export requests, chroma policy, codec decisions, tokens",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2714,7 +2726,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_graph",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-graph",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-graph.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Graph-manager vocabulary for Jackstay publications: export requests, chroma policy, codec decisions, tokens",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2761,6 +2773,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "jackstay-net.Cargo.toml",
+    src = "crates/jackstay-net/Cargo.toml",
+    mode = "reference",
+)
+
 rust_binary(
     name = "jackstay-net-build-script-build",
     srcs = glob(["crates/jackstay-net/**"], exclude = ["crates/jackstay-net/target/**", "crates/jackstay-net/**/node_modules/**", "crates/jackstay-net/tests/**", "crates/jackstay-net/benches/**"]),
@@ -2769,7 +2787,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2837,7 +2855,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_net",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2882,7 +2900,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_net",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2934,7 +2952,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "loopback",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -2988,7 +3006,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "receiver",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3042,7 +3060,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "sender",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3096,6 +3114,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "jackstay-producer.Cargo.toml",
+    src = "crates/jackstay-producer/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "jackstay-producer",
     srcs = glob(["crates/jackstay-producer/**"], exclude = ["crates/jackstay-producer/target/**", "crates/jackstay-producer/**/node_modules/**", "crates/jackstay-producer/tests/**", "crates/jackstay-producer/benches/**"]),
@@ -3105,7 +3129,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_producer",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3143,7 +3167,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay_producer",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3187,7 +3211,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "lifecycle",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3233,7 +3257,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "inplace",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3272,7 +3296,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "minimal",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3311,7 +3335,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "navigation",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3350,7 +3374,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "scroll",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-producer",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-producer.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3397,7 +3421,7 @@ rust_binary(
     edition = "2024",
     features = [],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3471,7 +3495,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3521,7 +3545,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "jackstay",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3578,7 +3602,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_admission",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3637,7 +3661,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_arena",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3696,7 +3720,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_cleanup",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3755,7 +3779,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_cpu_server_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3814,7 +3838,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_d3d11_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3873,7 +3897,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3932,7 +3956,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_producer_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -3991,7 +4015,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_reconfiguration",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4050,7 +4074,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_release",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4109,7 +4133,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_retirement",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4168,7 +4192,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_session",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4227,7 +4251,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_socket",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4286,7 +4310,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_wait",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4345,7 +4369,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "acquisition_writer",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4404,7 +4428,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "affordances_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4463,7 +4487,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "handshake",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4522,7 +4546,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "handshake_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4581,7 +4605,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "input_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4640,7 +4664,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "input_sessions",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4699,7 +4723,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "input_transport",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4758,7 +4782,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "local_ffi_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4817,7 +4841,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_arena_macos",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4876,7 +4900,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4935,7 +4959,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_arena_windows_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4994,7 +5018,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5053,7 +5077,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "native_arena_xpc_process",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5112,7 +5136,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "playback",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5171,7 +5195,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "playback_ffi",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5230,7 +5254,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "recording",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5289,7 +5313,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "scroll_metadata",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5348,7 +5372,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "swift_bindings",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5407,7 +5431,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "wgc_capture_windows",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5466,7 +5490,7 @@ rust_binary(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "swift_writer_export",
-        "CARGO_MANIFEST_DIR": "crates/jackstay",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5519,7 +5543,7 @@ rust_binary(
         "vp9",
     ],
     env = {
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5598,7 +5622,7 @@ rust_library(
     ],
     env = {
         "CARGO_CRATE_NAME": "jackstay_net",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5650,7 +5674,7 @@ rust_test(
     ],
     env = {
         "CARGO_CRATE_NAME": "jackstay_net",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5716,7 +5740,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "jackstay-net-recv",
         "CARGO_CRATE_NAME": "jackstay_net_recv",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5777,7 +5801,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
         "CARGO_BIN_NAME": "jackstay-net-recv",
         "CARGO_CRATE_NAME": "jackstay_net_recv",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5844,7 +5868,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "jackstay-net-send",
         "CARGO_CRATE_NAME": "jackstay_net_send",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5905,7 +5929,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
         "CARGO_BIN_NAME": "jackstay-net-send",
         "CARGO_CRATE_NAME": "jackstay_net_send",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -5973,7 +5997,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
         "CARGO_CRATE_NAME": "loopback",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6042,7 +6066,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
         "CARGO_CRATE_NAME": "receiver",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",
@@ -6111,7 +6135,7 @@ rust_test(
         "CARGO_BIN_EXE_jackstay-net-recv": "$(location :jackstay-net--vp9-bin-jackstay-net-recv)",
         "CARGO_BIN_EXE_jackstay-net-send": "$(location :jackstay-net--vp9-bin-jackstay-net-send)",
         "CARGO_CRATE_NAME": "sender",
-        "CARGO_MANIFEST_DIR": "crates/jackstay-net",
+        "CARGO_MANIFEST_DIR": "$(location :jackstay-net.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Carries a Jackstay publication between hosts: link framing, clock mapping, input relay, and a VP9 sender and receiver",
         "CARGO_PKG_HOMEPAGE": "",

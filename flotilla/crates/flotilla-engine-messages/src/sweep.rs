@@ -24,8 +24,11 @@ use flotilla_state_machines::{
     Ref, Resource, Source,
 };
 
-use super::{awaiting::AwaitingReplies, MessagePrimitives};
+use super::{awaiting::AwaitingReplies, moot, MessagePrimitives};
 use flotilla_inbox::{InboxBackend, Observations};
+
+/// How many messages one sweep withdraws because they no longer tell a person anything.
+pub const MOOT_PER_SWEEP: usize = 64;
 
 /// Adds the time `expr` took to `slot`.
 macro_rules! timed {
@@ -87,6 +90,9 @@ pub struct SweepReport {
     pub withdrawn: usize,
     /// Open messages withdrawn by the end of the convoy whose seat they were sent to.
     pub convoy_ended: usize,
+    /// Messages to a person that no longer tell them anything: their convoy ended, or a later
+    /// one says the same. At most [`MOOT_PER_SWEEP`].
+    pub moot: usize,
     pub expired: usize,
     pub undeliverable: usize,
     pub superseded: usize,
@@ -110,6 +116,7 @@ impl SweepReport {
             + self.outcomes
             + self.withdrawn
             + self.convoy_ended
+            + self.moot
             + self.expired
             + self.undeliverable
             + self.superseded
@@ -318,6 +325,10 @@ impl MessagePrimitives {
     /// - a pending one to a seat of a convoy that ended is withdrawn by that convoy's end;
     /// - one whose sender withdrew the record awaiting it, as when the stall it supervised
     ///   ended, is withdrawn by its sender;
+    /// - one to a person that only makes sense while its convoy runs is withdrawn by that convoy's
+    ///   end, and one a later message says again is withdrawn for it ([`moot::Tells`]), up to
+    ///   [`MOOT_PER_SWEEP`] a sweep: each is a write of its own, which wakes the next sweep, so a
+    ///   long backlog neither holds up the turns between them nor starts over after a restart;
     /// - a passed deadline expires it, with the bound consumer's host's stream
     ///   watermark as `AppliedThrough` (a consumer homed here is applied through now);
     /// - an inbox left unbound past its threshold drops it as undeliverable.
@@ -351,6 +362,8 @@ impl MessagePrimitives {
         times.open = index.open().count();
         let mut report = SweepReport::default();
         let roles = self.roles(namespace).await?;
+        let people = self.person_inboxes(namespace).await?;
+        let mut told: BTreeMap<(Address, Address), moot::Said> = BTreeMap::new();
         // A message this pass drops undelivered tells the operator, as these roles name them.
         self.dead_letters.learn(&roles);
         let inbox = self.inbox();
@@ -495,6 +508,25 @@ impl MessagePrimitives {
                     index.refused(&name, "drop(its convoy ended)");
                 }
             }
+            if state == MessageState::Pending && report.moot < MOOT_PER_SWEEP && people.contains(&spec.inbox) {
+                if let Some(tells) = moot::Tells::of(&roles, &name, &spec) {
+                    let over = match &tells.while_running {
+                        Some(convoy) => timed!(times.ended_seat, self.ended_convoy(convoy))?.then(|| (name.clone(), convoy.clone())),
+                        None => None,
+                    };
+                    if let Some((spent, authority)) = over.or_else(|| tells.spent(&name, spec.admitted_seq, &mut told)) {
+                        self.world().update(|world| world.authority.put(&Ref::new(authority.as_str()), true));
+                        if drop_message(inbox, &spent, DropReason::Withdrawn { by: spec.sender.clone(), authority }).await {
+                            report.moot += 1;
+                        } else {
+                            index.refused(&spent, "drop(it tells a person nothing now)");
+                        }
+                        if spent == name {
+                            continue;
+                        }
+                    }
+                }
+            }
             if spec.deadline.is_some_and(|deadline| now > deadline) {
                 if drop_message(inbox, &name, DropReason::Expired).await {
                     report.expired += 1;
@@ -513,6 +545,9 @@ impl MessagePrimitives {
             }
         }
         timed!(times.refresh, index.refresh_off_thread(self).await)?;
+        if report.moot > 0 {
+            let _ = self.attention_changes.send(());
+        }
         Ok(report)
     }
 
@@ -535,6 +570,13 @@ impl MessagePrimitives {
             .map_err(|error| error.to_string())
     }
 
+    /// Whether the convoy at `convoy` ended, read from the replica: one no longer held here ended
+    /// and was archived.
+    fn ended_convoy(&self, convoy: &Address) -> Result<bool, String> {
+        let read = Views::of(&self.service().store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        Ok(convoy_records(convoy).iter().flat_map(|name| read.named::<Resource<Convoy>>(name)).all(|launch| ended(launch.value.label())))
+    }
+
     /// The launch address of the ended convoy whose seat `inbox` is, read from the replica; `None`
     /// when it names no seat, or a convoy holding the seat under that name is still open.
     fn ended_seat(&self, inbox: &Address) -> Result<Option<Address>, String> {
@@ -543,7 +585,7 @@ impl MessagePrimitives {
             return Ok(None);
         }
         let read = Views::of(&self.service().store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
-        let mut ended = None;
+        let mut by = None;
         for name in &names {
             for launch in read.named::<Resource<Convoy>>(name) {
                 let spec = launch.value.spec();
@@ -551,16 +593,18 @@ impl MessagePrimitives {
                 if !spec.seats.iter().any(|row| seat(&row.record.role)) {
                     continue;
                 }
-                match launch.value.label() {
-                    ConvoyLabel::Delivered | ConvoyLabel::Abandoned | ConvoyLabel::Retired => {
-                        ended = launch_address(&spec.project, &launch.name).ok();
-                    }
-                    _ => return Ok(None),
+                if !ended(launch.value.label()) {
+                    return Ok(None);
                 }
+                by = launch_address(&spec.project, &launch.name).ok();
             }
         }
-        Ok(ended)
+        Ok(by)
     }
+}
+
+fn ended(convoy: ConvoyLabel) -> bool {
+    matches!(convoy, ConvoyLabel::Delivered | ConvoyLabel::Abandoned | ConvoyLabel::Retired)
 }
 
 /// Whether a write was refused because its Message had already ended: an end another writer

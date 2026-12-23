@@ -361,6 +361,8 @@ mod operation_tests {
         let owner = instance("list").await;
         let i = &*owner;
         let mut row = Environment {
+            resources: None,
+            caller: None,
             platform: None,
             id: "e".into(),
             provider: "a".into(),
@@ -413,6 +415,8 @@ mod operation_tests {
         let owner = instance("list").await;
         let i = &*owner;
         let row = Environment {
+            resources: None,
+            caller: None,
             platform: None,
             id: "e".into(),
             provider: "a".into(),
@@ -862,7 +866,15 @@ mod semantics_layer {
             tools_digest: "tools".into(),
         };
         let prepared = api.prepare("a", &prepare).await.unwrap();
-        ProvisionRequest { label: "vessel".into(), prepared, size, egress: EgressRequest::Open, ssh_public_key: None, mounts: vec![] }
+        ProvisionRequest {
+            caller: None,
+            label: "vessel".into(),
+            prepared,
+            size,
+            egress: EgressRequest::Open,
+            ssh_public_key: None,
+            mounts: vec![],
+        }
     }
     fn environment(owner: &str, state: serde_json::Value) -> Environment {
         serde_json::from_value(serde_json::json!({
@@ -1220,6 +1232,7 @@ mod feed {
                 export: false,
                 usage: false,
                 quota: false,
+                machine_memory: false,
                 semantics,
                 ..c
             }

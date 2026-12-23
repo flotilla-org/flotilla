@@ -152,6 +152,20 @@ impl TerminalRecord {
         matches!(&self.reading, LifecycleReading::Lost { reason: Some(reason) } if reason.starts_with(PROCESS_EXITED))
     }
 
+    /// Why it failed: it was refused its start, for now or for good, or its harness said it could
+    /// not work. A launch that ran and was lost, or was released, did not fail.
+    pub fn failure(&self) -> Option<&str> {
+        match &self.reading {
+            LifecycleReading::Retrying { cause, .. } | LifecycleReading::Exhausted { cause } | LifecycleReading::GaveUp { cause } => {
+                Some(cause)
+            }
+            LifecycleReading::Failed { reason } => Some(reason),
+            _ => None,
+        }
+        .map(String::as_str)
+        .filter(|reason| !reason.is_empty())
+    }
+
     /// The cleat endpoint a direct attach connects to, while it runs in a cleat pool. Cleat holds the
     /// session under its session id as it is: attach compares the endpoint with cleat's inventory,
     /// and a direct attach passes it to `cleat attach` unchanged.

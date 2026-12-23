@@ -80,9 +80,10 @@ pub(super) struct ControllerRuntimeState {
     pub(super) delivery_stop: Arc<super::primitives::DeliveryStop>,
     /// Composer drafts set aside for machinery turns, held only in memory.
     pub(super) composer_drafts: Arc<flotilla_terminal::drafts::ComposerDrafts>,
-    /// Serialises a launch's delivery of a binding with the provision controller's withdrawal of
-    /// it at this place (#3910 review), keyed by binding.
-    pub(super) account_deliveries: StdMutex<HashMap<String, Arc<Mutex<()>>>>,
+    /// Serialises a launch's delivery of an account with the provision controller's withdrawal of
+    /// one (#3910 review), keyed by the place and the material directory both write: a rebound
+    /// requester's bindings share it (#5169).
+    pub(super) account_deliveries: StdMutex<AccountDeliveryLocks>,
     pub(super) exit_receipts: ExitReceiptObserver,
     pub(super) checkout_removal_concurrency: NonZeroUsize,
     pub(super) checkout_removals: Semaphore,
@@ -114,13 +115,19 @@ pub(super) struct ControllerRuntimeState {
     /// The session logs this host ships, once it ships any: a vessel's teardown waits for its
     /// feeders' logs to close.
     pub(super) session_logs: std::sync::OnceLock<Arc<super::session_logs::Shipments>>,
+    /// The fleet stores session logs and memory files ship to, each named by its location: where a
+    /// launch rebuilds its harness home from. Unset or empty where this host ships none.
+    pub(super) session_log_stores: std::sync::OnceLock<super::session_logs::Stores>,
 }
 
+/// The locks of the account deliveries here, by place and material directory.
+type AccountDeliveryLocks = HashMap<(String, String), Arc<Mutex<()>>>;
+
 impl ControllerRuntimeState {
-    /// The lock a binding's delivery and withdrawal at this place share.
-    pub(super) fn account_delivery_lock(&self, binding: &str) -> Arc<Mutex<()>> {
+    /// The lock every delivery into and withdrawal from material directory `dir` at `place` share.
+    pub(super) fn account_delivery_lock(&self, place: &str, dir: &str) -> Arc<Mutex<()>> {
         let mut locks = self.account_deliveries.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(locks.entry(binding.to_string()).or_default())
+        Arc::clone(locks.entry((place.to_string(), dir.to_string())).or_default())
     }
 
     pub(super) async fn provider_address(
@@ -413,6 +420,7 @@ impl ControllerRuntimeState {
             credential_events: Arc::default(),
             door_changes: Default::default(),
             session_logs: Default::default(),
+            session_log_stores: Default::default(),
         }
     }
 

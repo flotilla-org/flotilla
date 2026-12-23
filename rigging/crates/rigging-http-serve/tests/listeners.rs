@@ -8,12 +8,16 @@ use std::{
         fs::{MetadataExt, PermissionsExt, symlink},
         net::UnixListener as StdUnixListener,
     },
-    sync::Arc,
+    path::PathBuf,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
     time::Duration,
 };
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::{TcpStream, UnixStream},
+    net::{TcpStream, UnixSocket, UnixStream},
     sync::{Barrier, oneshot},
 };
 
@@ -160,6 +164,40 @@ async fn socket_hygiene_and_custom_identity() {
     assert!(UnixServer::bind(dir.path().join("new"), 0o600).await.is_err());
     assert!(TcpServer::bind("127.0.0.1:0".parse().unwrap(), dir.path().join("token")).await.is_err());
     assert!(TcpServer::bind("0.0.0.0:0".parse().unwrap(), dir.path().join("token")).await.is_err());
+}
+
+// A connection is named once, by its client's own socket where that is bound to
+// a path, and the name holds for every request on it.
+#[tokio::test]
+async fn a_connection_is_named_once_by_its_own_socket() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::set_permissions(dir.path(), fs::Permissions::from_mode(0o700)).unwrap();
+    let path = dir.path().join("http.sock");
+    let server = UnixServer::bind(&path, 0o600).await.unwrap();
+    let asked = Arc::new(AtomicUsize::new(0));
+    let count = asked.clone();
+    let identity = move |_, socket: Option<PathBuf>| {
+        let nth = count.fetch_add(1, Ordering::SeqCst);
+        async move { Caller::Custom(format!("{nth} from {:?}", socket.map(|s| s.file_name().unwrap().to_owned()))) }
+    };
+    tokio::spawn(server.serve_naming(router(), identity, std::future::pending()));
+    let named = UnixSocket::new_stream().unwrap();
+    named.bind(dir.path().join("mine")).unwrap();
+    let mut named = named.connect(&path).await.unwrap();
+    let expected = "Custom(\"0 from Some(\\\"mine\\\")\")";
+    for _ in 0..2 {
+        named.write_all(b"GET / HTTP/1.1\r\nHost: local\r\n\r\n").await.unwrap();
+        let mut response = String::new();
+        while !response.ends_with(expected) {
+            let mut bytes = [0; 512];
+            let n = tokio::time::timeout(Duration::from_secs(3), named.read(&mut bytes)).await.expect(&response).unwrap();
+            assert_ne!(n, 0, "{response}");
+            response.push_str(std::str::from_utf8(&bytes[..n]).unwrap());
+        }
+    }
+    let unnamed = exchange(UnixStream::connect(&path).await.unwrap(), "Host: local\r\n").await;
+    assert!(unnamed.ends_with("Custom(\"1 from None\")"), "{unnamed}");
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
 }
 
 // Shutdown must wait for an admitted request to finish, preserving its response.

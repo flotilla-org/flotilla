@@ -44,6 +44,13 @@ pub struct Options {
     /// declared kind with none here is reported as not checked.
     #[serde(default)]
     pub storage: Vec<Storage>,
+    /// The owner the guest sees on the `host_path` storage named, checked
+    /// where the engine remaps users.
+    pub storage_owner: Option<Owner>,
+    /// What the instance sets of its machine's resources, and how to use
+    /// them up.
+    #[serde(default)]
+    pub resources: ResourceOptions,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -60,6 +67,7 @@ pub enum Scenario {
     Destroy,
     Metering,
     Storage,
+    Resources,
     ImageUser,
     HostFixtures,
 }
@@ -77,6 +85,7 @@ impl Scenario {
         Self::Destroy,
         Self::Metering,
         Self::Storage,
+        Self::Resources,
         Self::ImageUser,
         Self::HostFixtures,
     ];
@@ -392,6 +401,7 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
     }
     let needs_environment = [
         Scenario::Lifecycle,
+        Scenario::Resources,
         Scenario::Observation,
         Scenario::Reach,
         Scenario::Refusal,
@@ -416,7 +426,7 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
         }
     }
     let target = Target { client, provider, options: &options, caps };
-    let mut owned_ids = Resources::new(&options.request.label);
+    let mut owned_ids = Owned::new(&options.request.label);
     if options.selected(Scenario::Storage) {
         storage::storage(&target, &mut report, &mut owned_ids).await;
     }
@@ -432,6 +442,9 @@ pub async fn run(client: &Client, provider: &str, options: &Options) -> Report {
         }
         let mut resumed =
             if options.selected(Scenario::Observation) { target.observation(environment, &mut report, &mut records).await } else { None };
+        if options.selected(Scenario::Resources) {
+            resources::resources(&target, &mut report, environment, &mut owned_ids).await;
+        }
         if options.selected(Scenario::Reach) && caps.bootstrap == BootstrapRoute::Upload && !caps.semantics.settles {
             report.not_applicable("reach_byte_stream", "provision answers before the environment runs, so drydockd uploads no agent");
         } else if options.selected(Scenario::Reach) {
@@ -730,7 +743,7 @@ impl Target<'_> {
 }
 
 impl Target<'_> {
-    async fn create(&self, report: &mut Report, owned_ids: &mut Resources) -> Option<Environment> {
+    async fn create(&self, report: &mut Report, owned_ids: &mut Owned) -> Option<Environment> {
         let client = self.client;
         let provider = self.provider;
         let options = self.options;
@@ -787,7 +800,7 @@ impl Target<'_> {
 }
 
 impl Target<'_> {
-    async fn lifecycle(&self, environment: &Environment, report: &mut Report, owned_ids: &mut Resources) -> () {
+    async fn lifecycle(&self, environment: &Environment, report: &mut Report, owned_ids: &mut Owned) -> () {
         let client = self.client;
         let provider = self.provider;
         let options = self.options;
@@ -1035,7 +1048,7 @@ impl Target<'_> {
 }
 
 impl Target<'_> {
-    async fn refusal(&self, report: &mut Report, owned_ids: &mut Resources) -> () {
+    async fn refusal(&self, report: &mut Report, owned_ids: &mut Owned) -> () {
         let client = self.client;
         let provider = self.provider;
         let options = self.options;
@@ -1067,7 +1080,7 @@ impl Target<'_> {
         report: &mut Report,
         records: &mut Option<Records>,
         resumed_records: &mut Option<Records>,
-        owned_ids: &Resources,
+        owned_ids: &Owned,
     ) -> () {
         let client = self.client;
         let provider = self.provider;
@@ -1139,12 +1152,12 @@ enum ProbeLabel {
     Auxiliary(String),
 }
 #[derive(Default)]
-struct Resources {
+struct Owned {
     base: String,
     ids: std::collections::BTreeSet<String>,
     labels: std::collections::BTreeSet<String>,
 }
-impl Resources {
+impl Owned {
     fn new(base: &str) -> Self {
         Self { base: base.into(), ..Default::default() }
     }
@@ -1166,7 +1179,7 @@ impl Resources {
         self.ids.is_empty() && self.labels.is_empty()
     }
 }
-async fn cleanup(client: &Client, provider: &str, known: &Resources) -> Result<()> {
+async fn cleanup(client: &Client, provider: &str, known: &Owned) -> Result<()> {
     let labels = &known.labels;
     let owns = |row: &Environment| known.contains(&row.id) || row.label.as_ref().is_some_and(|label| labels.contains(label));
     let mut ids = known.ids.clone();
@@ -1349,7 +1362,7 @@ async fn egress(client: &Client, provider: &str, environment: &Environment, opti
     )
 }
 
-async fn semantic_requests(client: &Client, provider: &str, options: &Options, owned_ids: &mut Resources, report: &mut Report) {
+async fn semantic_requests(client: &Client, provider: &str, options: &Options, owned_ids: &mut Owned, report: &mut Report) {
     let original = match serde_json::to_value(&options.request) {
         Ok(value) => value,
         Err(error) => {
@@ -1544,6 +1557,7 @@ mod tests {
             let usage = Usage { measurements: None, period: period.clone(), environment_hours: vec![SizeUsage { size, hours: value }] };
             assert_eq!(valid_usage(&usage, &period).is_ok(), value.is_finite() && value >= 0.);
             let quota = Quota {
+                machine_memory: None,
                 resources: vec![],
                 credits_remaining: Some(value),
                 credit_unit: None,
@@ -1587,6 +1601,8 @@ mod image_user;
 use host::host_fixtures;
 pub use host::{configuration_contract, error_contract, lifecycle_sequence, optional_contract, poll_contract, stream_contract};
 
+mod resources;
+pub use resources::ResourceOptions;
 mod storage;
 mod tools;
 pub use tools::{ToolsEvidence, vessel_tools};

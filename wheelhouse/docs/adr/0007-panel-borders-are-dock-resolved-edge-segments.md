@@ -22,3 +22,15 @@ This makes the whole range expressible as parameters: **gap 0** → one shared s
 - **The frame is a per-panel heuristic, not full region resolution (built 2026-06-16).** Each panel borders its *own* seam edges: at flush, `panel_rect` RIGHT/BOTTOM dividers (single-owned via skip-LEFT/TOP, window edges omitted, full-height so a seam spans the tab strip) plus the tab/content line off `content_rect`; at a gap, a `content_rect` body card with the tab strip unboxed above (the tab strip integrates with the chrome, not the panel card). This correctly borders content│content and content│tab-bar edges and removes the window edge, but the full-height divider also borders **tab-bar│tab-bar** adjacencies at flush (two top-tabbed panels side by side; a bottom-tabbed panel above a top-tabbed one) — a minor cosmetic. The *proper* model is a **per-seam region analysis** — enumerate boundary segments, know what's content vs tab-strip on each side, border where ≥1 side is content, and **merge** adjacent tab-strip regions (a graph-colour / region-merge). Deferred as diminishing-returns; it pairs naturally with theme work that visually distinguishes tab-strip vs body (which makes the regions clearer). (Robert, 2026-06-16.)
 - **Frame integration is semantic before it is a renderer primitive.** The region/frame resolver should own which selection handles integrate with which frame-bearing regions; the immediate backend may still emit filled edge segments and rounded rects. Richer output — merged SDF regions, continuous material textures, interior curved corners — remains a future rendering direction, not a prerequisite for the current frame ownership model.
 - Companion design record (focus/selection model, inactive-pane dimming, spacing defaults, deferred items): `docs/pane-focus-and-frame-spacing-notes.md`.
+
+## On a ground, no frame (2026-12-22)
+
+The frame above is the **Classic** look's. In the **Cards** look (the `look` setting, and the default) a panel is told apart by its surface, not by a line: panels are rounded cards on a slightly different ground, a gap apart. Its rules:
+
+- **No segments and no seam.** With `panel_border_px` at 0 the resolver emits nothing. A person who sets a border in Cards gets one rounded outline round each card, not segments: a gapped card shares no edge with a neighbour, so there is nothing to resolve.
+- **The corner is drawn over the content.** The dock paints the ground over the panel's four corners, in front of everything in the panel: one rounded rect, no clip mask or extra pass. Terminals, Jackstay views and web pages draw in the same pass, so they are cut the same way.
+- **A lone panel fills its area,** with no gap and no rounding. `rd_panel_area_inset_px` is the one place that decides the inset, and the drop measurements use it too.
+- **Only a workspace's panels are cards.** The sidebar's docked panels, and a View Dock's, sit flat on what holds them.
+- **Focus** is still the inactive panels' dimming, which never needed the frame.
+
+A look only sets defaults: `rd_look_values` lists them, and a person's own value for any of those settings wins. Classic lists none, so it keeps the schema's.

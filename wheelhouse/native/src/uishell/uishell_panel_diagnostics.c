@@ -187,6 +187,180 @@ uishell_panel_header_diagnostics(RD_WindowState *ws)
   return failures;
 }
 
+// Whether the open menu offers the command `name`.
+internal B32
+uishell_panel_menu_offers(String8 name)
+{
+  Temp scratch = scratch_begin(0, 0);
+  String8 id = push_str8f(scratch.arena, "###cmd_%S", name);
+  B32 found = 0;
+  for(UI_Box *b = ui_state->root; !found && !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, ui_state->root).next)
+  {
+    found = !ui_box_is_nil(b->parent) && ui_key_match(b->key, ui_key_from_string(b->parent->key, id));
+  }
+  scratch_end(scratch);
+  return found;
+}
+
+// A panel shows tabs only with a View to switch to, or one dragged over it.
+// With no tab bar, its ⋯ is at its top right and opens by command, and a
+// drop anywhere on it adds the View.
+internal U32
+uishell_panel_bare_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
+  ui_select_state(test_ui);
+  U32 failures = 0;
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+  RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
+  RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
+  CFG_Node *views[2] = {rd_fixture_view(left, str8_lit("text"), str8_zero(), 1), 0};
+  CFG_Node *guest = rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
+  Vec2F32 away = v2f32(-100, -100);
+  UIShell_RegsScope(.window = ws->cfg_id)
+  {
+    rd_panel_focus_mark(left);
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    F32 edges[4];
+    U32 tabs = uishell_panel_header_tab_edges(left, views, 1, edges);
+    Rng2F32 more = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(left), "button"))->rect;
+    B32 bare = tabs == 0 && more.x1 > 440 && more.x1 <= 500 && more.y0 < 30 && more.y1 > more.y0;
+    fprintf(stderr, "%s bare panel: one View has no tab bar, and its ⋯ is at the panel's top right (%u tabs, ⋯ %.0f,%.0f)\n",
+            bare ? "PASS" : "FAIL", tabs, more.x1, more.y0);
+    failures += !bare;
+
+    UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    B32 open = ui_ctx_menu_is_open(rd_panel_menu_key(left));
+    B32 bare_anchor = uishell_panel_menu_offers(str8_lit("tab_bar_bottom"));
+    fprintf(stderr, "%s bare panel: panel_menu opens its menu with no tab bar, and no tab bar edge in it\n", open && !bare_anchor ? "PASS" : "FAIL");
+    failures += !open || bare_anchor;
+    ui_ctx_menu_close();
+
+    views[1] = rd_fixture_view(left, str8_lit("text"), str8_zero(), 0);
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    tabs = uishell_panel_header_tab_edges(left, views, 2, edges);
+    fprintf(stderr, "%s bare panel: a second View gives it a tab bar (%u tabs)\n", tabs == 2 ? "PASS" : "FAIL", tabs);
+    failures += tabs != 2;
+    UIShell_RegsScope(.panel = left) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
+    uishell_panel_header_settle(scratch, ws, window, owner, away);
+    B32 anchor = uishell_panel_menu_offers(str8_lit("tab_bar_bottom"));
+    fprintf(stderr, "%s bare panel: with a tab bar its menu offers the strip's other edges\n", anchor ? "PASS" : "FAIL");
+    failures += !anchor;
+    ui_ctx_menu_close();
+
+    // The other panel's own View dragged over it, then the second View,
+    // which is dropped there.
+    Vec2F32 middle = v2f32(750, 240);
+    CFG_Node *guest_only[1] = {guest};
+    UIShell_RegsScope(.panel = right, .view = rd_view_address_from_cfg(guest), .tab = rd_view_address_from_cfg(guest))
+    { rd_drag_begin(UIShell_ContextRegSlot_View); }
+    uishell_panel_header_settle(scratch, ws, window, owner, middle);
+    U32 own = uishell_panel_header_tab_edges(right, guest_only, 1, edges);
+    rd_drag_kill();
+    UIShell_CmdNode *before = rd_state->cmds[0].last;
+    UIShell_RegsScope(.panel = left, .view = rd_view_address_from_cfg(views[1]), .tab = rd_view_address_from_cfg(views[1]))
+    { rd_drag_begin(UIShell_ContextRegSlot_View); }
+    uishell_panel_header_settle(scratch, ws, window, owner, middle);
+    U32 shown = uishell_panel_header_tab_edges(right, guest_only, 1, edges);
+    fprintf(stderr, "%s bare panel: another panel's View dragged over it shows its tabs, its own does not (%u, own %u)\n",
+            shown == 1 && own == 0 ? "PASS" : "FAIL", shown, own);
+    failures += shown != 1 || own != 0;
+    rd_state->drag_drop_state = RD_DragDropState_Dropping;
+    uishell_panel_header_settle(scratch, ws, window, owner, middle);
+    rd_drag_kill();
+    uishell_sidebar_docking_drain(before);
+    B32 added = rd_panel_address_match(rd_panel_from_view(rd_view_address_from_cfg(views[1])), right);
+    fprintf(stderr, "%s bare panel: a drop on its middle adds the View\n", added ? "PASS" : "FAIL");
+    failures += !added;
+  }
+  cfg_node_release(rd_state->cfg, owner);
+  ui_select_state(saved_ui);
+  ui_state_release(test_ui);
+  scratch_end(scratch);
+  return failures;
+}
+
+// One window frame, with `events` and the pointer at `mouse`.
+internal void
+uishell_tool_strip_drag_frame(UI_EventList events, Vec2F32 mouse)
+{
+  rd_state->frame_replay.events = events;
+  rd_state->frame_replay.mouse = mouse;
+  fnt_frame(); dr_begin_frame(rd_font_from_slot(RD_FontSlot_Icons)); rd_window_frame();
+}
+
+// A View dragged from the tool strip onto another panel goes there.
+internal B32
+uishell_tool_strip_drag_diagnostics(RD_WindowState *ws)
+{
+  Temp scratch = scratch_begin(0, 0);
+  CFG_Node *window = cfg_node_from_id(ws->cfg_id);
+  UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
+  CFG_Node *workspace = split.inventory.selected ? cfg_node_from_id(split.inventory.selected->id) : &cfg_nil_node;
+  B32 ok = workspace != &cfg_nil_node;
+  if(!ok)
+  {
+    fprintf(stderr, "FAIL tool strip: a View dragged from it onto another panel goes there (no workspace)\n");
+    scratch_end(scratch);
+    return 0;
+  }
+  // Two panels, and a View behind another so the strip shows.
+  RD_FixtureSaved saved = rd_fixture_isolate(scratch.arena, rd_fixture_owner(workspace));
+  RD_PanelAddress from = rd_fixture_leaf(rd_fixture_owner(workspace));
+  RD_PanelAddress to = rd_fixture_split(from, Dir2_Right);
+  rd_fixture_view(from, str8_lit("text"), str8_zero(), 1);
+  rd_fixture_view(to, str8_lit("text"), str8_zero(), 1);
+  CFG_Node *behind = rd_fixture_view(from, str8_lit("text"), str8_zero(), 0);
+  RD_ViewAddress address = rd_view_address_from_cfg(behind);
+  rd_state->frame_replay.suppress_input = 0;
+  rd_state->frame_replay.inject_input = 1;
+  Vec2F32 away = v2f32(-10000, -10000);
+  uishell_tool_strip_drag_frame((UI_EventList){0}, away);
+  uishell_tool_strip_drag_frame((UI_EventList){0}, away);
+  UIShell_StripViews views = uishell_store_strip_views(scratch.arena, workspace);
+  U64 index = views.count;
+  for(U64 i = 0; i < views.count; i++) { if(views.v[i].view == behind) { index = i; } }
+  UI_State *saved_ui = ui_state;
+  ui_select_state(ws->ui);
+  Rng2F32 item = ui_box_from_key(ui_key_from_stringf(ui_key_zero(), "###tool_strip_item_%i_%I64u", UIShell_StripSection_Views, index))->rect;
+  Rng2F32 body = ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(to), "panel_box"))->rect;
+  ui_select_state(saved_ui);
+  ok = ok && index < views.count && item.x1 > item.x0 && body.x1 > body.x0;
+  if(ok)
+  {
+    Vec2F32 at = center_2f32(item), past = v2f32(at.x + 30, at.y), target = center_2f32(body);
+    UI_Event press = {.kind = UI_EventKind_Press, .key = WM_Key_LeftMouseButton, .pos = at, .timestamp_us = 9000000};
+    UI_Event release = {.kind = UI_EventKind_Release, .key = WM_Key_LeftMouseButton, .pos = target, .timestamp_us = 9000500};
+    UI_EventList pressed = {0}, released = {0};
+    ui_event_list_push(scratch.arena, &pressed, &press);
+    ui_event_list_push(scratch.arena, &released, &release);
+    UIShell_CmdNode *before = rd_state->cmds[0].last;
+    uishell_tool_strip_drag_frame((UI_EventList){0}, at);
+    uishell_tool_strip_drag_frame(pressed, at);
+    uishell_tool_strip_drag_frame((UI_EventList){0}, past);
+    uishell_tool_strip_drag_frame((UI_EventList){0}, target);
+    uishell_tool_strip_drag_frame((UI_EventList){0}, target);
+    // The release kicks off the drop as the OS events are read.
+    rd_state->drag_drop_state = RD_DragDropState_Dropping;
+    uishell_tool_strip_drag_frame(released, target);
+    uishell_tool_strip_drag_frame((UI_EventList){0}, away);
+    uishell_sidebar_docking_drain(before);
+  }
+  B32 moved = ok && rd_panel_address_match(rd_panel_from_view(address), to);
+  fprintf(stderr, "%s tool strip: a View dragged from it onto another panel goes there (item %.0f,%.0f, panel %.0f,%.0f)\n",
+          moved ? "PASS" : "FAIL", item.x0, item.y0, body.x0, body.y0);
+  rd_drag_kill();
+  rd_state->frame_replay.inject_input = 0;
+  rd_state->frame_replay.events = (UI_EventList){0};
+  rd_state->frame_replay.suppress_input = 1;
+  rd_fixture_restore(saved);
+  scratch_end(scratch);
+  return moved;
+}
+
 // The tab list renderer (#857, #858): what the prepass laid out for the
 // panel under test, captured through rd_tab_list_plan_hook.
 global RD_PanelAddress uishell_tab_list_watch = {0};
@@ -368,6 +542,13 @@ uishell_tab_list_drag(Temp scratch, RD_WindowState *ws, CFG_Node *window, CFG_No
   return moves;
 }
 
+// Whether the look draws a frame of lines round each panel (ADR 0007).
+internal B32
+uishell_tab_list_framed(void)
+{
+  return floor_f32(rd_setting_f32_from_name(str8_lit("panel_border_px"))) >= 1.f && rd_setting_f32_from_name(str8_lit("panel_corner_radius")) == 0;
+}
+
 // The stretches of the body's edge facing the strip that its frame leaves
 // open, as the panel's frame segments are built: the notch. Returns how
 // many; the first is in `*open`.
@@ -535,11 +716,12 @@ uishell_tab_list_diagnostics(RD_WindowState *ws)
           Rng1F32 open = {0};
           U32 opens = uishell_tab_list_open_seam(&open);
           Rng1F32 tab = r1f32(last->rect.p0.v[run], last->rect.p1.v[run]);
-          B32 notched = (style_info->selected == RD_TabTreatment_Body)
+          B32 framed = uishell_tab_list_framed();
+          B32 notched = !framed ? (opens == 1 && dim_1f32(open) >= dim_2f32(uishell_tab_list_body).v[run] - 1.f) : (style_info->selected == RD_TabTreatment_Body)
             ? (opens == 1 && open.min >= tab.min - 0.5f && open.max <= tab.max + 0.5f && dim_1f32(open) >= dim_1f32(tab) - 2*border - 2.f)
             : (opens == 0);
           fprintf(stderr, "%s tab list %.*s %.*s: %s (%u open, %.1f..%.1f; tab %.1f..%.1f)\n", notched ? "PASS" : "FAIL", str8_varg(style), str8_varg(edge),
-                  style_info->selected == RD_TabTreatment_Body ? "the body's edge is notched under the selected tab, and only there" : "the body's edge facing the strip is whole",
+                  !framed ? "no line is drawn along the body's edge" : style_info->selected == RD_TabTreatment_Body ? "the body's edge is notched under the selected tab, and only there" : "the body's edge facing the strip is whole",
                   opens, open.min, open.max, tab.min, tab.max);
           failures += !notched;
         }
@@ -946,7 +1128,7 @@ uishell_tab_density_diagnostics(RD_WindowState *ws)
                 str8_varg(style), widths[w], str8_varg(rd_tab_density_names[expect[w]]), str8_varg(rd_tab_density_names[uishell_tab_list_density]),
                 uishell_tab_list_thickness, (unsigned long long)uishell_tab_list_hidden_count);
         failures += !every;
-        if(style_info->selected == RD_TabTreatment_Body)
+        if(style_info->selected == RD_TabTreatment_Body && uishell_tab_list_framed())
         {
           Rng1F32 open = {0};
           U32 opens = uishell_tab_list_open_seam(&open);
@@ -1229,7 +1411,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
     String8 style = str8_cstring(cases[c].style);
     RD_TabEdge edge_kind = cases[c].edge;
     String8 edge = rd_tab_edge_names[edge_kind];
-    B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body;
+    B32 body = rd_tab_style_from_name(style)->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
     cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
@@ -1327,7 +1509,7 @@ uishell_tab_motion_diagnostics(RD_WindowState *ws)
   {
     String8 style = crowd_styles[c];
     RD_TabStyle *style_info = rd_tab_style_from_name(style);
-    B32 body = style_info->selected == RD_TabTreatment_Body;
+    B32 body = style_info->selected == RD_TabTreatment_Body && uishell_tab_list_framed();
     cfg_node_new_replacef(rd_state->cfg, setting, "%S", style);
     CFG_Node *owner = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress left = rd_fixture_leaf(rd_fixture_owner(owner));
@@ -1414,6 +1596,8 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
     uishell_tab_edge_failures += !found;
     if(found && set)
     {
+      // A second View, so the panel shows its tabs.
+      UIShell_RegsScope(.window = ws->cfg_id, .panel = panel, .view = leaf->selected_tab, .tab = leaf->selected_tab) { uishell_dispatch_tab_command(str8_lit("duplicate_tab")); }
       UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_tab_command(str8_lit("tab_bar_right")); }
       rd_panel_tab_strip_set(panel, 9.f);
       // Its writes run in the frames to come.
@@ -1470,8 +1654,8 @@ uishell_tab_edge_diagnostics(RD_WindowState *ws)
   return uishell_tab_edge_failures == 0;
 }
 
-internal B32
-uishell_panel_diagnostics(RD_WindowState *ws)
+internal U32
+uishell_panel_diagnostics_in_look(RD_WindowState *ws)
 {
   Temp scratch = scratch_begin(0, 0);
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
@@ -1769,12 +1953,30 @@ uishell_panel_diagnostics(RD_WindowState *ws)
   scratch_end(scratch);
   failures += uishell_panel_drop_site_overlap_diagnostics(ws);
   failures += uishell_panel_header_diagnostics(ws);
+  failures += uishell_panel_bare_diagnostics(ws);
   failures += uishell_tab_list_diagnostics(ws);
   failures += uishell_tab_list_rotated_transform_diagnostics(ws);
   failures += uishell_tab_density_diagnostics(ws);
   failures += uishell_tab_motion_diagnostics(ws);
   failures += !uishell_sidebar_docking_diagnostics(ws);
-  failures += !uishell_border_diagnostics(ws);
+  if(uishell_tab_list_framed()) { failures += !uishell_border_diagnostics(ws); }
+  failures += !uishell_tool_strip_drag_diagnostics(ws);
+  return failures;
+}
+
+// --panel_look: the look to check the panels in, else the user's.
+global String8 uishell_panel_look;
+
+internal B32
+uishell_panel_diagnostics(RD_WindowState *ws)
+{
+  if(uishell_panel_look.size)
+  {
+    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+    cfg_node_new_replace(rd_state->cfg, cfg_node_child_from_string_or_alloc(rd_state->cfg, user, str8_lit("look")), uishell_panel_look);
+  }
+  U32 failures = 0;
+  UIShell_RegsScope(.window = ws->cfg_id) { failures = uishell_panel_diagnostics_in_look(ws); }
   fprintf(stderr, "Panel diagnostics: %u failures\n", failures);
   return failures == 0;
 }

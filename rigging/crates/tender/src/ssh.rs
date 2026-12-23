@@ -249,6 +249,9 @@ pub struct Server {
     router: Relays,
     links: Links,
     incoming: mpsc::UnboundedSender<ByteStream>,
+    /// Closes once nothing holds the authority's store any more; none when
+    /// the authority was supplied.
+    store: Option<watch::Receiver<()>>,
 }
 
 type Relays = Arc<Mutex<Option<Arc<dyn Router>>>>;
@@ -283,6 +286,7 @@ impl Server {
     pub fn open(path: PathBuf, directory: &Path, clock: Arc<dyn Clock>) -> io::Result<Self> {
         let identity = Identity::load_or_create(&directory.join("identity"))?;
         let store = Arc::new(FileStore::new(directory.join("authority.json"))?);
+        let held = store.held();
         let policy = MemoryTender::hosted(identity.fingerprint(), clock, store)?;
         // The exclusive policy-store lock is held before stale socket recovery.
         // A live listener or any non-socket path is never removed. A pipe goes
@@ -303,7 +307,9 @@ impl Server {
                 Err(error) => return Err(error),
             }
         }
-        Self::bind(path, identity, policy)
+        let mut server = Self::bind(path, identity, policy)?;
+        server.store = Some(held);
+        Ok(server)
     }
 
     /// Bind an explicitly supplied authority, primarily for adapter rigs. This
@@ -332,7 +338,7 @@ impl Server {
         Ok(Self::start(identity, policy, None, None))
     }
 
-    fn start(identity: Identity, policy: MemoryTender, mut listener: Option<LocalListener>, path: Option<PathBuf>) -> Self {
+    fn start(identity: Identity, policy: MemoryTender, listener: Option<LocalListener>, path: Option<PathBuf>) -> Self {
         let registrations: Registrations = Arc::new(Mutex::new(BTreeMap::new()));
         let authority = policy.clone();
         let own = identity.clone();
@@ -342,6 +348,9 @@ impl Server {
         let links = Links::new(identity.clone(), incoming.clone());
         let held = links.clone();
         let task = tokio::spawn(async move {
+            // A local, so that it goes before the authority: who may open the
+            // store may bind the listener.
+            let mut listener = listener;
             let permits = Arc::new(Semaphore::new(MAX_CHANNELS));
             // Registrations end with their leases: on a lease change, and at the
             // earliest expiry, whose read of the authority also retires the
@@ -397,7 +406,14 @@ impl Server {
             router,
             links,
             incoming,
+            store: None,
         }
+    }
+
+    /// Closes once the store this server opened is let go, by the server and
+    /// by every task it leaves unwinding.
+    pub(crate) fn store(&self) -> Option<watch::Receiver<()>> {
+        self.store.clone()
     }
 
     pub fn identity(&self) -> &Identity {

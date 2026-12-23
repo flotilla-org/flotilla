@@ -274,6 +274,16 @@ pub struct ExplainedChangeRequest {
     pub observation_error: Option<String>,
 }
 
+/// An open change request found on a convoy's branch that the convoy neither produces nor adopts:
+/// it is not observed for the convoy, so nothing that happens to it wakes the crew (#5193).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExplainedUnfollowedChangeRequest {
+    pub name: String,
+    pub branch: String,
+    /// Why nothing follows it.
+    pub reason: String,
+}
+
 /// A field from the shared subject entity, with its own observation age.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExplainedSubjectFact {
@@ -544,6 +554,10 @@ pub struct ConvoyExplanation {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub subject_observations: Vec<ExplainedSubjectObservation>,
     pub change_requests: Vec<ExplainedChangeRequest>,
+    /// Open change requests on its branch that nothing follows. Additive: absent from an older
+    /// build's explanation.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfollowed_change_requests: Vec<ExplainedUnfollowedChangeRequest>,
     pub subscriptions: Vec<ExplainedSubscription>,
     pub crew_deliveries: Vec<ExplainedCrewDelivery>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

@@ -472,6 +472,12 @@ lab_reach = { hostname = "feta", port = 2222 }
 capture = { purser = "lab" }
 ```
 
+The publication is the one drydockd makes itself, to the audience its own
+`[publication]` table names (`drydock/README.md`, "Callers"); a `scope` other
+than its Tender instance's needs a grant there. flotillad reaches a drydockd on
+its own host through the socket, as its local caller, and sees and destroys that
+caller's environments alone.
+
 flotillad lists each drydockd's instances when it starts, and waits up to a
 minute for the answer. A drydockd that does not answer is a host condition,
 `Drydockd/Unreachable`, naming its socket; none of its instances are served, and
@@ -866,6 +872,35 @@ WebSocket first and uses long polling if the upgrade is unavailable. A healthy
 connection slows change-request polling to a 15-minute backstop; disconnects
 and retention gaps trigger a full refresh of locally owned demanded subjects.
 
+### GitHub App tokens minted by flotilla.work
+
+A GitHub App `CredentialSpec` whose source is `flotilla-work` holds no App key on
+any host. The daemon mints each installation token on this host's relay install,
+with the same `[relay]` endpoint, install and consumer token file:
+
+```yaml
+spec:
+  consumer: {adapter: github-app, actor_login: example-crew[bot], installation_repository: example/repo}
+  source: {kind: flotilla-work}
+  lifecycle: refreshable
+```
+
+The relay's operator binds the install to the GitHub App installations it may use
+(`relay-admin github bind`); the relay refuses any other, naming it. An
+`installation_repository` is looked up among those bindings by its owner. Every
+token is narrowed to the grant's repositories and permissions, as with a host-held
+key. The consumer token file is read on each request, so a rotation takes effect at
+once.
+
+The source is held only on a host with `[relay]` whose consumer token file is not
+empty; elsewhere delivery fails naming `[relay]`. Tokens last an hour and are
+refreshed half-way, so a token already delivered outlives a relay outage of at
+least 30 minutes; failed refreshes back off from 30 seconds to 5 minutes and raise
+the vessel's credential attention as they do for a host-held key. A build older
+than this one cannot read a `flotilla-work` declaration: author it only once every
+host has rolled. The `github-app` source, with `app_id_path` and
+`private_key_path`, stays for an operator who runs their own App.
+
 ## Pushes to a person
 
 When a Message addressed to a person is admitted (a crew's question, an escalated
@@ -890,7 +925,8 @@ it readable only by the daemon's account. It is never staged to crews.
 paths under the home directory, and relative paths under the config directory.
 
 Each notification is titled with the conversation's title: the sender's convoy's
-title, else that convoy's name, else, for a sender in no convoy, its address. It
+title, else that convoy's name, else, for a sender in no convoy, its address. One
+the fleet sends about a convoy, as of a stall, takes that convoy's title. It
 carries the Message's first lines, and links to
 `https://flotilla.work/<message address>`. A Message pushes once: the host keeps
 the addresses it pushed under its state directory (`notify/`) while they wait,
@@ -1066,6 +1102,26 @@ vessel's teardown: before the vessel and its agent go, it ships the
 transcript's last lines and closes each of its crews' generations, waiting at
 most 30 seconds. A vessel lost or killed before then leaves its generations
 open.
+
+The crew's memory files ship beside its log: once its thread is named, at each
+turn's end, and when its launch stops or its vessel is torn down. They are the
+files its harness keeps between sessions in its home: Claude Code's
+`projects/<project>/memory/` and `agent-memory/`, and Codex's `memories/` or
+`memories_v2/`. A changed file is a new object, whole, under
+`<prefix>/memory/<harness>/<convoy id>/<role>/<file path>/<version>`, and older
+versions are kept. The convoy id is the convoy's name and home, so memory
+belongs to a role in a convoy whichever thread or vessel it runs.
+
+A crew relaunched away from the vessel it last ran in gets its harness home back
+from the stores before its harness starts: the thread it resumes, checked whole
+against its hash chain, and the newest version of each memory file. A thread
+that does not come back whole is not resumed; the launch starts a new one and
+logs why, in a warning whose fields are `launch`, `conversation` (the convoy id
+and role), `harness` and `reason`. Nothing else records it. So does one whose
+last launch's log was never shipped, as a cloud sandbox's is not: no harness
+version is observed there. Lines written after the last flush of a vessel that
+was lost are not in the stores, and so not in the resumed thread. A home kept in
+named storage or on the host saves the write, and nothing depends on it.
 
 `flotilla table session_logs` shows each stream the host is shipping: how far
 the store holds the transcript, when it last flushed, and why a stream failed.

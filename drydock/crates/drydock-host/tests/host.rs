@@ -115,6 +115,7 @@ async fn binary_sigterm_drains_and_removes_socket() {
     client.configure(ConfigUpdate::Replace(configuration(serde_json::json!({"providers":{"a":{"module":"reference"}}})))).await.unwrap();
     let prepared = client.prepare("a", &preparation()).await.unwrap();
     let request = ProvisionRequest {
+        caller: None,
         label: "stream".into(),
         prepared,
         size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
@@ -256,6 +257,7 @@ async fn transport_drop_mid_provision_is_unknown_and_not_retried() {
         .unwrap();
     host.ready(Duration::from_secs(5)).await.unwrap();
     let request = ProvisionRequest {
+        caller: None,
         label: "dropped".into(),
         prepared: Prepared {
             provider: "p".into(),
@@ -362,6 +364,7 @@ async fn the_host_serves_a_modules_feed() {
     let client = client.credentialed(Some(Secret::new("token")));
     let prepared = client.prepare("a", &preparation()).await.unwrap();
     let request = ProvisionRequest {
+        caller: None,
         label: "fed".into(),
         prepared,
         size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },

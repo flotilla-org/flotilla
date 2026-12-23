@@ -42,6 +42,8 @@ fn body_id(frame: &Value) -> Option<&str> {
 fn listed() -> Environment {
     let tags = BTreeMap::from([(OWNER_TAG.to_owned(), "e2b".to_owned()), ("flotilla.label".to_owned(), "vessel".to_owned())]);
     Environment {
+        resources: None,
+        caller: None,
         id: SANDBOX.into(),
         label: Some("vessel".into()),
         provider: "e2b".into(),

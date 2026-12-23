@@ -1284,7 +1284,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
       UI_FontSize(11)
       {
         uishell_sidebar_size_panels(&owner_split, &mount, rect);
-        header = floor_f32(ui_top_font_size()*2.2f);
+        header = uishell_sidebar_row_height();
         uishell_sidebar_panel_collapsed(mount.panel_tree.root->first, header, &collapsed_h);
         uishell_sidebar_panel_collapsed(mount.panel_tree.root->first->next, header, &row_h);
         uishell_sidebar_panel_collapsed(mount.panel_tree.root->last, header, &last_h);

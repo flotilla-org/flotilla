@@ -190,8 +190,10 @@ from Cargo or Git takes it as a declared input, as those above do.
 the tree's root, not its crate's directory. The generator gives every test the run-time
 environment Cargo would:
 
-- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is an
-  absolute path to the crate's sources, so `env!("CARGO_MANIFEST_DIR")` paths work too);
+- `CARGO_MANIFEST_DIR`, the crate's directory relative to the root (at compile time it is the
+  absolute path of the crate's directory in the checkout, as under Cargo, so
+  `env!("CARGO_MANIFEST_DIR")` paths work too, in a binary taken from the action cache as
+  well);
 - `CARGO_BIN_EXE_<bin>` for the package's binaries, at compile time for integration tests as
   Cargo does, and at run time for every test, standing in for Cargo leaving the binaries
   beside the test executable;
@@ -366,12 +368,25 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
-directory, and its server runs in the build's container. CI runs without it: the Linux job's warm
-builds with the cache failed to link the wasm tests (E0463), so it is off until #5069. CI's
-pull requests still build only the targets their change can affect (`buck2/affected_tests.py
---build`, by the rules that select their tests); a push to main builds `//...`. Run `buck2 test`
-without the cache: a test binary taken from it can't read its fixtures, which it finds through
-source links in buck-out that only its own compile makes (#5069).
+directory, and its server runs in the build's container. CI's Linux Test job restores main's
+from GitHub's Actions cache (keyed by the salt) to `/mnt`; a push to main or a manual run saves
+the next one when the job passes and drops the older ones on its ref. Pull requests read main's
+and save none, as the repository's caches share 10 GB, and build only the targets their change
+can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
+main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
+test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
+keeps what a `//...` build reads and writes to about 3.7 GiB. Each save carries the restored
+entries forward, so CI's `--max-size 5` is what a saved cache comes to once main has moved
+(4.6 GiB in the Actions cache). bazel-remote evicts least recently used first, and a build's
+lookups and writes make their entries newer than any it does not touch, so a cap above one
+build's 3.7 GiB evicts only entries that build never used.
+
+The salt names the checkout's path because outputs name it: the prelude compiles
+`CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's
+directory in the checkout (`$(location :<crate>.Cargo.toml)/..`, the generated `export_file` of
+its `Cargo.toml`), not the prelude's default, the crate's source links in buck-out: only running
+a compile makes those, so a test, or a testkit, taken from the cache found no fixtures there
+(#5069).
 
 ```bash
 buck2/cache.sh start --dir ~/.cache/flotilla-buck2 --salt-file rust-toolchain.toml

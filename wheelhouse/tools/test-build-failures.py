@@ -61,7 +61,7 @@ elif name == 'cc':
 ''')
             tool.chmod(0o755)
             for name in ('cc', 'cargo', 'rustc', 'python3', 'uname', 'git',
-                         'dsymutil', 'codesign', 'mdimport', 'rm', 'cp'):
+                         'dsymutil', 'codesign', 'mdimport', 'rm', 'cp', 'otool', 'install_name_tool'):
                 (bin_dir / name).symlink_to(tool)
             log = root / 'calls'
             env = {key: value for key, value in os.environ.items()
@@ -80,13 +80,14 @@ elif name == 'cc':
     def test_failures_stop_the_build(self):
         for platform, stages in (
                 ('Linux', ('cargo', 'compile', 'link')),
-                ('Darwin', ('cargo', 'compile', 'link', 'dsymutil', 'cleanup-symbols', 'copy-symbols', 'codesign'))):
+                ('Darwin', ('cargo', 'install_name_tool', 'compile', 'link', 'dsymutil', 'cleanup-symbols', 'copy-symbols',
+                            'codesign'))):
             for stage in stages:
                 with self.subTest(platform=platform, stage=stage):
                     result, calls, artifact = self.run_build(platform, stage)
                     self.assertEqual(result.returncode, 23, result.stdout + result.stderr)
                     self.assertEqual(calls[-1], stage, calls)
-                    if stage in ('cargo', 'compile', 'link'):
+                    if stage in ('cargo', 'install_name_tool', 'compile', 'link'):
                         self.assertEqual(artifact, 'previous build')
 
     def test_docking_contract_runs_in_ci_and_propagates_failure(self):

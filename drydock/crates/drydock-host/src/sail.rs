@@ -501,8 +501,11 @@ impl Sail {
         });
         let document = v.egress_policy.map(|p| p.document);
         Ok(Environment {
+            resources: None,
             id: v.sailbox_id.into(),
             label: v.external_id,
+            // The external_id is all a Sailbox keeps of drydock's.
+            caller: None,
             provider: self.name.clone(),
             state,
             granted_size: kit::granted(SAIL, v.vcpu_count, v.memory_mib, MIB, v.state_disk_size_gib, GIB)?,
@@ -645,6 +648,7 @@ impl Provider for Sail {
         check_prepared(SAIL, &self.name, &r.prepared, &r.prepared.image_digest)?;
         let limits = limits(&r.size)?;
         let egress = policy(&r.egress)?;
+        kit::unrecorded(SAIL, &r)?;
         let label = external_id(&r.label)?;
         let find = Body::json(&json!({"name": self.app, "mint_if_missing": true}))?;
         let app: App = self.apps.call(Method::POST, self.apps.url(&["apps", "find"])?, find, c).await?;

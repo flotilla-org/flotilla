@@ -44,6 +44,9 @@ pub(crate) struct DummySession {
     command: String,
     cwd: ExecutionEnvironmentPath,
     working: AtomicBool,
+    /// Whether its harness stopped at a usage limit: it waits at a prompt for a person, so text
+    /// typed to it starts no work.
+    limited: AtomicBool,
     /// The crew it hosts, as the state file names it.
     launched: Option<LaunchedCrew>,
     turns: Option<mpsc::UnboundedSender<String>>,
@@ -82,6 +85,7 @@ impl DummySession {
             cwd,
             // A launched crew works on its launch prompt before it first idles.
             working: AtomicBool::new(launched.is_some()),
+            limited: AtomicBool::new(false),
             turns: launched.is_some().then_some(sender),
             receiver: Mutex::new(launched.is_some().then_some(receiver)),
             launched,
@@ -125,6 +129,12 @@ impl DummySession {
 
     pub(crate) fn set_working(&self, working: bool) {
         self.working.store(working, Ordering::Release);
+    }
+
+    /// Its harness stopped at a usage limit: it is idle, whatever is typed to it from here.
+    pub(crate) fn stop_at_limit(&self) {
+        self.limited.store(true, Ordering::Release);
+        self.set_working(false);
     }
 
     pub(crate) fn working(&self) -> bool {
@@ -344,8 +354,8 @@ impl DummyTerminalPool {
     /// The configured account session `name` starts on: the one its delivered token names. The
     /// token is read as the harness starts, as Claude Code's launch reads it, and only the name of
     /// a configured account is kept.
-    async fn account(&self, name: &str, environment: &TerminalEnvVars) -> Option<String> {
-        let (_, file) = environment.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV)?;
+    async fn account(&self, name: &str, environment: &TerminalEnvVars) -> Result<Option<String>, String> {
+        let Some((_, file)) = environment.iter().rev().find(|(key, _)| key == CLAUDE_OAUTH_TOKEN_FILE_ENV) else { return Ok(None) };
         let read = if self.fleet.on_host(&self.environment) {
             tokio::fs::read_to_string(file).await.map_err(|error| error.to_string())
         } else {
@@ -355,15 +365,13 @@ impl DummyTerminalPool {
             }
         };
         match read {
-            Ok(token) if self.fleet.config.agent.accounts.contains_key(token.trim()) => Some(token.trim().to_owned()),
+            Ok(token) if token.trim().is_empty() => Err(format!("session {name} is not started: its login file is empty")),
+            Ok(token) if self.fleet.config.agent.accounts.contains_key(token.trim()) => Ok(Some(token.trim().to_owned())),
             Ok(_) => {
                 tracing::info!(session = name, "the dummy crew's token names no account in [dummy_fleet.agent.accounts]");
-                None
+                Ok(None)
             }
-            Err(error) => {
-                tracing::warn!(session = name, %error, "the dummy crew's token file was not read");
-                None
-            }
+            Err(error) => Err(format!("session {name} is not started: its login file was not read: {error}")),
         }
     }
 
@@ -469,7 +477,7 @@ impl TerminalPool for DummyTerminalPool {
         if self.own(session_name).is_some() {
             return Ok(());
         }
-        let account = self.account(session_name, env_vars).await;
+        let account = self.account(session_name, env_vars).await?;
         self.launch(session_name, command, cwd, env_vars, account)
     }
 
@@ -539,8 +547,8 @@ impl DummyTerminalPool {
             return Err(format!("dummy crew in {session_name} has stopped"));
         }
         // The crew shows working from the moment its turn is accepted, as a
-        // harness does once its composer submits.
-        session.set_working(true);
+        // harness does once its composer submits; one stopped at a usage limit starts nothing.
+        session.set_working(!session.limited.load(Ordering::Acquire));
         let turn = DeliveredTurn {
             text: text.into(),
             key: key.map(str::to_owned),
@@ -643,6 +651,25 @@ mod tests {
         let after = recorded.try_recv();
         assert!(after.is_err(), "a supervisor acts only on its turns, and does not end: {after:?}");
         pool.kill_session(SESSION).await.expect("kill");
+    }
+
+    // Behaviour (#5169): as Claude Code's launch, a dummy crew whose login file is missing or empty
+    // is refused, naming the file's state, and no session starts.
+    #[tokio::test]
+    async fn a_crew_without_its_login_is_not_started() {
+        let fleet = DummyFleet::new(DummyFleetConfig::default());
+        let (_daemon, _recorded) = FakeDaemon::serve(&fleet, "env-a", "", 0).await;
+        let pool = DummyTerminalPool { fleet: Arc::clone(&fleet), environment: "env-a".into(), home: None };
+        let runner = fleet.vendor.runner("env-a").expect("runner");
+        let path = ExecutionEnvironmentPath::new("/workspace");
+        let mut environment = launch_environment(&CrewScript::Supervisor);
+        environment.push((CLAUDE_OAUTH_TOKEN_FILE_ENV.into(), "/run/token".into()));
+        let missing = pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &environment, &[]).await.expect_err("missing");
+        assert!(missing.contains("login file was not read"), "{missing}");
+        runner.write_file(Path::new("/run/token"), "").await.expect("empty");
+        let empty = pool.ensure_session(SESSION, "flotilla-dummy-crew", &path, &environment, &[]).await.expect_err("empty");
+        assert!(empty.contains("login file is empty"), "{empty}");
+        assert_eq!(fleet.snapshot().live_sessions, 0);
     }
 
     // Container destruction removes in-process sessions only in that environment,

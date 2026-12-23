@@ -375,6 +375,14 @@ struct UIShell_SidebarState
   // each of its sections has scrolled by.
   Rng2F32 strip_rect;
   U64 strip_scroll[5];
+  // The slot of a View not shown, dragged from the strip, and its workspace;
+  // where it was dropped, shown as the strip next builds.
+  U8 strip_drag_key[256];
+  U64 strip_drag_key_size;
+  CFG_ID strip_drag_owner;
+  B32 strip_drop;
+  RD_PanelAddress strip_drop_panel;
+  Dir2 strip_drop_direction;
   // The overview (uishell_overview.c): its clock, the frame it last moved
   // on, and the overview toggle as it last saw it. A drag (a row's slide,
   // or panning): whether the press has become one, what it moves, from
@@ -3745,6 +3753,8 @@ uishell_sidebar_row_drop(UIShell_SidebarState *state, UI_Box *body, UIShell_Side
     ui_key_from_stringf(ui_key_zero(), "sidebar_row_drop_line"), 0);
 }
 
+internal F32 uishell_sidebar_row_height(void);
+
 // The dragged row lifts: a translucent copy of its row follows the pointer,
 // drawn as its home row is (row_begin), at the row's size even when the drag
 // started on a chip. It builds with the cards, ahead of the Views, so it
@@ -3755,7 +3765,7 @@ uishell_sidebar_row_lift(UIShell_SidebarState *state)
   if(!state->row_drag_key.size) { return; }
   // The copy is the row's slot: the row plus the slot's insets.
   Rng2F32 lift = state->row_drag_rect;
-  F32 height = floor_f32(ui_top_font_size()*2.2f);
+  F32 height = uishell_sidebar_row_height();
   lift.x0 -= 4.f; lift.x1 += 4.f;
   lift.y0 = center_2f32(lift).y-height*0.5f; lift.y1 = lift.y0+height;
   lift = r2f32(add_2f32(lift.p0, ui_drag_delta()), add_2f32(lift.p1, ui_drag_delta()));
@@ -3890,9 +3900,10 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
   // consumed after all Views finish rendering, including later pinned areas.
   UIShell_SidebarIntent action = {0};
   Temp scratch = scratch_begin(0, 0);
-  F32 em = ui_top_font_size(), row_height = floor_f32(em*2.2f);
+  F32 em = ui_top_font_size(), row_height = uishell_sidebar_row_height();
   F32 minimum_name = fnt_dim_from_tag_size_string(ui_top_font(), em, 0, 0, str8_lit("abcdefghij…")).x+em;
-  F32 project_gap = 6.f, project_padding = 4.f;
+  F32 section_pad = uishell_look_section_pad(em);
+  F32 project_gap = 6.f + section_pad, project_padding = 4.f + floor_f32(section_pad*0.5f);
   // Rows and group cards stop a little short of the right edge. Close is in
   // a row's menu (sidebar-headers.md, One row, one workspace).
   F32 side_margin = floor_f32(em*0.4f);
@@ -5339,7 +5350,8 @@ uishell_sidebar_manual_sizing(CFG_Node *window, B32 manual)
 internal F32
 uishell_sidebar_row_height(void)
 {
-  return floor_f32(ui_top_font_size()*2.2f);
+  F32 em = ui_top_font_size();
+  return floor_f32(em*2.2f) + uishell_look_row_pad(em);
 }
 
 // A leaf with no tabs, which the sidebar treats as absent (#358).
@@ -5391,7 +5403,7 @@ uishell_sidebar_panel_collapsed_inset(RD_PanelNode *panel, F32 header, F32 inset
 internal B32
 uishell_sidebar_panel_collapsed(RD_PanelNode *panel, F32 header, F32 *height)
 {
-  return uishell_sidebar_panel_collapsed_inset(panel, header, 2*rd_panel_inset_px(ui_top_font_size()), height);
+  return uishell_sidebar_panel_collapsed_inset(panel, header, 2*rd_panel_area_inset_px((RD_PanelOwner){.kind = RD_PanelOwnerKind_Sidebar}, 0, ui_top_font_size()), height);
 }
 
 // Collapsed sections give their space back (sidebar-headers.md): along a
@@ -5489,12 +5501,12 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
   if(count == 0) { return; }
   Temp scratch = scratch_begin(0, 0);
   UIShell_SidebarState *state = rd_window_state_from_cfg__existing(split->owner_cfg)->sidebar;
-  F32 row_height = floor_f32(ui_top_font_size()*2.2f);
+  F32 row_height = uishell_sidebar_row_height();
   if(manual)
   {
     // Repair undersized saved leaves in a simple vertical stack. Keep all
     // valid siblings proportional while reserving a visible header per leaf.
-    F32 minimum = Min(1.f/Max(1, count), (row_height+2*rd_panel_inset_px(ui_top_font_size()))/Max(1.f, dim_2f32(rect).y));
+    F32 minimum = Min(1.f/Max(1, count), (row_height+2*rd_panel_area_inset_px((RD_PanelOwner){.kind = RD_PanelOwnerKind_Sidebar}, 0, ui_top_font_size()))/Max(1.f, dim_2f32(rect).y));
     F32 total = 0; B32 repair = 0;
     for(RD_PanelNode *panel = root->first; panel != &rd_nil_panel_node; panel = panel->next)
     {
@@ -5587,7 +5599,7 @@ uishell_sidebar_size_panels_saved(UIShell_ControlledSplit *split, UIShell_Worksp
 internal F32
 uishell_sidebar_footer_height(RD_WindowState *ws)
 {
-  return floor_f32(ui_top_font_size()*2.2f);
+  return uishell_sidebar_row_height();
 }
 
 internal void
@@ -5596,7 +5608,7 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   RD_WindowState *ws = rd_window_state_from_cfg__existing(split->owner_cfg);
   if(ws == &rd_nil_window_state || !ws->sidebar) { return; }
   UIShell_SidebarState *state = ws->sidebar;
-  F32 row_height = floor_f32(ui_top_font_size()*2.2f);
+  F32 row_height = uishell_sidebar_row_height();
   Vec2F32 dim = dim_2f32(rect);
   String8 diagnostic = uishell_sidebar_notice(ui_build_arena(), state);
   UI_Box *root;
@@ -5612,7 +5624,7 @@ uishell_sidebar_footer_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
     // the title bar has no room for) at its trailing end.
     UI_Box *notice;
     UI_Rect(r2f32p(0, 0, dim.x, dim.y)) UI_ChildLayoutAxis(Axis2_X)
-    { notice = ui_build_box_from_string(UI_BoxFlag_DrawSideTop, str8_lit("###sidebar_notice")); }
+    { notice = ui_build_box_from_string(rd_panels_on_ground() ? 0 : UI_BoxFlag_DrawSideTop, str8_lit("###sidebar_notice")); }
     // Only the notice uses that absolute rectangle. Its controls and popup
     // must use their own layout, otherwise they inherit a clipped hit area.
     UI_Parent(notice) UI_PrefHeight(ui_pct(1, 1))
@@ -5762,6 +5774,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   UI_State *saved_ui = ui_state, *test_ui = ui_state_alloc();
   F32 saved_rate = rd_state->menu_animation_rate;
   ui_select_state(test_ui);
+  F32 row_height = floor_f32(11*2.2f) + uishell_look_row_pad(11);
   F32 child_heights[8] = {0}, group_heights[8] = {0}, content_heights[8] = {0};
   B32 ok = 1;
   for(U64 frame = 0; frame < ArrayCount(child_heights); frame++)
@@ -5804,7 +5817,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
     if(frame == 2)
     {
       ok &= !!(children->flags & UI_BoxFlag_Clip);
-      ok &= !ui_box_is_nil(children->first) && dim_2f32(children->first->rect).y == floor_f32(11.f*2.2f);
+      ok &= !ui_box_is_nil(children->first) && dim_2f32(children->first->rect).y == row_height;
       U64 disabled_buttons = 0;
       // The project's first row is the line down to its open workspace: it
       // stays, and stays live, while the rows off it fold away.
@@ -5831,7 +5844,7 @@ uishell_sidebar_motion_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit *
   ok &= child_heights[0] > 0 && child_heights[2] > 0 && child_heights[2] < child_heights[0];
   ok &= child_heights[3] > 0 && child_heights[3] < child_heights[2] && child_heights[4] > child_heights[3];
   // Closed, it keeps the line down to its open workspace: one row.
-  ok &= child_heights[5] == child_heights[0] && child_heights[6] == floor_f32(11.f*2.2f) && child_heights[7] == child_heights[0];
+  ok &= child_heights[5] == child_heights[0] && child_heights[6] == row_height && child_heights[7] == child_heights[0];
   // The header does not shrink, and the section's scroll extent follows the clip.
   ok &= abs_f32((group_heights[0]-child_heights[0])-(group_heights[2]-child_heights[2])) < 1.f;
   ok &= abs_f32((content_heights[0]-content_heights[2])-(child_heights[0]-child_heights[2])) < 1.f;

@@ -31,12 +31,15 @@ rd_dock_core_rule(U32 verdict, char *error)
 }
 
 internal RD_DockPresentation
-rd_dock_presentation(RD_DockHostKind host, U64 tab_count)
+rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over)
 {
-  // A sidebar section's header holds all its panel's Views (sidebar-headers.md).
   U32 kind = (U32)host < RD_DockHostKind_COUNT ? (U32)host : WHEELHOUSE_DOCK_HOST_NONE;
-  return wheelhouse_dock_presentation(kind, tab_count) == WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER ?
-    RD_DockPresentation_SectionHeader : RD_DockPresentation_Tabs;
+  switch(wheelhouse_dock_presentation(kind, tab_count, view_dragged_over))
+  {
+    case WHEELHOUSE_DOCK_PRESENTATION_SECTION_HEADER: return RD_DockPresentation_SectionHeader;
+    case WHEELHOUSE_DOCK_PRESENTATION_BARE: return RD_DockPresentation_Bare;
+    default: return RD_DockPresentation_Tabs;
+  }
 }
 
 // One checker for drag feedback, command execution, and layout restore.
@@ -236,7 +239,7 @@ rd_dock_restore(RD_DockDocuments *documents, RD_DockRegistration *registration)
 // consumes both X edges.
 internal F32
 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset)
+                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset)
 {
   Temp scratch = scratch_begin(0, 0);
   RD_Arrangement *proposal = rd_arrangement_copy(scratch.arena, arrangement);
@@ -247,6 +250,7 @@ rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_Vie
     panel = rd_arrangement_panel_from_id(proposal, dir == Dir2_Invalid ? destination : rd_arrangement_split(proposal, destination, dir));
   }
   Rng2F32 rect = rd_arrangement_rect(proposal, area, panel);
+  if(proposal->root->first == &rd_nil_arrangement_panel) { inset = lone_inset; }
   F32 result = panel == &rd_nil_arrangement_panel ? 0 : Max(0.f, round_f32(rect.x1-inset)-round_f32(rect.x0+inset));
   scratch_end(scratch);
   return result;

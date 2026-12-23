@@ -1,8 +1,10 @@
+pub mod cache_directory;
 pub mod discovery;
 pub mod forge_budget;
 pub mod github;
 pub mod github_observation;
 pub mod github_poll;
+pub mod pull_revision;
 
 /// Call `GhApi::get` with an automatically derived channel label.
 #[macro_export]

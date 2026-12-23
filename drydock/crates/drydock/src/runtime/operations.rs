@@ -113,7 +113,7 @@ impl ProviderApi for Runtime {
         }
         let r = ProvisionRequest { egress: normal(&r.egress), ..r.clone() };
         let _held = match &instance.labels {
-            Some(labels) => Some(labels.hold(&r.label).await),
+            Some(labels) => Some(labels.hold(r.holder()).await),
             None => None,
         };
         let generation = *instance.observation_generation.recover();

@@ -21,7 +21,7 @@ pub(super) async fn host_fixtures(
     options: &Options,
     environment: &Environment,
     report: &mut Report,
-    ids: &mut Resources,
+    ids: &mut Owned,
 ) {
     let Some(configuration) = &options.fixture_configuration else {
         report.record("host_fixture_configuration", Err("host fixture scenarios require explicit configuration".into()));
@@ -273,7 +273,7 @@ pub async fn optional_contract(
     let mut cross = request.clone();
     cross.prepared = prepared;
     let refused = matches!(client.provision(peer, &cross).await.map_err(|e| e.error), Err(Error::Protocol(ProtocolError::Refused { .. })));
-    let mut peer_resources = Resources::new(&cross.label);
+    let mut peer_resources = Owned::new(&cross.label);
     peer_resources.register(&cross);
     cleanup(client, peer, &peer_resources).await?;
     require(refused, "cross-provider prepared form was accepted")?;
@@ -313,7 +313,7 @@ pub async fn optional_contract(
 }
 /// Polling scenario port. Fixture commands alter vendor-visible inventory, not
 /// host observer internals. Both independent hosts execute this same scenario.
-async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &Environment, report: &mut Report, ids: &mut Resources) {
+async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &Environment, report: &mut Report, ids: &mut Owned) {
     let timestamp = "2026-01-01T00:00:00Z";
     let mut request = options.request.clone();
     request.label = ids.label(ProbeLabel::Auxiliary("poll".into()));
@@ -455,7 +455,7 @@ async fn poll_cases(client: &Client, provider: &str, options: &Options, main: &E
 
 /// Run deterministic polling assertions against an already configured fixture host.
 pub async fn poll_contract(client: &Client, provider: &str, options: &Options, main: &Environment, report: &mut Report) {
-    let mut ids = Resources::new(&options.request.label);
+    let mut ids = Owned::new(&options.request.label);
     poll_cases(client, provider, options, main, report, &mut ids).await;
     // The supplied main environment belongs to the caller; only this scenario's
     // probe labels are in its resource set.
@@ -466,7 +466,7 @@ pub async fn poll_contract(client: &Client, provider: &str, options: &Options, m
 /// Generated lifecycle state-machine, extracted from the Rust socket property.
 /// Callers supply operations; both providers are checked after every step.
 pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &str, steps: &[(bool, usize, bool)]) -> Result<()> {
-    let mut resources = [Resources::new(base), Resources::new(base)];
+    let mut resources = [Owned::new(base), Owned::new(base)];
     let result = async {
         // Reference-host scenarios accept tiny sizes; vendor conformance uses options.request.size.
         let preparation = PrepareRequest {
@@ -493,6 +493,7 @@ pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &st
             } else {
                 let label = resources[index].label(ProbeLabel::Auxiliary(format!("sequence-{label}")));
                 let request = ProvisionRequest {
+                    caller: None,
                     label,
                     prepared: prepared[index].clone(),
                     size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
@@ -537,7 +538,7 @@ pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &st
 }
 
 async fn provider_isolation(client: &Client, providers: [&str; 2], main: &Environment, options: &Options) -> Result<()> {
-    let mut resources = Resources::new(&options.request.label);
+    let mut resources = Owned::new(&options.request.label);
     let result = async {
         let prepared = client
             .prepare(

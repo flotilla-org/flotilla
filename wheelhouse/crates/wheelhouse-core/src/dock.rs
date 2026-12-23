@@ -32,6 +32,9 @@ pub enum Presentation {
     /// A sidebar section's header holds all its panel's Views
     /// (sidebar-headers.md).
     SectionHeader,
+    /// One View and nothing to switch to: no tab bar, and the panel menu
+    /// floats at the panel's corner.
+    Bare,
 }
 
 /// A View kind's traits, the native `RD_ViewTrait_*` bits.
@@ -227,11 +230,14 @@ pub fn host_kind_from_owner(sidebar: bool) -> HostKind {
     }
 }
 
-/// How `host` shows a panel's tabs.
-pub fn presentation(host: Option<HostKind>, _tab_count: usize) -> Presentation {
+/// How `host` shows a panel of `tab_count` Views. A panel shows tabs once
+/// there is another View to switch to, or while a View from elsewhere is dragged over it,
+/// so the drop shows where it lands.
+pub fn presentation(host: Option<HostKind>, tab_count: usize, view_dragged_over: bool) -> Presentation {
     match host {
         Some(HostKind::Sidebar) => Presentation::SectionHeader,
-        _ => Presentation::Tabs,
+        _ if tab_count >= 2 || view_dragged_over => Presentation::Tabs,
+        _ => Presentation::Bare,
     }
 }
 

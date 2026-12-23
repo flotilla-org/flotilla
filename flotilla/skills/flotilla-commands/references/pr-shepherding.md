@@ -10,6 +10,9 @@ After each push, inspect checks and new reviews. Fix failures caused by the PR.
 While checks are pending, report the PR URL and current state and yield at the
 turn boundary. On the next delivered turn, inspect again. Rebase when the forge
 reports a conflict or a required check fails because of a target-branch change.
+Bring the target branch into a stack of linked pull requests with `gh stack
+rebase`, then `gh stack push`; never merge it into a layer, which can make GitHub
+refuse to merge the stack.
 Take a final snapshot with green settled checks, all review items answered and
 no conflict. Read [settlement order](#settlement-order) for the rationale.
 

@@ -20,11 +20,12 @@ pub(super) struct Log {
     pub(super) epoch: String,
     pub(super) inventories: BTreeMap<String, Vec<Environment>>,
 }
-/// An event waiting for its commit: the environment, its label, the vendor's
+/// An event waiting for its commit: the environment, its label and caller, the vendor's
 /// timestamp and own state, and the transition.
 pub(super) struct Pending {
     pub(super) id: String,
     pub(super) label: Option<String>,
+    pub(super) caller: Option<Caller>,
     pub(super) timestamp: Option<Timestamp>,
     pub(super) vendor: Option<VendorState>,
     pub(super) kind: EventKind,
@@ -35,7 +36,8 @@ impl EventLog {
         let mut log = self.log.recover();
         for row in rows {
             let kind = EventKind::Gone { cause: Some(cause.clone()) };
-            let gone = Pending { id: row.id.clone(), label: row.label.clone(), timestamp: None, vendor: None, kind };
+            let gone =
+                Pending { id: row.id.clone(), label: row.label.clone(), caller: row.caller.clone(), timestamp: None, vendor: None, kind };
             EventSink::append(&mut log, provider, None, gone);
         }
         self.changed.send_replace(log.serial);
@@ -52,6 +54,7 @@ impl EventSink {
             id: p.id,
             provider: provider.to_owned(),
             label: p.label,
+            caller: p.caller,
             timestamp: timestamp.unwrap_or_else(chrono::Utc::now).into(),
             timestamp_source: if timestamp.is_some() { TimestampSource::Provider } else { TimestampSource::Adaptor },
             event: p.kind,

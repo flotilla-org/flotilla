@@ -4,6 +4,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "prism/crates/*",
     "binnacle/crates/*",
     "cleat/crates/cleat",
     "cleat/crates/terminal-screen",
@@ -449,6 +450,7 @@ sysinfo = "0.38.4"
 tar = {version = "0.4", default-features = false}
 tempfile = "3"
 tender = {path = "rigging/crates/tender"}
+tender-client = {path = "rigging/crates/tender-client"}
 tender-types = {path = "rigging/crates/tender-types"}
 terminal-screen = {path = "cleat/crates/terminal-screen"}
 textwrap = "0.16"

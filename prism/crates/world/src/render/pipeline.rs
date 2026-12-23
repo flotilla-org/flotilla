@@ -1,0 +1,388 @@
+//! A single pass description for immediate and first-use compilation.
+use super::*;
+use std::sync::{Arc, Weak};
+
+pub(super) enum Pipeline {
+    Ready(RenderPipeline),
+    Deferred(Arc<Deferred>),
+}
+
+pub(super) struct Deferred {
+    device: Device,
+    recipe: Recipe,
+    layout: PipelineLayout,
+    compiled: std::sync::OnceLock<RenderPipeline>,
+}
+
+impl Deferred {
+    fn get(&self) -> &RenderPipeline {
+        self.compiled.get_or_init(|| {
+            self.recipe
+                .compile(&self.device, Some(&self.layout), &[], false)
+                .0
+        })
+    }
+}
+
+impl std::ops::Deref for Pipeline {
+    type Target = RenderPipeline;
+
+    fn deref(&self) -> &RenderPipeline {
+        match self {
+            Self::Ready(pipeline) => pipeline,
+            Self::Deferred(job) => job.get(),
+        }
+    }
+}
+
+/// Select the passes needed by a future scene. Reflected glass is
+/// separate so a dry scene never schedules its water passes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Effect {
+    Water,
+    Glass,
+    ReflectedGlass,
+    Facing,
+    Guide,
+    Study,
+}
+
+/// One device-local compilation. Queued work does not keep a renderer
+/// alive. Dropping a ticket leaves synchronous first use available.
+pub struct PipelineWarmup(Weak<Deferred>);
+
+impl PipelineWarmup {
+    /// May block. Returns false if the owner retired before this call.
+    /// Concurrent callers and a first draw share the same compilation.
+    pub fn prepare(self) -> bool {
+        let Some(job) = self.0.upgrade() else {
+            return false;
+        };
+        job.get();
+        true
+    }
+}
+
+impl Renderer {
+    /// Snapshot outstanding work for a host-owned queue. No compilation,
+    /// allocation or thread creation happens while enumerating tickets.
+    pub fn pending_pipelines(&self, effect: Effect) -> impl Iterator<Item = PipelineWarmup> {
+        let passes = match effect {
+            Effect::Water => [Some(&self.mirror), Some(&self.bed)],
+            Effect::Glass => self.panes.each_ref().map(Some),
+            Effect::ReflectedGlass => self.reflected_panes.each_ref().map(Some),
+            Effect::Facing => [Some(&self.facing), None],
+            Effect::Guide => [Some(&self.guide), None],
+            Effect::Study => [Some(&self.study), None],
+        };
+        passes
+            .map(|pass| match &pass?.pipeline {
+                Pipeline::Deferred(job) if job.compiled.get().is_none() => {
+                    Some(PipelineWarmup(Arc::downgrade(job)))
+                }
+                _ => None,
+            })
+            .into_iter()
+            .flatten()
+    }
+}
+
+struct Recipe {
+    vs: &'static str,
+    fs: Option<&'static str>,
+    geometry: bool,
+    samples: u32,
+    output: TextureFormat,
+    vertex: ShaderModule,
+    fragment: Option<ShaderModule>,
+}
+
+impl Recipe {
+    fn compile(
+        &self,
+        device: &Device,
+        layout: Option<&PipelineLayout>,
+        entries: &[BindGroupEntry],
+        paired: bool,
+    ) -> (RenderPipeline, Option<RenderPipeline>) {
+        let Self {
+            vs,
+            fs,
+            geometry,
+            samples,
+            output,
+            ..
+        } = *self;
+        let shader = &self.vertex;
+        let sheets = [Some(VertexBufferLayout {
+            array_stride: size_of::<crate::Sheet>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4,3=>Float32x4],
+        })];
+        let parcels = [Some(VertexBufferLayout {
+            array_stride: size_of::<crate::Spray>() as u64,
+            step_mode: VertexStepMode::Instance,
+            attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4],
+        })];
+        let layouts = [
+            Some(VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: VertexStepMode::Vertex,
+                attributes: &vertex_attr_array![0=>Float32x4,1=>Float32x4,2=>Float32x4],
+            }),
+            Some(VertexBufferLayout {
+                array_stride: parts::STRIDE,
+                step_mode: VertexStepMode::Instance,
+                attributes: &vertex_attr_array![3=>Float32x4,4=>Float32x3,5=>Float32x3,6=>Float32x3],
+            }),
+        ];
+        let mut target: ColorTargetState = output.into();
+        if matches!(fs, Some("reveal" | "revealCel")) {
+            target.blend = Some(BlendState::ALPHA_BLENDING);
+        }
+        // Mirror alpha is coverage. The water shader fills the
+        // unoccluded fraction with its own ripple-dependent sky.
+        if matches!(fs, Some("innerReflection" | "outerReflection")) {
+            target.blend = Some(BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+        }
+        if matches!(fs, Some("innerPane" | "outerPane")) {
+            // Alpha stores scenery motion in the HDR image. Keep the
+            // glass sharp and blend only the transmitted RGB.
+            target.blend = Some(BlendState {
+                color: BlendState::PREMULTIPLIED_ALPHA_BLENDING.color,
+                alpha: BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::Zero,
+                    operation: BlendOperation::Add,
+                },
+            });
+        }
+        let sheet = fs == Some("scatterSheet");
+        let spray = sheet || fs == Some("scatterSpray");
+        if spray {
+            let mut blend = BlendState::PREMULTIPLIED_ALPHA_BLENDING;
+            if matches!(vs, "sheetView" | "sprayView") {
+                // Keep the underlying road shutter metadata.
+                blend.alpha = BlendComponent {
+                    src_factor: BlendFactor::Zero,
+                    dst_factor: BlendFactor::One,
+                    operation: BlendOperation::Add,
+                };
+            }
+            target.blend = Some(blend);
+        }
+        let targets = [Some(target)];
+        depth::pipelines(
+            device,
+            &RenderPipelineDescriptor {
+                label: Some(vs),
+                layout,
+                vertex: VertexState {
+                    module: shader,
+                    entry_point: Some(vs),
+                    buffers: if sheet {
+                        &sheets
+                    } else if spray {
+                        &parcels
+                    } else if geometry {
+                        &layouts
+                    } else {
+                        &[]
+                    },
+                    compilation_options: Default::default(),
+                },
+                primitive: Default::default(),
+                depth_stencil: (geometry || matches!(fs, Some("sky" | "study"))).then_some(
+                    DepthStencilState {
+                        format: DEPTH,
+                        depth_write_enabled: Some(!spray && (geometry || fs == Some("study"))),
+                        depth_compare: Some(CompareFunction::LessEqual),
+                        stencil: Default::default(),
+                        bias: if fs.is_none() {
+                            DepthBiasState {
+                                constant: 2,
+                                slope_scale: 1.4,
+                                clamp: 0.,
+                            }
+                        } else {
+                            Default::default()
+                        },
+                    },
+                ),
+                multisample: MultisampleState {
+                    count: samples,
+                    ..Default::default()
+                },
+                fragment: fs.map(|name| FragmentState {
+                    module: self.fragment.as_ref().unwrap_or(shader),
+                    entry_point: Some(name),
+                    targets: &targets,
+                    compilation_options: Default::default(),
+                }),
+                multiview_mask: None,
+                cache: None,
+            },
+            entries,
+            paired,
+        )
+    }
+}
+
+pub(super) struct Factory<'a> {
+    pub shadow_layouts: &'a mut Vec<(BindGroupLayout, usize)>,
+    pub device: &'a Device,
+    pub world: &'a ShaderModule,
+    pub guide: &'a ShaderModule,
+    #[cfg(feature = "water")]
+    pub spray: &'a ShaderModule,
+    pub depth: depth::Policy,
+    pub defer: bool,
+}
+
+impl Factory<'_> {
+    pub fn make(
+        &mut self,
+        vs: &'static str,
+        fs: Option<&'static str>,
+        geometry: bool,
+        entries: &[BindGroupEntry],
+        samples: u32,
+        output: TextureFormat,
+    ) -> Pass {
+        let device = self.device;
+        let shader = self.world;
+        #[cfg(feature = "water")]
+        let shader = if matches!(fs, Some("scatterSheet" | "scatterSpray")) {
+            self.spray
+        } else {
+            shader
+        };
+        let recipe = Recipe {
+            vs,
+            fs,
+            geometry,
+            samples,
+            output,
+            vertex: shader.clone(),
+            fragment: (fs == Some("guide")).then(|| self.guide.clone()),
+        };
+        let paired = self.depth != depth::Policy::Forward
+            && fs.is_some()
+            && vs != "projectFacing"
+            && (geometry || fs == Some("sky"));
+        // Only single-group passes can be deferred. The live lighting tables
+        // are built now and may be rebound before the first draw.
+        let (pipeline, reverse, layout) = if self.defer
+            && !paired
+            && matches!(
+                fs,
+                Some(
+                    "mirrored"
+                        | "submerged"
+                        | "innerPane"
+                        | "outerPane"
+                        | "innerReflection"
+                        | "outerReflection"
+                        | "captureFacing"
+                        | "guide"
+                        | "study"
+                )
+            ) {
+            let (lighting, layout) = depth::shared_layout(device, Some(vs), entries, fs);
+            let job = Deferred {
+                device: device.clone(),
+                recipe,
+                layout,
+                compiled: Default::default(),
+            };
+            (Pipeline::Deferred(Arc::new(job)), None, lighting)
+        } else {
+            let (pipeline, reverse) = recipe.compile(device, None, entries, paired);
+            let layout = pipeline.get_bind_group_layout(0);
+            (Pipeline::Ready(pipeline), reverse, layout)
+        };
+        let group = device.create_bind_group(&BindGroupDescriptor {
+            label: Some(vs),
+            layout: &layout,
+            entries,
+        });
+        // Every pass uses a prefix of bindings(), where slot 1 is the sun map.
+        let shadow_group = (entries.len() > 1).then(|| {
+            self.shadow_layouts.push((layout, entries.len()));
+            self.shadow_layouts.len() - 1
+        });
+        Pass {
+            reverse,
+            pipeline,
+            group,
+            shadow_group,
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn first_use_with_updated_lighting() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = Renderer::with_options(
+        &device,
+        TextureFormat::Rgba8UnormSrgb,
+        RendererOptions {
+            defer_effects: true,
+            ..Default::default()
+        },
+    );
+    renderer.refresh_sampling(&device);
+    for pass in [
+        &renderer.guide,
+        &renderer.study,
+        &renderer.facing,
+        &renderer.mirror,
+        &renderer.bed,
+    ]
+    .into_iter()
+    .chain(&renderer.panes)
+    .chain(&renderer.reflected_panes)
+    {
+        let Pipeline::Deferred(job) = &pass.pipeline else {
+            panic!("unexpected eager compilation")
+        };
+        assert!(job.compiled.get().is_none());
+        let pipeline = pass.lens(false);
+        assert!(std::ptr::eq(pipeline, pass.lens(false)));
+        assert!(job.compiled.get().is_some());
+    }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires Metal"]
+fn queued_work_follows_renderer_lifetime() -> Result<(), Box<dyn std::error::Error>> {
+    let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
+    let (device, _) = crate::block_on(adapter.request_device(&Default::default()))?;
+    let mut renderer = Renderer::with_options(
+        &device,
+        TextureFormat::Rgba8UnormSrgb,
+        RendererOptions {
+            defer_effects: true,
+            ..Default::default()
+        },
+    );
+    let tickets: Vec<_> = renderer.pending_pipelines(Effect::Glass).collect();
+    assert_eq!(tickets.len(), 2);
+    let duplicate = renderer.pending_pipelines(Effect::Glass).next().unwrap();
+    let worker = std::thread::spawn(move || tickets.into_iter().all(PipelineWarmup::prepare));
+    renderer.refresh_sampling(&device);
+    assert!(duplicate.prepare());
+    assert!(worker.join().unwrap());
+    assert_eq!(renderer.pending_pipelines(Effect::Glass).count(), 0);
+    assert_eq!(
+        renderer.pending_pipelines(Effect::ReflectedGlass).count(),
+        2
+    );
+    let retired = renderer.pending_pipelines(Effect::Water).next().unwrap();
+    drop(renderer);
+    assert!(!retired.prepare());
+    Ok(())
+}

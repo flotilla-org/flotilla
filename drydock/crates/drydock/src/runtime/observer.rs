@@ -5,12 +5,15 @@ use semantics::Settles;
 use std::{sync::Weak, time::Duration};
 
 /// How often to list: the installation's `poll_seconds`, else every
-/// [`relay::GAP_POLL_SECONDS`] beside a relay, else the module's interval.
+/// [`relay::GAP_POLL_SECONDS`] beside a relay or a feed, else the module's
+/// interval. A module that declares both a feed and polling has its interval:
+/// its list is the feed's repair.
 pub(super) fn listing_interval(ways_in: &[WayIn], events: Option<&EventsConfiguration>, relayed: bool) -> Result<Duration> {
     if let Some(seconds) = events.and_then(|e| e.poll_seconds) {
         return Ok(Duration::from_secs(seconds));
     }
-    if relayed {
+    let repairs = ways_in.iter().any(|w| matches!(w, WayIn::Feed { .. })) && ways_in.iter().any(|w| matches!(w, WayIn::Poll { .. }));
+    if relayed && !repairs {
         return Ok(Duration::from_secs(relay::GAP_POLL_SECONDS));
     }
     ways_in
@@ -106,7 +109,7 @@ pub(super) fn spawn(
                 },
                 // A wait asks for a poll now; the next one is an interval later.
                 _ = observed.poll_now.notified() => clock.reset(),
-                _ = observed.claimed_now.notified() => {
+                _ = observed.released_now.notified() => {
                     let Some(instance) = weak.upgrade() else { break };
                     claim(&instance, &mut seen, &mut pushed);
                     continue;
@@ -349,10 +352,18 @@ struct Pushed {
     /// Deliveries that may be about another instance's environments, in order,
     /// until this instance's provision returns the id.
     unclaimed: BTreeMap<String, Vec<(VendorObservation, ObservedBy)>>,
+    /// Ends the vendor told of while a destroy of the environment was under
+    /// way, held back until that tells whose they are.
+    ended: BTreeMap<String, (VendorObservation, ObservedBy)>,
+}
+
+/// Whether a destroy of `id` is under way and its outcome not known.
+fn destroying(instance: &Instance, id: &str) -> bool {
+    instance.destroyed.recover().get(id).is_some_and(|state| state.pending > 0 && !state.confirmed)
 }
 
 /// Apply, in order, what was held back for each environment this instance's
-/// provision has since returned.
+/// provision has since returned, and each one's end once its destroy is over.
 fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: &mut Pushed) {
     let ids: Vec<_> = {
         let claimed = instance.observed.claimed.recover();
@@ -363,6 +374,11 @@ fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
             apply(instance, seen, pushed, v, &observed);
         }
     }
+    let ended: Vec<_> = pushed.ended.keys().filter(|id| !destroying(instance, id)).cloned().collect();
+    for id in ended {
+        let (v, observed) = pushed.ended.remove(&id).expect("just read");
+        apply(instance, seen, pushed, v, &observed);
+    }
 }
 
 /// One environment as the vendor reports it, with every transition it makes.
@@ -371,6 +387,11 @@ fn claim(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
 /// the next list makes its row.
 fn apply(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: &mut Pushed, v: VendorObservation, observed: &ObservedBy) {
     claim(instance, seen, pushed);
+    // The vendor may tell of an end before it answers the destroy that made it.
+    if matches!(v.state, Some(Observation::Gone { .. })) && destroying(instance, &v.id) {
+        pushed.ended.insert(v.id.clone(), (v, observed.clone()));
+        return;
+    }
     let row = instance.observed.row(&v.id).or_else(|| seen.get(&v.id).cloned());
     // Deliveries come at least once and in no promised order: one older than
     // what drydockd holds, or as old and in the same state, is overtaken by a
@@ -395,12 +416,13 @@ fn apply(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
     let confirmed = instance.destroyed.recover().get(&v.id).is_some_and(|s| s.confirmed);
     let suspended = v.state.as_ref().is_some_and(|state| suspended(instance, &v.id, state));
     let known = seen.get(&v.id).map(last).or_else(|| pushed.announced.get(&v.id).map(|a| (a.state.as_ref(), None)));
-    let pending = |label: Option<String>, kinds: Vec<EventKind>| -> Vec<Pending> {
+    let pending = |label: Option<String>, caller: Option<Caller>, kinds: Vec<EventKind>| -> Vec<Pending> {
         kinds
             .into_iter()
             .map(|kind| Pending {
                 id: v.id.clone(),
                 label: label.clone(),
+                caller: caller.clone(),
                 timestamp: v.timestamp.clone(),
                 vendor: Some(v.vendor.clone()),
                 kind,
@@ -412,7 +434,8 @@ fn apply(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
             pushed.unclaimed.entry(v.id.clone()).or_default().push((v, observed.clone()));
             return;
         }
-        let events = pending(None, transitions(known, v.state.as_ref(), None, confirmed, suspended, true));
+        let events =
+            pending(None, Caller::tagged(v.vendor.tags.as_ref()), transitions(known, v.state.as_ref(), None, confirmed, suspended, true));
         instance.events.update(None, events, observed);
         // As a held row does, keep the last stable state through a transition.
         // The vendor state and time stay the delivery's own: a redelivery or
@@ -427,7 +450,9 @@ fn apply(instance: &Instance, seen: &mut BTreeMap<String, Environment>, pushed: 
         pushed.announced.insert(v.id.clone(), v);
         return;
     };
-    let events = pending(held.label.clone(), transitions(known, v.state.as_ref(), held.granted_size.as_ref(), confirmed, suspended, true));
+    let caller = held.caller.clone();
+    let events =
+        pending(held.label.clone(), caller, transitions(known, v.state.as_ref(), held.granted_size.as_ref(), confirmed, suspended, true));
     let tags = v.vendor.tags.clone().or_else(|| held.vendor.as_ref().and_then(|h| h.tags.clone()));
     let vendor = VendorState { tags, ..v.vendor.clone() };
     let state = v.state.clone().unwrap_or_else(|| held.state.clone());
@@ -527,12 +552,13 @@ fn transitions(
     kinds
 }
 
-/// `row`, with what it doesn't state taken from `held`: its label, granted
+/// `row`, with what it doesn't state taken from `held`: its label, caller, granted
 /// size, platform and the vendor's tags. Absent means not stated, so a list
 /// cannot clear one of these; only a value it states replaces the held one.
 /// Tags are taken whole: a list that states any tags states them all.
 fn merge(row: &mut Environment, held: &Environment) {
     row.label = row.label.take().or_else(|| held.label.clone());
+    row.caller = row.caller.take().or_else(|| held.caller.clone());
     row.granted_size = row.granted_size.take().or_else(|| held.granted_size.clone());
     row.platform = row.platform.take().or_else(|| held.platform.clone());
     if let Some(vendor) = &mut row.vendor
@@ -583,6 +609,7 @@ fn reconcile(
             pending.push(Pending {
                 id: id.clone(),
                 label: row.label.clone(),
+                caller: row.caller.clone(),
                 timestamp: row.timestamp.clone(),
                 vendor: row.vendor.clone(),
                 kind,
@@ -591,9 +618,10 @@ fn reconcile(
     }
     let mut destroyed = instance.destroyed.recover();
     let mut deferred = vec![];
-    let held = seen.iter().map(|(id, row)| (id, Some(&row.state), row.label.clone(), Some(row)));
-    let announced = pushed.announced.iter().filter(|(id, _)| !seen.contains_key(*id)).map(|(id, a)| (id, a.state.as_ref(), None, None));
-    for (id, state, label, row) in held.chain(announced) {
+    let held = seen.iter().map(|(id, row)| (id, Some(&row.state), (row.label.clone(), row.caller.clone()), Some(row)));
+    let announced = pushed.announced.iter().filter(|(id, _)| !seen.contains_key(*id));
+    let announced = announced.map(|(id, a)| (id, a.state.as_ref(), (None, Caller::tagged(a.vendor.tags.as_ref())), None));
+    for (id, state, (label, caller), row) in held.chain(announced) {
         if !current.contains_key(id) && !matches!(state, Some(Observation::Gone { .. })) {
             if destroyed.get(id).is_some_and(|state| state.pending > 0 && !state.confirmed) {
                 // Vendor deletion may be visible before its call returns. Defer the
@@ -608,7 +636,14 @@ fn reconcile(
             } else {
                 GoneCause::MissingOnList
             };
-            pending.push(Pending { id: id.clone(), label, timestamp: None, vendor: None, kind: EventKind::Gone { cause: Some(cause) } });
+            pending.push(Pending {
+                id: id.clone(),
+                label,
+                caller,
+                timestamp: None,
+                vendor: None,
+                kind: EventKind::Gone { cause: Some(cause) },
+            });
         }
     }
     destroyed.retain(|id, state| state.pending > 0 || current.get(id).is_some_and(|row| !matches!(row.state, Observation::Gone { .. })));

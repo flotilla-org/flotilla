@@ -26,9 +26,11 @@ typedef enum RD_DockPresentation
 {
   RD_DockPresentation_Tabs,
   RD_DockPresentation_SectionHeader,
+  // One View and nothing to switch to: no tab bar.
+  RD_DockPresentation_Bare,
 } RD_DockPresentation;
 
-internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count);
+internal RD_DockPresentation rd_dock_presentation(RD_DockHostKind host, U64 tab_count, B32 view_dragged_over);
 
 // The core's trait bits.
 typedef U32 RD_ViewTraits;
@@ -204,8 +206,8 @@ internal RD_ViewAddressList rd_dock_restore(RD_DockDocuments *documents, RD_Dock
 // The body width `destination` (or the panel a split there makes) would have
 // once a drop of `view` completes, measured on a copy; `shown` is the rule
 // the drop commands settle its source with. With no View (nil) it measures
-// the split alone.
+// the split alone. A panel left alone takes `lone_inset`.
 internal F32 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset);
+                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset);
 
 #endif

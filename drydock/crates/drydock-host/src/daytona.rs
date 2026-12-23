@@ -283,9 +283,11 @@ impl Daytona {
         let p = &v.policy;
         let policy = json!({"block":p.network_block_all,"cidrs":p.network_allow_list,"domains":p.domain_allow_list});
         Ok(Environment {
+            resources: None,
             id: v.id.to_string(),
             provider: self.name.clone(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            caller: Caller::tagged(v.labels.as_ref()),
             state,
             granted_size: kit::granted(DAYTONA, v.cpu, v.memory, GIB, v.disk, GIB)?,
             egress: Enforcement::Advisory,
@@ -591,7 +593,9 @@ impl Provider for Daytona {
     }
     /// One create. The sandbox is named by Daytona, not by the label.
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
+        let caller = r.caller.as_ref().map(Caller::to_string);
         let mut labels = BTreeMap::from([(LABEL_TAG, r.label.as_str())]);
+        labels.extend(caller.as_deref().map(|caller| (CALLER_TAG, caller)));
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }

@@ -161,6 +161,13 @@ def run_entry(argv, env, timeout):
             return None
 
 
+def report_failure(message):
+    """Print `message` last on both streams: a test runner shows each whole, one
+    after the other, and a thousand lines of output can come before the end."""
+    for stream in (sys.stdout, sys.stderr):
+        print(f"run-ui-diagnostics: {message}", file=stream, flush=True)
+
+
 def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
     task_dir = tempfile.mkdtemp(prefix="wheelhouse-ui-diagnostics-")
     try:
@@ -175,10 +182,10 @@ def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
             # Linux's `timeout` wrapper is the limit there, so its exit 124 stays the report.
             status = run_entry(argv, env, None if os_name == "linux" else timeout)
             if status is None:
-                print(f"run-ui-diagnostics: timed out after {timeout:g}s: {line}", file=sys.stderr, flush=True)
+                report_failure(f"timed out after {timeout:g}s: {line}")
                 return 1
             if status != 0:
-                print(f"run-ui-diagnostics: failed (exit {status}): {line}", file=sys.stderr, flush=True)
+                report_failure(f"failed (exit {status}): {line}")
                 return status if status > 0 else 1
     finally:
         shutil.rmtree(task_dir, ignore_errors=True)

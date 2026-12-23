@@ -137,6 +137,13 @@ def targets():
         ],
     )
 
+    # scripts/capture-stored-corpus: masking and one record per shape, on made-up records.
+    script_test(
+        name = "capture-stored-corpus",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_capture_stored_corpus"],
+        srcs = ["scripts/capture-stored-corpus", "scripts/tests/test_capture_stored_corpus.py"],
+    )
+
     script_test(
         name = "codex-token-refresh",
         cmd = ["{python}", "-m", "unittest", "scripts.tests.test_codex_token_refresh"],
@@ -164,13 +171,15 @@ def targets():
     native.test_suite(name = "fleet-install", tests = fleet_install_tests)
 
     # The staging lane's scenario and setup-drydock, against stand-in
-    # daemons and engines.
+    # daemons and engines, and its driver's stacks, against a stand-in GitHub.
     script_test(
         name = "staging-lane",
-        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_staging_setup_drydock"],
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_scenario", "scripts.tests.test_staging_setup_drydock", "scripts.tests.test_staging_stacks"],
         srcs = native.glob(["scripts/staging-lane/**"]) + [
+            "scripts/tests/github_stand_in.py",
             "scripts/tests/test_staging_scenario.py",
             "scripts/tests/test_staging_setup_drydock.py",
+            "scripts/tests/test_staging_stacks.py",
         ],
         target_compatible_with = ["prelude//os:linux"],
     )

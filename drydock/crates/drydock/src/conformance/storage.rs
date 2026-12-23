@@ -5,7 +5,7 @@
 use super::*;
 
 /// Each declared kind is checked when the run names storage of that kind.
-pub(super) async fn storage(target: &Target<'_>, report: &mut Report, owned: &mut Resources) {
+pub(super) async fn storage(target: &Target<'_>, report: &mut Report, owned: &mut Owned) {
     if target.caps.storage.is_empty() {
         report.not_applicable("storage", "the provider declares no storage");
     }
@@ -23,7 +23,7 @@ pub(super) async fn storage(target: &Target<'_>, report: &mut Report, owned: &mu
     }
 }
 
-async fn kind(target: &Target<'_>, declared: &StorageDeclaration, storage: &Storage, owned: &mut Resources) -> Result<()> {
+async fn kind(target: &Target<'_>, declared: &StorageDeclaration, storage: &Storage, owned: &mut Owned) -> Result<()> {
     let (client, provider) = (target.client, target.provider);
     let path = match storage {
         Storage::HostPath { path } => path.clone(),
@@ -48,6 +48,11 @@ async fn kind(target: &Target<'_>, declared: &StorageDeclaration, storage: &Stor
             require(matches!(attach().await?, Provisioned::Created(_)), "attaching a new mount must answer created")?;
         }
         mounted(client, provider, &id, &mount, true).await?;
+        if let (Storage::HostPath { .. }, Some(true), Some(owner)) = (storage, target.caps.remaps_users, target.options.storage_owner) {
+            let row = client.inspect(provider, &id).await.map_err(SafeError::category)?;
+            let stated = row.mounts.iter().flatten().find(|m| m.mount == mount).and_then(|m| m.owner);
+            require(stated == Some(owner), "the mount's owner is not the one the guest sees")?;
+        }
         if round == "first" && declared.attach.contains(&Attach::Running) {
             client.detach(provider, &id, &path).await.map_err(SafeError::category)?;
             mounted(client, provider, &id, &mount, false).await?;

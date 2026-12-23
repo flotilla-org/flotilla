@@ -208,7 +208,7 @@ fn action_code(a: Action) -> u32 {
         Action::Repeat => 3,
     }
 }
-unsafe fn event(e: &FtInputEvent) -> Result<Event, Error> {
+pub(crate) unsafe fn event(e: &FtInputEvent) -> Result<Event, Error> {
     if e.kind != 5 && (e.scroll_phase != 0 || e.scroll_momentum_phase != 0 || e.scroll_inverted_from_device != 0) {
         return Err(Error::Invalid);
     }
