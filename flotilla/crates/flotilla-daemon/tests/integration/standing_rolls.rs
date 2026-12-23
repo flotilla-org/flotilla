@@ -13,6 +13,7 @@ use flotilla_resources::{
 use crate::host_direct_kind;
 
 const ENSURE: &str = "standing-coder";
+pub(crate) const TERMINAL: &str = "coding=dummy";
 pub(crate) const FEEDER: &str = "coding=dummy:feeder";
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
@@ -105,6 +106,26 @@ impl Standing {
         active.metadata.name
     }
 
+    /// Waits until the role's crew has kept its promises, its convoy `convoy` Landing.
+    pub(crate) async fn finished(&self, convoy: &str) {
+        self.fleet
+            .wait("the role's convoy Landing", |landing: &ResourceObject<Convoy>| {
+                landing.metadata.name == convoy && landing.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landing)
+            })
+            .await;
+    }
+
+    /// Declares the role on a second repository of the forge as well, its coder chosen as `choice`:
+    /// a drift for a roll to apply. The repository's key.
+    async fn declare_with_a_second_repository(&self, choice: &str) -> RepositoryKey {
+        let added = RepositorySpec::remote(format!("{}/dummy/second.git", self.forge.https_url.trim_end_matches('/')))
+            .and_then(|spec| spec.on_forge(&self.forge))
+            .expect("the added repository");
+        self.fleet.apply::<flotilla_resources::Repository>(&added.key().to_string(), added.clone()).await;
+        self.declare(vec![self.repository.key(), added.key()], choice).await;
+        added.key()
+    }
+
     /// A launch of the crew other than `earlier`, once its AgentSession is identified with a
     /// thread: its name and its thread.
     pub(crate) async fn identified_launch(&self, earlier: &[String]) -> (String, String) {
@@ -151,21 +172,41 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
     let convoy = standing.active_convoy().await;
     let (first, thread) = standing.identified_launch(&[]).await;
 
-    let added = RepositorySpec::remote(format!("{}/dummy/second.git", standing.forge.https_url.trim_end_matches('/')))
-        .and_then(|spec| spec.on_forge(&standing.forge))
-        .expect("the added repository");
-    standing.fleet.apply::<flotilla_resources::Repository>(&added.key().to_string(), added.clone()).await;
-    standing.declare(vec![standing.repository.key(), added.key()], FEEDER).await;
+    let added = standing.declare_with_a_second_repository(FEEDER).await;
     let rolled = standing.roll().await;
     assert!(rolled.starts_with(&format!("ConvoyEnsure/{ENSURE} relaunched convoy {convoy} in place as launch ")), "{rolled}");
-    assert!(rolled.contains(&format!("repository added: {}", added.key())), "the roll says what changed: {rolled}");
+    assert!(rolled.contains(&format!("repository added: {added}")), "the roll says what changed: {rolled}");
 
     let (relaunched, continued) = standing.identified_launch(&[first]).await;
     assert_eq!(continued, thread, "{relaunched} continues the crew's thread");
     standing.one_open_convoy(&convoy).await;
     let convoy = standing.fleet.get::<Convoy>(&convoy).await.expect("the rolled convoy");
     let repositories: Vec<_> = convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect();
-    assert_eq!(repositories, [standing.repository.key(), added.key()], "the convoy works on the added repository");
+    assert_eq!(repositories, [standing.repository.key(), added], "the convoy works on the added repository");
+}
+
+// Behaviour (#5283): a standing role keeps running, so rolling one whose crew has finished, its
+// convoy Landing, launches the crew again in that convoy.
+#[tokio::test(start_paused = true)]
+async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
+    // Its crew runs its script in a container: on a host-direct vessel it has none to submit from.
+    let fleet = TestDaemon::builder().tender(true).start().await;
+    let standing = Standing::over(fleet, catalog::DUMMY_FULFILMENT_KIND.to_owned()).await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
+    let convoy = standing.active_convoy().await;
+    standing.finished(&convoy).await;
+    let finished = standing.fleet.rows("agent_session", "").await;
+
+    standing.declare_with_a_second_repository(TERMINAL).await;
+    let rolled = standing.roll().await;
+    assert!(rolled.contains(&format!("relaunched convoy {convoy} in place as launch coder#2")), "{rolled}");
+    let relaunched = |row: &Row| {
+        text(row, "convoy") == convoy
+            && !text(row, "thread_id").is_empty()
+            && !finished.iter().any(|earlier| text(earlier, "resource.name") == text(row, "resource.name"))
+    };
+    standing.fleet.wait_row("the crew launched again", "agent_session", "", relaunched).await;
+    standing.one_open_convoy(&convoy).await;
 }
 
 // Behaviour (#4957): a roll that changes a standing role's harness choice relaunches its crew in
@@ -174,7 +215,7 @@ async fn a_roll_onto_an_added_repository_keeps_the_convoy_and_resumes_the_crews_
 #[tokio::test(start_paused = true)]
 async fn a_roll_onto_another_harness_keeps_the_convoy_and_starts_a_new_thread() {
     let standing = Standing::start().await;
-    standing.declare(vec![standing.repository.key()], "coding=dummy").await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
     let convoy = standing.active_convoy().await;
     let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
         vessel.spec.convoy_ref == convoy
@@ -207,7 +248,7 @@ async fn a_standing_seat_its_supervisor_fails_relaunches_in_the_convoy_with_a_st
 
     // The crew stalls proposing its failure, which only its supervisor can decide.
     let standing = Standing::start_with("fail_rate = 1.0").await;
-    standing.declare(vec![standing.repository.key()], "coding=dummy").await;
+    standing.declare(vec![standing.repository.key()], TERMINAL).await;
     let convoy = standing.active_convoy().await;
     let stalled = |status: &flotilla_resources::ConvoyStatus| {
         status
