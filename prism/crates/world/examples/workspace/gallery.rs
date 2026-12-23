@@ -1,7 +1,7 @@
 //! Synthetic grouped source. Only regrouping reads the hierarchy. Traffic
 //! updates prebound vertex ranges, including a second instance of the selection.
 use glam::{vec3 as v, Vec3};
-use prism_world::Mesh;
+use prism_world::{Assembly, Mesh};
 use std::{collections::BTreeMap, ops::Range};
 
 pub type Id = u32;
@@ -153,15 +153,21 @@ pub struct Gallery {
     pub queries: usize,
 }
 impl Gallery {
-    pub fn new(groups: &[Vec<Id>], selected: Id) -> Self {
+    pub fn new(groups: &[Vec<Id>], selected: Id, independent: bool) -> Self {
         let mut mesh = Mesh::default();
         block(&mut mesh, v(0., 0.1, 2.), v(16., 0.2, 12.), FRAME);
+        let mut backdrop = Mesh::default();
         let mut screens = BTreeMap::new();
         for (g, ids) in groups.iter().enumerate() {
             let x = (g as f32 - 1.) * 3.;
-            block(&mut mesh, v(x, 2.95, 2.3), v(2.91, 5.4, 0.3), INK);
+            let wall = if independent {
+                &mut backdrop
+            } else {
+                &mut mesh
+            };
+            block(wall, v(x, 2.95, 2.3), v(2.91, 5.4, 0.3), INK);
             rect(
-                &mut mesh,
+                wall,
                 v(x, 5.55, 2.1),
                 -Vec3::X * 2.66,
                 Vec3::Y * 0.05,
@@ -180,6 +186,19 @@ impl Gallery {
             true,
         );
         block(&mut mesh, v(0., 0.35, -1.), v(2., 0.3, 0.96), FRAME);
+        if independent {
+            mesh.assemblies
+                .mount(
+                    "backdrop",
+                    Assembly {
+                        source: backdrop.into(),
+                        translation: Vec3::ZERO,
+                        palette: vec![],
+                        contacts: Default::default(),
+                    },
+                )
+                .unwrap();
+        }
         let mut this = Self {
             mesh,
             screens,
@@ -203,6 +222,10 @@ impl Gallery {
     }
     pub fn position(&self, id: Id) -> Vec3 {
         self.screens[&id].origin
+    }
+    /// The selected terminal is painted twice, in its group and on the desk.
+    pub fn selected_ranges(&self) -> [Range<usize>; 2] {
+        [&self.screens[&self.selected], &self.pinned].map(|s| s.activity.start..s.dots.end)
     }
     pub fn publish(&mut self, id: Id, live: &Raster, activity: u8) {
         self.screens[&id].paint(&mut self.mesh, live, activity);
