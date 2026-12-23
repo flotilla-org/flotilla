@@ -134,10 +134,10 @@ float4 wakeBounce(float3 p,float3 ray,float rough) {
 #endif
 float3 solid(Surface s,float3 eye) {
 #if PRISM_DISPLAY
-    if(abs(s.point.w-30.)<.5)
+    if(abs(s.point.w-MatDisplay)<.5)
         return displayMap.SampleLevel(facingFilter,s.paint.xy,0.).rgb;
 #endif
-    if(frame.lateral.w<0. && (abs(s.point.w-3.)<.5 || (s.point.w>19.5 && s.point.w<21.5))) {
+    if(frame.lateral.w<0. && (abs(s.point.w-MatMetal)<.5 || (s.point.w>MatEnamel-.5 && s.point.w<MatWindow+.5))) {
         let ray=reflect(normalize(s.point.xyz-eye),normalize(s.normal.xyz));
         float4 bounce=wakeBounce(s.point.xyz,ray,s.normal.w);
         if(frame.centers[0].w>0.) {
@@ -150,7 +150,7 @@ float3 solid(Surface s,float3 eye) {
         return shadeMaterial(s,eye,bounce);
     }
     float4 bounce=float4(0.);
-    if(frame.lateral.w>0. && s.point.w>19.5 && s.point.w<21.5)
+    if(frame.lateral.w>0. && s.point.w>MatEnamel-.5 && s.point.w<MatWindow+.5)
         bounce=otherVehicle(s.point.xyz,reflect(normalize(s.point.xyz-eye),normalize(s.normal.xyz)),s.normal.w);
     return shadeMaterial(s,eye,bounce);
 }

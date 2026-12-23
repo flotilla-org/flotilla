@@ -593,7 +593,7 @@ fn loaded_finish_matches_baked_contact_on_metal() -> Check<()> {
         let wheel = car
             .rigid
             .iter()
-            .map(|part| part.source)
+            .map(|part| &part.source)
             .find(|m| m.vertices.iter().any(|v| v.position[3] == tyre::RUBBER))
             .unwrap();
         [false, true].map(|load| {

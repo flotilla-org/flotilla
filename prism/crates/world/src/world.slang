@@ -1,45 +1,13 @@
 #ifndef PRISM_RIGID
 #define PRISM_RIGID false
 #endif
+#include "shaders/material.slang"
+#include "shaders/special.slang"
+static const float MineralMidpoint = (MatSoil + MatRock)*.5;
 #include "shaders/finish.slang"
 #include "shaders/optics.slang"
-// Column vectors packed by glam. Spell out the multiply to avoid backend matrix conventions.
-struct Transform {
-    float4 x,y,z,w;
-    float4 apply(float4 p) { return x*p.x+y*p.y+z*p.z+w*p.w; }
-}
-struct StripLight { float4 center, across, radiance; }
-struct SceneLighting { uint strips, fill, vehicles, sky; }
-static const uint CANYON_SKY = 1u;
-static const uint SEA_SKY = 2u;
-static const uint ALPINE_SKY = 3u;
-struct Frame {
-    Transform camera, inverseCamera, light;
-    float4 eye; // w = hardware sRGB
-    float4 sun; // w = shadow texel
-    float4 motion; // time, speed, inverse dimensions
-    float4 patchControls; // beat, swell, glow, tension
-    float4 optics; // study (1 porcelain, 2 jewels), original lens, aspect, coverage alpha
-    float4 shaft; // centre and radius of a sunlit scattering volume
-    float4 crop; // scale and offset within this lens
-    float4 aperture; // signed radius (+ incoming), star, centre in NDC
-    float4 course; // curvature, start, end (-1 for sampled route), half width
-    float4 route[64]; // centre XZ, unit tangent XZ, stations -16..47 m
-    SceneLighting lighting;
-    float4 rings[4];
-    float4 centers[2];
-    float4 lateral;
-    float4 livery[2];
-    float4 surface[2];
-    float4 detail[2]; // xy = pigment, detail[0].zw = filtered pool reflections, contour
-    float4 grade;
-    float4 equipmentFinish;
-    float4 waterPlane; // level, crest allowance, shallow shading, reserved
-}
-[[vk::binding(0,0)]] ConstantBuffer<Frame> frame;
-[[vk::binding(1,0)]] DepthTexture2D depthMap;
-[[vk::binding(2,0)]] SamplerComparisonState comparison;
-
+#include "shaders/depths.slang"
+#include "shaders/frame.slang"
 struct RoadVehicle { float4 center, axle; }
 [[vk::binding(7,0)]] StructuredBuffer<RoadVehicle> vehicles;
 [[vk::binding(6,0)]] StructuredBuffer<StripLight> strips;
@@ -48,7 +16,7 @@ struct RoadVehicle { float4 center, axle; }
 [[vk::binding(0,1)]] SamplerState linearClamp;
 [[vk::binding(1,1)]] Texture2D<float4> image; // mirror or resolved scene
 [[vk::binding(2,1)]] Texture2D<float4> bottom;
-bool water(float kind) { return abs(kind-1.)<.5; }
+bool water(float kind) { return abs(kind-MatWater)<.5; }
 float waterline() { return frame.waterPlane.x; }
 struct Surface {
     float4 clip:SV_Position;
@@ -74,7 +42,7 @@ void posePart(inout float4 p, inout float4 n, Placement pose) {
         p.xyz=rotatePart(pose,p.xyz);
         n.xyz=rotatePart(pose,n.xyz);
         deformPart(p,n,pose.right,x);
-        if(pose.translation.w>1.) p.w+=32.;
+        if(pose.translation.w>1.) p.w+=WorldOffset;
     }
     p.xyz+=pose.translation.xyz;
 }
@@ -83,9 +51,9 @@ void posePart(inout float4 p, inout float4 n, Placement pose) {
 void place(inout float4 point, inout float4 normal) {
     // A world-space placement bypasses every course deformation, including
     // the identity course. Always recover the material before shading.
-    if(point.w>=32.) { point.w-=32.; return; }
+    if(point.w>=WorldOffset) { point.w-=WorldOffset; return; }
     if(frame.course.z<0.) {
-        if(point.w>=9.5) return; // equipment stays in the booth
+        if(point.w>=MatPanel-.5) return; // equipment stays in the booth
         float station = clamp(point.z+16.,0.,63.);
         uint i = min(uint(station),62u);
         float4 a=frame.route[i], b=frame.route[i+1];
@@ -121,9 +89,17 @@ Surface projectWorld(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint
     posePart(point,normal,pose);
     s.station=point.xz;
 #if PRISM_EQUIPMENT
-    // Translation-only instances have no rotation basis. Its first word
-    // selects the receiver data for that instance, including mirrored passes.
-    if(point.w==15. && pose.translation.w==0.) s.station.x=pose.right.x;
+    // Translation-only instances use two spare basis words for the legacy
+    // receiver slot and the local material base. Rebase both signed plate
+    // handles and indexed pigments before interpolation, including mirrors.
+    if(pose.translation.w==0.) {
+        if(point.w==MatPlate) {
+            s.station.x=pose.right.x;
+            if(paint.w<-.5) paint.w-=pose.right.y;
+        } else if(point.w==MatPanel && all(paint.rgb<-.5)) {
+            paint.w+=pose.right.y;
+        }
+    }
 #endif
     s.transfer=float4(0.);
     if(normal.w<=-128.) {
@@ -134,7 +110,7 @@ Surface projectWorld(float4 point:TEXCOORD0,float4 normal:TEXCOORD1,float4 paint
     }
     // The enamel material carries panel coordinates through CPU baking
     // and instancing. Other materials retain their road coordinates.
-    if(point.w==20. || point.w==52.) {
+    if(point.w==MatEnamel || point.w==MatEnamel+WorldOffset) {
         s.station=paint.xy;
         uint rgb=uint(paint.z);
         paint.rgb=float3(rgb&255u,(rgb>>8)&255u,rgb>>16)/255.;
@@ -245,7 +221,7 @@ float3 environmentClear(float3 ray,float roughness) {
 }
 float3 environment(float3 ray,float roughness) {
     let clear=environmentClear(ray,roughness);
-    if(PRISM_RIGID) return clear;
+    if(PRISM_RIGID) return frame.lighting.sky==SUBMERGED_SKY ? submergedField(ray) : clear;
     if(frame.lighting.sky==ALPINE_SKY) {
         let haze=exp(-4.6*abs(ray.y));
         let glow=pow(saturate(dot(ray,frame.sun.xyz)),9.);
@@ -253,6 +229,7 @@ float3 environment(float3 ray,float roughness) {
         return daylight+float3(1.35,1.02,.62)*glow+float3(.14,.1,.06)*clear;
     }
     if(frame.lighting.sky==SEA_SKY) return seaSky(ray,roughness,clear);
+    if(frame.lighting.sky==SUBMERGED_SKY) return submergedField(ray);
     return clear;
 }
 // Far field at optical infinity. Sample the same angular profile from
@@ -286,6 +263,20 @@ float4 display(float3 color) {
     float3 mapped=saturate((x*(2.51*x+.03))/(x*(2.43*x+.59)+.14));
     if(frame.eye.w<.5) mapped=pow(mapped,1./2.2);
     return float4(mapped,1.);
+}
+// One LSB of triangular noise in the encoded output. Deep gradients band
+// at 8 bits long before the HDR image does.
+float3 dither(float3 c,float2 pixel) {
+    if(frame.detail[1].z<=0.) return c;
+    uint3 h=uint3(uint(pixel.x),uint(pixel.y),asuint(frame.motion.x));
+    h=h*1664525u+1013904223u;
+    h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+    h^=h>>16u;
+    h.x+=h.y*h.z; h.y+=h.z*h.x; h.z+=h.x*h.y;
+    float3 a=float3(h&0xffffu)/65535.,b=float3(h>>16u)/65535.;
+    float3 slope=float3(1.);
+    if(frame.eye.w>.5) slope=max(2.2749*pow(max(c,0.),.58333),float3(1./12.92));
+    return max(c+(a-b)*slope/255.,0.);
 }
 // Integrate only the ray segment inside a cylinder aligned with the sun.
 // The shadow map includes the real shutter gaps and all posed controls.
@@ -327,18 +318,12 @@ float4 sky(float2 ndc:TEXCOORD0):SV_Target {
     return float4(skyline(ray,0.)+beam(ray,60.),0.);
 }
 
-float visibility(float3 p,float3 n) {
-    let light=frame.light.apply(float4(p+.019*n,1.));
-    let uv=light.xy*float2(.5,-.5)+.5;
-    if(any(abs(light.xy)>.996)||light.z<=0.||light.z>=1.) return 1.;
-    float sum=0.;
-    [ForceUnroll] for(int j=-1;j<=1;j++)
-        [ForceUnroll] for(int i=-1;i<=1;i++)
-            sum+=depthMap.SampleCmpLevelZero(comparison,uv,light.z-.00023,int2(i,j));
-    return sum/9.;
-}
+#include "shaders/sunlight.slang"
 
 float3 mist(float3 color,float3 delta) {
+    // A layer integrates the water along the view ray. Attenuate only the
+    // light arriving at this depth.
+    if(frame.lighting.sky==SUBMERGED_SKY) return color*downwelling(frame.eye.y-delta.y,frame.downwelling);
     if(!PRISM_RIGID && frame.lighting.sky==ALPINE_SKY) {
         let range=length(delta);
         let air=atmosphere(-normalize(delta));
@@ -355,8 +340,8 @@ float3 mist(float3 color,float3 delta) {
 // Matter runs along course Z. Project the longitudinal axis onto the
 // local tangent plane for the anisotropic lobe, including reflected views.
 float3 matter(Surface s,float3 n,float3 v,float3 l,float shadow) {
-    let strand=s.point.w>7.5 ? saturate(s.point.w-8.) : 0.;
-    let ribs=s.point.w>7.5 ? 0. : saturate(s.point.w-6.);
+    let strand=s.point.w>MatRibbed+.5 ? saturate(s.point.w-MatFibreBase) : 0.;
+    let ribs=s.point.w>MatRibbed+.5 ? 0. : saturate(s.point.w-MatFoam);
     let polish=saturate(s.paint.w);
     let foam=saturate(1.-ribs-polish-strand);
     let rough=s.normal.w;
@@ -468,11 +453,11 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     float3 paint=s.paint.rgb;
     float access=1.-s.transfer.a;
 #ifndef PRISM_BASE_MATERIALS
-    if(abs(tag-24.5)<.75) {
+    if(abs(tag-MineralMidpoint)<.75) {
         let footprint=frame.motion.w/max(.00001,s.clip.w*max(.15,dot(n,v)));
-        mineralSurface(p,footprint,tag>24.5,paint,n,rough);
+        mineralSurface(p,footprint,tag>MineralMidpoint,paint,n,rough);
     }
-    if(abs(tag+4.5)<.75 && abs(s.station.x)<4.5) {
+    if(abs(tag+RoadMidpointOffset)<.75 && abs(s.station.x)<4.5) {
         if(frame.lighting.vehicles!=0u) access=roadSky(frame.course.z<0. ? p.xz : s.station);
         // Wheel polish runs with the road. Integrate out aggregate that
         // traverses more than one cell during the shutter interval.
@@ -487,7 +472,7 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
         paint*=1.+stone*(.48*aggregate-.14*wear);
         rough=clamp(rough+stone*(.25*aggregate-.21*wear),.12,1.);
     }
-    if(abs(tag+4.)<.5 && abs(s.station.x)>5.625) {
+    if(abs(tag+SpectralRoadOffset)<.5 && abs(s.station.x)>5.625) {
         // Inclined mineral beds cut through the moving spectrum. Keep
         // the seams in course coordinates through turns and reflections.
         float z=s.station.y+frame.motion.x*frame.motion.y;
@@ -522,9 +507,9 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
 #endif // base materials
     let shadow=visibility(p,n);
 #ifndef PRISM_BASE_MATERIALS
-    if(tag>5.5 && tag<9.5) return matter(s,n,v,l,shadow);
+    if(tag>MatFoam-.5 && tag<MatStrand+.5) return matter(s,n,v,l,shadow);
 #if PRISM_EQUIPMENT
-    if(tag>9.5 && tag<15.5) {
+    if(tag>MatPanel-.5 && tag<MatPlate+.5) {
         float4 response;
         float3 base=equipment(s,reflect(-v,n),shadow,response);
         if(frame.lighting.fill!=0u) base+=lightStrips(p,n,reflect(-v,n),response.rgb,.04,response.w,true);
@@ -533,18 +518,18 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     }
 #endif
     // Flocked wheel housing. Baked aperture attenuates skylight only.
-    if(abs(tag-23.)<.5)
-        return paint*(s.paint.w*float3(.5,.62,.9)+shadow*saturate(dot(n,l))*float3(2.3,1.32,.75));
+    if(abs(tag-MatWheelHousing)<.5)
+        return paint*(s.paint.w*frame.skyLight.rgb+shadow*saturate(dot(n,l))*frame.directLight.rgb);
 #endif // base materials
-    let enamel=abs(tag-20.)<.5;
-    let window=abs(tag-21.)<.5;
+    let enamel=abs(tag-MatEnamel)<.5;
+    let window=abs(tag-MatWindow)<.5;
     let custom=enamel && s.paint.w<-.5;
     let lane=s.paint.w<-1.5 ? 1 : 0;
     let layers=custom ? frame.surface[lane] : float4(.32,.62,1.,0.);
     let pigment=custom ? frame.detail[lane].xy : float2(0.,1.);
-    let metal=abs(tag-3.)<.5 ? .82 : (enamel ? layers.y : .0);
-    let drop=abs(s.point.w-2.)<.5;
-    let ambient=(.61+.39*shadow)*lerp(float3(.105,.065,.14),float3(.5,.62,.9),saturate(n.y*.69+.31));
+    let metal=abs(tag-MatMetal)<.5 ? .82 : (enamel ? layers.y : .0);
+    let drop=abs(s.point.w-MatDroplet)<.5;
+    let ambient=(.61+.39*shadow)*lerp(frame.groundLight.rgb,frame.skyLight.rgb,saturate(n.y*.69+.31));
     let nl=saturate(dot(n,l));
     let nv=saturate(dot(n,v));
     let h=normalize(v+l);
@@ -592,12 +577,12 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     // incoming sunshine, lamp emission and moving shadow visibility.
     // On the alpine floor paint.w carries signed focused light from the
     // surface field. Keep ambient light, shadowing and reflections separate.
-    let floorLight=frame.lighting.sky==ALPINE_SKY && abs(tag-24.)<.5;
+    let floorLight=frame.lighting.sky==ALPINE_SKY && abs(tag-MatSoil)<.5;
     float3 color=diffuse*ambient*(access+.52*s.transfer.rgb)+paint*(custom || floorLight ? 0. : s.paint.w);
     let beam=floorLight ? clamp(1.+4.*s.paint.w,.15,4.) : 1.;
-    color+=float3(2.3,1.32,.75)*shadow*nl*beam*((1.-f)*diffuse+f*min(spec,80.));
+    color+=frame.directLight.rgb*shadow*nl*beam*((1.-f)*diffuse+f*min(spec,80.));
     let r=reflect(-v,n);
-    let env=environment(r,rough)+float3(.16,.75,1.3)*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
+    let env=environment(r,rough)+frame.rimLight.rgb*pow(saturate(dot(r,normalize(float3(1.,.5,-.2)))),10.);
     color+=access*lerp(env,bounce.rgb,bounce.a)*reflectedRay(material,nv)*(1.-.88*rough);
 #ifndef PRISM_BASE_MATERIALS
     // Clear lacquer over metallic base coat. The track's horizon and two
@@ -622,6 +607,9 @@ float3 shadeMaterial(Surface s,float3 eye,float4 bounce) {
     return color;
 }
 
+// Negative inverse clip W in alpha, for the contour study or a medium.
+bool publishesDepth() { return frame.detail[0].w>.5 || frame.lighting.sky==SUBMERGED_SKY; }
+
 #include "facing.slang"
 
 [shader("fragment")]
@@ -640,7 +628,7 @@ float4 submerged(Surface s):SV_Target {
         if(depth < -frame.waterPlane.y) discard;
         return float4(solid(s,frame.eye.xyz),depth);
     }
-    if(s.point.y>0. && !(abs(s.point.w+4.)<.5 && abs(s.station.x)<4.6)) discard;
+    if(s.point.y>0. && !(abs(s.point.w+SpectralRoadOffset)<.5 && abs(s.station.x)<4.6)) discard;
     return float4(solid(s,frame.eye.xyz),-s.point.y);
 }
 
@@ -723,7 +711,7 @@ float4 shade(Surface s):SV_Target {
     if(!water(s.point.w)) {
         // Positive inverse W enables the course shutter. Stationary solids
         // carry negative inverse W only for the contour experiment.
-        let depth=abs(s.point.w-5.)<.5 ? s.clip.w : (frame.detail[0].w>.5 ? -s.clip.w : 0.);
+        let depth=abs(s.point.w-MatTrackside)<.5 ? s.clip.w : (publishesDepth() ? -s.clip.w : 0.);
         return float4(aerial(mist(solid(s,frame.eye.xyz),delta),p),depth);
     }
     return shadeWater(s,frame.waterPlane.z>0.);
@@ -898,6 +886,14 @@ float4 develop(float2 ndc, bool cel) {
     let uv=(ndc*float2(.5,-.5)+.5)*frame.crop.xy+frame.crop.zw;
     let pixel=image.SampleLevel(linearClamp,uv,0.);
     float3 scene=pixel.rgb;
+    if(frame.optics.y>1.5) {
+        // An sRGB attachment encodes linear RGB on write. Supply the same
+        // transfer explicitly for the corresponding unorm presentation.
+        float3 c=saturate(scene);
+        if(frame.eye.w<.5)
+            c=lerp(12.92*c,1.055*pow(c,1./2.4)-.055,step(.0031308,c));
+        return float4(c,frame.optics.w>.5 ? pixel.a : 1.);
+    }
     if(frame.optics.y>.5) {
         float3 encoded=sqrt(saturate(1.-exp(-scene)));
         if(frame.eye.w>.5)
@@ -933,7 +929,8 @@ float4 develop(float2 ndc, bool cel) {
         scene/=weight;
     }
     float3 glow=0.;
-    [ForceUnroll] for(int j=-2;j<=2;j++)
+    // Sparse taps suit broad highlights. Hosts with point lights bring a halo.
+    if(frame.detail[1].w<.5) [ForceUnroll] for(int j=-2;j<=2;j++)
         [ForceUnroll] for(int i=-2;i<=2;i++) {
             let tap=(i==0 && j==0) ? pixel.rgb : image.SampleLevel(linearClamp,uv+float2(i,j)*frame.motion.zw*2.,0.).rgb;
             glow+=max(tap-.72,0.)*float((3-abs(i))*(3-abs(j)));
@@ -946,7 +943,8 @@ float4 develop(float2 ndc, bool cel) {
     }
     if(frame.detail[0].w>.5)
         hdr=lerp(hdr,float3(.005,.004,.013),silhouette(uv,abs(pixel.a)));
-    return display(hdr);
+    let shown=display(hdr);
+    return float4(dither(shown.rgb,uv/frame.motion.zw),shown.a);
 }
 
 [shader("fragment")]
@@ -990,7 +988,7 @@ float4 revealCel(float2 ndc:TEXCOORD0):SV_Target { return apertureView(ndc,true)
 [shader("fragment")]
 float4 shadeTerrain(Surface s):SV_Target {
     if(dot(s.normal.xyz,s.normal.xyz)<1e-12) discard;
-    s.point.w=select(s.point.w>24.5,25.,24.);
+    s.point.w=select(s.point.w>MineralMidpoint,MatRock,MatSoil);
     let p=s.point.xyz;
     let eye=frame.eye.xyz;
     return float4(aerial(mist(shadeMaterial(s,eye,float4(0.)),eye-p),p),0.);
@@ -1008,5 +1006,5 @@ float4 shadeDry(Surface s):SV_Target {
     if(dot(s.normal.xyz,s.normal.xyz)<1e-12) discard;
     let p=s.point.xyz;
     let eye=frame.eye.xyz;
-    return float4(aerial(mist(solid(s,eye),eye-p),p),abs(s.point.w-5.)<.5?s.clip.w:(frame.detail[0].w>.5 ? -s.clip.w : 0.));
+    return float4(aerial(mist(solid(s,eye),eye-p),p),abs(s.point.w-MatTrackside)<.5?s.clip.w:(publishesDepth() ? -s.clip.w : 0.));
 }

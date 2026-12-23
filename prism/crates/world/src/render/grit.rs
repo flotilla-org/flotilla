@@ -2,18 +2,18 @@
 use super::*;
 const MAX: usize = 6101;
 const VERT: u64 = 20 * 48;
-pub(super) struct Grit {
+pub struct GravelLayer {
     passes: [(ComputePipeline, BindGroup); 3],
     input: Buffer,
     requests: Buffer,
-    pub vertices: Buffer,
-    pub indices: Buffer,
-    pub count: u32,
+    vertices: Buffer,
+    indices: Buffer,
+    pub(super) count: u32,
     last: Option<[f32; 2]>,
     #[cfg(test)]
     jobs: Buffer,
 }
-impl Grit {
+impl GravelLayer {
     pub fn new(d: &Device, q: &Queue) -> Self {
         let module = d.create_shader_module(include_wgsl!("grit.wgsl"));
         let storage = BufferUsages::STORAGE;
@@ -107,20 +107,23 @@ impl Grit {
         q.write_buffer(&self.requests, 0, bytemuck::cast_slice(&requests));
         q.write_buffer(&self.input, 0, bytemuck::cast_slice(&patch.anchors));
     }
+}
 
-    pub fn construct(
-        &self,
-        e: &mut CommandEncoder,
-        timestamp_writes: Option<ComputePassTimestampWrites<'_>>,
-    ) {
+impl Layer for GravelLayer {
+    fn solid(&self) -> Option<Solid<'_>> {
+        (self.count > 0).then_some(Solid {
+            vertices: &self.vertices,
+            indices: &self.indices,
+            count: self.count,
+        })
+    }
+
+    fn snapshot(&mut self, _queue: &Queue, e: &mut LayerEncoder<'_>) {
         let count = self.count / 108;
         if count == 0 {
             return;
         }
-        let mut pass = e.begin_compute_pass(&ComputePassDescriptor {
-            label: Some("Prism stone refinement"),
-            timestamp_writes,
-        });
+        let mut pass = e.compute("Prism gravel");
         for ((pipeline, group), groups) in self.passes.iter().zip([5, 30, count.div_ceil(64)]) {
             pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
@@ -134,7 +137,7 @@ impl Grit {
 fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = crate::block_on(Instance::default().request_adapter(&Default::default()))?;
     let (d, q) = crate::block_on(adapter.request_device(&Default::default()))?;
-    let mut grit = Grit::new(&d, &q);
+    let mut grit = GravelLayer::new(&d, &q);
     let bytes = 5 * VERT;
     let read = d.create_buffer(&BufferDescriptor {
         label: None,
@@ -163,7 +166,16 @@ fn tile_residency_survives_cuts() -> Result<(), Box<dyn std::error::Error>> {
         };
         let mut e = d.create_command_encoder(&Default::default());
         grit.prepare(&q, &patch);
-        grit.construct(&mut e, None);
+        grit.snapshot(
+            &q,
+            &mut LayerEncoder {
+                encoder: &mut e,
+                opening: None,
+                secondary: false,
+                #[cfg(feature = "pass-timing")]
+                timing: None,
+            },
+        );
         e.copy_buffer_to_buffer(&grit.vertices, 0, &read, 0, bytes);
         e.copy_buffer_to_buffer(&grit.jobs, 0, &read, bytes, 480);
         q.submit([e.finish()]);

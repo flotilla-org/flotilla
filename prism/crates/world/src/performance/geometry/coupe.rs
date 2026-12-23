@@ -151,7 +151,7 @@ fn local(build: impl FnOnce(&mut Model<'_>)) -> Mesh {
 impl Model<'_> {
     fn stamp(&mut self, source: &'static Mesh, space: Space) {
         self.mesh.rigid.push(crate::Rigid {
-            source,
+            source: crate::RigidSource::Static(source),
             origin: self.origin,
             axes: self.axes,
             world_space: space == Space::World,
@@ -232,7 +232,7 @@ fn wheel(m: &mut Model, side: usize, trim: Finish) {
                     let x: f32 = x0 + (x1 - x0) * t;
                     let phase = i as f32 + a + u * (b - a) + 5. * (0.114 - x.abs());
                     let r = r0 + t * (r1 - r0) - (d0 + t * (d1 - d0)) * (h + u * (k - h));
-                    let (s, c) = (TAU * phase / 48.).sin_cos();
+                    let (s, c) = surface::sin_cos(TAU * phase / 48.);
                     v(x, r * c, r * s)
                 });
             }
@@ -607,7 +607,7 @@ fn fascia(m: &mut Model, side: usize, paint: Finish, trim: Finish) {
                     ],
                 );
                 for i in 0..32 {
-                    let (sn, cs) = (TAU * i as f32 / 32.).sin_cos();
+                    let (sn, cs) = surface::sin_cos(TAU * i as f32 / 32.);
                     let radial = v(sn, cs, 0.);
                     m.blade(
                         p + radial * 0.047 - Z * 0.024,
@@ -858,12 +858,16 @@ fn cockpit(m: &mut Model, side: usize, trim: Finish) {
         );
     }
     let hub = v(x, 0.905, 0.033);
-    let ring = |a: f32, r: f32| X * a.cos() * r + (Y - Z * 0.25) * a.sin() * r;
+    let ring = |a: f32, r: f32| {
+        let (s, c) = surface::sin_cos(a);
+        X * c * r + (Y - Z * 0.25) * s * r
+    };
     for (i, material) in [(0, BLACK), (1, stitch), (2, BLACK)] {
         let cuts = [0., 0.242, 0.258, 1.];
         m.skin([20, 3, 60][i], 12, material, |u, t| {
             let a = TAU * (cuts[i] + u * (cuts[i + 1] - cuts[i]));
-            hub + ring(a, 0.155 + 0.016 * (t * TAU).cos()) + Z * 0.016 * (t * TAU).sin()
+            let (s, c) = surface::sin_cos(t * TAU);
+            hub + ring(a, 0.155 + 0.016 * c) + Z * 0.016 * s
         });
     }
     for a in [0., 0.5, 0.75] {

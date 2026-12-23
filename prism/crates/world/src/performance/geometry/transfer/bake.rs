@@ -148,7 +148,7 @@ pub(super) fn trace(mesh: &Mesh, radius: f32) -> Vec<u8> {
         .map(|i| {
             let y = (i as f32 + 0.5) * (2. / RAYS as f32) - 1.;
             let r = (1. - y * y).sqrt();
-            let (s, c) = (2.3999631 * i as f32 + 0.34).sin_cos();
+            let (s, c) = crate::geometry::surface::sin_cos(2.3999631 * i as f32 + 0.34);
             Vec3::new(r * s, y, r * c)
         })
         .collect();
@@ -172,6 +172,61 @@ pub(super) fn trace(mesh: &Mesh, radius: f32) -> Vec<u8> {
         }
     });
     output
+}
+
+/// Compare quantized channels separately. Subtracting the packed words
+/// would count a single occlusion step as 512 blue steps.
+pub(super) fn difference(stored: &[u8], traced: &[u8]) -> String {
+    if stored.len() != traced.len() {
+        return format!("{} bytes stored, {} traced", stored.len(), traced.len());
+    }
+    let decode = |pair: &[u8; 2]| {
+        let x = u16::from_le_bytes(*pair);
+        [x >> 9, (x >> 6) & 7, (x >> 3) & 7, x & 7]
+    };
+    let mut changed = 0;
+    let mut total = [0u64; 4];
+    let mut peak = [0u16; 4];
+    let mut first = String::new();
+    for (i, (a, b)) in stored
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(traced.as_chunks::<2>().0)
+        .enumerate()
+    {
+        if a == b {
+            continue;
+        }
+        let (a, b) = (decode(a), decode(b));
+        if changed == 0 {
+            first = format!("vertex {i} stored {a:?}, traced {b:?}");
+        }
+        changed += 1;
+        for c in 0..4 {
+            let delta = a[c].abs_diff(b[c]);
+            total[c] += u64::from(delta);
+            peak[c] = peak[c].max(delta);
+        }
+    }
+    format!(
+        "{changed}/{} vertices changed [occlusion, R, G, B], sum abs {total:?}, max abs {peak:?}, first {first}",
+        stored.len() / 2
+    )
+}
+
+#[test]
+fn transfer_difference_separates_quantized_channels() {
+    let stored = [0, 0, 0, 2, 0, 0];
+    let traced = [0, 0, 64, 0, 19, 4];
+    let report = difference(&stored, &traced);
+    assert!(report.contains("2/3 vertices changed"));
+    assert!(report.contains("sum abs [3, 1, 2, 3], max abs [2, 1, 2, 3]"));
+    assert!(report.contains("vertex 1 stored [1, 0, 0, 0], traced [0, 1, 0, 0]"));
+    assert_eq!(
+        difference(&stored[..5], &traced),
+        "5 bytes stored, 6 traced"
+    );
 }
 
 #[test]

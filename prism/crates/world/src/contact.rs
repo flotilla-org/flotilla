@@ -1,4 +1,5 @@
 //! Arbitrary horizontal contact patches. All lengths are in the panel's local millimetres.
+use crate::material::{PANEL, PLATE};
 use crate::{Mesh, PanelContacts};
 use glam::Vec3;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -88,7 +89,7 @@ impl Footprint {
 
 // One contiguous tail after the legacy table on binding 5. The header and
 // pairs of vectors are addressed relative to the tail, independent of draw order.
-const WORDS: usize = size_of::<PanelContacts>() / size_of::<[f32; 4]>();
+pub(crate) const WORDS: usize = size_of::<PanelContacts>() / size_of::<[f32; 4]>();
 const _: () = assert!(WORDS == 12);
 
 impl Mesh {
@@ -116,11 +117,11 @@ impl Mesh {
         finish: Finish,
     ) -> u32 {
         let (color, power, tag) = match finish {
-            Finish::Paint(rgb) => (rgb, 0., 10.),
-            Finish::Alloy(rgb) => (rgb, 0., 10.8),
-            Finish::Lamp { color, power } => (color, power, 10.),
-            Finish::Indexed(Swatch(index)) => (Vec3::splat(-1.), index as f32, 10.),
-            Finish::Plate(surface) => (local_mm, surface.0, 15.),
+            Finish::Paint(rgb) => (rgb, 0., PANEL),
+            Finish::Alloy(rgb) => (rgb, 0., PANEL + 0.8),
+            Finish::Lamp { color, power } => (color, power, PANEL),
+            Finish::Indexed(Swatch(index)) => (Vec3::splat(-1.), index as f32, PANEL),
+            Finish::Plate(surface) => (local_mm, surface.0, PLATE),
         };
         self.vertex(position, normal, color, 0.55, power, tag)
     }

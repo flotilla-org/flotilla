@@ -25,6 +25,10 @@ def targets():
             "crates/world/compile.sh",
             "crates/world/src/**/*.slang",
             "crates/world/src/*.wgsl",
+            "crates/world/materials.py",
+            "crates/world/src/material.rs",
+            "crates/world/tests/rail/*.slang",
+            "crates/world/tests/rail/*.wgsl",
         ]),
         env = {"SLANGC": select({
             "prelude//os:macos": "$(location :slang-macos-aarch64)/bin/slangc",

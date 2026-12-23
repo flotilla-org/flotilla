@@ -90,7 +90,7 @@ impl Model<'_> {
         for pair in profile.windows(2) {
             let [(x, r, m), (x1, r1, _)] = [pair[0], pair[1]];
             self.skin_with(deformation, n, 1, m, |u, t| {
-                let (s, c) = (TAU * u).sin_cos();
+                let (s, c) = sin_cos(TAU * u);
                 p + axis * (x + t * (x1 - x)) + (c * radial + s * side) * (r + t * (r1 - r))
             });
         }
@@ -174,7 +174,7 @@ fn loaded_skins_restore_each_material_before_course_or_world_placement() {
     for world_space in [false, true] {
         let mut mesh = Mesh::default();
         mesh.rigid.push(crate::Rigid {
-            source,
+            source: crate::RigidSource::Static(source),
             axes: Mat3::IDENTITY,
             origin: Vec3::ZERO,
             world_space,
@@ -199,4 +199,12 @@ fn loaded_skins_restore_each_material_before_course_or_world_placement() {
             }
         }
     }
+}
+
+// Evaluate both components at higher precision before rounding to the mesh
+// format. On Apple silicon, separate sinf/cosf and fused sincosf can differ
+// by one ulp. Centre differences amplify that into different baked normals.
+pub(super) fn sin_cos(angle: f32) -> (f32, f32) {
+    let (s, c) = f64::from(angle).sin_cos();
+    (s as f32, c as f32)
 }

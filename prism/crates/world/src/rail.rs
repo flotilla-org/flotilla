@@ -41,8 +41,97 @@ pub struct ShellAnchor {
     pub weight: f32,
     pub row: u32,
 }
-pub(super) struct Rail {
-    aim: (ComputePipeline, BindGroup),
+/// GPU-swept matter. Update once before preparation and keep this layer
+/// attached for every lens. A single bank is mirrored to both sides.
+#[derive(Default)]
+pub struct RailLayer {
+    rails: [Option<Rail>; 2],
+}
+impl RailLayer {
+    pub(crate) fn active(&self) -> bool {
+        self.rails[0].is_some()
+    }
+
+    /// Banks supply matter, source seconds and scale. A missing left bank
+    /// or invalid tile clears both sides and returns false.
+    pub fn update(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        course: Course,
+        offset: f32,
+        banks: [Option<(&Matter, f32, f32)>; 2],
+    ) -> bool {
+        if banks[0].is_none()
+            || banks
+                .iter()
+                .flatten()
+                .any(|(m, _, _)| m.bins.len() != crate::TILE_BYTES)
+        {
+            self.rails = [None, None];
+            return false;
+        }
+        for (slot, source) in self.rails.iter_mut().zip(banks) {
+            if let Some((m, sec, scale)) = source {
+                if slot.as_ref().is_some_and(|r| r.course != course) {
+                    *slot = None;
+                }
+                slot.get_or_insert_with(|| Rail::new(d, course))
+                    .update(q, e, m, sec, scale, offset);
+            } else {
+                *slot = None;
+            }
+        }
+        true
+    }
+}
+impl crate::Layer for RailLayer {
+    fn aim(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        frame: &Buffer,
+        anchor: ShellAnchor,
+    ) -> bool {
+        let Some(left) = self.rails[0].as_mut().filter(|r| r.visible) else {
+            return false;
+        };
+        left.aim(d, q, e, frame, anchor);
+        true
+    }
+    fn instances(
+        &self,
+        submerged: bool,
+        submit: &mut dyn FnMut(crate::Solid<'_>, &Buffer, std::ops::Range<u32>),
+    ) {
+        for (i, rail) in self.rails.iter().flatten().enumerate() {
+            if !rail.visible || (submerged && rail.dry) {
+                continue;
+            }
+            let (columns, _, _) = rail.course.span();
+            let start = i as u32;
+            let end = if self.rails[1].is_none() {
+                2
+            } else {
+                start + 1
+            };
+            submit(
+                crate::Solid {
+                    vertices: &rail.vertices,
+                    indices: &rail.indices,
+                    count: 6 * rail.rows * (columns - 1),
+                },
+                &rail.offsets,
+                start..end,
+            );
+        }
+    }
+}
+struct Rail {
+    aim: ComputePipeline,
+    lens: Option<(Buffer, BindGroup)>,
     anchor: Buffer,
     pub course: Course,
     visible: bool,
@@ -58,7 +147,7 @@ pub(super) struct Rail {
     rows: u32,
 }
 impl Rail {
-    pub fn new(d: &Device, course: Course, frame: &Buffer) -> Self {
+    pub fn new(d: &Device, course: Course) -> Self {
         let (columns, _, _) = course.span();
         use BufferUsages as U;
         let shader = d.create_shader_module(ShaderModuleDescriptor {
@@ -89,15 +178,18 @@ impl Rail {
             u64::from(columns * ROWS) * 48,
             U::STORAGE | U::VERTEX | if cfg!(test) { U::COPY_SRC } else { U::empty() },
         );
-        let pass = |name, bindings: &[(u32, &Buffer)]| {
-            let pipeline = d.create_compute_pipeline(&ComputePipelineDescriptor {
+        let pipeline = |name| {
+            d.create_compute_pipeline(&ComputePipelineDescriptor {
                 label: Some(name),
                 layout: None,
                 module: &shader,
                 entry_point: Some(name),
                 compilation_options: Default::default(),
                 cache: None,
-            });
+            })
+        };
+        let pass = |name, bindings: &[(u32, &Buffer)]| {
+            let pipeline = pipeline(name);
             let group = d.create_bind_group(&BindGroupDescriptor {
                 label: Some(name),
                 layout: &pipeline.get_bind_group_layout(0),
@@ -143,18 +235,9 @@ impl Rail {
             usage: U::VERTEX | U::COPY_DST | U::STORAGE,
         });
         let anchor = buf(16, U::UNIFORM | U::COPY_DST);
-        let aim = pass(
-            "aim",
-            &[
-                (0, &uniform),
-                (5, &vertices),
-                (6, frame),
-                (7, &anchor),
-                (8, &offsets),
-            ],
-        );
         Self {
-            aim,
+            aim: pipeline("aim"),
+            lens: None,
             anchor,
             course,
             visible: false,
@@ -224,9 +307,34 @@ impl Rail {
         }
         run(&self.sweep, columns / 8, self.rows / 8);
     }
-    pub fn aim(&self, q: &Queue, e: &mut CommandEncoder, anchor: ShellAnchor) {
-        if !self.visible || anchor.weight <= 0. {
-            return;
+    fn aim(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        frame: &Buffer,
+        anchor: ShellAnchor,
+    ) {
+        // The sweep can serve several renderers on one device. Never
+        // correct a previous observer's frame after switching targets.
+        if self.lens.as_ref().is_none_or(|(old, _)| old != frame) {
+            let entries = [
+                (0, &self.uniform),
+                (5, &self.vertices),
+                (6, frame),
+                (7, &self.anchor),
+                (8, &self.offsets),
+            ]
+            .map(|(binding, b)| BindGroupEntry {
+                binding,
+                resource: b.as_entire_binding(),
+            });
+            let group = d.create_bind_group(&BindGroupDescriptor {
+                label: Some("aim"),
+                layout: &self.aim.get_bind_group_layout(0),
+                entries: &entries,
+            });
+            self.lens = Some((frame.clone(), group));
         }
         q.write_buffer(
             &self.anchor,
@@ -234,19 +342,9 @@ impl Rail {
             bytemuck::cast_slice(&[anchor.z, anchor.weight, anchor.row as f32, 0.]),
         );
         let mut pass = e.begin_compute_pass(&ComputePassDescriptor::default());
-        pass.set_pipeline(&self.aim.0);
-        pass.set_bind_group(0, &self.aim.1, &[]);
+        pass.set_pipeline(&self.aim);
+        pass.set_bind_group(0, &self.lens.as_ref().unwrap().1, &[]);
         pass.dispatch_workgroups(1, 1, 1);
-    }
-    pub fn draw(&self, r: &mut RenderPass<'_>, instances: std::ops::Range<u32>, submerged: bool) {
-        if !self.visible || (submerged && self.dry) {
-            return;
-        }
-        let (columns, _, _) = self.course.span();
-        r.set_vertex_buffer(0, self.vertices.slice(..));
-        r.set_vertex_buffer(1, self.offsets.slice(..));
-        r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
-        r.draw_indexed(0..6 * self.rows * (columns - 1), 0, instances);
     }
 }
 
@@ -280,7 +378,7 @@ fn lens_tracks_a_fractional_shell_edge() -> Result<(), Box<dyn std::error::Error
     };
     let frame = make(128, U::STORAGE | U::COPY_DST | U::COPY_SRC);
     let read = make(160, U::COPY_DST | U::MAP_READ);
-    let mut rail = Rail::new(&device, Course::Wake, &frame);
+    let mut rail = Rail::new(&device, Course::Wake);
     let m = Matter {
         bins: vec![144; TILE_BYTES].into(),
         start: 0.,
@@ -307,7 +405,7 @@ fn lens_tracks_a_fractional_shell_edge() -> Result<(), Box<dyn std::error::Error
             row: 36,
             weight,
         };
-        rail.aim(&q, &mut e, anchor);
+        rail.aim(&device, &q, &mut e, &frame, anchor);
         e.copy_buffer_to_buffer(&frame, 0, &read, 0, 128);
         // Recover the two actual swept endpoints independently of the lens.
         let at = 64. + (sec * 250.).fract() + anchor.z * 250. / crate::rail::WAKE_SPEED;

@@ -5,26 +5,43 @@ use glam::vec3;
 #[test]
 #[ignore = "requires Metal"]
 fn transition_pixels() -> Result<(), Box<dyn std::error::Error>> {
-    compare_transitions(false)?;
+    compare_transitions(false, depth::Policy::Forward)?;
     Ok(())
 }
 
 #[test]
 #[ignore = "requires Metal"]
 fn tiled_disc_transitions() -> Result<(), Box<dyn std::error::Error>> {
-    let plain = compare_transitions(false)?;
-    let tiled = compare_transitions(true)?;
+    let plain = compare_transitions(false, depth::Policy::Forward)?;
+    let tiled = compare_transitions(true, depth::Policy::Forward)?;
     for (a, b) in plain.iter().zip(tiled) {
         assert!(a != &b, "disc missing from single view");
     }
     Ok(())
 }
 
-fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
+#[test]
+#[ignore = "requires Metal"]
+fn reverse_depth_transition_pixels() -> Result<(), Box<dyn std::error::Error>> {
+    compare_transitions(false, depth::Policy::All)?;
+    Ok(())
+}
+
+fn compare_transitions(
+    discs: bool,
+    depth: depth::Policy,
+) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
     let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
     let (d, q) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
-    let mut renderer = Renderer::new(&d, format);
+    let mut renderer = Renderer::with_options(
+        &d,
+        format,
+        RendererOptions {
+            depth,
+            ..Default::default()
+        },
+    );
     let mut mesh = Mesh::default();
     for (x, z) in [(-2., -2.), (-2., 2.), (2., 2.), (2., -2.)] {
         mesh.vertex(
@@ -97,7 +114,7 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
             usage: BufferUsages::COPY_DST | BufferUsages::MAP_READ,
             mapped_at_creation: false,
         });
-        let mut baseline = vec![];
+        let mut baseline: Vec<Vec<u8>> = vec![];
         for fresh in [true, false] {
             renderer.force_fresh = fresh;
             renderer.finishes = Default::default();
@@ -118,6 +135,15 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
                 single,
                 Composition::Split([cam; 2]),
                 single,
+                single,
+                single,
+                single,
+                wipe(0.5),
+                wipe(0.5),
+                single,
+                single,
+                single,
+                single,
             ]
             .into_iter()
             .enumerate()
@@ -127,6 +153,13 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
                     1 => renderer.finishes[0].grading = Some(Grade::Silver.uniform()),
                     7 => renderer.finishes[0].panels = paint,
                     9 => renderer.finishes = Default::default(),
+                    13 => renderer.roll = [0.36, 0.],
+                    15 => renderer.roll = [0.; 2],
+                    17 => renderer.roll = [0., -0.36],
+                    18 => renderer.roll = [0.; 2],
+                    19 => renderer.clip[0] = crate::ClipRange::new(0.1, 1.),
+                    20 => renderer.clip[0] = crate::ClipRange::new(8., 200.),
+                    21 => renderer.clip[0] = None,
                     _ => {}
                 }
                 let mut e = d.create_command_encoder(&Default::default());
@@ -149,8 +182,24 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
                 let pixels = read.slice(..).get_mapped_range()?.to_vec();
                 read.unmap();
                 if fresh {
-                    if matches!(i, 1 | 2 | 3 | 7) {
+                    if matches!(i, 1 | 2 | 3 | 7 | 13 | 17) {
                         assert!(pixels != baseline[i - 1], "invisible change at {i}");
+                    }
+                    if i == 17 {
+                        // Only the incoming lens rolls. The outgoing half of
+                        // the wipe must still match, including odd dimensions.
+                        let rows = if w > h { h } else { h / 2 };
+                        let bytes = if w > h { w / 2 } else { w } * 4;
+                        for y in 0..rows {
+                            let span = (y * stride) as usize..(y * stride + bytes) as usize;
+                            assert!(pixels[span.clone()] == baseline[16][span]);
+                        }
+                    }
+                    if matches!(i, 19 | 20) {
+                        assert!(pixels != baseline[0], "plane did not clip mesh at {i}");
+                    }
+                    if matches!(i, 15 | 18 | 21) {
+                        assert!(pixels == baseline[0], "camera did not reset at {i}");
                     }
                     baseline.push(pixels);
                 } else {
@@ -158,8 +207,8 @@ fn compare_transitions(discs: bool) -> Result<Vec<Vec<u8>>, Box<dyn std::error::
                     eprintln!("{w} frame {i} reuses {hits}");
                     assert!(pixels == baseline[i], "pixel mismatch {w} frame {i}");
                     match i {
-                        0 | 7 | 10 => assert_eq!(hits, 0),
-                        1 | 6 | 8 => assert_eq!(hits, 1),
+                        0 | 7 | 10 | 13 => assert_eq!(hits, 0),
+                        1 | 6 | 8 | 14 => assert_eq!(hits, 1),
                         2..=5 => assert_eq!(hits, 2),
                         _ => {}
                     }
