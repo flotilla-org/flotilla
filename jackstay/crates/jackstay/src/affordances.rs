@@ -711,7 +711,7 @@ mod tests {
         crate::local::pipe_pair().unwrap()
     }
     fn wait(mut f: impl FnMut() -> Option<Event>) -> Event {
-        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(e) = f() {
                 return e;

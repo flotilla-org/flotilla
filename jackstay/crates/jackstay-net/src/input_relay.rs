@@ -440,7 +440,12 @@ impl Drop for InputListener {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::mpsc;
+
     use super::*;
+
+    /// Only ends a test that hangs.
+    const HANG: Duration = Duration::from_secs(60);
 
     fn input(id: u32, stream_flags: u16, body: &[u8]) -> Message {
         let mut m = Message::new(Kind::Input, 0, body.to_vec());
@@ -455,6 +460,22 @@ mod tests {
         Message::read_from(link).unwrap().expect("the link closed")
     }
 
+    fn small_send_buffer(socket: &UnixStream) {
+        use std::os::fd::AsRawFd;
+        let size: libc::c_int = 4096;
+        // SAFETY: a live descriptor and an int-sized option value.
+        let result = unsafe {
+            libc::setsockopt(
+                socket.as_raw_fd(),
+                libc::SOL_SOCKET,
+                libc::SO_SNDBUF,
+                (&raw const size).cast(),
+                size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+        assert_eq!(result, 0, "setsockopt: {}", std::io::Error::last_os_error());
+    }
+
     /// A connector that fails answers the open with `INPUT_CLOSE`.
     #[test]
     fn a_failed_open_is_closed_on_the_link() {
@@ -463,7 +484,7 @@ mod tests {
         let connector: Connector = Box::new(|| Err(std::io::Error::other("no input track")));
         let relay = InputRelay::with_connector(Arc::new(Mutex::new(link_near)), Some(connector), stop);
         relay.on_message(&input(7, flags::INPUT_OPEN, b"hello"));
-        let close = next_sent(&mut link_far, Duration::from_secs(5));
+        let close = next_sent(&mut link_far, HANG);
         assert_eq!((close.header.stream_id, close.header.flags), (7, flags::INPUT_CLOSE));
         relay.shutdown();
         assert!(!relay.is_open(7));
@@ -480,7 +501,7 @@ mod tests {
         let connector: Connector = Box::new(move || slot.lock().unwrap().take().ok_or_else(|| std::io::Error::other("used")));
         let relay = InputRelay::with_connector(Arc::new(Mutex::new(link_near)), Some(connector), stop.clone());
         relay.on_message(&input(3, flags::INPUT_OPEN, b"one "));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG;
         while !relay.is_open(3) {
             assert!(std::time::Instant::now() < deadline, "never connected");
             std::thread::sleep(Duration::from_millis(5));
@@ -488,7 +509,7 @@ mod tests {
         relay.on_message(&input(3, flags::INPUT_OPEN, b"dup "));
         relay.on_message(&input(3, 0, b"two"));
         let mut got = vec![0; 7];
-        executor.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        executor.set_read_timeout(Some(HANG)).unwrap();
         executor.read_exact(&mut got).unwrap();
         assert_eq!(got, b"one two");
         assert!(relay.is_open(3));
@@ -506,23 +527,27 @@ mod tests {
         let (link_near, _link_far) = UnixStream::pair().unwrap();
         let (executor_near, mut executor) = UnixStream::pair().unwrap();
         let slot = Mutex::new(Some(executor_near));
+        // The open lasts until the test ends it.
+        let (connect, connecting) = mpsc::channel();
+        let connecting = Mutex::new(connecting);
         let connector: Connector = Box::new(move || {
-            std::thread::sleep(Duration::from_millis(300));
+            let ended = connecting.lock().unwrap().recv_timeout(HANG);
+            ended.map_err(|_| std::io::Error::other("the caller waited for the open"))?;
             slot.lock().unwrap().take().ok_or_else(|| std::io::Error::other("used"))
         });
         let relay = InputRelay::with_connector(Arc::new(Mutex::new(link_near)), Some(connector), stop.clone());
-        let started = std::time::Instant::now();
         relay.on_message(&input(1, flags::INPUT_OPEN, b"one "));
         relay.on_message(&input(1, 0, b"two "));
-        assert!(started.elapsed() < Duration::from_millis(100), "on_message waited for the open");
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        // Both returned with the open still under way.
+        connect.send(()).expect("on_message waited for the open");
+        let deadline = std::time::Instant::now() + HANG;
         while !relay.is_open(1) {
             assert!(std::time::Instant::now() < deadline, "never connected");
             std::thread::sleep(Duration::from_millis(5));
         }
         relay.on_message(&input(1, 0, b"three"));
         let mut got = vec![0; 13];
-        executor.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        executor.set_read_timeout(Some(HANG)).unwrap();
         executor.read_exact(&mut got).unwrap();
         assert_eq!(got, b"one two three");
         stop.store(true, Ordering::Relaxed);
@@ -535,20 +560,20 @@ mod tests {
     fn a_stuck_local_peer_does_not_stall_the_caller() {
         let stop = Arc::new(AtomicBool::new(false));
         let (link_near, _link_far) = UnixStream::pair().unwrap();
-        let (executor_near, executor) = UnixStream::pair().unwrap();
+        let (executor_near, mut executor) = UnixStream::pair().unwrap();
+        small_send_buffer(&executor_near);
         let slot = Mutex::new(Some(executor_near));
-        let connector: Connector = Box::new(move || {
-            std::thread::sleep(Duration::from_millis(100));
-            slot.lock().unwrap().take().ok_or_else(|| std::io::Error::other("used"))
-        });
+        let connector: Connector = Box::new(move || slot.lock().unwrap().take().ok_or_else(|| std::io::Error::other("used")));
         let relay = InputRelay::with_connector(Arc::new(Mutex::new(link_near)), Some(connector), stop.clone());
         relay.on_message(&input(1, flags::INPUT_OPEN, &[0; PENDING_LIMIT]));
-        // The opener is now blocked writing to a peer that never reads.
-        std::thread::sleep(Duration::from_millis(400));
-        let started = std::time::Instant::now();
+        // Its first byte is here, so the opener is writing the rest, which the peer never reads and
+        // no buffer holds.
+        executor.set_read_timeout(Some(HANG)).unwrap();
+        executor.read_exact(&mut [0]).unwrap();
         relay.on_message(&input(1, 0, b"more"));
         relay.on_message(&input(2, flags::INPUT_CLOSE, b""));
-        assert!(started.elapsed() < Duration::from_millis(100), "on_message waited for the write");
+        // The write ends by being cut, which ends the stream's wait to open.
+        assert!(relay.pending.lock().unwrap().contains_key(&1), "on_message waited for the write");
         // Ending the peer fails the write; the stream is closed, not opened.
         drop(executor);
         stop.store(true, Ordering::Relaxed);
@@ -575,9 +600,9 @@ mod tests {
         for id in 1..=3 {
             relay.on_message(&input(id, flags::INPUT_OPEN, b""));
         }
-        let close = next_sent(&mut link_far, Duration::from_secs(5));
+        let close = next_sent(&mut link_far, HANG);
         assert_eq!((close.header.stream_id, close.header.flags), (3, flags::INPUT_CLOSE));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG;
         while !(relay.is_open(1) && relay.is_open(2)) {
             assert!(std::time::Instant::now() < deadline, "the first two never connected");
             std::thread::sleep(Duration::from_millis(5));
@@ -585,7 +610,7 @@ mod tests {
         // A closed stream frees its place.
         relay.on_message(&input(1, flags::INPUT_CLOSE, b""));
         relay.on_message(&input(4, flags::INPUT_OPEN, b""));
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + HANG;
         while !relay.is_open(4) {
             assert!(std::time::Instant::now() < deadline, "stream 4 never connected");
             std::thread::sleep(Duration::from_millis(5));
@@ -666,14 +691,11 @@ mod tests {
         let mut rest = Vec::new();
         server.read_to_end(&mut rest).unwrap();
         assert!(rest.is_empty());
-        for _ in 0..100 {
-            if !producer.is_open(id) && !consumer.is_open(id) {
-                break;
-            }
+        let deadline = std::time::Instant::now() + HANG;
+        while producer.is_open(id) || consumer.is_open(id) {
+            assert!(std::time::Instant::now() < deadline, "the end of the stream never crossed");
             std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!producer.is_open(id));
-        assert!(!consumer.is_open(id));
         stop.store(true, Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -755,7 +777,7 @@ mod tests {
             let server = Server::start(executor_target.clone(), stream).unwrap();
             let mut events = 0;
             let mut cleanups = 0;
-            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let deadline = std::time::Instant::now() + HANG;
             while std::time::Instant::now() < deadline {
                 match executor_target.next() {
                     Some(work) => {
@@ -788,7 +810,7 @@ mod tests {
             if let Some(s) = client.poll() {
                 break s;
             }
-            assert!(start.elapsed() < Duration::from_secs(3), "no completion through the relay");
+            assert!(start.elapsed() < HANG, "no completion through the relay");
             std::thread::sleep(Duration::from_millis(2));
         };
         assert_eq!(

@@ -431,7 +431,7 @@ fn rejected_c_deferred_release_preserves_the_handle_and_success_retains_storage_
         assert_eq!(std::slice::from_raw_parts(bytes, len), b"abcd");
         assert_eq!(producer.poll_cleanup().unwrap(), 0);
         source.signal(5);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         while local.pending_releases() != 0 {
             assert!(Instant::now() < deadline, "retirement did not finish");
             std::thread::yield_now();

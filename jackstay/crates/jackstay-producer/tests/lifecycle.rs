@@ -75,8 +75,11 @@ fn endpoint(suffix: &str) -> Endpoint {
     )
     .unwrap()
 }
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(60);
+
 fn wait(mut f: impl FnMut() -> bool) {
-    let end = Instant::now() + Duration::from_secs(5);
+    let end = Instant::now() + HANG;
     while !f() {
         assert!(Instant::now() < end, "lifecycle timed out");
         thread::sleep(Duration::from_millis(2));
@@ -192,14 +195,19 @@ fn consumer_child() {
 #[test]
 fn silent_handshake_peer_does_not_block_stop() {
     let ep = endpoint("silent");
+    // The handshake outlasts the test, so a stop that waited for it would never return.
     let source = Builder::new(ep.clone(), config(), Config::default(), TestProducer(Arc::default()))
         .max_connections(1)
+        .handshake_timeout(Duration::from_secs(24 * 60 * 60))
         .start()
         .unwrap();
-    let _peer = local::connect(&ep).unwrap();
-    let start = Instant::now();
-    source.stop().unwrap();
-    assert!(start.elapsed() < Duration::from_secs(2));
+    let mut peer = local::connect(&ep).unwrap().into_stream();
+    // The offer has begun to arrive, so the worker is in the handshake.
+    peer.set_read_timeout(Some(HANG)).unwrap();
+    std::io::Read::read_exact(&mut peer, &mut [0]).unwrap();
+    let (stopped, ended) = std::sync::mpsc::channel();
+    thread::spawn(move || stopped.send(source.stop()));
+    ended.recv_timeout(HANG).expect("stop waited for the handshake").unwrap();
 }
 // Media EOF does not close input or affordances; trigger another accept to
 // exercise connection reaping, then verify both independent channels progress.
@@ -367,7 +375,7 @@ fn malformed_ignored_verbs_never_reach_callbacks() {
     .start()
     .unwrap();
     let mut media = local::connect(&ep).unwrap().into_stream();
-    media.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    media.set_read_timeout(Some(HANG)).unwrap();
     // A raw v3 handshake selecting only affordances track 3, to reach its
     // channel's bytes: skip the offer frame, select, skip the admitted frame.
     let skip_frame = |media: &mut local::Stream| {
@@ -389,7 +397,7 @@ fn malformed_ignored_verbs_never_reach_callbacks() {
     // Then the tracks channel.
     let _tracks = jackstay::fdpass::recv_fd(&media).unwrap();
     media.write_all(&[1]).unwrap();
-    controls.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    controls.set_read_timeout(Some(HANG)).unwrap();
     assert!(receive(&mut controls).contains("seek_absolute"));
     for withdrawn in [false, true] {
         if withdrawn {

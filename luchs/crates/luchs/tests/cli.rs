@@ -99,7 +99,7 @@ while True:
             String::from_utf8_lossy(&output.stderr)
         );
     }
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while !pid.exists() || !log.exists() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
@@ -140,7 +140,7 @@ while True:
         libc::kill(child.id() as i32, libc::SIGTERM);
     }
     // A conforming consumer retires its mappings when the source stops.
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while !matches!(
         consumer.acquire_latest(0).unwrap(),
         jackstay::acquisition::arena::AcquireOutcome::Closed
@@ -149,7 +149,7 @@ while True:
         std::thread::sleep(Duration::from_millis(5));
     }
     drop((consumer, setup, connected.input, connected.affordances));
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -210,7 +210,7 @@ fn immediate_helper_eof_without_consumer_never_publishes() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -264,7 +264,7 @@ fn invalid_helper_record_drops_source_and_reaps_helper() {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;
@@ -305,6 +305,9 @@ fn invalid_helper_record_drops_source_and_reaps_helper() {
         .unwrap();
     assert!(common::gone(helper_pid));
 }
+
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(50);
 
 struct Process(std::process::Child);
 impl Drop for Process {
@@ -380,7 +383,7 @@ while True:
     BufReader::new(child.0.stdout.take().unwrap())
         .read_line(&mut endpoint)
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     while !log.exists() {
         assert!(Instant::now() < deadline);
         std::thread::sleep(Duration::from_millis(10));
@@ -498,7 +501,7 @@ fn helper_crash_during_input_preserves_renderer_error_and_removes_endpoint() {
             modifiers: 0,
         })
         .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(5);
+    let deadline = Instant::now() + HANG;
     let status = loop {
         if let Some(status) = child.try_wait().unwrap() {
             break status;

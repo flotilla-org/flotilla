@@ -9,6 +9,10 @@ use jackstay::{
     local::Stream,
 };
 
+#[path = "support/clock.rs"]
+mod clock;
+use clock::SteppedClock;
+
 #[cfg(unix)]
 fn pair() -> (Stream, Stream) {
     Stream::pair().unwrap()
@@ -24,7 +28,7 @@ fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
         if let Some(v) = f() {
             return v;
         }
-        assert!(start.elapsed() < Duration::from_secs(3));
+        assert!(start.elapsed() < clock::HANG);
         thread::sleep(Duration::from_millis(2));
     }
 }
@@ -61,24 +65,34 @@ fn socket_text_completion_and_disconnect_cleanup_are_executor_acknowledged() {
     );
     assert!(target.idle());
 }
+// An application that neither presents a frame nor polls stays the controller well past the idle
+// timeout: the two connection workers' heartbeats keep it alive.
 #[test]
 fn worker_heartbeats_keep_idle_controller_alive_without_frame_or_application_polling() {
-    let target = Target::new(Config {
+    let clock = SteppedClock::new(2);
+    let config = Config {
         idle_timeout: Duration::from_millis(150),
         ..Config::default()
-    })
-    .unwrap();
+    };
+    let target = Target::with_clock(config, clock.clone()).unwrap();
     let (a, b) = pair();
     let _server = Server::start(target.clone(), a).unwrap();
-    let client = Client::connect(b, Mode::Cooperative).unwrap();
-    thread::sleep(Duration::from_millis(400));
+    let client = Client::connect_with_clock(b, Mode::Cooperative, clock.clone()).unwrap();
+    clock.advance(Duration::from_millis(400));
     assert!(target.next().is_none());
     client.send(Event::Text("still alive".into())).unwrap();
-    let w = wait(|| target.next());
+    let w = clock.until(|| target.next());
     target.complete(w.id, Outcome::Executed).unwrap();
-    assert!(matches!(wait(|| client.poll()), Status::Completed { .. }));
+    assert!(matches!(clock.until(|| client.poll()), Status::Completed { .. }));
+    clock.release();
     drop(client);
-    assert!(matches!(wait(|| target.next()).operation, Operation::Cleanup { .. }));
+    assert!(matches!(
+        wait(|| target.next()).operation,
+        Operation::Cleanup {
+            reason: Reason::Disconnect,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -107,15 +121,16 @@ fn maximum_text_survives_json_escaping_and_invalid_input_does_not_close_session(
 // span many ticks while the executor remains paused.
 #[test]
 fn slow_polling_motion_burst_aggregates_client_results() {
-    let target = Target::new(Config {
+    let clock = SteppedClock::new(2);
+    let config = Config {
         max_events: 4,
         max_bytes: 384,
         ..Config::default()
-    })
-    .unwrap();
+    };
+    let target = Target::with_clock(config, clock.clone()).unwrap();
     let (a, b) = pair();
     let _server = Server::start(target.clone(), a).unwrap();
-    let client = Client::connect(b, Mode::Cooperative).unwrap();
+    let client = Client::connect_with_clock(b, Mode::Cooperative, clock.clone()).unwrap();
     let mut last = 0;
     for x in 1..=40 {
         last = client
@@ -127,17 +142,17 @@ fn slow_polling_motion_burst_aggregates_client_results() {
             .unwrap();
         // A slow producer spreads replies across worker ticks without flooding
         // the independent producer-side send queue.
-        thread::sleep(Duration::from_millis(30));
+        clock.advance(Duration::from_millis(30));
     }
     let mut superseded = 0;
     while superseded < 39 {
-        match wait(|| client.poll()) {
+        match clock.until(|| client.poll()) {
             Status::Coalesced { count } => superseded += count,
             other => panic!("unexpected motion burst result: {other:?}"),
         }
     }
     assert_eq!(superseded, 39);
-    let work = wait(|| target.next());
+    let work = clock.until(|| target.next());
     assert_eq!(work.sequence, last);
     assert_eq!(
         work.operation,
@@ -149,10 +164,11 @@ fn slow_polling_motion_burst_aggregates_client_results() {
     );
     target.complete(work.id, Outcome::Executed).unwrap();
     assert_eq!(
-        wait(|| client.poll()),
+        clock.until(|| client.poll()),
         Status::Completed {
             sequence: last,
             outcome: Outcome::Executed
         }
     );
+    clock.release();
 }

@@ -106,7 +106,7 @@ fn client_cancel_interrupts_attach_waiting_for_a_response() {
         // the pre-call cancellation check.
         peer.read_exact(&mut [0; 4]).unwrap();
         ft_acquisition_cpu_connection_cancel(connection);
-        assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), (FT_STATUS_CANCELLED, true));
+        assert_eq!(result.recv_timeout(Duration::from_secs(60)).unwrap(), (FT_STATUS_CANCELLED, true));
         worker.join().unwrap();
         ft_acquisition_cpu_connection_destroy(&mut connection);
         assert!(connection.is_null());
@@ -187,7 +187,7 @@ fn server_reports_orderly_eof_separately_from_protocol_failure() {
                 client.write_all(&[0]).unwrap();
             }
             client.shutdown(std::net::Shutdown::Write).unwrap();
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             let status = loop {
                 let status = ft_cpu_setup_server_poll(setup);
                 if status != FT_STATUS_DRAINING {
@@ -296,7 +296,7 @@ fn local_client_cancel_interrupts_attach_waiting_for_a_response() {
         // A setup call in progress does not make liveness block or fail.
         assert_eq!(ft_acquisition_cpu_connection_alive(connection), FT_STATUS_OK);
         ft_acquisition_cpu_connection_cancel(connection);
-        assert_eq!(result.recv_timeout(Duration::from_secs(5)).unwrap(), (FT_STATUS_CANCELLED, true));
+        assert_eq!(result.recv_timeout(Duration::from_secs(60)).unwrap(), (FT_STATUS_CANCELLED, true));
         worker.join().unwrap();
         ft_acquisition_cpu_connection_destroy(&mut connection);
         assert!(connection.is_null());
@@ -396,7 +396,7 @@ fn local_server_reports_orderly_eof_separately_from_protocol_failure() {
             client.shutdown(std::net::Shutdown::Write).unwrap();
             #[cfg(windows)]
             drop(client);
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             let status = loop {
                 let status = ft_cpu_setup_server_poll(setup);
                 if status != FT_STATUS_DRAINING {

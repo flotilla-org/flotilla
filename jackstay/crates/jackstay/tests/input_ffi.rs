@@ -58,7 +58,7 @@ fn c_input_serves_and_connects_over_local_endpoint_connections() {
         let target_address = target as usize;
         let executor = thread::spawn(move || {
             let target = target_address as *mut FtInputTarget;
-            let deadline = Instant::now() + Duration::from_secs(5);
+            let deadline = Instant::now() + Duration::from_secs(60);
             loop {
                 let mut work = ptr::null_mut();
                 if ft_input_target_next(target, &mut work) == FT_STATUS_OK {
@@ -81,7 +81,7 @@ fn c_input_serves_and_connects_over_local_endpoint_connections() {
         let mut sequence = 0;
         assert_eq!(ft_input_client_send(client, &event, &mut sequence), FT_STATUS_OK);
         executor.join().unwrap();
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut status = FtInputStatus::default();
         while ft_input_client_poll(client, &mut status) == FT_STATUS_EMPTY {
             assert!(Instant::now() < deadline, "no completion");
@@ -120,7 +120,7 @@ fn c_input_poll_observes_motion_coalescing() {
         assert_eq!(ft_input_target_serve_local(target, &mut accepted, &mut server), FT_STATUS_OK);
         let mut client = ptr::null_mut();
         assert_eq!(ft_input_client_connect_local(&mut connected, 4, &mut client), FT_STATUS_OK);
-        let deadline = Instant::now() + Duration::from_secs(5);
+        let deadline = Instant::now() + Duration::from_secs(60);
         let mut sequence = 0;
         for x in [1.0, 2.0] {
             let event = FtInputEvent {

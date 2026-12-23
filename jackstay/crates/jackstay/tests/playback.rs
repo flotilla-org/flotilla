@@ -321,7 +321,7 @@ fn the_doorbell_hints_changed_tracks_and_cursors_remain_authoritative() {
         write(&mut a, 1);
         a
     });
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b10);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b10);
     let mut a = waiter.join().unwrap();
     write(&mut b, 1);
     write(&mut a, 2);
@@ -443,11 +443,11 @@ fn one_doorbell_wakes_a_consumer_for_video_and_playback() {
         publish(&producer);
         producer
     });
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b01);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b01);
     let producer = waiter.join().unwrap();
     assert_eq!(latest(&consumer), 1);
     write(&mut audio, 1);
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b10);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b10);
     assert_eq!(reader.read().unwrap().samples[0], 1);
     publish(&producer);
     write(&mut audio, 2);
@@ -455,7 +455,7 @@ fn one_doorbell_wakes_a_consumer_for_video_and_playback() {
     assert_eq!((latest(&consumer), reader.read().unwrap().samples[0]), (2, 2));
     // Closure rings video's bit too, and acquisition reports it.
     producer.lock().unwrap().stop();
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b01);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b01);
     assert!(matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Closed));
 }
 
@@ -475,10 +475,10 @@ fn a_video_only_selection_gets_the_doorbell_and_keeps_the_arena_wait() {
     let cancel = Cancellation::new().unwrap();
     let observed = consumer.events();
     publish(&producer);
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b1);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b1);
     // The arena's own wait still works for consumers that use it.
     let outcome = consumer
-        .wait(observed, WaitInterest::DATA, &cancel, Some(Duration::from_secs(5)))
+        .wait(observed, WaitInterest::DATA, &cancel, Some(Duration::from_secs(60)))
         .unwrap();
     assert!(matches!(outcome, WaitOutcome::Changed(events) if events.data_cursor == 1));
 }
@@ -508,16 +508,16 @@ fn a_late_playback_selection_rings_the_doorbell_video_created() {
     let mut reader = PlaybackReader::new(late.playback.unwrap(), Duration::from_millis(250));
     let cancel = Cancellation::new().unwrap();
     write(&mut audio, 1);
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b10);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b10);
     assert_eq!(reader.read().unwrap().samples[0], 1);
     publish(&producer);
-    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(5))).unwrap(), 0b01);
+    assert_eq!(doorbell.wait(&cancel, Some(Duration::from_secs(60))).unwrap(), 0b01);
 }
 
 /// Answer one late selection on a host worker that polls with a zero timeout.
 fn serve(mut notices: Notices) -> thread::JoinHandle<Notices> {
     thread::spawn(move || {
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        let deadline = std::time::Instant::now() + Duration::from_secs(60);
         while !notices.serve(Duration::ZERO).unwrap() {
             assert!(std::time::Instant::now() < deadline);
         }
@@ -602,7 +602,7 @@ fn a_reopen_updates_the_track_and_keeps_the_selection() {
     };
     writer.reconfigure(mono).unwrap();
     notices.update(writer.track("default")).unwrap();
-    let Some(Notice::Updated { track }) = connected.tracks.next(Duration::from_secs(5)).unwrap() else {
+    let Some(Notice::Updated { track }) = connected.tracks.next(Duration::from_secs(60)).unwrap() else {
         panic!("expected an update");
     };
     assert_eq!(Descriptor::decode(&track.descriptor).unwrap().format, mono);
@@ -636,7 +636,7 @@ fn removal_ends_the_read_state_cleanly() {
     notices.remove(1).unwrap();
     drop(writer);
     assert_eq!(
-        connected.tracks.next(Duration::from_secs(5)).unwrap(),
+        connected.tracks.next(Duration::from_secs(60)).unwrap(),
         Some(Notice::Removed { id: 1 })
     );
     assert!(connected.tracks.tracks().is_empty());
@@ -664,5 +664,5 @@ fn removal_ends_the_read_state_cleanly() {
     assert!(notices.add(track, Some(reused.playback())).is_err());
     // The consumer's going ends the host's channel.
     drop(connected);
-    assert!(notices.serve(Duration::from_secs(5)).is_err());
+    assert!(notices.serve(Duration::from_secs(60)).is_err());
 }

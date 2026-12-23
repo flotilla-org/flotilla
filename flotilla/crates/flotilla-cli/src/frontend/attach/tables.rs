@@ -89,6 +89,27 @@ impl Tables {
         Ok(tables)
     }
 
+    /// Tables with no daemon behind them, whose rows a test gives through [`Tables::receive`].
+    #[cfg(test)]
+    pub fn fed() -> Tables {
+        let daemon = Daemon::Local(std::path::PathBuf::new());
+        let mut tables =
+            Tables { daemon, terminals: Watched::new(TERMINALS), agents: Watched::new(AGENTS), convoys: Watched::new(CONVOYS) };
+        for watched in [&mut tables.terminals, &mut tables.agents, &mut tables.convoys] {
+            assert!(matches!(watched.source.poll_request(), Some(HostRequest::OpenWatch(_))));
+        }
+        tables
+    }
+
+    /// Takes `message` on `table`'s watch.
+    #[cfg(test)]
+    pub fn receive(&mut self, table: &str, message: serde_json::Value) {
+        let watched =
+            [&mut self.terminals, &mut self.agents, &mut self.convoys].into_iter().find(|watched| watched.source.table() == table);
+        let message = decode_json_line(message.to_string().as_bytes()).expect("a watch message");
+        assert!(matches!(watched.expect("a table read here").source.receive(message), Received::Applied(_)));
+    }
+
     /// Resolves once a watch has changed the rows.
     pub async fn changed(&mut self) -> Result<(), Failure> {
         loop {
