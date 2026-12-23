@@ -283,6 +283,46 @@ async fn a_crew_with_no_repository_starts_on_a_host_that_never_held_a_checkout()
     standing.identified_launch(&[]).await;
 }
 
+// Behaviour: a crew with no repository starts in a vessel whose image holds no workspace,
+// in a directory of its own, whether it is a terminal or a feeder and whatever provides the vessel.
+#[tokio::test(start_paused = true)]
+async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
+    let docker = (catalog::DUMMY_FULFILMENT_KIND, TERMINAL);
+    let docker_feeder = (catalog::DUMMY_FEEDER_FULFILMENT_KIND, FEEDER);
+    let drydock = (catalog::DUMMY_CLOUD_FULFILMENT_KIND, TERMINAL);
+    for (kind, choice) in [docker, docker_feeder, drydock] {
+        let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").tender(true).start().await;
+        let standing = Standing::over(fleet, kind.to_owned()).await;
+        standing.declare(Vec::new(), choice).await;
+        let convoy = standing.active_convoy().await;
+        let started = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
+        standing.fleet.wait_row("the crew started", "agent_session", "", started).await;
+        let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
+        assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
+    }
+}
+
+// Behaviour: only a crew with no repository is given its directory. A crew whose checkout is
+// gone does not start in an empty directory in its place: its launch fails, naming the checkout.
+#[tokio::test(start_paused = true)]
+async fn a_crew_whose_checkout_is_gone_does_not_start_in_an_empty_one() {
+    let standing = Standing::start().await;
+    standing.declare(vec![standing.repository.key()], FEEDER).await;
+    let convoy = standing.active_convoy().await;
+    standing.identified_launch(&[]).await;
+    let realised = standing.fleet.wait_row("its checkout", "checkout", "", |row| text(row, "state") == "Realised").await;
+    let checkout = std::path::PathBuf::from(text(&realised, "path"));
+    std::fs::remove_dir_all(&checkout).expect("lose the checkout");
+
+    standing.declare_as(vec![standing.repository.key()], FEEDER, Some("project")).await;
+    standing.roll().await;
+    standing.role(|row| row.hold == Some(StandingRoleHold::RestartLimit)).await;
+    let told = standing.told().await.expect("the hold waits for a person");
+    assert!(told.contains(&checkout.display().to_string()), "{told}");
+    assert!(!checkout.exists(), "nothing stands in for the checkout");
+    standing.one_open_convoy(&convoy).await;
+}
+
 // Behaviour: a role whose launches failed three times stays stopped, whatever time passes. The
 // person is told what failed, by the directory that could not be entered, and the command that
 // starts it again, which a refused resume names too. That roll, with no change to apply, starts

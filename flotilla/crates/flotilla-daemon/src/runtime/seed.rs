@@ -18,14 +18,6 @@ use tracing::warn;
 
 use super::discovery::{LocalProvisioningProfile, DEFAULT_DOCKER_IMAGE};
 
-/// Creates the directory this host's checkouts go in, where a crew with no repository starts. A
-/// host that refuses it still runs its other crews, so the failure is told by the launches it stops.
-pub(super) async fn create_checkout_root(profile: &LocalProvisioningProfile) {
-    if let Err(error) = tokio::fs::create_dir_all(&profile.repo_default_dir).await {
-        warn!(%error, directory = %profile.repo_default_dir, "cannot create this host's checkout directory");
-    }
-}
-
 pub(super) async fn register_startup_resources(
     daemon: &Arc<InProcessDaemon>,
     namespace: &str,

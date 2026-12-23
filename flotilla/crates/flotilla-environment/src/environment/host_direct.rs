@@ -199,8 +199,8 @@ impl HostDirectEnvironmentProvider {
 }
 
 /// The agent of a vessel that is this host: commands and delivery through the host runner, as
-/// [`super::vessel_ops::RunnerVesselAgent`]'s, and its files listed and followed in this process,
-/// as drydock's agent does in its vessel. Only this host's own vessel has it: a runner that
+/// [`super::vessel_ops::RunnerVesselAgent`]'s, and its files listed and followed, and directories
+/// given to its user, in this process, as drydock's agent does in its vessel. Only this host's own vessel has it: a runner that
 /// reaches another machine's files reads none of them here.
 pub struct HostVesselAgent(super::vessel_ops::RunnerVesselAgent);
 
@@ -233,6 +233,9 @@ impl super::VesselAgent for HostVesselAgent {
     }
     async fn create_dir(&self, path: &std::path::Path, mode: u32) -> Result<(), String> {
         self.0.create_dir(path, mode).await
+    }
+    async fn own_dir(&self, path: &std::path::Path) -> Result<(), String> {
+        tokio::fs::create_dir_all(path).await.map_err(|error| error.to_string())
     }
     async fn read(&self, path: &std::path::Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
         self.0.read(path, limit).await

@@ -555,6 +555,29 @@ async fn a_vessel_runs_as_its_images_declared_user() {
     }
 }
 
+// A directory a launch starts in is made the vessel's user's wherever it is, and stays the host's
+// where the vessel shares the host's filesystem.
+#[tokio::test]
+async fn a_vessels_user_is_given_a_directory_outside_its_workspace() {
+    for host_filesystem in [false, true] {
+        let fixture = Fixture::new();
+        fixture.api.declaration.lock().unwrap().capabilities.host_filesystem = host_filesystem;
+        let mut input = spec();
+        input.cloud_sandbox.as_mut().unwrap().user = Some(user(501, 20));
+        let provider = fixture.provider();
+        let prepared = provider.prepare(&input, &Default::default()).await.unwrap();
+        let vessel = provider.provision(EnvironmentId::new("crew"), &prepared, Default::default()).await.unwrap();
+        let shipped = fixture.workspace.with_file_name("shipped");
+        std::fs::create_dir(&shipped).unwrap();
+        vessel.agent().own_dir(&shipped).await.unwrap();
+        assert_eq!(fixture.agent.directory_owner(&shipped), (!host_filesystem).then_some(user(501, 20)));
+        let missing = fixture.workspace.with_file_name("home").join("checkouts");
+        vessel.agent().own_dir(&missing).await.unwrap();
+        assert!(missing.is_dir());
+        assert_eq!(fixture.agent.directory_owner(&missing), Some(user(501, 20)));
+    }
+}
+
 // A vessel, captured or open, runs as its mounts' owner. Mounts only root could work in are left
 // unmet, so it clones, as its image's user.
 #[tokio::test]
