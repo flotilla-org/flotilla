@@ -348,6 +348,8 @@ uishell_idle_frame_run(U64 duration_us)
   uishell_idle_frame_presented = 0;
   uishell_idle_frame_most_requested = 0;
   uishell_idle_frame_unseen = 0;
+  rd_state->frame_requester_file = 0;
+  rd_state->frame_command[0] = 0;
   U64 before = uishell_idle_frame_builds;
   uishell_idle_frame_until_us = now_time_us()+duration_us;
   // The run ends once its own timed request is used up, not merely once its
