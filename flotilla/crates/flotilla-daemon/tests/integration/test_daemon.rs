@@ -339,6 +339,24 @@ async fn a_convoy_idle_on_an_unchanged_change_request_is_not_stalled_across_a_re
     assert_unstalled(&daemon, &convoy, "idle after the restart").await;
 }
 
+// Behaviour (#5283): only a standing role keeps a finished crew running. A dispatched convoy whose
+// coder has finished, held open by a workflow with no exit, gets no new vessel for one it loses.
+#[tokio::test(start_paused = true)]
+async fn a_dispatched_convoys_finished_crew_is_not_launched_again() {
+    let daemon = TestDaemon::builder().start().await;
+    let mut no_exit = CrewMix::Coder.workflow(2);
+    no_exit.exit = None;
+    daemon.apply::<flotilla_resources::WorkflowTemplate>(CrewMix::Coder.workflow_name(), no_exit).await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let (environment, _) = coder_environment(&daemon, &convoy).await;
+    daemon.wait("Landing", in_phase(&convoy, ConvoyPhase::Landing)).await;
+    assert!(daemon.vendor().vanish(&environment), "the vendor holds {environment}");
+    // Far past the delay before a lost vessel is replaced.
+    tokio::time::sleep(std::time::Duration::from_secs(10 * 60)).await;
+    assert_eq!(daemon.counts().sessions_launched, 1, "{:?}", daemon.counts());
+    daemon.wait("still Landing", in_phase(&convoy, ConvoyPhase::Landing)).await;
+}
+
 // After a restart over the same store the controller's start pass reads the open convoy again and
 // notes the change request its PR names, so that request's merge, the next change after the
 // restart, wakes the convoy and it lands.
