@@ -56,6 +56,7 @@ pub mod slots;
 pub mod source;
 pub mod stream;
 pub mod strip;
+pub mod suite;
 pub mod tables;
 pub mod tables_provider;
 pub mod text;
