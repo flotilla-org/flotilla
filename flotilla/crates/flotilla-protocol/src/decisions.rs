@@ -23,8 +23,8 @@ pub const DECISION_FORMAT: u32 = 1;
 pub const DECISION_MEDIA_TYPE: &str = "application/vnd.flotilla.decision+json";
 
 /// Where the decision document of `launch` is kept in a blob store: `decisions/<launch>`, the
-/// launch's name percent-encoded as an address's segments are, outside the URI-unreserved characters, so the key is one path
-/// segment and its own canonical form.
+/// launch's name percent-encoded as an address's segments are, outside the URI-unreserved
+/// characters, so the key is one path segment and its own canonical form.
 pub fn decision_key(launch: &str) -> String {
     format!("decisions/{}", flotilla_address::encode(launch))
 }
