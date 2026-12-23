@@ -13,11 +13,12 @@
                                          else { fprintf(stderr, "PASS rich text: %s\n", label); } } while(0)
 
 // Layout's budget counts the work, Blocks laid out, not the time it takes:
-// a busy runner's wall clock failed unrelated pull requests (#5156). A frame
-// that scrolls three lines lays out the Blocks that come into view, and the
-// whole scroll lays out each Block at most once. The times are printed, not
-// checked: a slower layout of each Block is not caught here.
-#define UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95 4
+// a busy runner's wall clock failed unrelated pull requests (#5156). The
+// whole scroll lays out each Block at most once, and a frame the Blocks that
+// a notch, three lines, brings into view: at most three on this document,
+// measured (#5271). The times are printed, not checked: a slower layout of
+// each Block is not caught here.
+#define UISHELL_RT_DIAG_LAYOUT_BLOCKS_PER_FRAME 3
 
 internal int
 uishell_rt_diag_u64_compare(const void *a, const void *b)
@@ -2599,9 +2600,9 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
              (unsigned long long)frame_p50, (unsigned long long)frame_p95, (unsigned long long)frame_max,
              (unsigned long long)blocks_p50, (unsigned long long)blocks_p95, (unsigned long long)blocks_max);
       RichCheck(w.at_end, "the scroll reaches the document's end");
-      printf("RICH_TEXT_BUDGET blocks_laid_out_budget=%llu frame_blocks_p95_budget=%llu\n", (unsigned long long)s->model.block_count, (unsigned long long)UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95);
+      printf("RICH_TEXT_BUDGET blocks_laid_out_budget=%llu frame_blocks_max_budget=%llu\n", (unsigned long long)s->model.block_count, (unsigned long long)UISHELL_RT_DIAG_LAYOUT_BLOCKS_PER_FRAME);
       RichCheck(layouts <= s->model.block_count, "the scroll lays out each Block at most once");
-      RichCheck(blocks_p95 <= UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95, "the Blocks a frame lays out are inside their budget");
+      RichCheck(blocks_max <= UISHELL_RT_DIAG_LAYOUT_BLOCKS_PER_FRAME, "no frame lays out more Blocks than the lines it scrolls into view");
     }
   }
 
