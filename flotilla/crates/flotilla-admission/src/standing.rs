@@ -108,8 +108,8 @@ pub struct HoldAttention {
     pub acknowledged: bool,
 }
 
-/// `values` once a person acknowledged the role's hold or rolled its failed crew: the run ends, so the next launch starts
-/// from no strikes.
+/// `values` once a person acknowledged the role's hold or rolled its failed crew: the run ends, so
+/// the next launch starts from no strikes.
 pub fn acknowledge(values: &RunningValues) -> RunningValues {
     RunningValues { strikes: 0, ..values.clone() }
 }
