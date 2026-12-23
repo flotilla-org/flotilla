@@ -1,7 +1,13 @@
-use super::seed::past_unreadable;
+use super::seed::{own_kinds, past_unreadable};
 use super::*;
-use flotilla_provisioning_testkit::EngineReads;
-use flotilla_resources::{definition_provenance::SEEDING_MANAGER, FulfilmentGrant, PlacementImageSource};
+use flotilla_provisioning::engine::manifest_root;
+use flotilla_provisioning_testkit::{
+    unreadable::{unreadable, WithUnreadable},
+    EngineReads,
+};
+use flotilla_resources::{
+    definition_provenance::SEEDING_MANAGER, lifecycle_reads::NoLifecycleReads, FulfilmentGrant, PlacementImageSource,
+};
 use flotilla_schema::KindCode;
 
 // A kind whose host ref is this host's display name is this host's: it receives the host's facts.
@@ -349,53 +355,16 @@ async fn seeding_grants_fearnought_while_the_host_has_it() {
     assert!(!direct.spec.grants.contains(&grant), "{:?}", direct.spec.grants);
 }
 
-/// Reads of an engine that holds one ManifestRoot, which does not read.
-struct UnreadRoot(flotilla_resources::unreadable::UnreadableRecord);
-
-impl LifecycleReads for UnreadRoot {
-    fn home(&self) -> Result<&str, String> {
-        Ok(&self.0.home)
-    }
-
-    fn try_reading(
-        &self,
-        _: flotilla_resources::lifecycle_reads::ProvisioningKind,
-        _: &str,
-        _: Option<&str>,
-    ) -> Result<Option<flotilla_protocol::LifecycleReading>, String> {
-        Ok(None)
-    }
-
-    fn unreadable(&self, kinds: &[KindCode]) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, String> {
-        Ok(kinds.contains(&self.0.code).then(|| self.0.clone()).into_iter().collect())
-    }
-}
-
 // Behaviour (#5339): the start goes on past a record its step needs that does not read, and stops
 // at every other failure of that step.
 #[test]
 fn the_start_goes_on_only_past_an_unreadable_record_of_the_steps_own_kinds() {
-    let root_code = flotilla_provisioning::engine::manifest_root::code();
-    let root = flotilla_resources::unreadable::UnreadableRecord {
-        code: root_code,
-        kind: "ManifestRoot".into(),
-        name: "manifest-old".into(),
-        home: "home".into(),
-        reason: "column state: unknown code \"zz\"".into(),
-        column: Some("state".into()),
-        value: Some("zz".into()),
-        created_at: None,
-        texts: Default::default(),
-        sets: Default::default(),
-    };
+    let kind = manifest_root::code();
+    let root = unreadable(kind, "manifest-old", "home", &[]);
     let refusal = format!("retire: {root}");
-    let reads = UnreadRoot(root);
+    let reads = WithUnreadable { reads: Arc::new(NoLifecycleReads), unreadable: vec![root] };
     let after = |kinds: &[KindCode], error: &str| past_unreadable(&reads, kinds, "retire", Err(error.to_owned()));
-    assert_eq!(after(&[root_code], &refusal), Ok(()));
-    assert_eq!(
-        after(&own_kinds(&flotilla_resources::lifecycle_reads::NoLifecycleReads), &refusal),
-        Err(refusal.clone()),
-        "a kind the step may not go on without"
-    );
-    assert_eq!(after(&[root_code], "the store is full"), Err("the store is full".to_owned()));
+    assert_eq!(after(&[kind], &refusal), Ok(()));
+    assert_eq!(after(&own_kinds(&reads), &refusal), Err(refusal.clone()), "a kind the step may not go on without");
+    assert_eq!(after(&[kind], "the store is full"), Err("the store is full".to_owned()));
 }
