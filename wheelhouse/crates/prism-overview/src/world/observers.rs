@@ -105,7 +105,7 @@ fn focus_keeps_the_visible_occurrence_in_frame_between_endpoints() {
 }
 
 #[test]
-#[ignore = "compares rendered pixels, so it needs a graphics card"]
+#[ignore = "compares rendered pixels, so it needs a graphics card and Metal, the only GPU backend built here"]
 fn five_observers_share_one_moving_hierarchy() {
     let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
     let (d, q) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();

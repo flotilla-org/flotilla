@@ -31,7 +31,7 @@ impl HitBox {
 }
 pub(super) struct Snapshot {
     pub(super) generation: u64,
-    pub target: u64,
+    target: u64,
     pub branch: u64,
     pub source_revision: u64,
     extent: [u32; 2],

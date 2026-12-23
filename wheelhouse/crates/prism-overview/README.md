@@ -59,7 +59,8 @@ cargo test --locked -p prism-overview --lib -- --ignored --test-threads=1
 
 The tests of the worker, its pool and its leases run on wgpu's noop device,
 which needs no graphics card. On a Mac the ignored tests repeat them on
-Metal. Only the comparison of rendered pixels needs a card everywhere.
+Metal. Only the comparison of rendered pixels has no such version. It needs a card,
+and today a Mac, because Metal is the one GPU backend wgpu is built with here.
 [check-prism.sh](../../ci/check-prism.sh) is what CI runs on a Mac. It also
 builds the client with Prism.
 
