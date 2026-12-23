@@ -70,6 +70,8 @@ pub(super) struct ControllerRuntimeState {
     /// `environment_registered` as each is registered.
     pub(super) provisioned_environments: Mutex<HashMap<String, ActiveProvisionedEnvironment>>,
     pub(super) environment_registered: tokio::sync::watch::Sender<()>,
+    /// Each environment a reconcile found with its agent answering: what waited on it is tried again.
+    pub(super) agents_answering: tokio::sync::broadcast::Sender<EnvironmentId>,
     /// Latched after one complete post-startup local Docker adoption pass.
     /// A fresh provider listing is still required for each absence judgement. Subscribers wake
     /// when it latches.
@@ -399,6 +401,7 @@ impl ControllerRuntimeState {
             image_build_service: None,
             provisioned_environments: Mutex::new(HashMap::new()),
             environment_registered: tokio::sync::watch::Sender::new(()),
+            agents_answering: tokio::sync::broadcast::Sender::new(64),
             local_backing_observed: tokio::sync::watch::Sender::new(false),
             clone_flights: Arc::new(CloneFlights::default()),
             terminal_deliveries: StdMutex::new(HashMap::new()),

@@ -24,6 +24,8 @@ use tokio::{
     sync::{Mutex, OnceCell},
 };
 
+#[cfg(test)]
+use super::host_direct::HostVesselAgent;
 use super::{DirEntry, EntryKind, EnvironmentTool, FileFollow, VesselAgent};
 use crate::composition::role;
 
