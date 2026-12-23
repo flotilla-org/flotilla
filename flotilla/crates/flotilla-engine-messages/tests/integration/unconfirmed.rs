@@ -164,6 +164,9 @@ impl Notice {
     }
 }
 
+/// More than the waits for the store of a close of three messages.
+const STOPS: usize = 14;
+
 struct Typed {
     record: String,
     session: &'static str,
@@ -203,19 +206,19 @@ async fn check(crew: &Crew, typed: &[Typed]) -> Vec<Notice> {
     open
 }
 
-// Behaviour: however messages from the operator, another person, a peer and flotilla itself
-// reach two sessions of a crew and are closed, a person has one notice of a session, naming each of
-// its messages that is theirs to send again: their own, or for the convoy's dispatcher, a crew's.
-// flotilla's own are in none. A daemon that stops anywhere while closing has told of each message it
-// closed; closing the rest after a restart tells of none twice, even once the notice is acknowledged.
+// Behaviour: however messages from the operator, another person, a peer and flotilla itself reach two
+// sessions of a crew and are closed, a person has one notice of a session, naming each of its
+// messages that is theirs to send again: their own, or for the convoy's dispatcher, a crew's.
+// flotilla's own are in none. None is told twice, across a restart or once a notice is acknowledged.
 //
-// Space: 1 to 12 steps over 2 sessions, 4 senders; a close is of every open message of its session,
-// none among them, and stops at any of its first 24 waits for the store, or not at all.
+// Space: 1 to 12 steps over 2 sessions, 4 senders, then a close of each session; a close is of every open message of its session,
+// none among them. A daemon that stops while closing is the next test's.
 #[hegel::test]
 fn a_person_has_one_notice_of_each_session_with_every_message_it_lost(tc: TestCase) {
     enum Step {
         Send(usize),
-        Close(Option<usize>),
+        Close,
+        Restart,
         /// The session takes up a message after all.
         Withdraw,
         Acknowledge,
@@ -226,13 +229,14 @@ fn a_person_has_one_notice_of_each_session_with_every_message_it_lost(tc: TestCa
         .map(|_| {
             let step = match tc.draw(index(9)) {
                 0..=4 => Step::Send(tc.draw(index(3))),
-                5 | 6 => Step::Close(None),
-                7 => Step::Close(Some(tc.draw(index(23)))),
+                5 | 6 => Step::Close,
+                7 => Step::Restart,
                 8 => Step::Withdraw,
                 _ => Step::Acknowledge,
             };
             (tc.draw(index(1)), step)
         })
+        .chain([(0, Step::Close), (1, Step::Close)])
         .collect();
     let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
     runtime.block_on(async {
@@ -245,30 +249,24 @@ fn a_person_has_one_notice_of_each_session_with_every_message_it_lost(tc: TestCa
                     let (sender, told) = [(OPERATOR, Some(OPERATOR)), (OWNER, Some(OWNER)), (PEER, Some(OPERATOR)), (NUDGE, None)][sender];
                     typed.push(Typed { record: crew.send(sender).await, session, told, closed: false });
                 }
-                Step::Close(stops) => {
+                Step::Close => {
                     let closing: Vec<_> = typed.iter_mut().filter(|message| message.session == session && !message.closed).collect();
                     let records: Vec<_> = closing.iter().map(|message| message.record.clone()).collect();
                     let before = crew.notices().await.0;
-                    if crew.close(session, &records, stops).await {
-                        closing.into_iter().for_each(|message| message.closed = true);
-                        for notice in crew.notices().await.0.iter().filter(|notice| !before.contains(notice)) {
-                            for record in &notice.names {
-                                let state = crew.message(record).await.state().clone();
-                                assert!(matches!(state.drop_reason(), Some(DropReason::Failed { .. })), "{record}: {state:?}");
-                            }
+                    assert!(crew.close(session, &records, None).await);
+                    closing.into_iter().for_each(|message| message.closed = true);
+                    for notice in crew.notices().await.0.iter().filter(|notice| !before.contains(notice)) {
+                        for record in &notice.names {
+                            let state = crew.message(record).await.state().clone();
+                            assert!(matches!(state.drop_reason(), Some(DropReason::Failed { .. })), "{record}: {state:?}");
                         }
-                    } else {
-                        crew.restart();
                     }
                 }
+                Step::Restart => crew.restart(),
                 Step::Withdraw => {
                     if let Some(at) = typed.iter().position(|message| message.session == session && !message.closed) {
-                        let message = typed.remove(at);
-                        if *crew.message(&message.record).await.state() == MessageState::Pending {
-                            crew.primitives.withdraw(NAMESPACE, &crew.receiver, &message.record, &crew.convoy).await.expect("withdrawn");
-                        } else {
-                            typed.push(message);
-                        }
+                        let record = typed.remove(at).record;
+                        crew.primitives.withdraw(NAMESPACE, &crew.receiver, &record, &crew.convoy).await.expect("withdrawn");
                     }
                 }
                 Step::Acknowledge => {
@@ -280,6 +278,64 @@ fn a_person_has_one_notice_of_each_session_with_every_message_it_lost(tc: TestCa
             check(&crew, &typed).await;
         }
     });
+}
+
+// Behaviour: wherever a daemon stops while it closes a session's messages, each that it closed has
+// been told of. After the restart the rest join its notice, with those that close later: but none
+// that the notice's reader acknowledged by then, and none withdrawn by then.
+#[tokio::test(start_paused = true)]
+async fn a_daemon_that_stops_while_closing_loses_no_notice() {
+    #[derive(Debug, Clone, Copy, PartialEq)]
+    enum Meanwhile {
+        Nothing,
+        Acknowledged,
+        Withdrawn,
+    }
+    let cases = [Meanwhile::Nothing, Meanwhile::Acknowledged, Meanwhile::Withdrawn];
+    for (meanwhile, stops) in cases.into_iter().flat_map(|meanwhile| (0..STOPS).map(move |stops| (meanwhile, stops))) {
+        let case = format!("stopped at wait {stops}, {meanwhile:?}");
+        let mut crew = Crew::of("operator").await;
+        let mut typed = Vec::new();
+        for (sender, told) in [(OPERATOR, Some(OPERATOR)), (PEER, Some(OPERATOR)), (NUDGE, None), (OPERATOR, Some(OPERATOR))] {
+            typed.push(Typed { record: crew.send(sender).await, session: SESSIONS[0], told, closed: false });
+        }
+        let records: Vec<_> = typed.iter().map(|message| message.record.clone()).collect();
+        crew.close(SESSIONS[0], &records[..1], None).await;
+        typed[0].closed = true;
+        let finished = crew.close(SESSIONS[0], &records[1..], Some(stops)).await;
+        assert!(finished || stops < STOPS - 1, "{case}: every wait is tried");
+        let mut expected = vec![records[0].clone(), records[1].clone(), records[3].clone()];
+        crew.restart();
+        sweep(&crew.primitives, NAMESPACE, &mut Default::default()).await.expect("sweep");
+        let told = check(&crew, &typed).await;
+        match meanwhile {
+            Meanwhile::Nothing => {}
+            Meanwhile::Acknowledged => {
+                for notice in person_messages(&crew.primitives, NAMESPACE).await {
+                    acknowledge(&crew.primitives, NAMESPACE, &notice).await;
+                }
+                expected.retain(|record| !told.iter().any(|notice| notice.names.contains(record)));
+            }
+            Meanwhile::Withdrawn => {
+                if *crew.message(&records[1]).await.state() == MessageState::Pending {
+                    crew.primitives.withdraw(NAMESPACE, &crew.receiver, &records[1], &crew.convoy).await.expect("withdrawn");
+                    typed.remove(1);
+                    expected.remove(1);
+                }
+            }
+        }
+        let later = crew.send(OPERATOR).await;
+        typed.push(Typed { record: later.clone(), session: SESSIONS[0], told: Some(OPERATOR), closed: false });
+        expected.push(later);
+        let rest: Vec<_> = typed.iter().filter(|message| !message.closed).map(|message| message.record.clone()).collect();
+        for closing in rest.chunks(rest.len() - 1) {
+            crew.close(SESSIONS[0], closing, None).await;
+        }
+        typed.iter_mut().for_each(|message| message.closed = true);
+        let notices = check(&crew, &typed).await;
+        let [notice] = notices.as_slice() else { panic!("{case}: one notice: {notices:?}") };
+        assert_eq!(notice.names, expected, "{case}");
+    }
 }
 
 // Behaviour: the person told of a crew's messages is who dispatched its convoy. The notice
