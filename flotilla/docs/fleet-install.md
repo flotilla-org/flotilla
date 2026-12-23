@@ -11,6 +11,9 @@ fails the confirmation leaves the rollback in place and exits non-zero, naming
 the refusal. `status` reports the current generation, what the followed channel
 names, and each host's interface versions.
 
+`scripts/setup-fleet-host` writes a new host's configuration first
+([Setting up a fleet's host](host-setup.md)).
+
 ## Release channels
 
 A roll is one dispatch. A successful `fleet-candidates` run wakes raclette's
