@@ -682,6 +682,7 @@ fn placed(values: &[Value]) -> Option<(usize, Place)> {
 
 #[async_trait]
 impl KeyedTable for InboxView {
+            Described::Role { column: "at", role: "past" },
     fn description(&self) -> TableSet {
         let mut set = <InboxRow as Describe>::table_set();
         let table = &mut set.tables[0];

@@ -22,8 +22,10 @@ so a saved workspace is right on another device.
 
 A table's link can ask for the list layout (`rows=list`). Each row is two
 lines: the fields with the `badge` and `place` roles and its age, then its
-`caption`. The tabs are filters over the fields the server says can be
-filtered, so **Set aside** and **Everything** are the same rows read again.
+`caption`. The server's clock need not agree with this one, so a time it
+marks `past` never reads as ahead. The tabs are filters over the fields
+the server says can be filtered, so **Set aside** and **Everything** are
+the same rows read again.
 
 ### What can be done
 

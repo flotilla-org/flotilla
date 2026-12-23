@@ -408,13 +408,19 @@ impl Described {
         status_line(&self.connection, self.source.status(), self.source.row_count())
     }
 
+    /// Writes a cell as it reads now, and answers its side. A time its server
+    /// says is `past` is never ahead: the two clocks need not agree.
     pub fn cell_into(&self, row: Key, col: Key, out: &mut String) -> Align {
         let Some(column) = self.source.column(col) else {
             return Align::Left;
         };
         let value = self.source.cell(row, col).unwrap_or(&Value::Null);
         let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default();
-        let ctx = FormatContext::new(Timestamp::from_unix_nanos(now.as_nanos() as i128), &self.zone);
+        let mut now = Timestamp::from_unix_nanos(now.as_nanos() as i128);
+        if let (Value::DateTime(at), true) = (value, column.roles().iter().any(|role| role == "past")) {
+            now = now.max(*at);
+        }
+        let ctx = FormatContext::new(now, &self.zone);
         let formatted = format(value, column.unit(), column.role(), &FormatOptions::default(), &ctx);
         out.push_str(&formatted.text);
         match formatted.align {
