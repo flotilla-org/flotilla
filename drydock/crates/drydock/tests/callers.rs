@@ -9,7 +9,10 @@ mod drydockd;
 mod engine;
 #[path = "support/tender.rs"]
 mod tender_support;
+#[path = "support/uploads.rs"]
+mod uploads;
 use drydock::{
+    api::Provisioned,
     client::{Client, Error, ProvisionError},
     config::Config,
     daemon::ProviderApi,
@@ -478,4 +481,38 @@ async fn an_engine_keeps_who_has_what() {
     let said = reason(ProviderApi::provision(&drydock.local(), "engine", &asks("more", 1)).await.unwrap_err().error);
     // It is another caller's, whose environments are not named.
     assert!(!said.contains(&made[1][0]) && said.contains("another caller's"), "{said}");
+}
+
+// #5209: provisions of one label take turns through the agent's upload and
+// start, so two at once are one creation and one environment that exists,
+// whether or not the module keeps labels to one environment itself. Another
+// label's provision waits for neither. The clock is paused: each sleep ends
+// once drydockd and its host, both in this process, have nothing left to do,
+// so by the last the second provision has gone as far as it can.
+#[tokio::test(start_paused = true)]
+async fn provisions_of_one_label_take_turns_through_the_agents_start() {
+    for exclusive in [true, false] {
+        let uploads = uploads::Uploads::default();
+        let config = provider("a", "uploads", None, &format!("agent=true, exclusive_label={exclusive}"));
+        let modules = [("uploads".to_owned(), std::sync::Arc::new(uploads.clone()) as _)].into();
+        let drydock = Drydock::start_with(&config, None, modules).await;
+        let clients = [drydock.local(), drydock.local()];
+        let crew = request(&clients[0], "a", "crew", GIB).await;
+        let both = futures::future::join_all(clients.iter().map(|client| ProviderApi::provision(client, "a", &crew)));
+        let meanwhile = async {
+            uploads.begun.acquire().await.unwrap().forget();
+            for _ in 0..1000 {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+            let other = provision(&clients[0], "a", "other", GIB).await.unwrap();
+            uploads.release.add_permits(1);
+            other.id
+        };
+        let (both, other) = tokio::join!(both, meanwhile);
+        let both: Vec<_> = both.into_iter().map(|made| made.unwrap()).collect();
+        let created = both.iter().filter(|made| matches!(made, Provisioned::Created(_))).count();
+        let ids: Vec<_> = both.into_iter().map(|made| made.into_inner().id).collect();
+        assert_eq!((created, &ids[0]), (1, &ids[1]), "exclusive_label={exclusive}");
+        assert_ne!(ids[0], other);
+    }
 }

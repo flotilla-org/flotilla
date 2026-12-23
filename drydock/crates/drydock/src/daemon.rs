@@ -6,6 +6,7 @@ use crate::{
     config::{Config, Egress},
     credentials::BuiltinCredentials,
     launch::{self, ImageResolver, LaunchOptions, RegistryResolver},
+    runtime::Labels,
 };
 use axum::{
     Extension, Json, Router,
@@ -108,9 +109,13 @@ pub struct Inner {
     builds: Arc<dyn AgentBuilds>,
     exposures: crate::exposures::Exposures,
     staging: crate::staging::Staging,
-    /// One lock per label, so two first provisions of a label share one key
+    /// Held by [`holder`], so two first provisions of a label share one key
     /// and provisions of other labels never wait on it.
-    keying: std::sync::Mutex<BTreeMap<String, std::sync::Weak<Mutex<()>>>>,
+    keying: Labels,
+    /// Held by instance and [`holder`] from the create through the agent's
+    /// start, where drydockd starts it: the runtime's own hold ends with the
+    /// create, before the environment has its agent.
+    bootstrapping: Labels,
     stopping: tokio::sync::watch::Sender<bool>,
     /// Each instance with a parent, configured or carried, by name.
     carried: std::sync::RwLock<BTreeMap<String, Arc<Carrier>>>,
@@ -450,6 +455,7 @@ impl Daemon {
             dialer,
             builds,
             keying: Default::default(),
+            bootstrapping: Default::default(),
             stopping,
         });
         let _ = inner.this.set(Arc::downgrade(&inner));
@@ -928,14 +934,7 @@ impl Daemon {
         if !holds() && !ProviderApi::provider(self, provider).await?.capabilities.agent {
             return Ok(None);
         }
-        let lock = {
-            let mut locks = self.keying.lock().unwrap();
-            locks.retain(|_, lock| lock.strong_count() > 0);
-            let lock = locks.get(&request.holder()).and_then(std::sync::Weak::upgrade).unwrap_or_default();
-            locks.insert(request.holder(), Arc::downgrade(&lock));
-            lock
-        };
-        let _keying = lock.lock().await;
+        let _keying = self.keying.hold(request.holder()).await;
         let public = if holds() {
             tokio::fs::read_to_string(held.with_extension("pub"))
                 .await
@@ -1049,6 +1048,10 @@ impl ProviderApi for Daemon {
     }
     async fn provision(&self, p: &str, request: &ProvisionRequest) -> Result<crate::api::Provisioned<Environment>, ProvisionError> {
         let _turn = self.provisioning(p).await;
+        let _held = match self.uploads(p) {
+            true => Some(self.bootstrapping.hold(format!("{p}\0{}", request.holder())).await),
+            false => None,
+        };
         let _reserved = self.fits(p, request).await?;
         let keyed = self.keyed(p, request).await?;
         let provisioned = self.invalidating(p, self.runtime(p)?.provision(p, keyed.as_ref().unwrap_or(request)).await).await?;
