@@ -5306,32 +5306,24 @@ mod tests {
         assert_eq!(costs[0], costs[1], "engine reads for one change at 2 and at 16 convoys");
     }
 
-    /// The changes `home`'s engine tells of for what is written from now on. What was written before
-    /// may still be on its way from the store's thread, so it is taken here (#5351).
+    /// The crew changes `home`'s engine tells of from now on. A follower started before the views
+    /// hold a write is told of it, however long ago it was made, so they take every write first.
     async fn followed(home: &EngineHome) -> BoxStream<'static, CrewChange> {
+        home.views_caught_up().await;
         let (engine, service) = (&home.engine.engine, || Arc::clone(home.service()));
         engine.terminals.terminals.follow(service()).expect("follow sessions");
         engine.environments.environments.follow(service()).expect("follow environments");
         engine.vessels.vessels.follow(service()).expect("follow vessels");
-        let mut changes = crew_changes::changes(Arc::clone(home.convoys.reads()));
-        told(&mut changes).await;
-        changes
+        crew_changes::changes(Arc::clone(home.convoys.reads()))
     }
 
-    /// The changes `changes` tells of until nothing more is on its way. Virtual time moves only once
-    /// neither the store's threads nor any task has work left, so the timeout ends no sooner.
-    async fn told(changes: &mut BoxStream<'static, CrewChange>) -> Vec<CrewChange> {
+    /// Applies the crew changes `changes` tells of until it falls quiet, and returns how many convoys were
+    /// projected and what the engine read for it.
+    async fn follow(aggregator: &mut Aggregator, changes: &mut BoxStream<'static, CrewChange>) -> (usize, ReadCounts) {
         let mut told = Vec::new();
         while let Ok(change) = timeout(Duration::from_millis(50), changes.next()).await {
             told.push(change.expect("the engine is open"));
         }
-        told
-    }
-
-    /// Applies the crew changes `changes` tells of, and returns how many convoys were
-    /// projected and what the engine read for it.
-    async fn follow(aggregator: &mut Aggregator, changes: &mut BoxStream<'static, CrewChange>) -> (usize, ReadCounts) {
-        let told = told(changes).await;
         assert!(!told.is_empty(), "nothing was told");
         let before = aggregator.summarized_convoys.load(Ordering::Relaxed);
         let ((), reads) = measure(aggregator.crews_changed(told)).await;
@@ -5345,10 +5337,13 @@ mod tests {
     // on purpose and needs no one, though its convoy's end is yet to be told.
     #[tokio::test(start_paused = true)]
     async fn a_convoys_own_inputs_project_it_alone() {
+        use flotilla_resources::lifecycle_reads::RecordChange;
+
         let mut costs = Vec::new();
         for convoys in [2, 16] {
             let home = EngineHome::open(OWN_HOME);
             let engine = &home.engine.engine;
+            let mut admissions = home.convoys.reads().convoys().expect("convoys").changes();
             let state = AggregatorProjectionState::new();
             let (events, _) = broadcast::channel(1024);
             let mut aggregator = engine_aggregator(state.clone(), &home, events);
@@ -5374,6 +5369,10 @@ mod tests {
                 crewed.push((convoy, vessel, environment, session));
             }
             aggregator.reread_every_crew().await;
+            // The home follows its convoys from its opening: the last admission is told before the
+            // test follows them, or it would count with the change under test (#5351).
+            let (last, ..) = crewed.last().expect("a convoy");
+            while !matches!(admissions.recv().await.expect("the convoys' changes"), RecordChange::Changed { name, .. } if name == *last) {}
             let mut changes = followed(&home).await;
             let (convoy, vessel, environment, session) = &crewed[0];
             let row = || async {
