@@ -194,4 +194,82 @@ struct UIShell_MenuRow
   B32 dimmed;
 };
 
+// What a list row's value is changed with.
+typedef enum UIShell_ListControl
+{
+  UIShell_ListControl_None,
+  UIShell_ListControl_Text,
+  UIShell_ListControl_Switch,
+  UIShell_ListControl_Slider,
+  UIShell_ListControl_Action,
+}
+UIShell_ListControl;
+
+// The text typed in a list row, where the row is being edited.
+typedef struct UIShell_ListField UIShell_ListField;
+struct UIShell_ListField
+{
+  U8 *buffer;
+  U64 capacity;
+  U64 *size;
+  TxtPt *cursor;
+  TxtPt *mark;
+};
+
+// A row of a list a person searches: what it is, and for a setting its value
+// and what changes it.
+typedef struct UIShell_ListRow UIShell_ListRow;
+struct UIShell_ListRow
+{
+  // An RD_IconKind, or 0 for none.
+  U32 icon;
+  String8 label;
+  // Muted and smaller, after the label.
+  String8 detail;
+  // Under the label, where the row is tall enough.
+  String8 about;
+  String8 value;
+  // The value reads as code.
+  B32 code;
+  // Its words are marked where the row has them.
+  String8 query;
+  U32 depth;
+  // It has rows under it, and whether they show.
+  B32 opens;
+  B32 open;
+  // The command whose key bindings it shows, or empty.
+  String8 bindings;
+  UIShell_ListControl control;
+  // A slider's place, from 0 to 1; a switch's 1 when it is on.
+  F32 along;
+  // An action's button, and that it can't be used now.
+  String8 action;
+  B32 refused;
+  B32 reverts;
+  B32 writes_code_default;
+  // Every other row.
+  B32 shaded;
+  B32 last;
+  B32 selected;
+  // Set while its value is typed.
+  UIShell_ListField field;
+};
+
+// What was done to a list row this build.
+typedef struct UIShell_ListRowSignal UIShell_ListRowSignal;
+struct UIShell_ListRowSignal
+{
+  UI_Signal row;
+  // The box its value is typed in.
+  UI_Key field;
+  B32 opens;
+  B32 edits;
+  B32 runs;
+  B32 reverts;
+  B32 writes_code_default;
+  // Its switch or slider was moved, to `along`.
+  B32 moves;
+  F32 along;
+};
+
 #endif // UISHELL_PARTS_H

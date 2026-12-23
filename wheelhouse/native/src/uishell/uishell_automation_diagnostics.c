@@ -153,11 +153,7 @@ uishell_automation_diagnostic_act(UIShell_AutomationDiagnostic *d, RD_WindowStat
     case UIShell_AutomationAction_SwitchTab: rd_fixture_select(d->other, 1); break;
     case UIShell_AutomationAction_Rename:
     {
-      // As Workspace Settings renames it: it writes the label's eval space.
-      E_Space space = rd_eval_space_from_cfg(shown);
-      space.u64s[1] = e_id_from_string(str8_lit("label"));
-      String8 name = str8_lit("Renamed");
-      rd_eval_space_write(space, name.str, r1u64(0, name.size));
+      rd_cfg_setting_write(shown, str8_lit("label"), str8_lit("Renamed"));
     } break;
     case UIShell_AutomationAction_Focus: rd_panel_focus_mark(d->leaf); break;
     case UIShell_AutomationAction_Resize:

@@ -67,7 +67,6 @@ read_only global UIShell_AppRegSlotInfo uishell_app_reg_slot_info_table[UIShell_
   [UIShell_AppRegSlot_RegSlot]                 = {str8_lit_comp("reg_slot")},
   [UIShell_AppRegSlot_ForceConfirm]            = {str8_lit_comp("force_confirm")},
   [UIShell_AppRegSlot_ForceFocus]              = {str8_lit_comp("force_focus")},
-  [UIShell_AppRegSlot_DoImplicitRoot]          = {str8_lit_comp("do_implicit_root")},
   [UIShell_AppRegSlot_DoLister]                = {str8_lit_comp("do_lister")},
   [UIShell_AppRegSlot_DoBigRows]               = {str8_lit_comp("do_big_rows")},
   [UIShell_AppRegSlot_NonGraphical]            = {str8_lit_comp("non_graphical")},
@@ -106,7 +105,6 @@ uishell_app_reg_slot_from_context_reg_slot(UIShell_ContextRegSlot slot)
     case UIShell_ContextRegSlot_RegSlot:                 {result = UIShell_AppRegSlot_RegSlot;}break;
     case UIShell_ContextRegSlot_ForceConfirm:            {result = UIShell_AppRegSlot_ForceConfirm;}break;
     case UIShell_ContextRegSlot_ForceFocus:              {result = UIShell_AppRegSlot_ForceFocus;}break;
-    case UIShell_ContextRegSlot_DoImplicitRoot:          {result = UIShell_AppRegSlot_DoImplicitRoot;}break;
     case UIShell_ContextRegSlot_DoLister:                {result = UIShell_AppRegSlot_DoLister;}break;
     case UIShell_ContextRegSlot_DoBigRows:               {result = UIShell_AppRegSlot_DoBigRows;}break;
     case UIShell_ContextRegSlot_NonGraphical:            {result = UIShell_AppRegSlot_NonGraphical;}break;
@@ -133,22 +131,6 @@ uishell_context_reg_slot_code_name(UIShell_ContextRegSlot slot)
 }
 
 internal UIShell_NameSchemaInfoArray uishell_name_schemas(void);
-
-internal B32
-uishell_cfg_schema_name_is_listed(String8 name)
-{
-  B32 result = 0;
-  UIShell_NameSchemaInfoArray schemas = uishell_name_schemas();
-  for EachIndex(idx, schemas.count)
-  {
-    if(str8_match(name, schemas.v[idx].name, 0))
-    {
-      result = 1;
-      break;
-    }
-  }
-  return result;
-}
 
 internal String8
 uishell_file_view_name_from_probe(U64 num_utf8_bytes, U64 num_unknown_bytes)

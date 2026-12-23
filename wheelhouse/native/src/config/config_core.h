@@ -171,7 +171,6 @@ internal void cfg_node_ptr_list_push(Arena *arena, CFG_NodePtrList *list, CFG_No
 internal void cfg_node_ptr_list_push_front(Arena *arena, CFG_NodePtrList *list, CFG_Node *node);
 #define cfg_node_ptr_list_first(list) ((list)->count ? (list)->first->v : &cfg_nil_node)
 #define cfg_node_ptr_list_last(list)  ((list)->count ? (list)->last->v  : &cfg_nil_node)
-internal CFG_NodePtrArray cfg_node_ptr_array_from_list(Arena *arena, CFG_NodePtrList *list);
 
 ////////////////////////////////
 //~ rjf: Schema Data Structure Functions

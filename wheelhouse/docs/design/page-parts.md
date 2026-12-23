@@ -69,6 +69,7 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |
 | Text, link | `uishell_text`, `uishell_link` | Wrapped text, and text that acts after it |
 | Menu | `uishell_menu_rect`, `uishell_menu`, `uishell_menu_row`, `uishell_menu_rule` | Raised and edged, a small gap from the box or chip it opens from, with flat rows, a line of secondary text per row, and dimmed rows that can still be chosen |
+| List row | `uishell_list_row` | One row of a list a person searches ([lists.md](lists.md)): an icon, a label with what the query found marked, a line about it where the row is tall enough, and for a setting its value with what changes it: a field, a switch, a slider or a button. Unlike the other parts it fills the width and height set for it, as the list's row height is a setting |
 
 A text box is placed in two steps, because its height depends on the keys
 it takes this frame: `uishell_text_box_keys` takes them and says how tall it

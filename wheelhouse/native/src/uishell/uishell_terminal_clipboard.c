@@ -240,7 +240,7 @@ uishell_terminal_clipboard_host_context(UIShell_TerminalViewState *tv, B32 windo
   result.input_owner = mount && mount->panel_tree.focused &&
     rd_view_address_match(mount->panel_tree.focused->selected_tab, tv->clipboard_view) && tv->focus_active &&
     ws->ui && ws->ui->edit_owner_terminal && ws->ui->edit_owner_user == tv && rd_view_address_match(ws->edit_owner_view, tv->clipboard_view) &&
-    tv->input_frame + 1 == rd_state->frame_index && !ws->query_is_active && !rd_state->popup_active && !ws->menu_bar_focused && !ws->hover_eval_focused && (!ws->ui || (!ws->ui->ctx_menu_open && !ws->ui->next_ctx_menu_open));
+    tv->input_frame + 1 == rd_state->frame_index && !ws->query_is_active && !rd_state->popup_active && !ws->menu_bar_focused && (!ws->ui || (!ws->ui->ctx_menu_open && !ws->ui->next_ctx_menu_open));
   result.window_active = window_active;
   result.live = !rd_state->quit && !ws->workspace_zoom_open &&
     !rd_state->frame_replay.suppress_input && !rd_state->frame_replay.prepare_window && rd_state->frame_replay.fixed_dt == 0 &&

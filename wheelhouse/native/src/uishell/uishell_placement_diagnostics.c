@@ -279,13 +279,14 @@ uishell_placement_overview_diagnostics(RD_WindowState *ws, Arena *arena)
 }
 
 // The keys of the items an overlay `height` px tall gets from a list of
-// `expr`, copied to `arena`.
+// `expr` for `input`, copied to `arena`.
 internal String8Array
-uishell_placement_diagnostic_items(RD_WindowState *ws, Arena *arena, String8 expr, F32 height)
+uishell_placement_diagnostic_items(RD_WindowState *ws, Arena *arena, String8 expr, String8 input, F32 height)
 {
   CFG_Node *owner = cfg_node_new(rd_state->cfg, cfg_node_from_id(ws->cfg_id), str8_lit("workspace"));
   CFG_Node *list = rd_fixture_view(rd_fixture_leaf(rd_fixture_owner(owner)), str8_lit("watch"), expr, 1);
   cfg_node_new(rd_state->cfg, list, str8_lit("lister"));
+  cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, cfg_node_new(rd_state->cfg, list, str8_lit("query")), str8_lit("input")), input);
   RD_ViewAddress address = rd_view_address_from_cfg(list);
   UI_State *saved = ui_state, *test = ui_state_alloc();
   ui_select_state(test);
@@ -338,8 +339,8 @@ uishell_placement_overlay_diagnostics(RD_WindowState *ws, Arena *arena)
 {
   B32 ok = 1;
   Temp scratch = scratch_begin(&arena, 1);
-  String8Array short_list = uishell_placement_diagnostic_items(ws, scratch.arena, str8_lit("query:commands"), 200);
-  String8Array tall_list = uishell_placement_diagnostic_items(ws, scratch.arena, str8_lit("query:commands"), 400);
+  String8Array short_list = uishell_placement_diagnostic_items(ws, scratch.arena, str8_lit("query:commands"), str8_zero(), 200);
+  String8Array tall_list = uishell_placement_diagnostic_items(ws, scratch.arena, str8_lit("query:commands"), str8_zero(), 400);
   PlacementCheck(short_list.count > 0 && tall_list.count > short_list.count, "an overlay's items are the rows its list shows: more show, more items");
   PlacementCheck(uishell_placement_diagnostic_keys_are(tall_list, str8_lit("command/")), "a command row's item is its command's ID, one per row");
   // A folder of two files lists them by path.
@@ -350,9 +351,7 @@ uishell_placement_overlay_diagnostics(RD_WindowState *ws, Arena *arena)
   String8 a = push_str8f(scratch.arena, "%S/a.txt", folder), b = push_str8f(scratch.arena, "%S/b.txt", folder);
   write_data_to_file_path(a, str8_lit("a"));
   write_data_to_file_path(b, str8_lit("b"));
-  // A Windows path's backslashes are escapes in an expression's string.
-  String8 list = push_str8f(scratch.arena, "folder:\"%S/\"", escaped_from_raw_str8(scratch.arena, folder));
-  String8Array files = uishell_placement_diagnostic_items(ws, scratch.arena, list, 400);
+  String8Array files = uishell_placement_diagnostic_items(ws, scratch.arena, str8_lit("query:files"), push_str8f(scratch.arena, "%S/", folder), 400);
   delete_file_at_path(a);
   delete_file_at_path(b);
   // remove() takes an empty folder; Windows' DeleteFileW leaves it in the run's user folder.
@@ -366,15 +365,14 @@ uishell_placement_overlay_diagnostics(RD_WindowState *ws, Arena *arena)
     has_a |= str8_match(path, want_a, same_path);
     has_b |= str8_match(path, want_b, same_path);
   }
-  PlacementCheck(uishell_placement_diagnostic_keys_are(files, str8_lit("file/")) && has_a && has_b, "a file row's item is file/ and its path");
-  if(!(has_a && has_b))
+  PlacementCheck(uishell_placement_diagnostic_keys_are(files, str8_lit("file/")) && has_a && has_b && files.count == 2, "a file row's item is file/ and its path");
+  if(!(has_a && has_b && files.count == 2))
   {
-    fprintf(stderr, "  listed %.*s: %llu items\n", str8_varg(list), (unsigned long long)files.count);
+    fprintf(stderr, "  listed %.*s: %llu items\n", str8_varg(folder), (unsigned long long)files.count);
     for(U64 i = 0; i < files.count; i++) { fprintf(stderr, "    %.*s\n", str8_varg(files.v[i])); }
   }
-  // The window's settings are neither commands nor files.
-  String8Array settings = uishell_placement_diagnostic_items(ws, scratch.arena, push_str8f(scratch.arena, "query:config.$%I64x", ws->cfg_id), 400);
-  PlacementCheck(uishell_placement_diagnostic_keys_are(settings, str8_lit("expr/")), "any other row's item is expr/ and its expression, one per row");
+  String8Array settings = uishell_placement_diagnostic_items(ws, scratch.arena, push_str8f(scratch.arena, "query:config.$%I64x", ws->cfg_id), str8_zero(), 400);
+  PlacementCheck(uishell_placement_diagnostic_keys_are(settings, str8_lit("setting/window/")), "a setting row's item is setting/, whose it is and its name, one per row");
   scratch_end(scratch);
   return ok;
 }

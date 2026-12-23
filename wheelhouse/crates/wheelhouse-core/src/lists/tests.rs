@@ -1,0 +1,169 @@
+use super::*;
+use crate::settings::{Level, LEVELS};
+
+const THEMES: [&str; 3] = ["Default (Dark)", "Solarized (Dark)", "Solarized (Light)"];
+
+fn saved<'a>(name: &str, text: &'a [(&'static str, &'a str)]) -> Query<'a> {
+    let (name, value) = text.iter().find(|(of, _)| *of == name).copied().unwrap_or(("", ""));
+    let mut levels = [None; LEVELS.len()];
+    levels[Level::User as usize] = Some(value);
+    Query { name, want: Want::Text, kind: "user", look: "", levels, own: true, declared: None }
+}
+
+/// The user's settings, with `text` saved.
+fn settings(query: &str, text: &[(&'static str, &str)]) -> List {
+    let mut list = List::default();
+    list.begin(query);
+    list.settings("user", 1, |name| Query { name: find_name(name), ..saved(name, text) });
+    list
+}
+
+fn find_name(name: &str) -> &'static str {
+    settings::listed("user").find(|setting| setting.name == name).unwrap().name
+}
+
+fn named(rows: usize) -> List {
+    let mut list = List::default();
+    list.begin("");
+    fill(&mut list, 0..rows);
+    list
+}
+
+fn fill(list: &mut List, ids: Range<usize>) {
+    for id in ids {
+        let id = id.to_string();
+        list.item(RowKind::View, Item { id: &id, label: &id, ..Item::default() });
+    }
+}
+
+fn row<'a>(list: &'a List, id: &str) -> &'a Row {
+    list.rows().iter().find(|row| list.text(&row.id) == id).unwrap()
+}
+
+#[test]
+fn a_query_matches_each_of_its_words_in_one_text() {
+    for (query, text, places) in [
+        ("", "Open", Some(vec![])),
+        ("  ", "Open", Some(vec![])),
+        ("size font", "Font Size", Some(vec![5..9, 0..4])),
+        ("tab tab", "Next Tab", None),
+        ("tab tab", "Tab to tab", Some(vec![0..3, 7..10])),
+        ("a/b", r"x\A\B", Some(Vec::from([2..5]))),
+        ("\u{2026}", "Open", None),
+        ("longer", "long", None),
+    ] {
+        assert_eq!(matches(query, text), places.is_some(), "{query:?} in {text:?}");
+        if let Some(places) = places {
+            assert_eq!(find(query, text).to_vec(), places, "{query:?} in {text:?}");
+        }
+    }
+}
+
+#[test]
+fn a_command_matches_by_any_one_of_its_texts() {
+    let count = |query: &str| {
+        let mut list = List::default();
+        list.begin(query);
+        let item = Item { id: "open_tab", label: "New Tab", about: "Opens a view.", ..Item::default() };
+        list.command(item, "browser", ["Ctrl + T"]);
+        list.rows().len()
+    };
+    assert_eq!(["tab", "opens", "BROWSER", "ctrl", "open_tab", "tab opens"].map(count), [1, 1, 1, 1, 0, 0]);
+}
+
+#[test]
+fn a_setting_shows_its_value_and_what_it_was_saved_as_when_that_cannot_be_read() {
+    let list = settings(
+        "",
+        &[("tab_width", "14"), ("panel_gap", "0.1+0.1"), ("scrolling_animations", "0"), ("theme", "Mine"), ("row_padding", ".3")],
+    );
+    let shown = |id: &str| {
+        let row = row(&list, id);
+        (list.text(&row.value), list.text(&row.typed), row.reverts)
+    };
+    assert_eq!(shown("tab_width"), ("14", "14", true));
+    assert_eq!(shown("panel_gap"), ("0.1+0.1 (0.75)", "0.1+0.1", true));
+    assert_eq!(shown("animation_speed"), ("1.0", "1.0", false));
+    assert_eq!(shown("row_padding"), ("0.3", ".3", true));
+    assert_eq!(shown("scrolling_animations"), ("false", "false", true));
+    assert_eq!(shown("theme"), ("Mine", "Mine", true));
+}
+
+#[test]
+fn a_setting_is_listed_only_while_the_switch_it_depends_on_is_set() {
+    let ids = |on: &str| settings("", &[("animations", on)]).rows().len();
+    let hidden = settings::listed("user").filter(|setting| setting.shown_when == Some(("animations", true))).count();
+    assert!(hidden > 0);
+    assert_eq!(ids("1") - ids("0"), hidden);
+}
+
+#[test]
+fn a_moved_control_writes_a_value_in_its_range() {
+    let mut list = settings("", &[]);
+    let at = |list: &List, id: &str| list.rows().iter().position(|row| list.text(&row.id) == id).unwrap();
+    let (switch, count, amount, text) =
+        (at(&list, "scrolling_animations"), at(&list, "tab_width"), at(&list, "animation_speed"), at(&list, "theme"));
+    assert_eq!(list.moved(switch, 0.0), Some("0"));
+    assert_eq!(list.moved(count, 0.0), Some("1"));
+    assert_eq!(list.moved(count, 7.0), Some("32"));
+    assert_eq!(list.moved(amount, 1.0), Some("3.000000"));
+    assert_eq!(list.moved(text, 0.5), None);
+}
+
+#[test]
+fn a_theme_is_saved_only_as_the_name_of_one() {
+    let list = settings("theme", &[]);
+    let at = list.rows().iter().position(|row| list.text(&row.id) == "theme").unwrap();
+    let typed = |text, finished| list.typed(at, text, finished, THEMES.into_iter());
+    assert_eq!(typed("sol", false), None);
+    assert_eq!(typed("Solarized (Light)", false), Some("Solarized (Light)"));
+    assert_eq!(typed("sol", true), Some("Solarized (Dark)"));
+    assert_eq!(typed("nothing", true), None);
+    assert_eq!(typed("", true), None);
+}
+
+#[test]
+fn the_selection_goes_round_through_none_and_a_page_stops_at_the_ends() {
+    let mut list = named(3);
+    let mut step = |rows| {
+        list.step(rows, false);
+        list.selected().map(|(_, row)| row)
+    };
+    assert_eq!([1, 1, 1, 1, 1, -1, -1].map(&mut step), [Some(0), Some(1), Some(2), None, Some(0), None, Some(2)]);
+    list.page(-10, false);
+    assert_eq!(list.selected(), Some((0..1, 0)));
+    list.page(10, true);
+    assert_eq!(list.selected(), Some((0..3, 2)));
+    assert_eq!(list.chosen(), None);
+}
+
+#[test]
+fn the_selection_stays_on_its_row_until_the_query_changes() {
+    let mut list = named(3);
+    assert_eq!(list.chosen(), Some(0));
+    list.select(Some(2), false);
+    list.begin("");
+    fill(&mut list, 1..5);
+    assert_eq!(list.chosen(), Some(1));
+    list.begin("");
+    fill(&mut list, 3..5);
+    assert_eq!(list.selected(), None);
+    list.begin("4");
+    fill(&mut list, 1..5);
+    assert_eq!((list.rows().len(), list.selected()), (1, None));
+}
+
+#[test]
+fn a_folder_opens_by_its_path() {
+    let mut list = List::default();
+    let folder = Item { id: "/a", label: "a", ..Item::default() };
+    list.begin("/");
+    assert!(!list.file(true, folder, "", 0));
+    let key = list.rows()[0].key;
+    list.set_open(key, true);
+    list.begin("/");
+    assert!(list.file(true, folder, "", 0));
+    assert!(!list.file(false, folder, "", 0));
+    assert!(!list.file(true, folder, "b", 0));
+    assert_eq!(list.rows().len(), 2);
+}

@@ -1297,8 +1297,8 @@ file_iter_next(Arena *arena, FileIter *iter, FileInfo *info_out)
     B32 filtered = 0;
     if(good)
     {
-      filtered = ((st.st_mode == S_IFDIR && iter->flags & FileIterFlag_SkipFolders) ||
-                  (st.st_mode == S_IFREG && iter->flags & FileIterFlag_SkipFiles) ||
+      filtered = ((S_ISDIR(st.st_mode) && iter->flags & FileIterFlag_SkipFolders) ||
+                  (!S_ISDIR(st.st_mode) && iter->flags & FileIterFlag_SkipFiles) ||
                   (mac_iter->dp->d_name[0] == '.' && mac_iter->dp->d_name[1] == 0) ||
                   (mac_iter->dp->d_name[0] == '.' && mac_iter->dp->d_name[1] == '.' && mac_iter->dp->d_name[2] == 0));
     }

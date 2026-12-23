@@ -1108,3 +1108,270 @@ uishell_choice(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Choice *choice, St
   uishell_focus_ring(l, row);
   return ui_clicked(ui_signal_from_box(row)) && !choice->refused;
 }
+
+////////////////////////////////
+//~ List rows
+
+internal void
+uishell_list_row_text(DR_FStrList *texts, FNT_Tag font, RD_FontSlot slot, F32 size, String8 tag, String8 text)
+{
+  UI_Tag(tag)
+  {
+    DR_FStrParams params = {font, rd_raster_flags_from_slot(slot), ui_color_from_name(str8_lit("text")), size};
+    dr_fstrs_push_new(ui_build_arena(), texts, &params, text);
+  }
+}
+
+internal void
+uishell_list_row_mark(UI_Box *box, DR_FStrList *texts, String8 query)
+{
+  ui_box_equip_display_fstrs(box, texts);
+  if(query.size == 0) { return; }
+  FuzzyMatchRangeList found = dr_fuzzy_match_find_from_fstrs(ui_build_arena(), texts, query);
+  ui_box_equip_fuzzy_match_ranges(box, &found);
+}
+
+// A small button beside the row's value, `tip` saying what it does.
+internal B32
+uishell_list_row_button(RD_IconKind icon, String8 id, String8 tip)
+{
+  B32 pressed = 0;
+  UI_TagF(".") UI_TagF("weak") UI_TagF("implicit") UI_PrefWidth(ui_em(2.f, 1.f))
+    UI_Column UI_Padding(ui_pct(1, 0)) UI_PrefHeight(ui_em(2.f, 1.f)) UI_CornerRadius(ui_top_font_size()*0.5f)
+    RD_Font(RD_FontSlot_Icons) UI_TextAlignment(UI_TextAlign_Center)
+  {
+    UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|
+                                            UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder|UI_BoxFlag_Clickable,
+                                            "%S##%S", rd_icon_kind_text_table[icon], id);
+    UI_Signal sig = ui_signal_from_box(box);
+    pressed = ui_pressed(sig);
+    if(tip.size != 0 && ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
+    {
+      ui_state->tooltip_anchor_key = box->key;
+      ui_label(tip);
+    }
+  }
+  return pressed;
+}
+
+// The round handle of a switch or a slider.
+internal void
+uishell_list_row_handle(F32 height)
+{
+  F32 pad = floor_f32(ui_top_font_size()*0.35f), size = ceil_f32(height - pad*2.f) - 1.f;
+  UI_BackgroundColor(ui_color_from_name(str8_lit("text"))) UI_PrefWidth(ui_px(height, 1.f))
+    UI_Column UI_Padding(ui_px(pad, 1.f)) UI_Row UI_Padding(ui_px(pad, 1.f))
+    UI_PrefWidth(ui_px(size, 1.f)) UI_PrefHeight(ui_px(size, 1.f)) UI_CornerRadius(floor_f32(size/2.f - 1.f))
+  { ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow, ui_key_zero()); }
+}
+
+// Returns whether it was turned: by a press, or by a drag that began on
+// another row's switch passing over it, once.
+internal B32
+uishell_list_row_switch(UI_Key row, B32 on, F32 height)
+{
+  B32 turned = 0;
+  F32 on_t = ui_anim(ui_key_from_stringf(row, "toggled"), (F32)on, .initial = (F32)on, .rate = rd_state->menu_animation_rate);
+  UI_PrefWidth(ui_em(3.5f, 1.f)) UI_TagF(on ? "good_pop" : "") UI_GroupKey(ui_key_from_stringf(ui_key_zero(), "toggle_switch_group_key"))
+  {
+    UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable, "toggle_switch");
+    UI_Parent(box)
+    {
+      RD_Font(RD_FontSlot_Icons) UI_PrefWidth(ui_pct(on_t, 0)) UI_Transparency(1.f - on_t)
+      {
+        ui_build_box_from_stringf(UI_BoxFlag_DisableTextTrunc | (on_t > 0.001f ? UI_BoxFlag_DrawText : 0), "%S", rd_icon_kind_text_table[RD_IconKind_Check]);
+      }
+      uishell_list_row_handle(height);
+      ui_spacer(ui_pct(1.f - on_t, 0));
+    }
+    UI_Signal sig = ui_signal_from_box(box);
+    if(ui_pressed(sig)) { turned = 1; }
+    if(ui_dragging(sig))
+    {
+      if(turned) { ui_store_drag_struct(&box->key); }
+      Temp scratch = scratch_begin(0, 0);
+      String8 touched = ui_get_drag_data(sizeof(UI_Key));
+      U64 count = touched.size/sizeof(UI_Key);
+      B32 seen = 0;
+      for EachIndex(i, count) { seen = seen || ui_key_match(((UI_Key *)touched.str)[i], box->key); }
+      if(!seen)
+      {
+        turned = !turned;
+        UI_Key *keys = push_array(scratch.arena, UI_Key, count + 1);
+        MemoryCopy(keys, touched.str, sizeof(UI_Key)*count);
+        keys[count] = box->key;
+        ui_store_drag_data(str8((U8 *)keys, sizeof(UI_Key)*(count + 1)));
+      }
+      scratch_end(scratch);
+    }
+  }
+  return turned;
+}
+
+// Returns where a drag has the handle, else `along`.
+internal F32
+uishell_list_row_slider(F32 along, F32 height)
+{
+  F32 pad = floor_f32(ui_top_font_size()*0.35f), handle = ceil_f32(height - pad*2.f) - 1.f, result = along;
+  ui_set_next_hover_cursor(WM_Cursor_LeftRight);
+  UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable, "slider");
+  UI_Parent(box) UI_TagF("pop")
+  {
+    UI_Signal sig = ui_signal_from_box(box);
+    if(ui_dragging(sig))
+    {
+      if(ui_pressed(sig)) { ui_store_drag_struct(&along); }
+      F32 run = dim_2f32(box->rect).x - (pad*2 + handle);
+      if(run > 0) { result = Clamp(0, *ui_get_drag_struct(F32) + ui_drag_delta().x/run, 1); }
+    }
+    UI_Box *fill = &ui_nil_box;
+    UI_PrefWidth(ui_children_sum(0)) UI_MinWidth(handle + pad*2)
+    { fill = ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder, ui_key_zero()); }
+    UI_Parent(fill)
+    {
+      ui_spacer(ui_pct(Clamp(0, result, 1), 0.f));
+      uishell_list_row_handle(height);
+    }
+    ui_spacer(ui_pct(1 - Clamp(0, result, 1), 0.f));
+  }
+  return result;
+}
+
+// One row of a list, as wide and as tall as the sizes set for it.
+internal UIShell_ListRowSignal
+uishell_list_row(UIShell_ListRow *row, String8 id)
+{
+  UIShell_ListRowSignal result = {.along = row->along};
+  Arena *arena = ui_build_arena();
+  F32 size = ui_top_font_size(), height = ui_top_px_height();
+  B32 editing = row->field.buffer != 0, tall = height > size*3.f;
+  B32 sets = row->control == UIShell_ListControl_Text || row->control == UIShell_ListControl_Switch || row->control == UIShell_ListControl_Slider;
+  FNT_Tag font = rd_font_from_slot(RD_FontSlot_Main), icons = rd_font_from_slot(RD_FontSlot_Icons);
+
+  if(row->shaded) { ui_set_next_tag(str8_lit("alt")); }
+  ui_set_next_focus_hot(row->selected ? UI_FocusKind_On : UI_FocusKind_Off);
+  UI_Box *outer = ui_build_box_from_stringf(UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_Clickable|(!!row->shaded*UI_BoxFlag_DrawBackground)|
+                                            (!!row->last*UI_BoxFlag_DrawSideBottom), "%S", id);
+  UI_Parent(outer) UI_FocusHot(row->selected ? UI_FocusKind_On : UI_FocusKind_Off) UI_FocusActive(editing ? UI_FocusKind_On : UI_FocusKind_Off)
+    UI_TagF(row->depth ? "weak" : "") UI_TextAlignment(UI_TextAlign_Left)
+  {
+    if(editing) { ui_set_next_hover_cursor(WM_Cursor_IBar); }
+    UI_Box *box = &ui_nil_box;
+    UI_WidthFill UI_PrefHeight(ui_px(height, 1.f))
+    {
+      // A background is what the wash under the pointer is drawn on.
+      ui_set_next_background_color(v4f32(0, 0, 0, 0));
+      box = ui_build_box_from_stringf(UI_BoxFlag_MouseClickable|UI_BoxFlag_KeyboardClickable|UI_BoxFlag_ClickToFocus|UI_BoxFlag_DrawSideLeft|
+                                      UI_BoxFlag_DisableFocusBorder|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBackground|(!!editing*UI_BoxFlag_Clip), "###row");
+    }
+    UI_Parent(box)
+    {
+      for EachIndex(i, row->depth)
+      {
+        ui_set_next_flags(UI_BoxFlag_DrawSideLeft);
+        ui_spacer(ui_em(1.f, 1.f));
+      }
+      F32 opener = floor_f32(size*2.f);
+      if(row->opens) UI_PrefWidth(ui_px(opener, 1.f)) UI_Flags(UI_BoxFlag_DrawSideLeft) UI_Focus(UI_FocusKind_Off)
+      { result.opens = ui_pressed(ui_expanderf(row->open, "expander")); }
+      else if(row->depth != 0) UI_Focus(UI_FocusKind_Off) { ui_set_next_flags(UI_BoxFlag_DrawSideLeft); ui_spacer(ui_px(opener, 1.f)); }
+      else { ui_spacer(ui_em(1.f, 1.f)); }
+
+      //- What it is.
+      if(row->control == UIShell_ListControl_Action)
+      {
+        UI_Flags(row->refused ? UI_BoxFlag_Disabled : 0) UI_FocusHot(UI_FocusKind_Off)
+        { result.runs = ui_clicked(ui_buttonf("%S###action", row->action)); }
+      }
+      else
+      {
+        UI_Box *texts = &ui_nil_box;
+        UI_WidthFill UI_ChildLayoutAxis(Axis2_Y) { texts = ui_build_box_from_stringf(0, "texts"); }
+        UI_Parent(texts) UI_Padding(ui_em(3.f, 0.f)) UI_WidthFill UI_HeightFill
+        {
+          DR_FStrList label = {0};
+          if(row->icon != 0)
+          {
+            uishell_list_row_text(&label, icons, RD_FontSlot_Icons, size, str8_lit("weak"), rd_icon_kind_text_table[row->icon]);
+            uishell_list_row_text(&label, font, RD_FontSlot_Main, size, str8_zero(), str8_lit("  "));
+          }
+          uishell_list_row_text(&label, font, RD_FontSlot_Main, size, str8_zero(), row->label);
+          if(row->detail.size != 0)
+          {
+            uishell_list_row_text(&label, font, RD_FontSlot_Main, size, str8_zero(), str8_lit("  "));
+            uishell_list_row_text(&label, font, RD_FontSlot_Main, size*0.9f, str8_lit("weak"), row->detail);
+          }
+          UI_Row { uishell_list_row_mark(ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero()), &label, row->query); }
+          if(row->about.size != 0 && height > size*3.5f) UI_Row
+          {
+            DR_FStrList about = {0};
+            uishell_list_row_text(&about, font, RD_FontSlot_Main, size*0.85f, str8_lit("weak"), row->about);
+            UI_FontSize(size*0.85f) { uishell_list_row_mark(ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero()), &about, row->query); }
+          }
+        }
+      }
+
+      //- Its value, or the field it is typed in.
+      if(editing)
+      {
+        RD_CellParams field = {0};
+        field.flags = RD_CellFlag_Border|RD_CellFlag_InRow|(!!row->code*RD_CellFlag_CodeContents);
+        field.cursor = row->field.cursor;
+        field.mark = row->field.mark;
+        field.edit_buffer = row->field.buffer;
+        field.edit_buffer_size = row->field.capacity;
+        field.edit_string_size_out = row->field.size;
+        UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*0.5f), 1.f)) RD_Font(row->code ? RD_FontSlot_Code : RD_FontSlot_Main)
+        {
+          if(tall) UI_Column UI_Padding(ui_em(1, 0)) UI_PrefHeight(ui_em(3.f, 1.f)) UI_CornerRadius(size*0.5f) { result.field = rd_cell(&field, str8_lit("###field")).box->key; }
+          else { result.field = rd_cell(&field, str8_lit("###field")).box->key; }
+        }
+        ui_spacer(ui_em(1.f, 1.f));
+      }
+      else if(sets) UI_FocusHot(UI_FocusKind_Off)
+      {
+        if(row->value.size != 0)
+        {
+          DR_FStrList value = {0};
+          if(row->code) RD_Font(RD_FontSlot_Code) { value = rd_fstrs_from_code_string(arena, 1, 0, ui_color_from_name(str8_lit("text")), row->value); }
+          else { uishell_list_row_text(&value, font, RD_FontSlot_Main, size, str8_lit("weak"), row->value); }
+          ui_spacer(ui_em(0.5f, 1.f));
+          ui_set_next_pref_width(ui_text_dim(size*0.5f, 1.f));
+          uishell_list_row_mark(ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero()), &value, row->query);
+        }
+        else if(row->control == UIShell_ListControl_Text)
+        { result.edits = uishell_list_row_button(RD_IconKind_Pencil, str8_lit("edit"), str8_zero()); }
+        if(row->reverts && uishell_list_row_button(RD_IconKind_Undo, str8_lit("revert"), str8_lit("Revert To Default"))) { result.reverts = 1; }
+        if(row->writes_code_default && uishell_list_row_button(RD_IconKind_Save, str8_lit("write_code_default"), str8_lit("Write To Source As New Default")))
+        { result.writes_code_default = 1; }
+        ui_spacer(ui_em(1.f, 1.f));
+        if(row->control == UIShell_ListControl_Switch || row->control == UIShell_ListControl_Slider)
+        {
+          F32 control = ceil_f32(size*1.75f), pad = ceil_f32((height - control)/2.f);
+          UI_TagF("weak") UI_PrefWidth(ui_children_sum(1.f)) UI_HeightFill UI_Column UI_Padding(ui_px(pad, 1.f)) UI_Row
+            UI_PrefHeight(ui_px(control, 1.f)) UI_CornerRadius(floor_f32(control/2.f - 1.f))
+          {
+            if(row->control == UIShell_ListControl_Switch)
+            {
+              result.moves = uishell_list_row_switch(box->key, row->along != 0, control);
+              if(result.moves) { result.along = row->along == 0; }
+            }
+            else UI_PrefWidth(ui_px(floor_f32(dim_2f32(outer->rect).x*0.3f), 0.f))
+            {
+              result.along = uishell_list_row_slider(row->along, control);
+              result.moves = result.along != row->along;
+            }
+          }
+          ui_spacer(ui_em(1.f, 1.f));
+        }
+      }
+
+      if(row->bindings.size != 0) UI_TagF("weak") RD_Font(RD_FontSlot_Main) UI_PermissionFlags(UI_PermissionFlag_Clicks)
+        UI_PrefWidth(ui_children_sum(1)) UI_Column UI_Padding(ui_px(height*0.2f, 1.f)) UI_HeightFill
+        UI_PrefWidth(ui_children_sum(1)) UI_Row UI_Padding(ui_em(1.f, 1.f))
+      { rd_cmd_binding_buttons(row->bindings, row->query, 1); }
+    }
+    result.row = ui_signal_from_box(box);
+  }
+  return result;
+}

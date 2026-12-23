@@ -58,7 +58,7 @@ pub enum Kind {
 pub struct Setting {
     pub name: &'static str,
     pub kind: Kind,
-    /// Its name in lists; empty: the host's display form of `name`.
+    /// Its name in lists.
     pub label: &'static str,
     pub description: &'static str,
     /// The switch beside it that must be on, or off, for lists to show it.
@@ -278,20 +278,9 @@ impl Settings {
     /// The value of the first level that has one, else the default. A value
     /// that isn't of the setting's type gives the default too.
     pub fn read<'a>(&'a mut self, query: &Query<'a>) -> Result<Reading<'a>, WrongType> {
-        let mut query = *query;
-        if query.own && !setting_of(&query).is_some_and(|setting| setting.inherited) {
-            let first = query.levels.iter().position(Option::is_some);
-            query.levels.iter_mut().enumerate().filter(|(n, _)| Some(*n) != first).for_each(|(_, text)| *text = None);
-        }
-        let default = default_of(&query)?;
-        let saved = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| Some((level, text.filter(|text| !text.is_empty())?)));
-        let Some((level, text)) = saved else {
-            return Ok(Reading { value: default, level: None, message: None });
-        };
-        if let Some(value) = parse(query.want, text) {
-            return Ok(Reading { value, level: Some(level), message: None });
-        }
-        Ok(Reading { value: default, level: None, message: self.report(&query, level, text, default) })
+        let (value, level, unreadable) = resolve(query)?;
+        let message = unreadable.and_then(|(level, text)| self.report(query, level, text, value));
+        Ok(Reading { value, level, message })
     }
 
     fn report(&mut self, query: &Query, level: Level, text: &str, default: Value) -> Option<&str> {
@@ -319,6 +308,44 @@ impl Settings {
         };
         Some(&self.message)
     }
+}
+
+/// A value, the level it came from, and what is saved when that can't be read.
+type Resolved<'a> = (Value<'a>, Option<Level>, Option<(Level, &'a str)>);
+
+fn resolve<'a>(query: &Query<'a>) -> Result<Resolved<'a>, WrongType> {
+    let mut query = *query;
+    if query.own && !setting_of(&query).is_some_and(|setting| setting.inherited) {
+        let first = query.levels.iter().position(Option::is_some);
+        query.levels.iter_mut().enumerate().filter(|(n, _)| Some(*n) != first).for_each(|(_, text)| *text = None);
+    }
+    let default = default_of(&query)?;
+    let saved = LEVELS.into_iter().zip(query.levels).find_map(|(level, text)| Some((level, text.filter(|text| !text.is_empty())?)));
+    let Some((level, text)) = saved else { return Ok((default, None, None)) };
+    Ok(match parse(query.want, text) {
+        Some(value) => (value, Some(level), None),
+        None => (default, None, Some((level, text))),
+    })
+}
+
+/// The value alone, with nothing reported; an empty text for a setting asked
+/// for as a type it isn't.
+pub fn value_of<'a>(query: &Query<'a>) -> Value<'a> {
+    resolve(query).map_or(Value::Text(""), |(value, ..)| value)
+}
+
+/// What the first level taking part has saved.
+pub fn own_saved<'a>(query: &Query<'a>) -> Option<&'a str> {
+    query.levels.into_iter().flatten().next().filter(|text| !text.is_empty())
+}
+
+/// The settings lists show for `scope`: those it inherits, then its own.
+pub fn listed(scope: &str) -> impl Iterator<Item = &'static Setting> {
+    let named = |name: &str| SCOPES.iter().find(|scope| scope.name == name);
+    let own = named(scope);
+    let parent = own.and_then(|scope| named(scope.inherits?));
+    let grandparent = parent.and_then(|scope| named(scope.inherits?));
+    [grandparent, parent, own].into_iter().flatten().flat_map(|scope| scope.settings).filter(|setting| setting.kind != Kind::Colors)
 }
 
 /// The scopes whose schemas may name the query's setting, in order.
@@ -379,7 +406,7 @@ fn look_default(query: &Query) -> Option<Value<'static>> {
     parse(query.want, text)
 }
 
-fn parse(want: Want, text: &str) -> Option<Value<'_>> {
+pub fn parse(want: Want, text: &str) -> Option<Value<'_>> {
     match want {
         Want::Switch => read_switch(text).map(Value::Switch),
         Want::Count => read_count(text).map(Value::Count),
