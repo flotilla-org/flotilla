@@ -3468,9 +3468,48 @@ mod tests {
     // Generated operations cover remints, daemon reconstruction gaps, reconciliation, source failures,
     // expiry, withdrawal, redelivery and in-flight refresh. Every step checks the delivered observation
     // through the real CredentialStore; card observation revisions are covered by the core observer's tests. The minter and
-    // RecordingRunner replace GitHub/subprocess I/O; storage and the clock are real in-memory ports.
-    #[hegel::test]
-    fn generated_capability_interleavings_preserve_observations(tc: hegel::TestCase) {
+    // RecordingRunner replace GitHub/subprocess I/O; storage and the clock are real ports.
+    //
+    // The operations only read the declarations, so one store holds them for every case. Hegel times
+    // a whole case as input generation, and opening a store waits for the disk: a store per case
+    // failed its TooSlow check on a busy machine (#5073).
+    #[test]
+    fn generated_capability_interleavings_preserve_observations() {
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("runtime");
+        let (engine, repo) = runtime.block_on(async {
+            let engine = EngineReads::open("root-a");
+            engine
+                .keyed::<CredentialSpec>()
+                .create(
+                    "flotilla",
+                    &InputMeta::builder().name("github".into()).build(),
+                    CredentialSpecSpec {
+                        consumer: CredentialConsumer::GithubApp {
+                            actor_login: None,
+                            installation_id: Some(1),
+                            installation_repository: None,
+                            permissions: Some(BTreeMap::from([("contents".into(), "write".into()), ("workflows".into(), "write".into())])),
+                        },
+                        source: CredentialSource::GithubApp { app_id_path: "/host/id".into(), private_key_path: "/host/key".into() },
+                        lifecycle: CredentialLifecycle::Refreshable,
+                        placement: Default::default(),
+                        authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
+                    },
+                )
+                .await
+                .expect("declaration");
+            let repo = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository spec");
+            engine
+                .keyed::<Repository>()
+                .create("flotilla", &InputMeta::builder().name(repo.key().to_string()).build(), repo.clone())
+                .await
+                .expect("repository");
+            (engine, repo)
+        });
+        hegel::Hegel::new(|tc| capability_interleaving_case(&tc, &engine, &repo)).run();
+    }
+
+    fn capability_interleaving_case(tc: &hegel::TestCase, engine: &EngineReads, repo: &RepositorySpec) {
         use hegel::generators as gs;
         let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(18));
         let operations = (0..count).map(|_| tc.draw(gs::integers::<usize>().min_value(0).max_value(8))).collect::<Vec<_>>();
@@ -3503,27 +3542,6 @@ mod tests {
                     })
                 }
             }
-            let engine = EngineReads::open("root-a");
-            engine
-                .keyed::<CredentialSpec>()
-                .create(
-                    "flotilla",
-                    &InputMeta::builder().name("github".into()).build(),
-                    CredentialSpecSpec {
-                        consumer: CredentialConsumer::GithubApp {
-                            actor_login: None,
-                            installation_id: Some(1),
-                            installation_repository: None,
-                            permissions: Some(BTreeMap::from([("contents".into(), "write".into()), ("workflows".into(), "write".into())])),
-                        },
-                        source: CredentialSource::GithubApp { app_id_path: "/host/id".into(), private_key_path: "/host/key".into() },
-                        lifecycle: CredentialLifecycle::Refreshable,
-                        placement: Default::default(),
-                        authorization_epoch: flotilla_resources::INITIAL_AUTHORIZATION_EPOCH,
-                    },
-                )
-                .await
-                .expect("declaration");
             let now: DateTime<Utc> = "2026-08-03T16:00:00Z".parse().expect("time");
             let clock = Arc::new(VirtualClock::new(now));
             let minter = Arc::new(Minter {
@@ -3536,7 +3554,7 @@ mod tests {
             let runner = Arc::new(RecordingRunner::default());
             let make_store = || {
                 CredentialStore::new_with_github_app_minter(
-                    reads(&engine),
+                    reads(engine),
                     "flotilla",
                     Arc::new(TestEnv::default()),
                     EnvironmentBag::new(),
@@ -3547,12 +3565,6 @@ mod tests {
             };
             let mut store = make_store();
             let refs = BTreeSet::from(["github".to_string()]);
-            let repo = RepositorySpec::remote("https://github.com/flotilla-org/flotilla").expect("repository spec");
-            engine
-                .keyed::<Repository>()
-                .create("flotilla", &InputMeta::builder().name(repo.key().to_string()).build(), repo.clone())
-                .await
-                .expect("repository");
             let scopes = BTreeMap::from([("github".into(), BTreeSet::from([repo.key()]))]);
             store.prepare_scoped("env", &refs, &scopes, runner.clone()).await.expect("launch delivery");
             let initial = store.credentials("env", &refs).await.expect("initial observation");
