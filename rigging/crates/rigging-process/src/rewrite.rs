@@ -15,7 +15,6 @@ use crate::{ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRu
 pub enum RefusableCall {
     SpawnLongLived,
     StreamLines,
-    RunWithInput,
     RunToFile,
     RunFromFile,
 }
@@ -26,7 +25,6 @@ impl RefusableCall {
         let unsupported = match self {
             Self::SpawnLongLived => "long-lived processes",
             Self::StreamLines => "line streams",
-            Self::RunWithInput => "stdin input",
             Self::RunToFile => "binary file reads",
             Self::RunFromFile => "binary file writes",
         };
@@ -174,7 +172,7 @@ impl<R: CommandRewrite> CommandRunner for R {
     }
 
     async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
-        let (command, arguments) = rewritten(self, Some(RefusableCall::RunWithInput), cmd, args).await?;
+        let (command, arguments) = rewritten(self, None, cmd, args).await?;
         self.inner().run_with_input(&command, &borrowed(&arguments), cwd, label, input).await
     }
 
