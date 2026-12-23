@@ -1,5 +1,5 @@
 use super::*;
-use crate::runtime::primitives::{turn_key, type_turn};
+use crate::runtime::primitives::{turn_key, type_turn, Typed};
 use flotilla_terminal::drafts::ComposerDrafts;
 
 #[tokio::test(start_paused = true)]
@@ -277,7 +277,10 @@ async fn a_keyed_turn_is_typed_once_unless_it_was_judged_lost() {
                 .screen_activity(ScreenActivity::Stable)
                 .build()])
             .await;
-        let outcome = type_turn(&pool, &ComposerDrafts::default(), None, "agent", "review", &messages, now).await.expect("an outcome");
+        let outcome =
+            type_turn(&pool, &ComposerDrafts::default(), None, "agent", Typed { text: "review", messages: &messages, prompt: None }, now)
+                .await
+                .expect("an outcome");
         let written = pool.inner.delivered.lock().await.len();
         let logged = logs.text();
         let repeat =

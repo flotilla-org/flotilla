@@ -55,6 +55,8 @@ use flotilla_crew::crew_capabilities::CardRecords;
 pub enum TerminalDeliveryOutcome {
     Deferred(&'static str),
     Confirmed,
+    /// The pool took it; whether the agent does is for its transcript to say.
+    Typed,
     Unconfirmed(TerminalDeliveryFailure),
     /// The pool had already accepted the turn's key, at `at_unix_ms` as it reports it, and wrote
     /// nothing: the turn was typed then.
@@ -242,6 +244,27 @@ pub(super) async fn submit_and_confirm(
     message: &str,
     key: &str,
 ) -> Result<TerminalDeliveryOutcome, String> {
+    let submitted = submit(pool, drafts, session_id, message, key).await?;
+    if submitted != TerminalDeliveryOutcome::Typed {
+        return Ok(submitted);
+    }
+    match session_busy_after_delivery_grace(pool, adapter, session_id).await {
+        Ok(true) => Ok(TerminalDeliveryOutcome::Confirmed),
+        result => {
+            warn!(%session_id, ?result, "message submission lacks stable evidence; holding without resending");
+            Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed))
+        }
+    }
+}
+
+/// Types `message` under `key`: never confirmed by what the screen then shows.
+pub(super) async fn submit(
+    pool: &dyn TerminalPool,
+    drafts: &ComposerDrafts,
+    session_id: &str,
+    message: &str,
+    key: &str,
+) -> Result<TerminalDeliveryOutcome, String> {
     // An abandoned draft is set aside in memory and typed back after the turn.
     let submission = drafts.guarded_deliver(pool, session_id, message, key).await;
     match submission {
@@ -275,13 +298,7 @@ pub(super) async fn submit_and_confirm(
             return Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed));
         }
     }
-    match session_busy_after_delivery_grace(pool, adapter, session_id).await {
-        Ok(true) => Ok(TerminalDeliveryOutcome::Confirmed),
-        result => {
-            warn!(%session_id, ?result, "message submission lacks stable evidence; holding without resending");
-            Ok(TerminalDeliveryOutcome::Unconfirmed(TerminalDeliveryFailure::SubmissionUnconfirmed))
-        }
-    }
+    Ok(TerminalDeliveryOutcome::Typed)
 }
 
 /// A terminal context names the Vessel resource, while admission pins use its

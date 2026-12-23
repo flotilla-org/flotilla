@@ -283,7 +283,8 @@ pub enum DropReason {
     #[store(code = "cu")]
     ConsumerUnreachable { by: Address, authority: Address },
     /// The service the request asked could not do it; `detail` is the service's own reason
-    /// (#4478). Its gate is the service's published delivery failure.
+    /// (#4478). Its gate is the service's published delivery failure. Of a turn typed to a crew,
+    /// its receipt could not be confirmed, for `detail`: never proof that no turn happened.
     #[store(code = "fa")]
     Failed { detail: Text },
 }

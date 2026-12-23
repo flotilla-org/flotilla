@@ -36,6 +36,7 @@ mod tasks;
 mod tender_events;
 pub(crate) mod tender_link;
 mod terminal;
+mod typed_prompt;
 mod vessel_requests_controller;
 use flotilla_resources::launch_name::LaunchName;
 use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};

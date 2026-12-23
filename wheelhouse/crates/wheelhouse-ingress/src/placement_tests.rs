@@ -45,7 +45,7 @@ fn automation_ids_read_back_as_what_their_parts_name(tc: TestCase) {
     let row = draw_key(&tc);
     let number = tc.draw(gs::integers::<u64>());
     let previous = tc.draw(gs::booleans());
-    let kind = tc.draw(gs::integers::<u32>().max_value(PLACEMENT_TAB + 1));
+    let kind = tc.draw(gs::integers::<u32>().max_value(PLACEMENT_MARK + 1));
     let parts = IdParts { owner: owner_code, id: id.to_bytes(), key: &key, previous, number, row: &row, other: other.to_bytes() };
     let formatted = parts.automation_id(kind);
     assert_eq!(formatted.is_some(), parts.names(kind));
@@ -64,11 +64,12 @@ fn automation_ids_read_back_as_what_their_parts_name(tc: TestCase) {
         PLACEMENT_VIEW => owner.map(|owner| ViewAddress { owner, key: key.clone(), previous }.automation_id()),
         PLACEMENT_TAB if keyless => None,
         PLACEMENT_TAB => owner.map(|owner| format!("{}/tab", ViewAddress { owner, key: key.clone(), previous }.automation_id())),
-        PLACEMENT_SECTION | PLACEMENT_ROW | PLACEMENT_CARD | PLACEMENT_OVERLAY if keyless => None,
+        PLACEMENT_SECTION | PLACEMENT_ROW | PLACEMENT_CARD | PLACEMENT_OVERLAY | PLACEMENT_MARK if keyless => None,
         PLACEMENT_SECTION => Some(format!("window/{id}/section/{key}")),
         PLACEMENT_ROW => Some(format!("window/{id}/section/{key}/row/{row}")),
         PLACEMENT_CARD => Some(format!("window/{id}/card/{key}")),
         PLACEMENT_OVERLAY => Some(format!("window/{id}/overlay/{key}")),
+        PLACEMENT_MARK => Some(format!("window/{id}/overview/mark/{key}")),
         PLACEMENT_TILE => Some(format!("window/{id}/overview/tile/{other}")),
         _ => None,
     };
@@ -220,7 +221,7 @@ fn a_record_that_cant_be_read_is_left_out_and_the_rest_placed() {
     let records = [
         record(PLACEMENT_WINDOW, parts("", ""), PLACEMENT_ROOT, std::ptr::null()),
         record(PLACEMENT_ROW, parts("r", "k"), 0, &unknown_role),
-        record(PLACEMENT_TAB + 1, parts("", ""), 0, std::ptr::null()),
+        record(PLACEMENT_MARK + 1, parts("", ""), 0, std::ptr::null()),
         record(PLACEMENT_CARD, parts("under-no-kind", ""), 2, std::ptr::null()),
         record(PLACEMENT_SECTION, parts("", ""), 0, std::ptr::null()),
         record(PLACEMENT_SECTION, not_utf8, 0, std::ptr::null()),

@@ -1,0 +1,169 @@
+{
+  "selected": 0,
+  "presentations": [
+    {
+      "name": "Projects",
+      "levels": [
+        {
+          "by": "project",
+          "profile": "Grid"
+        },
+        {
+          "by": "convoy",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Strip"
+    },
+    {
+      "name": "Roles",
+      "levels": [
+        {
+          "by": "kind",
+          "profile": "Grid"
+        },
+        {
+          "by": "status",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Live"
+    },
+    {
+      "name": "Triage",
+      "levels": [
+        {
+          "by": "attention",
+          "profile": "Grid"
+        },
+        {
+          "by": "kind",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Cards"
+    },
+    {
+      "name": "Activity",
+      "levels": [
+        {
+          "by": "attention",
+          "profile": "Rows"
+        },
+        {
+          "by": "kind",
+          "profile": "Strip"
+        },
+        {
+          "by": "status",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Grid"
+    },
+    {
+      "name": "By role",
+      "levels": [
+        {
+          "by": "kind",
+          "profile": "Grid"
+        }
+      ],
+      "members": "Grid"
+    }
+  ],
+  "catalog": {
+    "defs": {
+      "groups": {
+        "built-in": {
+          "Grid": {
+            "layout": "grid"
+          },
+          "Rows": {
+            "layout": "rows"
+          },
+          "Strip": {
+            "layout": "strip"
+          }
+        }
+      },
+      "members": {
+        "built-in": {
+          "Grid": {
+            "layout": "grid"
+          },
+          "Rows": {
+            "layout": "rows"
+          },
+          "Strip": {
+            "layout": "strip"
+          },
+          "Live": {
+            "layout": "grid",
+            "itemProfile": "Live"
+          },
+          "Cards": {
+            "layout": "grid",
+            "itemProfile": "Cards"
+          },
+          "Chips": {
+            "layout": "grid",
+            "itemProfile": "Chips"
+          }
+        }
+      },
+      "item": {
+        "generic": {
+          "built-in": {
+            "Live": {
+              "rank": "live-preview>card>chip",
+              "preview": true
+            },
+            "Cards": {
+              "rank": "card>chip"
+            },
+            "Chips": {
+              "rank": "chip"
+            }
+          }
+        },
+        "convoy": {
+          "built-in": {
+            "Live": {
+              "rank": "live-preview>card>chip",
+              "preview": true
+            },
+            "Cards": {
+              "rank": "card>chip"
+            },
+            "Chips": {
+              "rank": "chip"
+            }
+          }
+        },
+        "vessel": {
+          "built-in": {
+            "Live": {
+              "rank": "live-preview>card>chip",
+              "preview": true
+            },
+            "Cards": {
+              "rank": "card>chip"
+            },
+            "Chips": {
+              "rank": "chip"
+            }
+          }
+        }
+      }
+    },
+    "defaults": {
+      "item": {
+        "built-in": {
+          "profile": "Live"
+        }
+      }
+    },
+    "order": {}
+  }
+}

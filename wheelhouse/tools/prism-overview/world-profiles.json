@@ -1,0 +1,4 @@
+{
+  "3D Scatter": {"layout":"scatter","projection":"scatter3d","bindings.x":"sum(prs)","bindings.y":"sum(spend)","bindings.z":"count"},
+  "Islands": {"layout":"scatter","projection":"islands","bindings.x":"sum(prs)","bindings.y":"sum(spend)"}
+}

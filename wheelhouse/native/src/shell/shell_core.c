@@ -14739,6 +14739,7 @@ rd_frame(void)
       B32 presented = w->render_ready;
       RD_SurfaceDrawnMarks drawn = presented ? (RD_SurfaceDrawnMarks){0} : rd_window_surface_drawn_marks(scratch.arena, w);
       rd_window_frame();
+      if(rd_state->frame_replay.inspect_window) { rd_state->frame_replay.inspect_window(w); }
       if(!presented) { rd_window_surface_drawn_marks_restore(w, drawn); }
       // The palette's command needs a window's UI, so it waits for the first
       // window to build.

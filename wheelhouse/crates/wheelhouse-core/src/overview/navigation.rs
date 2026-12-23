@@ -33,12 +33,26 @@ impl BranchMotion {
     }
 }
 
+/// A partially visited branch can still contribute to the camera and lift
+/// after another gesture. Occurrences belong to their original parent.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Contribution {
+    pub branch: u64,
+    parent: u64,
+    pub weight: f32,
+}
+
+/// Empty for an ordinary flight. Shared by all readers until the next move.
+pub type Departure = Option<std::sync::Arc<[Contribution]>>;
+
 #[derive(Default)]
 pub struct Navigation {
     pose: SpatialPose,
     path: Vec<u64>,
     last_ms: f64,
     transition: BranchMotion,
+    departure: Departure,
+    previous_parent: u64,
     fitted: bool,
     revision: u64,
     press: Option<Press>,
@@ -64,6 +78,7 @@ struct Press {
 impl Navigation {
     pub fn reset(&mut self) {
         self.path.clear();
+        self.departure = None;
         self.pose.branch = 0;
         self.pose.previous = 0;
         self.transition = BranchMotion::SETTLED;
@@ -72,6 +87,10 @@ impl Navigation {
 
     pub fn pose(&self) -> SpatialPose {
         SpatialPose { blend: self.transition.blend(), ..self.pose }
+    }
+
+    pub fn sample(&self) -> (SpatialPose, Departure) {
+        (self.pose(), self.departure.clone())
     }
 
     pub fn matches_revision(&self, revision: u64) -> bool {
@@ -110,7 +129,10 @@ impl Navigation {
             let lost_departure = previous != 0
                 && !self.path.contains(&previous)
                 && !scene.branches().iter().any(|b| b.group == self.pose.target && b.id == previous && b.parent == parent);
-            if valid != self.path.len() || lost_departure {
+            let lost_origin = self.departure.iter().flat_map(|d| d.iter()).any(|c| {
+                c.branch != 0 && !scene.branches().iter().any(|b| b.group == self.pose.target && b.id == c.branch && b.parent == c.parent)
+            });
+            if valid != self.path.len() || lost_departure || lost_origin {
                 self.path.truncate(valid);
                 self.pose.branch = self.path.last().copied().unwrap_or(0);
                 self.pose.previous = 0;
@@ -134,23 +156,47 @@ impl Navigation {
             self.pose.focus = target;
             self.transition = BranchMotion::SETTLED;
         }
+        if !self.transition.moving() {
+            self.departure = None;
+        }
         if (target - self.pose.focus).abs() < 0.002 {
             self.pose.focus = target;
         }
     }
 
-    fn transition(&mut self) {
+    fn transition(&mut self, next: u64) {
+        let parent = self.path.iter().rev().nth(1).copied().unwrap_or(self.pose.target);
+        // Sample at the input edge, independent of worker cadence. Coalesce
+        // revisits so repeated reversals cannot grow an event history.
+        if self.transition.moving() {
+            let t = self.transition.blend();
+            let mut start = match self.departure.take() {
+                Some(origin) => origin.to_vec(),
+                None => vec![Contribution { branch: self.pose.previous, parent: self.previous_parent, weight: 1. }],
+            };
+            for c in &mut start {
+                c.weight *= 1. - t;
+            }
+            if let Some(c) = start.iter_mut().find(|c| c.branch == self.pose.branch) {
+                c.weight += t;
+            } else {
+                start.push(Contribution { branch: self.pose.branch, parent, weight: t });
+            }
+            self.departure = Some(start.into());
+        }
+        self.previous_parent = parent;
         self.pose.previous = self.pose.branch;
-        self.pose.branch = self.path.last().copied().unwrap_or(0);
+        self.pose.branch = next;
         self.press = None;
         self.transition = BranchMotion::default();
     }
 
     pub fn up(&mut self) -> bool {
-        if self.path.pop().is_none() {
+        if self.path.is_empty() {
             return false;
         }
-        self.transition();
+        self.transition(self.path.iter().rev().nth(1).copied().unwrap_or(0));
+        self.path.pop();
         true
     }
 
@@ -166,8 +212,8 @@ impl Navigation {
         let dest = scene.destination(self.revision, parent, group, cluster, item)?;
         if let Destination::Branch(id) = dest {
             if !inspect {
+                self.transition(id);
                 self.path.push(id);
-                self.transition();
             }
         }
         Some(dest)

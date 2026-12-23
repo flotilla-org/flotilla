@@ -36,7 +36,7 @@ mod source;
 mod stream;
 
 pub use flotilla_agent_connector::{MemoryKey, StreamKey};
-pub use follow::{Follow, Followed, Listed, ListedKind, VesselFiles};
+pub use follow::{transcripts, Follow, Followed, Listed, ListedKind, VesselFiles};
 pub use memory::{newest_memory, Memory, MemoryFile};
 pub use page::{list, read_page, summary, Cursor, Page, Part, StreamSummary};
 pub use read::{read, Generation, ReadError};

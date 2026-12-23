@@ -304,7 +304,7 @@ impl Home<'_> {
     /// `thread`'s transcript as the home holds it; none where it holds none.
     async fn transcript(&self, thread: &ThreadId) -> Result<Option<String>, String> {
         let (Some(path), Some(log)) = (self.path, self.log) else { return Err("the launch names no harness home".into()) };
-        if !self.agent.follows_files() {
+        if self.agent.follows_files() != Ok(true) {
             return Err("the vessel's agent lists no files".into());
         }
         if self.agent.stat(path).await?.is_none() {

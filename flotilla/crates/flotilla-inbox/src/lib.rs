@@ -110,6 +110,11 @@ pub struct Pending {
 /// means this sender has no supervisor. The address also names its inbox.
 pub trait Supervision: Send + Sync {
     fn supervisor(&self, sender: &Address) -> Option<Address>;
+    /// Who is told that a message `sender` sent was typed and never confirmed: a person who sent it
+    /// themselves too, since only they know whether to send it again.
+    fn told_unconfirmed(&self, sender: &Address) -> Option<Address> {
+        self.supervisor(sender)
+    }
     /// The declared role acting for the system at this home.
     fn system_sender(&self) -> Address;
 }
@@ -177,6 +182,8 @@ pub trait InboxBackend: Send + Sync {
 /// A dead letter's id prefix; its id is a digest of the dropped message, so a
 /// retried reaction names the same dead letter.
 const DEAD_LETTER_PREFIX: &str = "dead-letter-";
+/// The id prefix of one that tells of a message typed and never confirmed.
+const UNCONFIRMED_PREFIX: &str = "dead-letter-unconfirmed-";
 
 /// A keyed send's address (ADR 0066 §4): the digest of its inbox, sender and
 /// key, so a repeated key names the same message.
@@ -203,14 +210,26 @@ pub fn message_address(inbox: &Address, id: &str) -> Result<MessageId, Error> {
 
 /// The dead letter a supervisor's inbox receives for `message`.
 pub fn dead_letter_name(supervisor: &Address, message: &str) -> Result<MessageId, Error> {
+    dead_letter_id(supervisor, DEAD_LETTER_PREFIX, message)
+}
+
+fn dead_letter_id(told: &Address, prefix: &str, message: &str) -> Result<MessageId, Error> {
     let digest = flotilla_address::message_record_name(message, "", "dead-letter");
-    message_address(supervisor, &format!("{DEAD_LETTER_PREFIX}{}", &digest["message-".len()..]))
+    message_address(told, &format!("{prefix}{}", &digest["message-".len()..]))
 }
 
 fn is_dead_letter(message: &str) -> bool {
-    message
-        .parse::<Address>()
-        .is_ok_and(|address| address.kind() == flotilla_address::Kind::Message && address.name().starts_with(DEAD_LETTER_PREFIX))
+    has_id_prefix(message, DEAD_LETTER_PREFIX)
+}
+
+/// Whether `message` is a dead letter about a message typed and never confirmed: each tells of its
+/// own message, which only a person can send again.
+pub fn tells_unconfirmed(message: &str) -> bool {
+    has_id_prefix(message, UNCONFIRMED_PREFIX)
+}
+
+fn has_id_prefix(message: &str, prefix: &str) -> bool {
+    message.parse::<Address>().is_ok_and(|address| address.kind() == flotilla_address::Kind::Message && address.name().starts_with(prefix))
 }
 
 /// The inbox the message that dead letter `message` tells of was sent to; none for any other
@@ -222,10 +241,21 @@ pub fn undelivered_to(message: &str, spec: &MessageSpec) -> Option<Address> {
 /// How much of an undelivered message its dead letter quotes.
 const QUOTED_CHARS: usize = 200;
 
+/// Whether `message`, dropped, was typed to a crew that never confirmed it: a request fails by its
+/// service's own word, prose only so.
+fn typed_unconfirmed(message: &Resource<Message>) -> bool {
+    matches!(message.state().drop_reason(), Some(DropReason::Failed { .. })) && matches!(message.spec().body.value(), MessageBody::Text(_))
+}
+
 /// What a person reads of `message`, dropped undelivered: to whom it was, why, and how it began.
 fn dead_letter_text(message: &Resource<Message>) -> String {
     let spec = message.spec();
+    let mut outcome = "undeliverable";
     let why = match message.state().drop_reason() {
+        Some(DropReason::Failed { detail }) if typed_unconfirmed(message) => {
+            outcome = "unconfirmed";
+            detail.to_string()
+        }
         Some(DropReason::Failed { detail }) => format!("its receiver could not act on it: {detail}"),
         _ => match spec.unbound_after / 3_600_000_000 {
             0 => "no session holds that inbox".to_owned(),
@@ -240,7 +270,7 @@ fn dead_letter_text(message: &Resource<Message>) -> String {
     if quoted.len() < said.len() {
         quoted.push('…');
     }
-    format!("Message undeliverable.\nTo: {}\nFrom: {}\nWhy: {why}\nIt began: {quoted}", spec.inbox, spec.sender)
+    format!("Message {outcome}.\nTo: {}\nFrom: {}\nWhy: {why}\nIt began: {quoted}", spec.inbox, spec.sender)
 }
 
 struct GateWorld {
@@ -1011,8 +1041,12 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
     fn dead_letter(&self, state: &mut State<L>, message: &str) -> Result<(), Error> {
         let resource = state.resident.get(message).expect("dropped");
         let sender = &resource.spec().sender;
-        if let Some(supervisor) = self.supervision.supervisor(sender).filter(|supervisor| supervisor != sender) {
-            let name = dead_letter_name(&supervisor, message)?;
+        let (told, prefix) = match typed_unconfirmed(resource) {
+            true => (self.supervision.told_unconfirmed(sender), UNCONFIRMED_PREFIX),
+            false => (self.supervision.supervisor(sender).filter(|supervisor| supervisor != sender), DEAD_LETTER_PREFIX),
+        };
+        if let Some(supervisor) = told {
+            let name = dead_letter_id(&supervisor, prefix, message)?;
             if state.resident.contains_key(&name) || state.home.log_mut().exists(&name)? {
                 return Ok(());
             }

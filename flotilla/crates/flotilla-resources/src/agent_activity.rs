@@ -334,7 +334,8 @@ pub fn crew_attention_reason(status: Option<&TerminalSessionStatus>, session: &s
     let status = status?;
     match status.phase {
         TerminalSessionPhase::Failed => status.message.clone(),
-        TerminalSessionPhase::Running if status.delivery_unconfirmed_since.is_none() => status.refusals_needing_attention(session),
+        TerminalSessionPhase::Running if status.delivery_unconfirmed_since.is_some() => status.message.clone(),
+        TerminalSessionPhase::Running => status.refusals_needing_attention(session),
         _ => None,
     }
 }

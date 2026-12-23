@@ -1,6 +1,7 @@
 //! Crew turns on the engine's delivery path (#3108). A turn typed without a busy signal is held,
-//! never retyped, until the crew's own record confirms the agent took it up: its AgentSession began
-//! working after the submission, or this daemon saw a prompt submitted or a tool called after it.
+//! never retyped, until the crew's own record confirms the agent took it up: Claude Code's
+//! transcript ([`claude_code_prompts`]), or for another harness, its AgentSession began working
+//! after the submission, or this daemon saw a prompt submitted or a tool called after it.
 //! A session's pending messages go in one turn;
 //! an operator's turn supersedes held system turns; cleat's refusal leaves the turn queued; an
 //! abandoned composer draft is set aside in memory and typed back after the turn; and delivery
@@ -14,6 +15,8 @@ use flotilla_state_machines::machines::agent_session::Activity;
 use flotilla_store::load_metrics::ControllerLoadMetrics;
 
 use super::*;
+mod claude_code_prompts;
+
 use crate::runtime::primitives::MessageDelivery;
 use crate::testkits::engine::{admit_convoy, engine};
 
@@ -35,6 +38,21 @@ struct EngineCrew {
 }
 
 async fn engine_crew(adapter: &str, pool: Arc<dyn TerminalPool>) -> EngineCrew {
+    engine_crew_running(&agent_launch(adapter), pool).await
+}
+
+/// The launch of an agent under `adapter` that names no harness home or version.
+fn agent_launch(adapter: &str) -> flotilla_resources::terminal_records::AgentLaunch {
+    flotilla_resources::terminal_records::AgentLaunch {
+        adapter: adapter.into(),
+        model: None,
+        stance: "trusted-implicit".into(),
+        home: None,
+        version: None,
+    }
+}
+
+async fn engine_crew_running(agent: &flotilla_resources::terminal_records::AgentLaunch, pool: Arc<dyn TerminalPool>) -> EngineCrew {
     let temp = TempDir::new().expect("tempdir");
     fs::write(temp.path().join("daemon.toml"), "machine_id = \"engine-turn-test\"\n").expect("daemon config");
     let config = Arc::new(ConfigStore::with_base(temp.path()));
@@ -47,19 +65,19 @@ async fn engine_crew(adapter: &str, pool: Arc<dyn TerminalPool>) -> EngineCrew {
     );
     let profile = build_local_profile(&daemon, &registry).await.expect("profile");
     ensure_host_direct_environment_exists(engine_environments(&daemon).reads.clone(), &profile).await.expect("environment");
-    let (convoy, launch) = launch_crew(&daemon, &profile, adapter, "turns", "agent").await;
+    let (convoy, launch) = launch_crew(&daemon, &profile, agent, "turns", "agent").await;
     designate_fleet(&daemon).await;
     let primitives = daemon.message_primitives();
     let state = runtime_state(&daemon, &config, &registry, &profile);
     EngineCrew { _temp: temp, daemon, state, primitives, launch, convoy, config, registry, profile }
 }
 
-/// Admits convoy `name` with a single `coder` crew and runs its agent, under `adapter`, as pool
+/// Admits convoy `name` with a single `coder` crew and runs `agent` as pool
 /// session `session` of the probe pool: the convoy's launch and the session's launch.
 async fn launch_crew(
     daemon: &Arc<InProcessDaemon>,
     profile: &LocalProvisioningProfile,
-    adapter: &str,
+    agent: &flotilla_resources::terminal_records::AgentLaunch,
     name: &str,
     session: &str,
 ) -> (String, String) {
@@ -73,8 +91,8 @@ async fn launch_crew(
         ),
     )
     .await;
-    let launch = request_crew_session(daemon, profile, adapter, &convoy, session);
-    run_crew_session(daemon, adapter, &launch, session);
+    let launch = request_crew_session(daemon, profile, &agent.adapter, &convoy, session);
+    run_crew_session(daemon, agent, &launch, session);
     (convoy, launch)
 }
 
@@ -86,11 +104,23 @@ fn request_crew_session(
     convoy: &str,
     session: &str,
 ) -> String {
+    request_crew_session_in(daemon, profile, &profile.host_direct_environment_name(), adapter, convoy, session)
+}
+
+/// [`request_crew_session`], in environment `environment`.
+fn request_crew_session_in(
+    daemon: &Arc<InProcessDaemon>,
+    profile: &LocalProvisioningProfile,
+    environment: &str,
+    adapter: &str,
+    convoy: &str,
+    session: &str,
+) -> String {
     // The crew's vessel holds its session, which runs its agent under pool session `session`.
     let vessel = engine(daemon).vessels.request(convoy, "work", &profile.host_id);
     engine(daemon).terminals.request(&flotilla_resources::terminal_records::TerminalLaunchRequest {
         session: session.into(),
-        environment: profile.host_direct_environment_name(),
+        environment: environment.into(),
         vessel: Some(vessel),
         role: "coder".into(),
         pool: "turn-probe".into(),
@@ -112,19 +142,12 @@ fn request_crew_session(
 
 /// Marks crew launch `launch` running its agent under pool session `session`, with its AgentSession
 /// as its first hook creates it.
-fn run_crew_session(daemon: &Arc<InProcessDaemon>, adapter: &str, launch: &str, session: &str) {
+fn run_crew_session(daemon: &Arc<InProcessDaemon>, agent: &flotilla_resources::terminal_records::AgentLaunch, launch: &str, session: &str) {
     daemon.message_primitives().sessions().ensure(launch, agent_session_request(), Timestamp(0)).expect("the launch's session");
-    let agent = flotilla_resources::terminal_records::AgentLaunch {
-        adapter: adapter.into(),
-        model: None,
-        stance: "trusted-implicit".into(),
-        home: None,
-        version: None,
-    };
     engine(daemon).terminals.ready(
         launch,
         session,
-        &flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent), ..Default::default() },
+        &flotilla_resources::terminal_records::TerminalLaunchFacts { agent: Some(agent.clone()), ..Default::default() },
     );
 }
 
@@ -247,12 +270,12 @@ enum Evidence {
 
 #[tokio::test(start_paused = true)]
 async fn a_held_turn_is_confirmed_when_the_agent_starts_working() {
-    assert!(held_turn_confirmed("claude-code", Evidence::Working).await);
+    assert!(held_turn_confirmed("codex", Evidence::Working).await);
 }
 
 #[tokio::test(start_paused = true)]
 async fn a_held_turn_of_an_agent_already_working_is_confirmed_by_its_prompt_submit() {
-    assert!(held_turn_confirmed("claude-code", Evidence::PromptSubmit).await);
+    assert!(held_turn_confirmed("codex", Evidence::PromptSubmit).await);
 }
 
 /// Holds one turn for crew `adapter`, reports `evidence`, and answers whether a delivery pass
@@ -299,7 +322,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
 #[tokio::test(start_paused = true)]
 async fn a_sessions_pending_messages_are_typed_as_one_turn() {
     let pool = lossy_pool();
-    let crew = engine_crew("claude-code", pool.clone()).await;
+    let crew = engine_crew("codex", pool.clone()).await;
     let agents = Arc::clone(crew.primitives.sessions());
     agents.observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     let mut delivery = crew.delivery();
@@ -366,7 +389,7 @@ async fn typing_pass_reads(idle: usize) -> flotilla_store::load_metrics::ReadCou
     let pool = lossy_pool();
     let crew = engine_crew("claude-code", pool.clone()).await;
     for n in 0..idle {
-        launch_crew(&crew.daemon, &crew.profile, "claude-code", &format!("idle-{n}"), &format!("idle-agent-{n}")).await;
+        launch_crew(&crew.daemon, &crew.profile, &agent_launch("claude-code"), &format!("idle-{n}"), &format!("idle-agent-{n}")).await;
     }
     let mut delivery = crew.delivery();
     passes(&mut delivery, 10).await;
@@ -435,12 +458,12 @@ async fn holders_follow_changes_to_the_sessions() {
         assert!(crew.delivered_to(convoy, name).await, "{name} is received by the crew's session");
     }
     let pool = lossy_pool();
-    let crew = engine_crew("claude-code", pool.clone()).await;
+    let crew = engine_crew("codex", pool.clone()).await;
     let mut delivery = crew.delivery();
     passes(&mut delivery, 5).await;
 
     // A crew started after delivery settled takes its turn.
-    let (later, first) = launch_crew(&crew.daemon, &crew.profile, "claude-code", "later", "later-agent").await;
+    let (later, first) = launch_crew(&crew.daemon, &crew.profile, &agent_launch("codex"), "later", "later-agent").await;
     crew.primitives.sessions().observe_screen(&first, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     received(&crew, &mut delivery, &pool, &later, &first, "to-first").await;
 
@@ -458,9 +481,9 @@ async fn holders_follow_changes_to_the_sessions() {
     assert!(ended.reading.ended.is_some(), "the ended launch's AgentSession is ended");
 
     // Its next launch takes the next turn, as a consumer of its own.
-    let second = request_crew_session(&crew.daemon, &crew.profile, "claude-code", &later, "later-agent");
+    let second = request_crew_session(&crew.daemon, &crew.profile, "codex", &later, "later-agent");
     assert_ne!(second, first, "a new launch of the session");
-    run_crew_session(&crew.daemon, "claude-code", &second, "later-agent");
+    run_crew_session(&crew.daemon, &agent_launch("codex"), &second, "later-agent");
     crew.primitives.sessions().observe_screen(&second, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     received(&crew, &mut delivery, &pool, &later, &second, "to-second").await;
     let receiver = agents.read(&second, None).expect("read").expect("the second launch's AgentSession");
@@ -500,7 +523,7 @@ async fn a_session_that_starts_and_ends_between_two_passes_leaves_no_live_agent_
     let mut delivery = crew.delivery();
     passes(&mut delivery, 5).await;
 
-    let (_, launch) = launch_crew(&crew.daemon, &crew.profile, "claude-code", "brief", "brief-agent").await;
+    let (_, launch) = launch_crew(&crew.daemon, &crew.profile, &agent_launch("claude-code"), "brief", "brief-agent").await;
     crate::agent_attention::record_agent_session(
         crew.daemon.lifecycle_reads(),
         &crew.primitives,
@@ -592,7 +615,11 @@ async fn turns_to_several_crews_are_typed_once_each_in_order() {
     let crew = engine_crew("claude-code", pool.clone()).await;
     let mut convoys = vec![crew.convoy.clone()];
     for n in 0..5 {
-        convoys.push(launch_crew(&crew.daemon, &crew.profile, "claude-code", &format!("crew-{n}"), &format!("crew-agent-{n}")).await.0);
+        convoys.push(
+            launch_crew(&crew.daemon, &crew.profile, &agent_launch("claude-code"), &format!("crew-{n}"), &format!("crew-agent-{n}"))
+                .await
+                .0,
+        );
     }
     let mut delivery = crew.delivery();
     passes(&mut delivery, 5).await;
@@ -622,7 +649,7 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
         let (dispatch, logs) = json_logs();
         let _logs = tracing::dispatcher::set_default(&dispatch);
         let pool = lossy_pool();
-        let crew = engine_crew("claude-code", pool.clone()).await;
+        let crew = engine_crew("codex", pool.clone()).await;
         let agents = Arc::clone(crew.primitives.sessions());
         agents.observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
         let mut delivery = crew.delivery();
@@ -633,8 +660,8 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
             crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
         }
         engine(&crew.daemon).terminals.exited(&crew.launch, "the agent exited");
-        let next = request_crew_session(&crew.daemon, &crew.profile, "claude-code", &crew.convoy, "agent");
-        run_crew_session(&crew.daemon, "claude-code", &next, "agent");
+        let next = request_crew_session(&crew.daemon, &crew.profile, "codex", &crew.convoy, "agent");
+        run_crew_session(&crew.daemon, &agent_launch("codex"), &next, "agent");
         // The next launch is prompted before anything is typed to it, as by its brief.
         crew.daemon.crew_progress().prompt_submit(&next, crew.now());
         passes(&mut delivery, 20).await;
@@ -658,7 +685,7 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
 async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_closed() {
     for closed in [true, false] {
         let pool = lossy_pool();
-        let crew = engine_crew("claude-code", pool.clone()).await;
+        let crew = engine_crew("codex", pool.clone()).await;
         crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
         let mut delivery = crew.delivery();
         crew.send("late-report", "system:turn-rules", MessageRelation::System, "wake").await;
@@ -683,7 +710,7 @@ async fn a_confirmed_turn_whose_message_ended_is_not_retried() {
     let (dispatch, logs) = json_logs();
     let _logs = tracing::dispatcher::set_default(&dispatch);
     let pool = lossy_pool();
-    let crew = engine_crew("claude-code", pool.clone()).await;
+    let crew = engine_crew("codex", pool.clone()).await;
     crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     let mut delivery = crew.delivery();
     crew.send("ended-turn", "system:turn-rules", MessageRelation::System, "wake").await;
@@ -767,7 +794,6 @@ async fn native_codex_hooks_confirm_a_held_turn_only_once_the_agent_takes_it_up(
 
 /// Sends one native Codex hook for session `agent` through the daemon's request dispatch.
 async fn codex_hook(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::SharedAgentStateStore, event: &str) {
-    let (_, parser) = flotilla_agent::parser_for_harness("codex").expect("parser");
     let native = match event {
         "session-start" => "SessionStart",
         "subagent-stop" => "SubagentStop",
@@ -783,7 +809,32 @@ async fn codex_hook(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::Share
         payload["agent_id"] = "child".into();
         payload["agent_type"] = "worker".into();
     }
-    let parsed = parser.parse_event(event, &serde_json::to_vec(&payload).expect("payload")).expect("hook");
+    send_hook(daemon, store, "codex", event, &payload).await;
+}
+
+/// Sends hook `event` of `harness`, with its `payload`, for session `agent` through the daemon's
+/// request dispatch.
+async fn send_hook(
+    daemon: &Arc<InProcessDaemon>,
+    store: &flotilla_agent::SharedAgentStateStore,
+    harness: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) {
+    send_hook_from(daemon, store, "agent", harness, event, payload).await;
+}
+
+/// [`send_hook`], from pool session `session`.
+async fn send_hook_from(
+    daemon: &Arc<InProcessDaemon>,
+    store: &flotilla_agent::SharedAgentStateStore,
+    session: &str,
+    harness: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) {
+    let (harness, parser) = flotilla_agent::parser_for_harness(harness).expect("parser");
+    let parsed = parser.parse_event(event, &serde_json::to_vec(payload).expect("payload")).expect("hook");
     tokio::time::advance(Duration::from_millis(1)).await;
     let response = crate::server::dispatch_request_with_state(
         daemon,
@@ -792,13 +843,13 @@ async fn codex_hook(daemon: &Arc<InProcessDaemon>, store: &flotilla_agent::Share
         flotilla_protocol::Request::AgentHook {
             event: flotilla_protocol::AgentHookEvent::builder()
                 .attachable_id(flotilla_agent::allocate_attachable_id())
-                .harness(flotilla_protocol::AgentHarness::Codex)
+                .harness(harness.clone())
                 .event_type(parsed.event_type.clone())
                 .maybe_session_id(parsed.session_id.clone())
                 .maybe_transcript_path(parsed.transcript_path.clone())
                 .native_codex_hook(parsed.native_codex_hook)
-                .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&flotilla_protocol::AgentHarness::Codex, event).map(str::to_owned))
-                .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: "agent".into() })
+                .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event).map(str::to_owned))
+                .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: session.into() })
                 .build(),
         },
     )
@@ -887,7 +938,7 @@ async fn message_delivery_runs_on_events_not_a_timer() {
         panic!("delivery keeps running passes with nothing to wake it");
     }
     let pool = lossy_pool();
-    let crew = engine_crew("claude-code", pool.clone()).await;
+    let crew = engine_crew("codex", pool.clone()).await;
     crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
     let metrics = Arc::new(ControllerLoadMetrics::default());
     let task = tokio::spawn(crew.delivery().run(Arc::clone(&metrics)));
@@ -951,7 +1002,7 @@ async fn a_turn_its_agent_finished_before_a_restart_is_received_after_it() {
             .screen_activity(ScreenActivity::Stable)
             .build()])
         .await;
-    let crew = engine_crew("claude-code", pool.clone()).await;
+    let crew = engine_crew("codex", pool.clone()).await;
     let agents = Arc::clone(crew.primitives.sessions());
     agents.observe(&crew.launch, Activity::Idle, "Stop".into(), EngineCrew::at(crew.now())).expect("idle before the turn");
     crew.send("restart-turn", "system:turn-rules", MessageRelation::System, "wake").await;
@@ -1049,7 +1100,7 @@ async fn a_message_waiting_on_a_crews_phase_settles_when_its_session_or_its_note
     let delivery = tokio::spawn(crew.delivery().run(Arc::new(ControllerLoadMetrics::default())));
     assert!(settled().await.is_empty(), "the crew has not started");
 
-    run_crew_session(&crew.daemon, "claude-code", &session, "watched-agent");
+    run_crew_session(&crew.daemon, &agent_launch("claude-code"), &session, "watched-agent");
     assert_eq!(settled().await, ["Working"], "its session runs");
 
     let stall = flotilla_resources::StalledCondition {

@@ -1,0 +1,17 @@
+{
+  "name": "Agent review",
+  "kinds": [
+    "agent"
+  ],
+  "levels": [
+    {
+      "by": "status",
+      "profile": "Grid"
+    },
+    {
+      "by": "host",
+      "profile": "Review"
+    }
+  ],
+  "members": "Review"
+}

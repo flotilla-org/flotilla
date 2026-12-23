@@ -1,0 +1,2313 @@
+{
+ "harness": "claude-code",
+ "version": "2.1.354",
+ "scenarios": {
+  "idle": [
+   {
+    "at": "2026-12-23T12:48:36.663Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000001.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.601Z",
+    "line": {
+     "parentUuid": null,
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000002",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nIdle message 1."
+     },
+     "uuid": "00000000-0000-4000-8000-000000000003",
+     "timestamp": "2026-12-23T12:49:31.601Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000002",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000001",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.619Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000001.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000002",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nIdle message 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.649Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000004",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000007",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000005",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000006",
+     "timestamp": "2026-12-23T12:49:31.649Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000001",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.670Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000001.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000002",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.720Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000008",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000009",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nIdle message 1."
+     },
+     "uuid": "00000000-0000-4000-8000-000000000010",
+     "timestamp": "2026-12-23T12:49:33.720Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000009",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 2
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000001",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.741Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000001.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000009",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nIdle message 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.754Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000011",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000014",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000012",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000013",
+     "timestamp": "2026-12-23T12:49:33.754Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000001",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.773Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000001",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000001.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000009",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ],
+  "absorbed_mid_turn": [
+   {
+    "at": "2026-12-23T12:49:27.560Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.590Z",
+    "line": {
+     "parentUuid": null,
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000016",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nTurn A. RUN[sleep 5]"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000017",
+     "timestamp": "2026-12-23T12:49:31.590Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000016",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.610Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTurn A. RUN[sleep 5]"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.649Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000018",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000021",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_000022",
+        "name": "Bash",
+        "input": {
+         "command": "sleep 5",
+         "description": "Wait"
+        }
+       }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "toolInputStreamMs": 1,
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000019",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000020",
+     "timestamp": "2026-12-23T12:49:31.649Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.664Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PreToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 5",
+      "description": "Wait"
+     },
+     "tool_use_id": "toolu_000022"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.725Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.728Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:49:33.728Z",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:34.851Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 2."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:34.853Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:49:34.853Z",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 2."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.698Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PostToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 5",
+      "description": "Wait"
+     },
+     "tool_response": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "tool_use_id": "toolu_000022",
+     "duration_ms": 5013
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.706Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "remove",
+     "timestamp": "2026-12-23T12:49:36.706Z",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 1.",
+     "reason": "absorbed_mid_turn",
+     "commandUuid": "00000000-0000-4000-8000-000000000023",
+     "deliveryId": "00000000-0000-4000-8000-000000000024"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.706Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "remove",
+     "timestamp": "2026-12-23T12:49:36.706Z",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 2.",
+     "reason": "absorbed_mid_turn",
+     "commandUuid": "00000000-0000-4000-8000-000000000025",
+     "deliveryId": "00000000-0000-4000-8000-000000000026"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.706Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000020",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000016",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "tool_use_id": "toolu_000022",
+        "type": "tool_result",
+        "content": "(Bash completed with no output)",
+        "is_error": false
+       }
+      ]
+     },
+     "uuid": "00000000-0000-4000-8000-000000000027",
+     "timestamp": "2026-12-23T12:49:36.702Z",
+     "toolUseResult": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "sandboxed": false,
+     "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000000020",
+     "toolResultScreened": false,
+     "permissionDecision": {
+      "decision": "accept",
+      "source": "config",
+      "reasonType": "mode"
+     },
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.706Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000028",
+     "isSidechain": false,
+     "attachment": {
+      "type": "queued_command",
+      "prompt": "[from the operator (supervisor)]\n\nWaiting message 1.",
+      "source_uuid": "00000000-0000-4000-8000-000000000023",
+      "delivery_id": "00000000-0000-4000-8000-000000000024",
+      "commandMode": "prompt",
+      "origin": {
+       "kind": "human"
+      },
+      "timestamp": "2026-12-23T12:49:33.708Z",
+      "humanTurn": true
+     },
+     "type": "attachment",
+     "uuid": "00000000-0000-4000-8000-000000000029",
+     "timestamp": "2026-12-23T12:49:33.708Z",
+     "rendered": [
+      {
+       "content": "<system-reminder>\nThe user sent a new message while you were working:\n[from the operator (supervisor)]\n\nWaiting message 1.\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>"
+      }
+     ],
+     "renderedRole": "system",
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.706Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000029",
+     "isSidechain": false,
+     "attachment": {
+      "type": "queued_command",
+      "prompt": "[from the operator (supervisor)]\n\nWaiting message 2.",
+      "source_uuid": "00000000-0000-4000-8000-000000000025",
+      "delivery_id": "00000000-0000-4000-8000-000000000026",
+      "commandMode": "prompt",
+      "origin": {
+       "kind": "human"
+      },
+      "timestamp": "2026-12-23T12:49:34.832Z",
+      "humanTurn": true
+     },
+     "type": "attachment",
+     "uuid": "00000000-0000-4000-8000-000000000030",
+     "timestamp": "2026-12-23T12:49:34.832Z",
+     "rendered": [
+      {
+       "content": "<system-reminder>\nThe user sent a new message while you were working:\n[from the operator (supervisor)]\n\nWaiting message 2.\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>"
+      }
+     ],
+     "renderedRole": "system",
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.719Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000031",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000034",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000032",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000033",
+     "timestamp": "2026-12-23T12:49:36.719Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000015",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.740Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000015",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000015.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000016",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ],
+  "taken_up_at_turn_end": [
+   {
+    "at": "2026-12-23T12:49:27.547Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.601Z",
+    "line": {
+     "parentUuid": null,
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000036",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nTurn B. TALK[5]"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000037",
+     "timestamp": "2026-12-23T12:49:31.601Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000036",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.612Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000036",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTurn B. TALK[5]"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.736Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000036",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 3."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.739Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:49:33.739Z",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 3."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:34.861Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000036",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 4."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:34.864Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:49:34.864Z",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 4."
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.652Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000038",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000041",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000039",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000040",
+     "timestamp": "2026-12-23T12:49:36.652Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.677Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000036",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.689Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "dequeue",
+     "timestamp": "2026-12-23T12:49:36.689Z",
+     "sessionId": "00000000-0000-4000-8000-000000000035"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.689Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "dequeue",
+     "timestamp": "2026-12-23T12:49:36.689Z",
+     "sessionId": "00000000-0000-4000-8000-000000000035"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.697Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000042",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000043",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nWaiting message 3."
+     },
+     "uuid": "00000000-0000-4000-8000-000000000044",
+     "timestamp": "2026-12-23T12:49:36.697Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "queued",
+     "sentAtMs": 1798030173719,
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000043",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 2
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.698Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000045",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000046",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nWaiting message 4."
+     },
+     "uuid": "00000000-0000-4000-8000-000000000047",
+     "timestamp": "2026-12-23T12:49:36.698Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "queued",
+     "sentAtMs": 1798030174842,
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000046",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 2
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.710Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000047",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000050",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000048",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000049",
+     "timestamp": "2026-12-23T12:49:36.710Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000035",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:36.732Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000035",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000035.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000046",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ],
+  "long_paste": [
+   {
+    "at": "2026-12-23T12:49:27.539Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.591Z",
+    "line": {
+     "parentUuid": null,
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000052",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "\n\n<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">\n"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000053",
+     "timestamp": "2026-12-23T12:49:31.591Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000052",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.609Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000052",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "\n\n<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">\n"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.648Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000054",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000057",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000055",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000056",
+     "timestamp": "2026-12-23T12:49:31.648Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:31.668Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000052",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.710Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000058",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000059",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nTurn C. RUN[sleep 4]"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000060",
+     "timestamp": "2026-12-23T12:49:33.710Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000059",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 2
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.729Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000059",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTurn C. RUN[sleep 4]"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.741Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000061",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000064",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_000065",
+        "name": "Bash",
+        "input": {
+         "command": "sleep 4",
+         "description": "Wait"
+        }
+       }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "toolInputStreamMs": 1,
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000062",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000063",
+     "timestamp": "2026-12-23T12:49:33.741Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:33.755Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000059",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PreToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 4",
+      "description": "Wait"
+     },
+     "tool_use_id": "toolu_000065"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:35.353Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000059",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:35.356Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:49:35.356Z",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "content": "<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.790Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000059",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PostToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 4",
+      "description": "Wait"
+     },
+     "tool_response": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "tool_use_id": "toolu_000065",
+     "duration_ms": 4013
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.797Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "remove",
+     "timestamp": "2026-12-23T12:49:37.797Z",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "content": "<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">",
+     "reason": "absorbed_mid_turn",
+     "commandUuid": "00000000-0000-4000-8000-000000000066",
+     "deliveryId": "00000000-0000-4000-8000-000000000067"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.797Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000063",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000059",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "tool_use_id": "toolu_000065",
+        "type": "tool_result",
+        "content": "(Bash completed with no output)",
+        "is_error": false
+       }
+      ]
+     },
+     "uuid": "00000000-0000-4000-8000-000000000068",
+     "timestamp": "2026-12-23T12:49:37.793Z",
+     "toolUseResult": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "sandboxed": false,
+     "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000000063",
+     "toolResultScreened": false,
+     "permissionDecision": {
+      "decision": "accept",
+      "source": "config",
+      "reasonType": "mode"
+     },
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.797Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000068",
+     "isSidechain": false,
+     "attachment": {
+      "type": "queued_command",
+      "prompt": "<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">",
+      "source_uuid": "00000000-0000-4000-8000-000000000066",
+      "delivery_id": "00000000-0000-4000-8000-000000000067",
+      "commandMode": "prompt",
+      "origin": {
+       "kind": "human"
+      },
+      "timestamp": "2026-12-23T12:49:35.336Z",
+      "humanTurn": true
+     },
+     "type": "attachment",
+     "uuid": "00000000-0000-4000-8000-000000000069",
+     "timestamp": "2026-12-23T12:49:35.336Z",
+     "rendered": [
+      {
+       "content": "<system-reminder>\nThe user sent a new message while you were working:\n<pasted_content id=\"8b1b\">\n[from the operator (supervisor)]\n\nLong message.\n- line 1 of a long test message, with `code` and a trailing space \n- line 2 of a long test message, with `code` and a trailing space \n- line 3 of a long test message, with `code` and a trailing space \n- line 4 of a long test message, with `code` and a trailing space \n- line 5 of a long test message, with `code` and a trailing space \n- line 6 of a long test message, with `code` and a trailing space \n- line 7 of a long test message, with `code` and a trailing space \n- line 8 of a long test message, with `code` and a trailing space \n- line 9 of a long test message, with `code` and a trailing space \n- line 10 of a long test message, with `code` and a trailing space \n- line 11 of a long test message, with `code` and a trailing space \n- line 12 of a long test message, with `code` and a trailing space \n- line 13 of a long test message, with `code` and a trailing space \n- line 14 of a long test message, with `code` and a trailing space \n- line 15 of a long test message, with `code` and a trailing space \n- line 16 of a long test message, with `code` and a trailing space \n- line 17 of a long test message, with `code` and a trailing space \n- line 18 of a long test message, with `code` and a trailing space \n- line 19 of a long test message, with `code` and a trailing space \n- line 20 of a long test message, with `code` and a trailing space \n- line 21 of a long test message, with `code` and a trailing space \n- line 22 of a long test message, with `code` and a trailing space \n- line 23 of a long test message, with `code` and a trailing space \n- line 24 of a long test message, with `code` and a trailing space \n- line 25 of a long test message, with `code` and a trailing space \n- line 26 of a long test message, with `code` and a trailing space \n- line 27 of a long test message, with `code` and a trailing space \n- line 28 of a long test message, with `code` and a trailing space \n- line 29 of a long test message, with `code` and a trailing space \n- line 30 of a long test message, with `code` and a trailing space \n- line 31 of a long test message, with `code` and a trailing space \n- line 32 of a long test message, with `code` and a trailing space \n- line 33 of a long test message, with `code` and a trailing space \n- line 34 of a long test message, with `code` and a trailing space \n- line 35 of a long test message, with `code` and a trailing space \n- line 36 of a long test message, with `code` and a trailing space \n- line 37 of a long test message, with `code` and a trailing space \n- line 38 of a long test message, with `code` and a trailing space \n- line 39 of a long test message, with `code` and a trailing space \n- line 40 of a long test message, with `code` and a trailing space \n\nLast line.\n</pasted_content id=\"8b1b\">\n\nThis is how Claude Code surfaces messages the user sends mid-turn — within the running turn, often alongside the next tool result, rather than as a separate conversation turn. Address the message above as you continue this turn.\n</system-reminder>"
+      }
+     ],
+     "renderedRole": "system",
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.809Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000070",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000073",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000071",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000072",
+     "timestamp": "2026-12-23T12:49:37.809Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000051",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:49:37.824Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000051",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000051.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000059",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ],
+  "taken_back": [
+   {
+    "at": "2026-12-23T12:49:27.541Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:35.684Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000075",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000076",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nTurn G. RUN[sleep 8]"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000077",
+     "timestamp": "2026-12-23T12:55:35.684Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000076",
+     "turnPosition": {
+      "promptIndex": 3,
+      "turnIndex": 3
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:35.782Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTurn G. RUN[sleep 8]"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:35.912Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000078",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000081",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_000082",
+        "name": "Bash",
+        "input": {
+         "command": "sleep 8",
+         "description": "Wait"
+        }
+       }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "toolInputStreamMs": 7,
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000079",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000080",
+     "timestamp": "2026-12-23T12:55:35.912Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:35.990Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PreToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 8",
+      "description": "Wait"
+     },
+     "tool_use_id": "toolu_000082"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:37.424Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTaken back 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:37.432Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:55:37.432Z",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "content": "[from the operator (supervisor)]\n\nTaken back 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:37.540Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTaken back 2."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:37.546Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T12:55:37.546Z",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "content": "[from the operator (supervisor)]\n\nTaken back 2."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:38.528Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "popAll",
+     "timestamp": "2026-12-23T12:55:38.528Z",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "content": "[from the operator (supervisor)]\n\nTaken back 1."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:38.528Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "popAll",
+     "timestamp": "2026-12-23T12:55:38.528Z",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "content": "[from the operator (supervisor)]\n\nTaken back 2."
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:44.095Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PostToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 8",
+      "description": "Wait"
+     },
+     "tool_response": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "tool_use_id": "toolu_000082",
+     "duration_ms": 8057
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:44.100Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000080",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000076",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "tool_use_id": "toolu_000082",
+        "type": "tool_result",
+        "content": "(Bash completed with no output)",
+        "is_error": false
+       }
+      ]
+     },
+     "uuid": "00000000-0000-4000-8000-000000000083",
+     "timestamp": "2026-12-23T12:55:44.100Z",
+     "toolUseResult": {
+      "stdout": "",
+      "stderr": "",
+      "interrupted": false,
+      "isImage": false,
+      "noOutputExpected": false
+     },
+     "sandboxed": false,
+     "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000000080",
+     "toolResultScreened": false,
+     "permissionDecision": {
+      "decision": "accept",
+      "source": "config",
+      "reasonType": "mode"
+     },
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:44.120Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000084",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000087",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000085",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000086",
+     "timestamp": "2026-12-23T12:55:44.120Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000074",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T12:55:44.152Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000074",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000074.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000076",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ],
+  "killed_while_queued_then_resumed": [
+   {
+    "at": "2026-12-23T13:01:15.695Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "startup",
+     "model": "claude-haiku-5-5"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:21.682Z",
+    "line": {
+     "parentUuid": null,
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000089",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nTurn H. RUN[sleep 30]"
+     },
+     "uuid": "00000000-0000-4000-8000-000000000090",
+     "timestamp": "2026-12-23T13:01:21.682Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000089",
+     "turnPosition": {
+      "promptIndex": 1,
+      "turnIndex": 1
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:21.724Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000089",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nTurn H. RUN[sleep 30]"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:21.792Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000091",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000094",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "tool_use",
+        "id": "toolu_000095",
+        "name": "Bash",
+        "input": {
+         "command": "sleep 30",
+         "description": "Wait"
+        }
+       }
+      ],
+      "stop_reason": "tool_use",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "toolInputStreamMs": 1,
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000092",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000093",
+     "timestamp": "2026-12-23T13:01:21.792Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:21.816Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000089",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "PreToolUse",
+     "tool_name": "Bash",
+     "tool_input": {
+      "command": "sleep 30",
+      "description": "Wait"
+     },
+     "tool_use_id": "toolu_000095"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:23.322Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000089",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 8."
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:23.325Z",
+    "line": {
+     "type": "queue-operation",
+     "operation": "enqueue",
+     "timestamp": "2026-12-23T13:01:23.325Z",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "content": "[from the operator (supervisor)]\n\nWaiting message 8."
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:24.412Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000093",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000096",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": [
+       {
+        "type": "tool_result",
+        "content": "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]",
+        "is_error": true,
+        "tool_use_id": "toolu_000095"
+       }
+      ]
+     },
+     "uuid": "00000000-0000-4000-8000-000000000097",
+     "timestamp": "2026-12-23T13:01:24.412Z",
+     "toolUseResult": "[Tool call interrupted: the session ended before this call's result was recorded, so its outcome is unknown. Check whether it took effect before relying on it or running it again.]",
+     "toolDenialKind": "interrupted",
+     "toolCallEnded": "end_unknown",
+     "sourceToolAssistantUUID": "00000000-0000-4000-8000-000000000093",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:24.413Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000097",
+     "isSidechain": false,
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000098",
+     "timestamp": "2026-12-23T13:01:24.413Z",
+     "message": {
+      "diagnostics": null,
+      "id": "00000000-0000-4000-8000-000000000099",
+      "container": null,
+      "model": "<synthetic>",
+      "role": "assistant",
+      "stop_details": null,
+      "stop_reason": "stop_sequence",
+      "stop_sequence": "",
+      "type": "message",
+      "usage": {
+       "output_tokens_details": null,
+       "input_tokens": 0,
+       "output_tokens": 0,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": null,
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": null,
+       "iterations": null,
+       "speed": null,
+       "fallback_credit": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "No response requested."
+       }
+      ],
+      "context_management": null
+     },
+     "isApiErrorMessage": false,
+     "madeBy": "other",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:24.493Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "hook_event_name": "SessionStart",
+     "source": "resume",
+     "seconds_since_last_response": 3,
+     "context_tokens": 6,
+     "prompt_cache_likely_expired": false,
+     "estimated_cache_write_usd": 0
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:30.404Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000098",
+     "isSidechain": false,
+     "promptId": "00000000-0000-4000-8000-000000000096",
+     "type": "user",
+     "message": {
+      "role": "user",
+      "content": "[from the operator (supervisor)]\n\nWaiting message 8."
+     },
+     "uuid": "00000000-0000-4000-8000-000000000100",
+     "timestamp": "2026-12-23T13:01:30.404Z",
+     "permissionMode": "bypassPermissions",
+     "origin": {
+      "kind": "human"
+     },
+     "promptSource": "typed",
+     "turnOrigin": "human",
+     "turnPromptId": "00000000-0000-4000-8000-000000000096",
+     "turnPosition": {
+      "promptIndex": 2,
+      "turnIndex": 2
+     },
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:30.433Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000096",
+     "permission_mode": "bypassPermissions",
+     "hook_event_name": "UserPromptSubmit",
+     "prompt": "[from the operator (supervisor)]\n\nWaiting message 8."
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:30.471Z",
+    "line": {
+     "parentUuid": "00000000-0000-4000-8000-000000000101",
+     "isSidechain": false,
+     "message": {
+      "id": "msg_000104",
+      "type": "message",
+      "role": "assistant",
+      "model": "claude-haiku-5-5",
+      "content": [
+       {
+        "type": "text",
+        "text": "ok "
+       }
+      ],
+      "stop_reason": "end_turn",
+      "stop_sequence": null,
+      "usage": {
+       "input_tokens": 1,
+       "cache_creation_input_tokens": 0,
+       "cache_read_input_tokens": 0,
+       "output_tokens": 5,
+       "output_tokens_details": {
+        "thinking_tokens": 0
+       },
+       "server_tool_use": {
+        "web_search_requests": 0,
+        "web_fetch_requests": 0
+       },
+       "service_tier": "standard",
+       "cache_creation": {
+        "ephemeral_1h_input_tokens": 0,
+        "ephemeral_5m_input_tokens": 0
+       },
+       "inference_geo": "",
+       "iterations": [],
+       "speed": "standard",
+       "fallback_credit": null
+      },
+      "stop_details": null
+     },
+     "apiBlockIndex": 0,
+     "requestRef": "00000000-0000-4000-8000-000000000102",
+     "requestedModel": "claude-haiku-5-5",
+     "promptCacheRequested": "5m",
+     "type": "assistant",
+     "uuid": "00000000-0000-4000-8000-000000000103",
+     "timestamp": "2026-12-23T13:01:30.471Z",
+     "effort": "medium",
+     "perTurnEffort": "medium",
+     "madeBy": "model",
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "userType": "external",
+     "entrypoint": "cli",
+     "cwd": "/workspace",
+     "sessionId": "00000000-0000-4000-8000-000000000088",
+     "version": "2.1.354"
+    }
+   },
+   {
+    "at": "2026-12-23T13:01:30.494Z",
+    "hook": {
+     "session_id": "00000000-0000-4000-8000-000000000088",
+     "transcript_path": "/home/crew/projects/-workspace/00000000-0000-4000-8000-000000000088.jsonl",
+     "cwd": "/workspace",
+     "prompt_id": "00000000-0000-4000-8000-000000000096",
+     "permission_mode": "bypassPermissions",
+     "effort": {
+      "level": "medium"
+     },
+     "model": "claude-haiku-5-5",
+     "context_window": {
+      "context_window_size": 1000000
+     },
+     "hook_event_name": "Stop",
+     "stop_hook_active": false,
+     "last_assistant_message": "ok",
+     "background_tasks": [],
+     "session_crons": []
+    }
+   }
+  ]
+ }
+}

@@ -4,6 +4,7 @@
 //! input, and draws the scene through `camera` (docs/design/overview-scene.md).
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use binnacle_group::items::ItemId;
 
@@ -68,8 +69,8 @@ pub struct OverviewWindow {
     facts: BTreeMap<String, Facts>,
     document: Option<Document>,
     captions: Vec<Caption>,
+    caption_order: OnceLock<Vec<usize>>,
     metrics: Vec<Metrics>,
-
     /// How much of the window's overview is opened, and the clusters it
     /// opened last, by group and cluster key, with the camera and region
     /// width it chose for.
@@ -218,8 +219,8 @@ impl OverviewWindow {
             facts: Default::default(),
             document: None,
             captions: vec![],
+            caption_order: OnceLock::new(),
             metrics: vec![],
-
             budget: Budget::default(),
             opened: BTreeSet::new(),
             views: BTreeMap::new(),
@@ -257,6 +258,9 @@ impl OverviewWindow {
     /// cut.
     pub fn set_view_mode(&mut self, mode: ViewMode, now_ms: f64) {
         if self.options.mode != mode {
+            if self.document.is_some() {
+                self.views.clear();
+            }
             self.options.mode = mode;
             self.relayout(now_ms);
         }
@@ -677,6 +681,9 @@ impl OverviewWindow {
 
     pub fn set_document(&mut self, document: Option<Document>, now_ms: f64) {
         if self.document != document {
+            if self.options.mode == ViewMode::Grid && self.document.is_some() != document.is_some() {
+                self.views.clear();
+            }
             self.document = document;
             self.content_version += 1;
             self.relayout(now_ms);
@@ -687,16 +694,37 @@ impl OverviewWindow {
     }
     /// Ordinary groups have no document captions. Preserve each child
     /// occurrence for spatial navigation, including collapsed children.
-    pub(super) fn plain_branches(&self) -> impl Iterator<Item = (u64, u64)> + '_ {
-        let ordinary = self.document.is_none() || self.options.mode != ViewMode::Grid;
+    pub fn plain_branches(&self) -> impl Iterator<Item = (usize, u64, u64, &str)> {
+        let ordinary = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid).is_none();
         let groups = if ordinary { self.layout.groups.as_slice() } else { &[] };
-        groups.iter().flat_map(|group| group.clusters.iter().filter_map(move |c| (c.id.0 != group.id).then_some((group.id, c.id.0))))
+        groups.iter().enumerate().flat_map(|(index, group)| {
+            group.clusters.iter().filter_map(move |c| (c.id.0 != group.id).then_some((index, group.id, c.id.0, c.label.as_str())))
+        })
     }
 
     pub fn captions(&self) -> &[Caption] {
         &self.captions
     }
+    /// Select a document occurrence without changing the paint order. Flat
+    /// views which only iterate the captions never need this side index.
+    pub fn caption(&self, id: u64) -> Option<&Caption> {
+        let captions = &self.captions;
+        // The world overlay looks up each projected cluster on every draw.
+        // Repeated scans were faster through 64 captions on M4. Beyond that
+        // keep one index per layout to avoid quadratic work on large fleets.
+        if captions.len() <= 64 {
+            return captions.iter().find(|c| c.id == id);
+        }
+        let by_id = self.caption_order.get_or_init(|| {
+            let mut slots: Vec<_> = (0..captions.len()).collect();
+            slots.sort_unstable_by_key(|&i| (captions[i].id, i));
+            slots
+        });
+        let slot = by_id.partition_point(|&i| captions[i].id < id);
+        by_id.get(slot).map(|&i| &captions[i]).filter(|c| c.id == id)
+    }
     fn rebuild(&mut self) {
+        self.caption_order.take();
         self.captions.clear();
         let (mut layout, mut tree) = if let Some(doc) = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid) {
             let (layout, tree) = Tree::resolve(doc, &self.items, self.current, &self.collapsed);
@@ -1129,9 +1157,9 @@ impl OverviewWindow {
             _ => None,
         };
         let mut views = BTreeMap::new();
+        let document = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid);
         for cell in &placed.clusters {
             let Some(cluster) = layout.groups.get_mut(cell.group).and_then(|g| g.clusters.get_mut(cell.cluster)) else { continue };
-            let document = self.document.as_ref().filter(|_| self.options.mode == ViewMode::Grid);
             let area = Setting {
                 profile: document.and_then(|d| d.resolution(d.levels.len(), Some(cluster.id.0)).text("itemProfile").map(str::to_owned)),
                 ..Default::default()

@@ -131,6 +131,14 @@ impl Supervision for DeadLetters {
             None => roles.person(OPERATOR.name),
         }
     }
+    fn told_unconfirmed(&self, sender: &Address) -> Option<Address> {
+        let person = self.roles.read().expect("dead letter roles").as_ref().is_some_and(|roles| roles.person_role_of(sender).is_some());
+        if person {
+            Some(sender.clone())
+        } else {
+            self.supervisor(sender)
+        }
+    }
     fn system_sender(&self) -> Address {
         // Asked only after `supervisor` named one, so the roles are learned.
         let roles = self.roles.read().expect("dead letter roles");
@@ -474,6 +482,15 @@ impl Sessions {
             last_run_by: (*last).to_owned(),
             last_run_at: self.home.log().home().to_owned(),
         }))
+    }
+
+    /// The other sessions at this home of the crew that session `name` is of.
+    fn crewmates(&self, name: &str) -> Result<Vec<String>, String> {
+        let Some(session) = self.get(name)? else { return Ok(Vec::new()) };
+        let (Some(convoy), role) = (&session.spec().convoy, &session.spec().role) else { return Ok(Vec::new()) };
+        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let of_crew = sessions.iter().filter(|other| other.spec().convoy.as_ref() == Some(convoy) && other.spec().role == *role);
+        Ok(of_crew.map(|other| other.name().to_owned()).filter(|other| other != name).collect())
     }
 
     /// One keyed read of a session; absence means no such record.
@@ -1037,6 +1054,11 @@ impl MessagePrimitives {
             last_run_at: newest.home.to_string(),
         }))
     }
+    /// The other AgentSessions at this home of the crew that session `name` is of.
+    pub fn crewmates(&self, name: &str) -> Result<Vec<String>, String> {
+        self.sessions.crewmates(name)
+    }
+
     /// The newest AgentSession of `role`'s crew in `convoy` aboard one of `vessels`, each its name
     /// and home: the session's own name and home.
     pub fn newest_session(
@@ -1459,6 +1481,22 @@ impl MessagePrimitives {
     /// with the service's reason, so its sender's wait fails with that reason instead of reading
     /// what is not there. A request that ended meanwhile is left as it ended.
     pub async fn fail_request(&self, message: &str, reason: &str) -> Result<(), String> {
+        self.fail(message, reason).await
+    }
+
+    /// Closes `message`, typed to a crew that cannot confirm it, for `why`: it is recorded as failed,
+    /// never as received, no launch is typed it again, and its sender's supervisor, or the person who
+    /// sent it, is told so.
+    pub async fn close_unconfirmed(&self, namespace: &str, message: &str, why: &str) -> Result<(), String> {
+        // No sweep may have run yet.
+        self.dead_letters.learn(&self.roles(namespace).await?);
+        let detail = format!(
+            "{why}. The crew may have taken it up, so it is not typed again: look at what the crew did, and send it again if it did not"
+        );
+        self.fail(message, &detail).await
+    }
+
+    async fn fail(&self, message: &str, reason: &str) -> Result<(), String> {
         self.world.update(|world| world.delivery_failure.put(&flotilla_state_machines::Ref::new(message), ()));
         match self.inbox.drop(message, DropReason::Failed { detail: reason.into() }).await {
             Err(error) if !sweep::already_ended(&error) => Err(error.to_string()),

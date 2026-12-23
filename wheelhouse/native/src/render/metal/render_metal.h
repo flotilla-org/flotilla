@@ -74,6 +74,10 @@ struct R_MTL_Tex2D
 {
   R_MTL_Tex2D *next;
   id<MTLTexture> texture;
+  // Retaining an imported Metal object does not stop its owner overwriting it.
+  const void *read_lease;
+  void (*hold_read)(const void *);
+  void (*end_read)(const void *);
   R_ResourceKind kind;
   R_Tex2DFormat format;
   Vec2S32 size;

@@ -372,6 +372,20 @@ r_mtl_retire_object(id object)
   }
 }
 
+// The callback owns just the lease. The texture wrapper and the window
+// may both have gone away when this command buffer finishes.
+internal void
+r_mtl_hold_read(R_MTL_Tex2D *tex, id<MTLCommandBuffer> buffer)
+{
+  if(tex && tex->read_lease)
+  {
+    const void *lease = tex->read_lease;
+    void (*end_read)(const void *) = tex->end_read;
+    tex->hold_read(lease);
+    [buffer addCompletedHandler:^(id<MTLCommandBuffer> completed){end_read(lease);}];
+  }
+}
+
 internal void
 r_mtl_drain_retired_slot(U64 slot_idx)
 {
@@ -390,6 +404,7 @@ r_mtl_drain_retired_slot(U64 slot_idx)
     {
       [tex->texture release];
     }
+    if(tex->read_lease){tex->end_read(tex->read_lease);}
     MemoryZeroStruct(tex);
     SLLStackPush(r_mtl_state->free_tex2d, tex);
   }
@@ -626,6 +641,7 @@ r_mtl_encode_geo3d(id<MTLCommandBuffer> command_buffer, R_PassParams_Geo3D *para
         [encoder setVertexBuffer:mesh_vertices->buffer offset:0 atIndex:R_MTL_CORE_MESH_VERTEX_BUFFER];
         [encoder setVertexBuffer:insts_buffer offset:insts_offset atIndex:R_MTL_CORE_MESH_INSTANCE_BUFFER];
         [encoder setFragmentBuffer:group_uniform_buffer offset:group_uniform_offset atIndex:1];
+        r_mtl_hold_read(albedo, command_buffer);
         [encoder setFragmentTexture:(has_albedo ? albedo->texture : r_mtl_state->white_texture->texture) atIndex:0];
         [encoder setFragmentSamplerState:r_mtl_state->samplers[group_params->albedo_tex_sample_kind] atIndex:0];
         [encoder drawIndexedPrimitives:MTLPrimitiveTypeTriangle
@@ -1613,6 +1629,7 @@ r_mtl_encode_ui_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescripto
       [encoder setVertexBuffer:insts_buffer offset:insts_offset atIndex:R_MTL_CORE_RECT_INSTANCE_BUFFER];
       [encoder setVertexBuffer:uniform_buffer offset:uniform_offset atIndex:0];
       [encoder setFragmentBuffer:uniform_buffer offset:uniform_offset atIndex:0];
+      r_mtl_hold_read(texture, command_buffer);
       [encoder setFragmentTexture:texture->texture atIndex:0];
       [encoder setFragmentSamplerState:r_mtl_state->samplers[group_params->tex_sample_kind] atIndex:0];
       [encoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:inst_count];
@@ -1648,6 +1665,7 @@ r_mtl_encode_effect_pass(id<MTLCommandBuffer> command_buffer, MTLRenderPassDescr
     id<MTLRenderCommandEncoder> encoder = [command_buffer renderCommandEncoderWithDescriptor:stage_pass];
     [encoder setRenderPipelineState:effect->pipeline];
     [encoder setFragmentBuffer:uniform_buffer offset:uniform_offset atIndex:0];
+    r_mtl_hold_read(source, command_buffer);
     [encoder setFragmentTexture:source->texture atIndex:0];
     [encoder setFragmentSamplerState:r_mtl_state->samplers[R_Tex2DSampleKind_Linear] atIndex:0];
     [encoder drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];

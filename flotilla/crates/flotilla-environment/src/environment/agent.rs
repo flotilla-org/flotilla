@@ -612,8 +612,8 @@ impl VesselAgent for Arc<AgentRunner> {
             Err(error) => Err(format!("read {}: {error}", path.display())),
         }
     }
-    fn follows_files(&self) -> bool {
-        true
+    fn follows_files(&self) -> Result<bool, String> {
+        Ok(true)
     }
     async fn list_dir(&self, path: &Path) -> Result<Option<Vec<DirEntry>>, String> {
         match self.client().await?.list(path).await {
