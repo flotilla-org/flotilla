@@ -118,8 +118,11 @@ pub unsafe extern "C" fn wheelhouse_suite_show(suite: *mut WheelhouseSuite, out:
     if let Some(tender) = &mut suite.tender {
         tender.poll();
     }
+    let answering = suite.tender.as_ref().is_some_and(Tender::answering);
     let (tender, trouble) = match suite.worker.state() {
         TenderState::Preparing => (WHEELHOUSE_TENDER_PREPARING, ""),
+        // launchd runs it once the person approves.
+        TenderState::AwaitingApproval if answering => (WHEELHOUSE_TENDER_READY, ""),
         TenderState::AwaitingApproval => (WHEELHOUSE_TENDER_AWAITING_APPROVAL, ""),
         TenderState::Ready => (WHEELHOUSE_TENDER_READY, ""),
         TenderState::Failed(why) => (WHEELHOUSE_TENDER_FAILED, why.as_str()),
@@ -127,7 +130,7 @@ pub unsafe extern "C" fn wheelhouse_suite_show(suite: *mut WheelhouseSuite, out:
     let identity = suite.tender.as_ref().and_then(Tender::identity);
     let view = WheelhouseSuiteView {
         tender,
-        answering: suite.tender.as_ref().is_some_and(Tender::answering) as u32,
+        answering: answering as u32,
         trouble: Text::borrowed(trouble),
         key: Text::borrowed(identity.map_or("", |instance| &instance.key.0)),
         fingerprint: Text::borrowed(identity.map_or("", |instance| &instance.fingerprint.0)),

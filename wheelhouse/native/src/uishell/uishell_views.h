@@ -92,8 +92,6 @@ struct UIShell_ConnectViewState
 {
   UIShell_PageFocus focus;
   UIShell_TextBox publication;
-  // Why it couldn't be connected to: static text.
-  String8 refusal;
   B32 copied;
 };
 

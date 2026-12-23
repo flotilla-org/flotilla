@@ -24,15 +24,17 @@ uishell_suite_stop(void)
   MemoryZeroStruct(&uishell_suite);
 }
 
-// Terminals' `flotilla` reaches the fleet the Dashboard subscribed to first.
+// Terminals' `flotilla` reaches the one fleet the Dashboard subscribes to. With
+// several it reaches none: which one to act on is the person's to say.
 internal void
 uishell_suite_route(void)
 {
   if(!uishell_suite.handle) { return; }
-  UIShell_Subscription *s = uishell_subscriptions.first;
-  while(s && !s->publication.size) { s = s->next; }
-  String8 publication = s ? s->publication : str8_zero();
-  wheelhouse_suite_route(uishell_suite.handle, uishell_sidebar_text(str8_zero()), uishell_sidebar_text(publication), s == 0);
+  String8 publication = str8_zero();
+  U64 fleets = 0;
+  for(UIShell_Subscription *s = uishell_subscriptions.first; s; s = s->next)
+  { if(s->publication.size) { publication = s->publication; fleets += 1; } }
+  wheelhouse_suite_route(uishell_suite.handle, uishell_sidebar_text(str8_zero()), uishell_sidebar_text(publication), fleets != 1);
 }
 
 // Between frames. What only the person can put right opens the connecting

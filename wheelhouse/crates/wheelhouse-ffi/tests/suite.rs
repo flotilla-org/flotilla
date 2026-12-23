@@ -6,6 +6,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::Path;
 use std::process::Command;
@@ -126,12 +127,18 @@ fn a_bundle_sets_itself_up_from_a_bare_environment_and_idle_frames_allocate_noth
     let dir = tempfile::Builder::new().prefix("wh-s").tempdir_in("/tmp").unwrap();
     let contents = dir.path().join("Wheelhouse.app/Contents");
     let home = dir.path().join("home");
-    for dir in [&contents.join("MacOS"), &contents.join("Resources"), &home.join("Library/LaunchAgents")] {
+    let tender = home.join("Applications/Tender.app/Contents");
+    for dir in [&contents.join("MacOS"), &contents.join("Resources"), &tender.join("MacOS")] {
         fs::create_dir_all(dir).unwrap();
     }
     fs::write(contents.join("Resources/Tender.app.zip"), "").unwrap();
-    // fleet-install's agent runs Tender here, so nothing is installed.
-    fs::write(home.join("Library/LaunchAgents/work.flotilla.tender.plist"), "").unwrap();
+    let plist = |key| format!("<plist><dict>\n  <key>{key}</key>\n  <string>1</string>\n</dict></plist>\n");
+    fs::write(contents.join("Info.plist"), plist("WheelhouseTenderMinimumVersion")).unwrap();
+    fs::write(tender.join("Info.plist"), plist("CFBundleVersion")).unwrap();
+    // Installed already, and its agent waits for the person's approval.
+    let tenderctl = tender.join("MacOS/tenderctl");
+    fs::write(&tenderctl, "#!/bin/sh\nexit 2\n").unwrap();
+    fs::set_permissions(&tenderctl, fs::Permissions::from_mode(0o755)).unwrap();
     let program = contents.join("MacOS/wheelhouse");
     fs::copy(env::current_exe().unwrap(), &program).unwrap();
     let mut command = Command::new(&program);
@@ -146,7 +153,6 @@ fn a_bundle_sets_itself_up_from_a_bare_environment_and_idle_frames_allocate_noth
 fn inside() {
     let home = env::var("HOME").unwrap();
     let link = format!("{home}/flotilla.sock");
-    serve_tender(&tender_types::paths::control_socket(&tender_types::paths::runtime_dir_from_env().unwrap()));
     let (wake_sender, woken) = channel();
     *WAKE.lock().unwrap() = Some(wake_sender);
     // SAFETY: the texts live through each call, and the handle is dropped once.
@@ -160,13 +166,17 @@ fn inside() {
 
         let mut view: WheelhouseSuiteView = std::mem::zeroed();
         let mut busy = 0;
-        loop {
-            busy += allocations(|| wheelhouse_suite_show(suite, &mut view));
-            if view.tender == WHEELHOUSE_TENDER_READY && view.fingerprint.len != 0 {
-                break;
+        let mut until = |view: &mut WheelhouseSuiteView, done: fn(&WheelhouseSuiteView) -> bool| loop {
+            busy += allocations(|| wheelhouse_suite_show(suite, view));
+            if done(view) {
+                return;
             }
             woken.recv_timeout(Duration::from_secs(30)).expect("a wake with what is left");
-        }
+        };
+        until(&mut view, |view| view.tender == WHEELHOUSE_TENDER_AWAITING_APPROVAL);
+        // Approved: launchd starts Tender.
+        serve_tender(&tender_types::paths::control_socket(&tender_types::paths::runtime_dir_from_env().unwrap()));
+        until(&mut view, |view| view.tender == WHEELHOUSE_TENDER_READY && view.fingerprint.len != 0);
         assert_eq!((read(view.key), read(view.fingerprint), view.answering), (KEY.into(), FINGERPRINT.into(), 1));
         let idle = allocations(|| (0..1000).for_each(|_| wheelhouse_suite_show(suite, &mut view)));
         println!("the busy frames until it is ready: {busy} allocations; 1000 idle frames: {idle}");

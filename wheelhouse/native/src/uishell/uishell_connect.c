@@ -42,26 +42,17 @@ struct UIShell_ConnectAsked
 
 read_only global String8 uishell_connect_example = str8_lit_comp("tender/<fingerprint>:flotilla/http/<fleet>/<home>");
 
-// Why `publication` can't be a fleet's, or nothing.
-internal String8
-uishell_connect_refusal(String8 publication)
-{
-  String8 scope = str8_lit("tender/");
-  U64 colon = str8_find_needle(publication, 0, str8_lit(":"), 0);
-  if(!publication.size) { return str8_lit("Paste the publication the fleet's owner gave you first."); }
-  if(!str8_match(str8_prefix(publication, scope.size), scope, 0) || colon <= scope.size || colon + 1 >= publication.size ||
-     str8_find_needle(publication, 0, str8_lit(" "), 0) < publication.size)
-  { return str8_lit("That isn't a fleet's publication: it looks like tender/<fingerprint>:flotilla/http/<fleet>/<home>."); }
-  return str8_zero();
-}
-
 // What a standing means to the person, and what to do about it.
 internal String8
-uishell_connect_advice(U32 standing, B32 connected)
+uishell_connect_advice(UIShell_ConnectFleet *fleet)
 {
-  switch(standing)
+  switch(fleet->standing)
   {
-    default: { return connected ? str8_lit("Connected. The fleet's work is in the sidebar.") : str8_lit("Reached the fleet. Reading its work…"); }
+    default: 
+    {
+      if(fleet->connected) { return str8_lit("Connected. The fleet's work is in the sidebar."); }
+      return fleet->status.size ? str8_lit("Not connected.") : str8_lit("Reached the fleet. Reading its work…");
+    }
     case WHEELHOUSE_STANDING_WAITING: { return str8_lit("Waiting for the fleet."); }
     case WHEELHOUSE_STANDING_NO_ROUTE:
     {
@@ -146,7 +137,7 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
     y += l->space_l;
     UI_Box *card = uishell_card(l, root, r2f32p(x0, y, x1, y), l->surface, id, 0);
     card_y += uishell_text(l, card, v2f32(l->space_m, card_y), inner, fleet->name, l->text, push_str8f(arena, "%S_name", id), 0) + l->space_s;
-    card_y += uishell_text(l, card, v2f32(l->space_m, card_y), inner, uishell_connect_advice(fleet->standing, fleet->connected), l->text, push_str8f(arena, "%S_advice", id), 0);
+    card_y += uishell_text(l, card, v2f32(l->space_m, card_y), inner, uishell_connect_advice(fleet), l->text, push_str8f(arena, "%S_advice", id), 0);
     if(fleet->status.size)
     { card_y += l->space_xs + uishell_text(l, card, v2f32(l->space_m, card_y + l->space_xs), inner, fleet->status, l->muted, push_str8f(arena, "%S_status", id), 0); }
     card_y += l->space_s;
@@ -176,34 +167,24 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
   };
   // A zeroed state's cursor is nowhere: a text's starts at line and column 1.
   if(v->publication.cursor.line == 0) { uishell_text_box_clear(&v->publication); }
-  U64 before = v->publication.size;
   UIShell_TextBoxFrame field = uishell_text_box_keys(l, &v->publication, &params, arena);
-  if(v->publication.size != before) { v->refusal = str8_zero(); }
   F32 card_h = l->space_m + field.height + l->space_s + l->control_h + l->space_s;
   B32 go = field.enter;
+  String8 publication = str8_skip_chop_whitespace(uishell_text_box_text(&v->publication));
   UI_Box *card = uishell_card(l, root, r2f32p(x0, y, x1, y + card_h), l->surface, str8_lit("connect_publication"), 0);
   UI_Parent(card)
   {
     uishell_text_box_build(l, &v->publication, &field, r2f32p(l->space_m, l->space_m, l->space_m + params.width, l->space_m + field.height));
     F32 button_y = card_h - l->space_s - l->control_h;
-    go = uishell_button_primary(l, r2f32p(w - l->space_s - connect_w, button_y, w - l->space_s, button_y + l->control_h), connect, str8_lit("connect_go"), 0) || go;
+    go = uishell_button_primary(l, r2f32p(w - l->space_s - connect_w, button_y, w - l->space_s, button_y + l->control_h), connect, str8_lit("connect_go"), publication.size == 0) || go;
   }
   y += card_h;
-  if(go)
+  if(go && publication.size)
   {
-    String8 publication = str8_skip_chop_whitespace(uishell_text_box_text(&v->publication));
-    v->refusal = uishell_connect_refusal(publication);
-    for(U64 i = 0; i < shown->fleet_count; i += 1)
-    { if(str8_match(shown->fleets[i].name, publication, 0)) { v->refusal = str8_lit("Wheelhouse connects to that fleet already."); } }
-    if(!v->refusal.size)
-    {
-      asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Connect, push_str8_copy(arena, publication)};
-      uishell_text_box_clear(&v->publication);
-    }
+    asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Connect, push_str8_copy(arena, publication)};
+    uishell_text_box_clear(&v->publication);
     rd_request_frame();
   }
-  if(v->refusal.size)
-  { y += l->space_s + uishell_text(l, root, v2f32(x0, y + l->space_s), w, v->refusal, l->refusal, str8_lit("connect_refusal"), 0); }
   uishell_page_end(l, root, &v->focus, y + l->space_l);
   return asked;
 }

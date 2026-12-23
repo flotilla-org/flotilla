@@ -58,7 +58,8 @@ which `tender publications` lists on the fleet's host.
 - **No permission yet**: they are, and the publication isn't offered to this
   machine, or flotillad refused it. The owner admits the identity the screen shows.
 
-`flotilla` in Wheelhouse's terminals reaches the first fleet subscribed to: it is
+`flotilla` in Wheelhouse's terminals reaches the fleet subscribed to, when there is
+exactly one; with several it reaches none, rather than one nobody chose. It is
 given `FLOTILLA_DAEMON_SOCKET`, a link beside the Dashboard that Wheelhouse points
 at that fleet's Binding. Setting that variable, or `FLOTILLA_DAEMON`, before opening
 Wheelhouse overrides it.

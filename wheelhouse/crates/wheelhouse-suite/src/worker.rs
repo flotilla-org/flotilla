@@ -1,15 +1,10 @@
 //! Tender's setup on a thread of its own: unpacking and `tenderctl` take
-//! seconds, and approval as long as the person does.
+//! seconds.
 
-use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{channel, Receiver, Sender};
 use std::thread;
-use std::time::Duration;
 
 use crate::tender::{TenderSetup, TenderState};
-
-/// How often Login Items is looked at while the person has yet to approve:
-/// macOS tells an app nothing when they do.
-const APPROVAL_POLL: Duration = Duration::from_secs(2);
 
 pub struct Worker {
     retry: Sender<()>,
@@ -34,15 +29,8 @@ impl Worker {
                     }
                     wake();
                 }
-                let again = match last {
-                    TenderState::Ready => return,
-                    TenderState::AwaitingApproval => asked.recv_timeout(APPROVAL_POLL),
-                    TenderState::Preparing | TenderState::Failed(_) => asked.recv().map_err(|_| RecvTimeoutError::Disconnected),
-                };
-                match again {
-                    Ok(()) => setup.again(),
-                    Err(RecvTimeoutError::Timeout) => {}
-                    Err(RecvTimeoutError::Disconnected) => return,
+                if last == TenderState::Ready || asked.recv().is_err() {
+                    return;
                 }
                 if matches!(last, TenderState::Failed(_)) {
                     last = TenderState::Preparing;

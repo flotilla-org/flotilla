@@ -13,7 +13,8 @@ use crate::bundle::{plist_string, Bundle, Version};
 pub enum TenderState {
     /// Being installed or registered.
     Preparing,
-    /// The person has to allow it in Login Items.
+    /// The person has to allow it in Login Items; launchd starts Tender when
+    /// they do, so its answering is the word that they have.
     AwaitingApproval,
     /// Registered here, or run by fleet-install's agent.
     Ready,
@@ -23,9 +24,6 @@ pub enum TenderState {
 /// `tenderctl`'s exit codes (rigging/apps/macos/Tender/README.md).
 const AWAITING_APPROVAL: i32 = 2;
 const FLEET_INSTALLS_AGENT: i32 = 3;
-
-/// What `tenderctl status` prints for an agent launchd runs.
-const ENABLED: &str = "Tender agent: enabled";
 
 /// Unpacks the payload archive into a directory.
 pub type Unpack = fn(archive: &Path, into: &Path) -> Result<(), String>;
@@ -46,21 +44,12 @@ impl TenderSetup {
         TenderSetup { bundle, home, unpack, state: TenderState::Preparing }
     }
 
-    /// Goes through it all again at the next step: `tenderctl register`
-    /// shows an agent awaiting approval in Login Items once more.
-    pub fn again(&mut self) {
-        self.state = TenderState::Preparing;
-    }
-
-    /// Does what is left to do, and says where Tender stands: while it
-    /// awaits approval that is only looking again.
+    /// Does it all, unless it is done, and says where Tender stands. While
+    /// approval is awaited `tenderctl register` shows Login Items again.
     pub fn step(&mut self) -> &TenderState {
-        let next = match self.state {
-            TenderState::Ready => return &self.state,
-            TenderState::AwaitingApproval => self.approved(),
-            TenderState::Preparing | TenderState::Failed(_) => self.prepare(),
-        };
-        self.state = next.unwrap_or_else(TenderState::Failed);
+        if self.state != TenderState::Ready {
+            self.state = self.prepare().unwrap_or_else(TenderState::Failed);
+        }
         &self.state
     }
 
@@ -92,12 +81,6 @@ impl TenderSetup {
         };
         let _ = fs::remove_dir_all(replaced);
         Ok(state)
-    }
-
-    fn approved(&self) -> Result<TenderState, String> {
-        let output = self.tenderctl(&["status"])?;
-        let enabled = String::from_utf8_lossy(&output.stdout).lines().any(|line| line.trim() == ENABLED);
-        Ok(if enabled { TenderState::Ready } else { TenderState::AwaitingApproval })
     }
 
     fn lock(&self) -> Result<File, Error> {

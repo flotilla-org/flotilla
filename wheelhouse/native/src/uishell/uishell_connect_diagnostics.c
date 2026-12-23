@@ -182,12 +182,7 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   }
 
   uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing && d->view.refusal.size, "nothing typed connects to nothing, and says so");
-  uishell_connect_diag_type(d, str8_lit("ssh://fleet"));
-  ConnectCheck(!d->view.refusal.size, "typing takes the refusal away");
-  uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing && uishell_connect_diag_says(str8_lit("isn't a fleet's publication")), "text that is no publication is refused");
-  uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing, "nothing typed connects to nothing");
   uishell_connect_diag_type(d, str8_lit(" " ConnectDiagFleet " "));
   uishell_connect_diag_click(d, go);
   ConnectCheck(d->asked.act == UIShell_ConnectAct_Connect && str8_match(d->asked.text, str8_lit(ConnectDiagFleet), 0) && d->view.publication.size == 0,
@@ -203,9 +198,12 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   uishell_connect_diag_state(d, UIShell_ConnectShot_NotAdmitted);
   ConnectCheck(uishell_connect_diag_says(str8_lit("No permission yet")) && !uishell_connect_diag_says(str8_lit("No route yet")) &&
                uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without permission it says that instead");
-  uishell_connect_diag_type(d, str8_lit(ConnectDiagFleet));
-  uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing && uishell_connect_diag_says(str8_lit("connects to that fleet already")), "a fleet it has is not connected to twice");
+  uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
+  d->fleet.status = str8_lit("failed: \"fleet\" isn't a Tender publication, <scope>:<name>");
+  d->shown.fleet_count = 1;
+  uishell_connect_diag_frames(d, 3);
+  ConnectCheck(uishell_connect_diag_says(str8_lit("isn't a Tender publication")) && !uishell_connect_diag_says(str8_lit("Reached the fleet")),
+               "a subscription that failed to start says why, and not that it reached anything");
   uishell_connect_diag_state(d, UIShell_ConnectShot_Connected);
   ConnectCheck(uishell_connect_diag_says(str8_lit("Connected.")), "a connected fleet says so");
   uishell_connect_diag_click(d, str8_lit("###connect_fleet_0_remove_button"));
