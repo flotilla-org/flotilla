@@ -131,6 +131,8 @@ class Guard(unittest.TestCase):
             "a fetch fails": ([broke, passed], 0, ["build", "kill", "build"], "without a cache", False),
             "a fetch fails, then the command by itself": ([broke, own], 7, ["build", "kill", "build"], "without a cache", False),
             "the cache stops answering": ([stuck, passed], 0, ["build", "kill", "build"], "without a cache", False),
+            "without the cache it is quiet for longer than the window": (
+                [stuck, {**passed, "sleep": 2}], 0, ["build", "kill", "build"], "without a cache", False),
             "without the cache it fails by itself": ([stuck, own], 7, ["build", "kill", "build"], "without a cache", False),
         }
         for name, (script, code, ran, said, kept) in cases.items():
