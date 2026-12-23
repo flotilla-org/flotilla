@@ -23,7 +23,7 @@ profiles/           JSON launcher profile sets and app profiles (retroarch, moon
                     plus platform Vulkan layer manifests under profiles/vulkan/
 scripts/katzensteg/ Python helpers + tests; legacy run-*.sh wrappers (see "Running things")
 docs/              current project docs
-BUCK, buck/        CI: Buck2 builds and tests (buck2 test //katzensteg/...)
+BUCK, buck2/       CI: Buck2 builds and tests (buck2 test //katzensteg/...)
 ```
 
 ## Build
@@ -36,7 +36,7 @@ Run these from `katzensteg/`. Katzensteg has no Cargo packages. CI runs them und
 (`BUCK`, Linux): `//katzensteg:zig-out*` build, `//katzensteg:zig-test*` run `zig build test`
 (plain, with Jackstay, with cleat), and the Python tests under `scripts/katzensteg/` and the
 Claude plugin's `node --test tools/claude-code-plugin/hooks/*.test.ts` are one test target
-each. `buck2 test //katzensteg/...` runs them all; Buck builds SDL 3 itself (`buck/sdl3.bzl`).
+each. `buck2 test //katzensteg/...` runs them all; Buck builds SDL 3 itself (`buck2/sdl3.bzl`).
 
 ```bash
 zig build -Doptimize=Debug          # default full build, including Vulkan

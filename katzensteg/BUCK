@@ -6,7 +6,7 @@
 #     //katzensteg:zig-out-cleat       `zig build -Dcleat=true` against //cleat
 #     //katzensteg:jackstay-prefix     include/ and lib/libjackstay.so, for -Djackstay-prefix
 #     //katzensteg:cleat-prefix        include/, lib/libcleat.so and bin/cleat, for -Dcleat-prefix
-#     //katzensteg:sdl3                SDL 3 from its pinned source (buck/sdl3.bzl)
+#     //katzensteg:sdl3                SDL 3 from its pinned source (buck2/sdl3.bzl)
 #     //katzensteg:zig-test*           `zig build test`: plain, with Jackstay, with Cleat
 #     //katzensteg:<script>            the Python tests under scripts/katzensteg/
 #     //katzensteg:jackstay*           the Jackstay connectors' Python tests
@@ -15,23 +15,23 @@
 # Linux only, as katzensteg-ci.yml was. Every `zig build` runs offline as one
 # action with the pinned Zig (toolchains//:zig-dist) and build.zig.zon's
 # packages as pinned archives, as cleat/ghostty/BUCK builds Ghostty
-# (buck/zig_build.py). SDL 2, libyuv, Vulkan and GL are the host's
+# (buck2/zig_build.py). SDL 2, libyuv, Vulkan and GL are the host's
 # (libsdl2-dev, libyuv-dev, libvulkan-dev, libgl-dev), or those of the sysroot
 # wheelhouse.linux_sysroot names.
 
 load("//buck2/script_test:defs.bzl", "script_test")
-load("//katzensteg/buck:defs.bzl", "image", "prefix", "python_test", "zig_out", "zig_packages", "zig_test")
-load("//katzensteg/buck:sdl3.bzl", "sdl3")
+load("//katzensteg/buck2:defs.bzl", "image", "prefix", "python_test", "zig_out", "zig_packages", "zig_test")
+load("//katzensteg/buck2:sdl3.bzl", "sdl3")
 
-python_bootstrap_binary(name = "zig-build", main = "buck/zig_build.py")
+python_bootstrap_binary(name = "zig-build", main = "buck2/zig_build.py")
 
-python_bootstrap_binary(name = "prefix-tool", main = "buck/prefix.py")
+python_bootstrap_binary(name = "prefix-tool", main = "buck2/prefix.py")
 
-python_bootstrap_binary(name = "image-tool", main = "buck/image.py")
+python_bootstrap_binary(name = "image-tool", main = "buck2/image.py")
 
 sdl3(name = "sdl3", visibility = ["PUBLIC"])
 
-export_file(name = "sdl3.pc", src = "buck/sdl3/sdl3.pc")
+export_file(name = "sdl3.pc", src = "buck2/sdl3/sdl3.pc")
 
 # SDL 3 laid out for `zig build --search-prefix` and pkg-config, in place of
 # the CI step's `cmake --install` to /usr/local.

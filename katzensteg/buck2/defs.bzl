@@ -8,9 +8,9 @@ LINUX = ["prelude//os:linux"]
 _SYSROOT_FLAGS = ["--sysroot", LINUX_SYSROOT] if LINUX_SYSROOT else []
 
 def _test_env(sdl3):
-    """Tests see only the environment they declare: buck/test_env.py gives
+    """Tests see only the environment they declare: buck2/test_env.py gives
     them the pinned Zig and SDL 3 and the host's tools."""
-    return ["{python}", "buck/test_env.py", "--zig", "$(location toolchains//:zig-dist)", "--sdl3", "$(location %s)" % sdl3] + _SYSROOT_FLAGS + ["--"]
+    return ["{python}", "buck2/test_env.py", "--zig", "$(location toolchains//:zig-dist)", "--sdl3", "$(location %s)" % sdl3] + _SYSROOT_FLAGS + ["--"]
 
 # build.zig.zon's packages: (name, url, sha256). vulkan_headers is lazy, and
 # only Windows builds fetch it.
@@ -61,14 +61,14 @@ def zig_test(name, srcs, packages, sdl3, flags = []):
     each suite's count."""
     script_test(
         name = name,
-        cmd = _test_env(sdl3) + ["{python}", "buck/zig_build.py"] + _zig_flags(packages, sdl3) + flags + ["--", "test", "--summary", "all"],
+        cmd = _test_env(sdl3) + ["{python}", "buck2/zig_build.py"] + _zig_flags(packages, sdl3) + flags + ["--", "test", "--summary", "all"],
         srcs = srcs,
         target_compatible_with = LINUX,
     )
 
 def image(name, srcs, zig_out):
     """The tree with a build's zig-out/ in it: the Python tests find both
-    from their own path (buck/image.py)."""
+    from their own path (buck2/image.py)."""
     native.genrule(
         name = name,
         srcs = srcs,
@@ -82,13 +82,13 @@ def python_test(name, script, image, sdl3, env = {}):
     script_test(
         name = name,
         cmd = _test_env(sdl3) + ["{python}", "$(location {})/scripts/katzensteg/{}".format(image, script)],
-        srcs = ["buck/test_env.py", "scripts/katzensteg/" + script],
+        srcs = ["buck2/test_env.py", "scripts/katzensteg/" + script],
         env = env,
         target_compatible_with = LINUX,
     )
 
 def prefix(name, files, sonames = [], symlinks = {}):
-    """A prefix laid out by buck/prefix.py: `files` maps a path in it to a
+    """A prefix laid out by buck2/prefix.py: `files` maps a path in it to a
     file or directory (any $(location ...)); `sonames` are its shared
     libraries whose SONAME becomes their file name."""
     native.genrule(

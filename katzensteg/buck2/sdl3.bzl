@@ -4,7 +4,7 @@ Replaces katzensteg-ci.yml's "Build SDL3" step, which cloned SDL's
 release-3.2.30 tag and built it with CMake. CMake compiles the sources its
 CMakeLists.txt globs (`sdl_glob_sources`) plus the drivers the configuration
 enables; Buck cannot glob inside an archive, so they are listed here, for the
-configuration buck/sdl3/SDL_build_config.h describes.
+configuration buck2/sdl3/SDL_build_config.h describes.
 """
 
 SDL3_VERSION = "3.2.30"
@@ -83,7 +83,7 @@ def sdl3(name, visibility = None):
     native.cxx_library(
         name = name,
         srcs = [":{}-src[{}]".format(name, f) for f in SDL3_SOURCES],
-        headers = {"SDL_build_config.h": "buck/sdl3/SDL_build_config.h"},
+        headers = {"SDL_build_config.h": "buck2/sdl3/SDL_build_config.h"},
         header_namespace = "",
         # CMake's flags for a Release build: hidden visibility (SDL_DECLSPEC
         # exports the API), and USING_GENERATED_CONFIG_H, with which SDL's
