@@ -3,13 +3,13 @@
 use super::*;
 use std::sync::OnceLock;
 
-const STEEL: Finish = Finish(v(0.15, 0.20, 0.29), 0.28, 0.);
-const DARK: Finish = Finish(v(0.006, 0.01, 0.022), 0.44, 0.);
+const STEEL: Finish = Shading::Plain.finish(v(0.15, 0.20, 0.29), 0.28, 0.);
+const DARK: Finish = Shading::Plain.finish(v(0.006, 0.01, 0.022), 0.44, 0.);
 
 fn kit(sides: &[f32], build: impl Fn(&mut Model, f32, Finish)) -> Mesh {
     let mut mesh = Mesh::default();
     for &side in sides {
-        let light = Finish(if side < 0. { CYAN } else { PINK }, 0.25, 2.);
+        let light = Shading::Plain.finish(if side < 0. { CYAN } else { PINK }, 0.25, 2.);
         build(
             &mut Model {
                 mesh: &mut mesh,

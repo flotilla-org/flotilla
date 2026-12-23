@@ -19,7 +19,7 @@ pub(super) fn place(mesh: &mut Mesh, origin: Vec3, axes: Mat3, side: usize) {
 }
 
 mod trim;
-const PORCELAIN: Finish = Finish(v(0.83, 0.90, 0.99), 0.22, 0.);
+const PORCELAIN: Finish = Shading::Plain.finish(v(0.83, 0.90, 0.99), 0.22, 0.);
 
 // Sweep hard chines along the hull. The final two points meet at the deck ridge.
 fn section((z, w, h, keel): (f32, f32, f32, f32)) -> [Vec3; 20] {
@@ -76,8 +76,8 @@ fn build(color: Vec3, twin: bool) -> Mesh {
         origin: Vec3::ZERO,
         axes: Mat3::IDENTITY,
     };
-    let paint = Finish(color, 0.17, 0.12);
-    let strip = Finish(color, 0.18, 1.5);
+    let paint = Shading::Paint.finish(color, 0.17, 0.12);
+    let strip = Shading::Paint.finish(color, 0.18, 1.5);
     let hull = STATIONS.map(section);
     let chine = [
         CARBON, CARBON, paint, CARBON, strip, paint, paint, PORCELAIN, paint, paint,
@@ -157,7 +157,7 @@ fn build(color: Vec3, twin: bool) -> Mesh {
             m.skin(4, 4, finish, |u, t| {
                 shell((j as f32 + u) / 16., (i as f32 + t) / 13.)
             });
-            if finish == GLASS {
+            if finish.shading == Shading::Glass {
                 m.mesh.glazing.extend(m.mesh.indices.drain(start..));
             }
         }
@@ -271,7 +271,7 @@ fn build(color: Vec3, twin: bool) -> Mesh {
         );
         // Port and starboard navigation lights on the forward shoulders.
         let nav = if s > 0. {
-            Finish(v(0.02, 0.94, 0.44), 0.14, 3.)
+            Shading::Plain.finish(v(0.02, 0.94, 0.44), 0.14, 3.)
         } else {
             TAIL
         };
@@ -406,7 +406,7 @@ fn fair(a: Vec3, b: Vec3, c: Vec3, d: Vec3, t: f32) -> Vec3 {
 }
 
 fn helm(m: &mut Model, paint: Finish, strip: Finish) {
-    let pad = Finish(v(0.046, 0.058, 0.079), 0.72, 0.);
+    let pad = Shading::Plain.finish(v(0.046, 0.058, 0.079), 0.72, 0.);
     m.block(v(0., 0.343, -0.075), v(0.48, 0.018, 0.79), CARBON);
     m.block(v(0., 0.378, -0.17), v(0.23, 0.05, 0.31), pad);
     m.blade(
@@ -502,7 +502,7 @@ fn helm(m: &mut Model, paint: Finish, strip: Finish) {
     m.block(
         v(0., 0.451, 0.132),
         v(0.167, 0.041, 0.009),
-        Finish(CYAN, 0.21, 1.6),
+        Shading::Paint.finish(CYAN, 0.21, 1.6),
     );
     let hub = v(0., 0.454, 0.063);
     m.lathe(

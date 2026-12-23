@@ -1,7 +1,7 @@
 //! The horizon arc and fixed route share the same course-space inputs.
 use glam::Vec3;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, PartialEq)]
 pub struct Bend {
     pub(crate) route: Option<crate::route::Route>,
     curvature: f32,

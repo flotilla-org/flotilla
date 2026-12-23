@@ -17,7 +17,10 @@ pub(super) fn apply(mesh: &mut Mesh, bytes: &[u8]) {
         .iter_mut()
         .zip(bytes.as_chunks::<2>().0.iter())
     {
-        if matches!(vertex.position[3], 0. | 3. | 20.) {
+        if matches!(
+            crate::deformation::Deformation::decode(vertex.position[3]).1,
+            0. | 3. | 20.
+        ) {
             let transfer = u16::from_le_bytes([pair[0], pair[1]]);
             // Negative codes distinguish traced materials from raw roughness.
             vertex.normal[3] = -(256. * transfer as f32 + (vertex.normal[3] * 100.).round() + 128.);

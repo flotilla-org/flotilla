@@ -250,6 +250,31 @@ fn upload(d: &Device, q: &Queue, dst: &mut Buffer, bytes: &[u8]) -> bool {
 }
 
 impl Renderer {
+    #[cfg(feature = "equipment")]
+    fn write_contacts(&mut self, d: &Device, q: &Queue, mesh: &Mesh) -> bool {
+        let (grew, bytes) =
+            super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh);
+        self.surface_start = self.contacts.len() - mesh.surface_contacts.len();
+        self.contact_traffic.updates += 1;
+        self.contact_traffic.writes += u64::from(bytes != 0);
+        self.contact_traffic.queued_bytes += bytes as u64;
+        self.contact_traffic.dense_bytes += std::mem::size_of_val(self.contacts.as_slice()) as u64;
+        grew
+    }
+
+    #[cfg(feature = "equipment")]
+    pub(super) fn refresh_materials(&mut self, d: &Device, q: &Queue, mesh: &Mesh) {
+        let before = self.contact_traffic.writes;
+        if self.write_contacts(d, q, mesh) {
+            self.refresh_sampling(d);
+        }
+        if before != self.contact_traffic.writes {
+            self.invalidate_resolves();
+            self.lens_offset = 0;
+            self.first_lens_pending = true;
+        }
+    }
+
     /// One immutable lighting snapshot for all cameras, including alternate
     /// shadow maps. Refresh bindings once across table growth and atlas changes.
     pub(super) fn prepare_lighting(&mut self, d: &Device, q: &Queue, mesh: &Mesh) {
@@ -261,16 +286,7 @@ impl Renderer {
             bytemuck::cast_slice(&mesh.road_vehicles),
         ) || changed;
         #[cfg(feature = "equipment")]
-        let changed = {
-            let (grew, bytes) =
-                super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh);
-            self.contact_traffic.updates += 1;
-            self.contact_traffic.writes += u64::from(bytes != 0);
-            self.contact_traffic.queued_bytes += bytes as u64;
-            self.contact_traffic.dense_bytes +=
-                std::mem::size_of_val(self.contacts.as_slice()) as u64;
-            grew || changed
-        };
+        let changed = self.write_contacts(d, q, mesh) || changed;
         if !self.resize_facing(d, !mesh.pairs.is_empty()) && !changed {
             return;
         }

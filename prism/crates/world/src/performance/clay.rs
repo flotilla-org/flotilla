@@ -7,19 +7,21 @@ fn smooth(x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
-// Sweep the cap over every crossed row. Store excavation and displaced clay
-// separately so a later crossing cuts down the end ridge of an earlier stroke.
+/// Each cut gives two normalized shaft positions and pressure.
 pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
+    let glow = state[5];
     const N: usize = 112;
     const STRIDE: usize = N + 1;
     let start = mesh.vertices.len();
     let mut rim = Vec::with_capacity(4 * N);
-    let glow = state[5].clamp(0., 1.);
+    let glow = glow.clamp(0., 1.);
     for j in 0..=N {
         let z = (2. * j as f32 / N as f32 - 1.) * 1.7;
         // Shaft travel is one-dimensional. Only the nearest end matters
         // for a full-pressure sweep. Preserve reduced strength at release.
         let mut closest = None::<(f32, f32)>;
+        // Keep excavation separate from displacement so a later crossing
+        // cuts down the end ridge of an earlier stroke.
         for &[a, b, w] in cuts {
             let lo = 2. * a.min(b) - 1.;
             let hi = 2. * a.max(b) - 1.;
@@ -132,43 +134,76 @@ fn connect(mesh: &mut Mesh, a: &[u32], b: &[u32]) {
 use crate::Study;
 
 pub fn camera(state: [f32; 8], lattice: bool) -> crate::Camera {
-    let beat = state[0] * 142. / 60.;
-    let t = (beat - 8.).max(0.);
-    let radius =
-        4.85 - 0.42 * t.min(1.) - 2.7 * t * (-4. * t).exp() + if lattice { 0.37 } else { 0. };
-    let (s, c) = (0.32 * (0.31 * beat).cos()).sin_cos();
-    let target = Vec3::Y * 1.65;
-    crate::Camera {
-        target,
-        eye: target - radius * v(0., s, c),
-        fov_y: 2. * (16f32 / 9. / 3.85).atan(),
-    }
+    StudyDrive::from(state).camera(lattice)
 }
 
 pub fn study(mesh: &mut Mesh, state: [f32; 8], lattice: bool) {
-    // Preserve the 142 BPM motion rate of the offline reference in session time.
-    let t = state[0] * 142. / 60.;
-    let swell = state[4].clamp(0., 1.);
-    let glow = state[5].clamp(0., 1.);
-    let tension = state[3].abs().min(1.);
-    let first_vertex = mesh.vertices.len();
-    let proxy_start = mesh.indices.len() as u32;
-    if lattice {
-        jewels(mesh, t, swell, glow, tension)
-    } else {
-        porcelain(mesh, t, swell, glow, tension)
+    StudyDrive::from(state).study(mesh, lattice);
+}
+
+/// A common pose for the camera, proxy geometry and material shader.
+/// Beat is continuous. Swell, glow and tension are unit magnitudes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct StudyDrive {
+    pub beat: f32,
+    pub swell: f32,
+    pub glow: f32,
+    pub tension: f32,
+}
+
+impl From<[f32; 8]> for StudyDrive {
+    fn from(state: [f32; 8]) -> Self {
+        Self {
+            // Preserve the 142 BPM motion rate of the offline reference.
+            beat: state[0] * 142. / 60.,
+            swell: state[4].clamp(0., 1.),
+            glow: state[5].clamp(0., 1.),
+            tension: state[3].abs().min(1.),
+        }
     }
-    // Mirror the Metal coordinates for the auxiliary passes just as in study.slang.
-    for vertex in &mut mesh.vertices[first_vertex..] {
-        vertex.position[2] *= -1.;
-        vertex.normal[2] *= -1.;
+}
+
+impl StudyDrive {
+    pub fn camera(self, lattice: bool) -> crate::Camera {
+        let beat = self.beat;
+        let t = (beat - 8.).max(0.);
+        let radius =
+            4.85 - 0.42 * t.min(1.) - 2.7 * t * (-4. * t).exp() + if lattice { 0.37 } else { 0. };
+        let (s, c) = (0.32 * (0.31 * beat).cos()).sin_cos();
+        let target = Vec3::Y * 1.65;
+        crate::Camera {
+            target,
+            eye: target - radius * v(0., s, c),
+            fov_y: 2. * (16f32 / 9. / 3.85).atan(),
+        }
     }
-    mesh.study = Some(Study {
-        controls: [t, swell, glow, tension],
-        lattice,
-        proxy_start,
-        proxy_end: mesh.indices.len() as u32,
-    });
+
+    pub fn study(self, mesh: &mut Mesh, lattice: bool) {
+        let Self {
+            beat: t,
+            swell,
+            glow,
+            tension,
+        } = self;
+        let first_vertex = mesh.vertices.len();
+        let proxy_start = mesh.indices.len() as u32;
+        if lattice {
+            jewels(mesh, t, swell, glow, tension)
+        } else {
+            porcelain(mesh, t, swell, glow, tension)
+        }
+        // Mirror the Metal coordinates for the auxiliary passes just as in study.slang.
+        for vertex in &mut mesh.vertices[first_vertex..] {
+            vertex.position[2] *= -1.;
+            vertex.normal[2] *= -1.;
+        }
+        mesh.study = Some(Study {
+            controls: [t, swell, glow, tension],
+            lattice,
+            proxy_start,
+            proxy_end: mesh.indices.len() as u32,
+        });
+    }
 }
 
 // Sample the original smooth union before torsion. Each crossed cell owns
@@ -360,6 +395,16 @@ mod tests {
         for vert in &mesh.vertices {
             assert!(Vec3::from_slice(&vert.normal).is_normalized());
             assert!(Vec3::from_slice(&vert.position).is_finite());
+        }
+    }
+
+    #[test]
+    fn study_controls_preserve_tempo_and_limit_levels() {
+        let state = [3.75, 9., -2., -0.625, 1.25, 0.375, 4., 5.];
+        for lattice in [false, true] {
+            let mut mesh = Mesh::default();
+            study(&mut mesh, state, lattice);
+            assert_eq!(mesh.study.unwrap().controls, [8.875, 1., 0.375, 0.625]);
         }
     }
 

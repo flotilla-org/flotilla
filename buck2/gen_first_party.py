@@ -86,6 +86,8 @@ PLATFORM_DEPS = {"cleat": {"windows": ["//cleat:conpty-runtime"]}}
 # search path only inside its out dir).
 VARIANTS = {
     "cleat": {"no-vt": {"remove": ["ghostty-vt"]}},
+    # The minimal renderer has no scene producers. Test their interactions separately.
+    "prism-world": {"performance": {"add": ["performance"], "tests": ["composition", "circuit", "swell"]}},
     "jackstay": {"no-backend": {"remove": ["backend-linux", "backend-macos", "backend-windows"]}},
     # libvpx from Homebrew on macOS (`brew install libvpx`).
     "jackstay-net": {"vp9": {"add": ["vp9"], "platforms": ["linux", "macos"],

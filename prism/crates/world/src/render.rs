@@ -88,13 +88,17 @@ mod receivers;
 #[cfg(test)]
 mod resolve_test;
 mod shadows;
+mod surface;
+mod updates;
+pub use surface::SurfaceRequirements;
+pub use updates::SceneUpdate;
 mod surfel;
 use plan::{Step, WaterTargets};
 mod adaptive;
 mod composite;
 mod depth;
 mod pipeline;
-use crate::RendererOptions;
+use crate::{RendererOptions, RendererStartup};
 pub use depth::Policy as DepthPolicy;
 pub use pipeline::{Effect, PipelineWarmup};
 use shadows::bindings;
@@ -210,6 +214,7 @@ fn crossing_the_waterline_keeps_both_passes_and_the_reflected_camera() {
 }
 
 mod assemblies;
+pub use assemblies::AssemblyPool;
 mod detail;
 mod facing;
 pub(crate) mod parts;
@@ -219,21 +224,36 @@ mod visibility;
 use parts::Parts;
 
 struct Resident {
+    geometry: std::sync::Arc<StaticGeometry>,
+    controls: Option<pose::Controls>,
+}
+
+struct StaticGeometry {
     water: bool,
     fixed_on_circuit: bool,
-    controls: Option<pose::Controls>,
     bounds: Bounds,
     source: std::sync::Arc<Mesh>,
     vertices: Buffer,
     indices: Buffer,
 }
 impl Resident {
-    fn upload(
+    fn new(
         device: &Device,
-        mesh: &std::sync::Arc<Mesh>,
+        geometry: std::sync::Arc<StaticGeometry>,
         trace: bool,
         single_device_models: bool,
     ) -> Self {
+        let controls = geometry
+            .source
+            .articulation
+            .as_deref()
+            .map(|a| pose::Controls::upload(device, a, trace, single_device_models));
+        Self { geometry, controls }
+    }
+}
+
+impl StaticGeometry {
+    fn upload(device: &Device, mesh: &std::sync::Arc<Mesh>) -> Self {
         use wgpu::util::DeviceExt;
         let create = |label, usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -256,10 +276,6 @@ impl Resident {
                 hi: Vec3::splat(f32::NEG_INFINITY),
             }
             .include(&mesh.vertices),
-            controls: mesh
-                .articulation
-                .as_deref()
-                .map(|a| pose::Controls::upload(device, a, trace, single_device_models)),
             source: mesh.clone(),
             vertices: create(
                 "Prism static vertices",
@@ -482,6 +498,9 @@ pub struct Renderer {
     lens_offset: u64,
     prepare_count: u64,
     dynamic_mesh_bytes: u64,
+    assembly_upload_bytes: u64,
+    assembly_pool: Option<AssemblyPool>,
+    assembly_pool_hits: u64,
     vertex_count: usize,
     topology: Vec<u32>,
     partial_indices: bool,
@@ -502,6 +521,8 @@ pub struct Renderer {
     receivers: Buffer,
     #[cfg(feature = "equipment")]
     contacts: Vec<crate::PanelContacts>,
+    #[cfg(feature = "equipment")]
+    surface_start: usize,
     #[cfg(feature = "equipment")]
     contact_traffic: crate::ContactTraffic,
     placements: Vec<Vec3>,
@@ -528,6 +549,8 @@ pub struct Renderer {
     mirror: Pass,
     bed: Pass,
     surface: Pass,
+    rigid: Option<Box<Pass>>,
+    rigid_active: bool,
     #[cfg(feature = "lakeside-shaders")]
     lake_surface: Pass,
     #[cfg(feature = "opaque-terrain")]
@@ -713,6 +736,28 @@ fn buffer(d: &Device, size: u64, usage: BufferUsages) -> Buffer {
     })
 }
 
+impl RendererStartup {
+    /// Prepare both pipelines on the host's compiler thread. Standard builds
+    /// continue to allocate only the full world surface.
+    pub fn build_with_rigid_surface(self, device: &Device, format: TextureFormat) -> Renderer {
+        Renderer::build_passes(device, format, self, None, true)
+    }
+
+    pub fn build(self, device: &Device, format: TextureFormat) -> Renderer {
+        Renderer::build_with_display(device, format, self, None)
+    }
+
+    #[cfg(feature = "surface-map")]
+    pub fn build_with_display(
+        self,
+        device: &Device,
+        format: TextureFormat,
+        view: TextureView,
+    ) -> Renderer {
+        Renderer::build_with_display(device, format, self, Some(view))
+    }
+}
+
 impl Renderer {
     /// Resident indices submitted by the primary lens, [world, reflection].
     pub fn resident_indices(&self) -> [u64; 2] {
@@ -822,7 +867,11 @@ impl Renderer {
     }
 
     pub fn with_options(device: &Device, format: TextureFormat, options: RendererOptions) -> Self {
-        Self::build_with_display(device, format, options, None)
+        RendererStartup {
+            options,
+            ..Default::default()
+        }
+        .build(device, format)
     }
 
     /// Bind a filterable 2D colour texture to all display vertices. The host owns
@@ -839,7 +888,11 @@ impl Renderer {
         view: TextureView,
         options: RendererOptions,
     ) -> Self {
-        Self::build_with_display(device, format, options, Some(view))
+        RendererStartup {
+            options,
+            ..Default::default()
+        }
+        .build_with_display(device, format, view)
     }
 
     /// Call once after a surface upload (including revocation), before the
@@ -863,10 +916,22 @@ impl Renderer {
     fn build_with_display(
         device: &Device,
         format: TextureFormat,
-        options: RendererOptions,
+        startup: RendererStartup,
         display: Option<TextureView>,
     ) -> Self {
+        Self::build_passes(device, format, startup, display, false)
+    }
+
+    fn build_passes(
+        device: &Device,
+        format: TextureFormat,
+        startup: RendererStartup,
+        display: Option<TextureView>,
+        rigid: bool,
+    ) -> Self {
+        let options = startup.options;
         let depth = options.depth;
+        let start = startup.trace.then(std::time::Instant::now);
         let module = device.create_shader_module(ShaderModuleDescriptor {
             label: Some("Prism world"),
             source: ShaderSource::Wgsl(world_shader!("").into()),
@@ -880,6 +945,12 @@ impl Renderer {
             label: Some("Prism tutorial"),
             source: ShaderSource::Wgsl(include_str!("guide.wgsl").into()),
         });
+        if let Some(start) = start {
+            pipeline::trace(format!(
+                "Prism shader modules_us={}\n",
+                start.elapsed().as_micros()
+            ));
+        }
         let frame = buffer(
             device,
             size_of::<Frame>() as u64,
@@ -945,25 +1016,71 @@ impl Renderer {
             spray: &spray_module,
             depth,
             defer: options.defer_effects,
+            trace: startup.trace,
         };
-        let surface = factory.make("projectWorld", Some("shade"), true, &bindings, AA, HDR);
-        let cel = options.cel;
-        let reveal = factory.make(
-            "screen",
-            Some(if cel { "revealCel" } else { "reveal" }),
-            false,
-            &bindings[..1],
-            1,
-            format,
-        );
-        let finish = factory.make(
-            "screen",
-            Some(if cel { "finishCel" } else { "finish" }),
-            false,
-            &bindings[..1],
-            1,
-            format,
-        );
+        let surface_pass = |f: &mut pipeline::Factory<'_>| {
+            f.make("projectWorld", Some("shade"), true, &bindings, AA, HDR)
+        };
+        let outputs = |f: &mut pipeline::Factory<'_>| {
+            let (reveal, finish) = if options.cel {
+                ("revealCel", "finishCel")
+            } else {
+                ("reveal", "finish")
+            };
+            let screen = [reveal, finish]
+                .map(|fs| f.make("screen", Some(fs), false, &bindings[..1], 1, format));
+            let shadow = f.make("sunlight", None, true, &bindings[..1], 1, HDR);
+            (screen, shadow)
+        };
+        let serial = |f: &mut pipeline::Factory<'_>| (surface_pass(f), outputs(f));
+        #[cfg(target_arch = "wasm32")]
+        let initial = serial(&mut factory);
+        #[cfg(not(target_arch = "wasm32"))]
+        let initial = if startup.parallel {
+            std::thread::scope(|scope| {
+                let worker = std::thread::Builder::new()
+                    .name("prism-output".into())
+                    .spawn_scoped(scope, move || {
+                        // All output passes bind only the frame. No shadow-map
+                        // rebinding slots may escape this temporary factory.
+                        let mut slots = Vec::new();
+                        let result = outputs(&mut pipeline::Factory {
+                            shadow_layouts: &mut slots,
+                            ..factory
+                        });
+                        assert!(slots.is_empty());
+                        result
+                    });
+                let surface = surface_pass(&mut factory);
+                let passes = match worker {
+                    Ok(handle) => handle.join().unwrap(),
+                    Err(_) => outputs(&mut factory),
+                };
+                (surface, passes)
+            })
+        } else {
+            serial(&mut factory)
+        };
+        let (surface, ([reveal, finish], shadow)) = initial;
+        let rigid = rigid.then(|| {
+            let module = device.create_shader_module(ShaderModuleDescriptor {
+                label: Some("Prism rigid surface"),
+                source: ShaderSource::Wgsl(include_str!("rigid.wgsl").into()),
+            });
+            let mut variant = pipeline::Factory {
+                world: &module,
+                shadow_layouts: &mut *factory.shadow_layouts,
+                ..factory
+            };
+            Box::new(variant.make(
+                "projectRigid",
+                Some("shadeRigid"),
+                true,
+                &bindings[..3],
+                AA,
+                HDR,
+            ))
+        });
         Self {
             #[cfg(feature = "pass-timing")]
             timing: None,
@@ -982,6 +1099,9 @@ impl Renderer {
             lens_offset: 0,
             prepare_count: 0,
             dynamic_mesh_bytes: 0,
+            assembly_upload_bytes: 0,
+            assembly_pool: None,
+            assembly_pool_hits: 0,
             grit: None,
             lake: None,
             surfels: None,
@@ -1011,10 +1131,12 @@ impl Renderer {
                 1,
                 HDR,
             ),
-            shadow: factory.make("sunlight", None, true, &bindings[..1], 1, HDR),
+            shadow,
             mirror: factory.make("projectMirror", Some("mirrored"), true, &bindings, 1, HDR),
             bed: factory.make("projectSolid", Some("submerged"), true, &bindings, 1, HDR),
             surface,
+            rigid,
+            rigid_active: false,
             #[cfg(feature = "lakeside-shaders")]
             dry: factory.make("projectWorld", Some("shadeDry"), true, &bindings, AA, HDR),
             #[cfg(feature = "lakeside-shaders")]
@@ -1091,6 +1213,8 @@ impl Renderer {
             receivers: receivers.clone(),
             #[cfg(feature = "equipment")]
             contacts: Vec::new(),
+            #[cfg(feature = "equipment")]
+            surface_start: 0,
             #[cfg(feature = "equipment")]
             contact_traffic: crate::ContactTraffic::default(),
             placements: Vec::new(),
@@ -1365,6 +1489,7 @@ impl Renderer {
         lighting: crate::Sun,
     ) {
         self.lens_offset = 0;
+        self.rigid_active = false;
         self.prepare_count += 1;
         self.vertex_count = mesh.vertices.len();
         // A moving disc set takes precedence. Only immutable world-space
@@ -1465,11 +1590,11 @@ impl Renderer {
             if self
                 .resident
                 .as_ref()
-                .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.source))
+                .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.geometry.source))
             {
-                self.resident = Some(Resident::upload(
+                self.resident = Some(Resident::new(
                     d,
-                    source,
+                    std::sync::Arc::new(StaticGeometry::upload(d, source)),
                     self.trace_geometry,
                     self.single_device_models,
                 ));
@@ -1478,7 +1603,7 @@ impl Renderer {
             self.placements
                 .extend(mesh.placements.iter().copied().map(Vec3::from));
             let rig = self.resident.as_ref().unwrap();
-            let mut bounds = rig.bounds;
+            let mut bounds = rig.geometry.bounds;
             if let Some(controls) = &rig.controls {
                 bounds = controls.prepare_selection(
                     q,
@@ -1526,6 +1651,7 @@ impl Renderer {
     /// Fixed topology, material classes and conservative shadow bounds only.
     #[cfg(feature = "compute-vertices")]
     pub fn deform_prepared(&mut self, seconds: f32, encode: impl FnOnce(&Buffer)) {
+        self.rigid_active = false;
         let frame = self.prepared.as_mut().expect("prepare before deformation");
         assert!(
             seconds.is_finite()
@@ -1542,27 +1668,39 @@ impl Renderer {
         self.first_lens_pending = true;
     }
 
-    /// Advance a fixed-layout mesh with unchanged topology and light. Submit
-    /// the preceding tick first. Changes to bounds or poses require prepare.
-    pub fn refresh_vertices(&mut self, q: &Queue, first: usize, changed: &[crate::Vertex]) -> bool {
+    fn accepts_vertices(&self) -> bool {
         let Some(frame) = self.prepared else {
             return false;
         };
-        if frame.instances != 0
-            || self.lake.is_some()
-            || !self.assemblies.is_empty()
-            || frame.study.is_some()
-            || !self.parts.empty()
-            || self.pair.lateral[3] != 0.
+        frame.instances == 0
+            && self.lake.is_none()
+            && self.assemblies.is_empty()
+            && frame.study.is_none()
+            && self.parts.empty()
+            && self.pair.lateral[3] == 0.
+    }
+
+    /// Advance a fixed-layout mesh with unchanged topology and light. Submit
+    /// the preceding tick first. Changes to bounds or poses require prepare.
+    pub fn refresh_vertices(&mut self, q: &Queue, first: usize, changed: &[crate::Vertex]) -> bool {
+        if !self.accepts_vertices()
             || first > self.vertex_count
             || changed.len() > self.vertex_count - first
         {
             return false;
         }
+        self.write_vertices(q, first, changed);
+        true
+    }
+
+    fn write_vertices(&mut self, q: &Queue, first: usize, changed: &[crate::Vertex]) {
         if !changed.is_empty() {
+            self.rigid_active = false;
             // A partial update can introduce water. Only a full preparation
             // can establish that the remaining vertices are dry again.
-            if !frame.needs_water && changed.iter().any(plan::water_vertex) {
+            if !self.prepared.as_ref().unwrap().needs_water
+                && changed.iter().any(plan::water_vertex)
+            {
                 self.prepared.as_mut().unwrap().needs_water = true;
             }
             let data = bytemuck::cast_slice(changed);
@@ -1574,7 +1712,6 @@ impl Renderer {
         }
         self.lens_offset = 0;
         self.first_lens_pending = true;
-        true
     }
 
     pub fn release_audience(&mut self) {
@@ -1733,7 +1870,14 @@ impl Renderer {
             livery: panels.map(|p| p.map_or([0.; 4], |p| [p.rgb[0], p.rgb[1], p.rgb[2], 1.])),
             surface: panels.map(|p| p.map_or([0.; 4], |p| p.surface)),
             detail: panels.map(|p| p.map_or([0.; 4], |p| [p.detail[0], p.detail[1], 0., 0.])),
-            equipment_finish: self.equipment_finish,
+            equipment_finish: {
+                let [a, b, c, _] = self.equipment_finish;
+                #[cfg(feature = "equipment")]
+                let base = self.surface_start as f32;
+                #[cfg(not(feature = "equipment"))]
+                let base = 0.;
+                [a, b, c, base]
+            },
             grade: finish
                 .grading
                 .or(self.grading)
@@ -1874,7 +2018,11 @@ impl Renderer {
                 }
                 Step::World => (
                     "Prism world",
-                    &self.surface,
+                    if self.rigid_active {
+                        self.rigid.as_deref().unwrap()
+                    } else {
+                        &self.surface
+                    },
                     Some(v.ms_color.as_ref().unwrap_or(&v.image.lit)),
                     Some(&v.ms_depth),
                 ),
@@ -1996,7 +2144,9 @@ impl Renderer {
             let restore_surface = |r: &mut RenderPass<'_>| {
                 r.set_pipeline(pass.lens(reversed));
                 r.set_bind_group(0, lighting_pass.group(pass), &[]);
-                r.set_bind_group(1, world_inputs(), &[]);
+                if !self.rigid_active {
+                    r.set_bind_group(1, world_inputs(), &[]);
+                }
             };
             if world {
                 // Only the final lens is cropped. Reflected and refracted rays
@@ -2008,7 +2158,9 @@ impl Renderer {
                     // Keep geometry and attachments, restrict world fragments.
                     r.set_scissor_rect(w / 2, h / 2, 1, 1);
                 }
-                r.set_bind_group(1, world_inputs(), &[]);
+                if !self.rigid_active {
+                    r.set_bind_group(1, world_inputs(), &[]);
+                }
             }
             // GPU targeting can change the camera after encoding. Keep the
             // water-plane test but skip view rejection without the final matrix.
@@ -2023,7 +2175,7 @@ impl Renderer {
                     && self
                         .resident
                         .as_ref()
-                        .is_some_and(|rig| rig.fixed_on_circuit));
+                        .is_some_and(|rig| rig.geometry.fixed_on_circuit));
             let clip = pass_clip.filter(|_| fixed);
             let mirror = step == Step::Reflection;
             let submerged = step == Step::Refraction;
@@ -2070,13 +2222,13 @@ impl Renderer {
             }
             let count_indices = !secondary && (mirror || world);
             if let Some(rig) = self.resident.as_ref().filter(|_| !range.is_empty()) {
-                r.set_vertex_buffer(0, rig.vertices.slice(..));
+                r.set_vertex_buffer(0, rig.geometry.vertices.slice(..));
                 let indices = self
                     .visibility
                     .shell
                     .as_ref()
                     .filter(|_| mirror)
-                    .unwrap_or(&rig.indices);
+                    .unwrap_or(&rig.geometry.indices);
                 r.set_index_buffer(indices.slice(..), IndexFormat::Uint32);
                 r.draw_indexed(0..(indices.size() / 4) as u32, 0, range.clone());
                 if count_indices {

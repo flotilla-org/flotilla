@@ -1,11 +1,12 @@
 //! A moving strip of sea. The hull panels excite the same water sampled by both hulls.
 mod launch;
 use super::*;
-use crate::{Camera, Input, Output, Pool, Probe, Recipe};
+pub use crate::performance::direction::fleet;
+use crate::{Camera, Ground, Output, Pool, Probe, Recipe};
 
 pub const SPEED: f32 = crate::rail::SWELL_SPEED;
 pub static HULLS: crate::Module = crate::Module {
-    produce: Some(contacts),
+    produce: Some(crate::performance::direction::hulls),
     effect: Some(crate::performance::sheets::hulls),
     ..crate::Module::new("boats.hulls")
 };
@@ -46,14 +47,21 @@ impl Turn {
 
 const SPAN: f32 = 0.77;
 
-fn track(state: [f32; 8], side: usize) -> Turn {
-    let lead = 0.54 * (state[3] * std::f32::consts::PI).sin();
+/// One course observation shared by contact generation and hull placement.
+#[derive(Clone, Copy)]
+pub struct BoatDrive {
+    pub seconds: f32,
+    pub lead: f32,
+}
+
+fn track(drive: BoatDrive, side: usize) -> Turn {
+    let lead = 0.54 * (drive.lead * std::f32::consts::PI).sin();
     let (width, rate, phase, z) = if side == 0 {
         (1.65, 0.91, 0., 2.15 + lead)
     } else {
         (1.96, 1.12, 1.6, -1.45 - lead)
     };
-    let (sin, cos) = (state[0] * rate + phase).sin_cos();
+    let (sin, cos) = (drive.seconds * rate + phase).sin_cos();
     // One hull length of travel to shed slip. Solve x + tau * dx = target.
     let lag = rate * (2.45 / SPEED);
     let x = width * (sin - lag * cos) / (1. + lag * lag);
@@ -75,11 +83,11 @@ fn track(state: [f32; 8], side: usize) -> Turn {
     }
 }
 
-fn hull_contacts(i: &Input, o: &mut Output, side: usize) {
-    let turn = track(i.state, side);
+fn hull_contacts(drive: BoatDrive, ground: &Ground, o: &mut Output, side: usize) {
+    let turn = track(drive, side);
     // Fit to the incident wave before solving. Feeding last draw's pool back
     // here would give a different wake after a seek or skipped draw.
-    let sea = |x, z| i.ground.swell(x, z);
+    let sea = |x, z| ground.swell(x, z);
     let (origin, axes) = fit(&turn, sea);
     // During a crest crossing the water rises against the moving hull.
     // Use the rise across the full support span, from the aft sample
@@ -118,14 +126,17 @@ fn hull_contacts(i: &Input, o: &mut Output, side: usize) {
     }
 }
 
-fn contacts(i: &Input, o: &mut Output) {
-    for side in 0..2 {
-        hull_contacts(i, o, side);
+impl BoatDrive {
+    /// Excite the incident sea before the water solve.
+    pub fn advance(self, ground: &Ground, out: &mut Output) {
+        for side in 0..2 {
+            hull_contacts(self, ground, out, side);
+        }
     }
 }
 
-fn pose(pool: &Pool, state: [f32; 8], side: usize) -> (Vec3, Mat3) {
-    fit(&track(state, side), |x, z| pool.height(x, z))
+fn pose(pool: &Pool, drive: BoatDrive, side: usize) -> (Vec3, Mat3) {
+    fit(&track(drive, side), |x, z| pool.height(x, z))
 }
 
 fn fit(turn: &Turn, height: impl Fn(f32, f32) -> f32) -> (Vec3, Mat3) {
@@ -150,29 +161,33 @@ fn fit(turn: &Turn, height: impl Fn(f32, f32) -> f32) -> (Vec3, Mat3) {
     )
 }
 
-pub fn fleet(pool: &Pool, mesh: &mut Mesh, state: [f32; 8]) -> [crate::VehiclePose; 2] {
-    let poses = [0, 1].map(|side| pose(pool, state, side));
-    let axis = (poses[1].0 - poses[0].0).with_y(0.);
-    mesh.sky = crate::Sky::Sea;
-    let mut pair = crate::FacingPair::default();
-    pair.rigid[0] = mesh.rigid.len();
-    pair.lateral = axis.normalize().extend(-1.).to_array();
-    // The Pursuit bounds fit a 1.55 m sphere around each capture centre.
-    // Fade the facing view before a triangle can straddle the bisector.
-    let blend = ((axis.length() - 3.1) / 0.25).clamp(0., 1.);
-    let fleet = std::array::from_fn(|side| {
-        let (origin, axes) = poses[side];
-        pair.centers[side] = (origin + Vec3::Y * 0.26).extend(blend).to_array();
-        launch::place(mesh, origin, axes, side);
-        crate::VehiclePose {
-            cabin: origin + axes * v(0., 0.53, -0.2),
-            axes,
-        }
-    });
-    pair.rigid[1] = mesh.rigid.len();
-    mesh.pairs.push(pair);
-    fleet
+impl BoatDrive {
+    /// Place the hulls on the solved surface, including their shared wake.
+    pub fn fleet(self, pool: &Pool, mesh: &mut Mesh) -> [crate::VehiclePose; 2] {
+        let poses = [0, 1].map(|side| pose(pool, self, side));
+        let axis = (poses[1].0 - poses[0].0).with_y(0.);
+        mesh.sky = crate::Sky::Sea;
+        let mut pair = crate::FacingPair::default();
+        pair.rigid[0] = mesh.rigid.len();
+        pair.lateral = axis.normalize().extend(-1.).to_array();
+        // The Pursuit bounds fit a 1.55 m sphere around each capture centre.
+        // Fade the facing view before a triangle can straddle the bisector.
+        let blend = ((axis.length() - 3.1) / 0.25).clamp(0., 1.);
+        let fleet = std::array::from_fn(|side| {
+            let (origin, axes) = poses[side];
+            pair.centers[side] = (origin + Vec3::Y * 0.26).extend(blend).to_array();
+            launch::place(mesh, origin, axes, side);
+            crate::VehiclePose {
+                cabin: origin + axes * v(0., 0.53, -0.2),
+                axes,
+            }
+        });
+        pair.rigid[1] = mesh.rigid.len();
+        mesh.pairs.push(pair);
+        fleet
+    }
 }
+
 pub const BANK: f32 = crate::performance::BANK;
 
 const BASELINE: f32 = 0.05;
@@ -197,7 +212,7 @@ pub fn trail(mesh: &mut Mesh, side: usize, fade: f32, point: impl Fn(f32) -> Vec
             break;
         }
         let r = fade * (1. - lag) * if i == 0 { 0.16 } else { 0.085 };
-        m.block(a, Vec3::splat(r), Finish(dye, 0.16, 3.8));
+        m.block(a, Vec3::splat(r), Shading::Plain.finish(dye, 0.16, 3.8));
     }
 }
 
@@ -227,13 +242,17 @@ pub fn ribbons(mesh: &mut Mesh, banks: [&[[f32; 3]; 256]; 2], sizes: [f32; 2]) {
             let top = profile(h, 0.043);
             let line = profile(BASELINE, 0.066);
             if let Some((prev, base)) = last {
-                m.loft(prev, top, [Finish(color, 0.21, 1.65); 4]);
-                m.loft(base, line, [Finish(v(0.04, 0.3, 0.55), 0.22, 1.); 4]);
+                m.loft(prev, top, [Shading::Plain.finish(color, 0.21, 1.65); 4]);
+                m.loft(
+                    base,
+                    line,
+                    [Shading::Plain.finish(v(0.04, 0.3, 0.55), 0.22, 1.); 4],
+                );
                 let a = prev[2].with_x(x);
                 let b = top[2].with_x(x);
                 m.face(
                     [a, b, b.with_y(-0.14), a.with_y(-0.14)],
-                    Finish(color * 0.44, 0.37, 0.23),
+                    Shading::Plain.finish(color * 0.44, 0.37, 0.23),
                 );
             }
             last = Some((top, line));
@@ -256,7 +275,7 @@ pub fn gates(mesh: &mut Mesh, offsets: &[f32], second: Option<&[f32]>) {
             },
         ),
     ] {
-        let gold = Finish(dye, 0.24, 3.2);
+        let gold = Shading::Plain.finish(dye, 0.24, 3.2);
         for &offset in cues {
             let z = offset * SPEED;
             if !(-12.0..=39.0).contains(&z) {
@@ -281,16 +300,13 @@ pub fn gates(mesh: &mut Mesh, offsets: &[f32], second: Option<&[f32]>) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Ground, World};
+    use crate::performance::direction::boat_drive;
+    use crate::{Input, World};
 
     #[test]
     fn both_hulls_carry_speed_through_steering_reversals_and_lean_inward() {
         for side in 0..2 {
-            let sample = |time| {
-                let mut state = [0.; 8];
-                state[0] = time;
-                track(state, side)
-            };
+            let sample = |seconds| track(BoatDrive { seconds, lead: 0. }, side);
             let dt = 1. / 60.;
             let mut sliding = [false; 2];
             let mut leaning = [false; 2];
@@ -323,14 +339,14 @@ mod tests {
         for crest in 56..86 {
             let mut bands = [[0.; 3]; 256];
             bands[crest][0] = 1.;
-            let input = Input {
-                ground: Ground::sea(&[0.; 256], &bands),
-                state: [0.; 8],
-                fingers: [None; 2],
+            let drive = BoatDrive {
+                seconds: 0.,
+                lead: 0.,
             };
+            let ground = Ground::sea(&[0.; 256], &bands);
             out.contacts.clear();
-            hull_contacts(&input, &mut out, 0);
-            let turn = track(input.state, 0);
+            hull_contacts(drive, &ground, &mut out, 0);
+            let turn = track(drive, 0);
             let mut bow = 0;
             for probe in &out.contacts {
                 assert!(probe.sole.is_finite() && probe.sole.y < 0.);
@@ -346,7 +362,7 @@ mod tests {
     #[test]
     fn removing_leader_changes_the_trailing_hull_on_silent_water() {
         fn solo(i: &Input, o: &mut Output) {
-            hull_contacts(i, o, 1);
+            hull_contacts(boat_drive(i.state), &i.ground, o, 1);
         }
         static SOLO: Recipe = Recipe {
             modules: &[&crate::Module {
@@ -369,8 +385,8 @@ mod tests {
             };
             together.extract(&COURSE, &input);
             single.extract(&SOLO, &input);
-            let (a, axes) = pose(together.pool.as_ref().unwrap(), state, 1);
-            let (b, other) = pose(single.pool.as_ref().unwrap(), state, 1);
+            let (a, axes) = pose(together.pool.as_ref().unwrap(), boat_drive(state), 1);
+            let (b, other) = pose(single.pool.as_ref().unwrap(), boat_drive(state), 1);
             assert_eq!(a.x, b.x);
             assert_eq!(a.z, b.z);
             lift = lift.max((a.y - b.y).abs());

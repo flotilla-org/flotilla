@@ -2,6 +2,12 @@
 use super::*;
 use std::sync::{Arc, Weak};
 
+// Format before writing so concurrent native diagnostics cannot split a row.
+pub(super) fn trace(row: String) {
+    use std::io::Write;
+    let _ = std::io::stderr().write_all(row.as_bytes());
+}
+
 pub(super) enum Pipeline {
     Ready(RenderPipeline),
     Deferred(Arc<Deferred>),
@@ -237,6 +243,7 @@ pub(super) struct Factory<'a> {
     pub spray: &'a ShaderModule,
     pub depth: depth::Policy,
     pub defer: bool,
+    pub trace: bool,
 }
 
 impl Factory<'_> {
@@ -249,6 +256,7 @@ impl Factory<'_> {
         samples: u32,
         output: TextureFormat,
     ) -> Pass {
+        let start = self.trace.then(std::time::Instant::now);
         let device = self.device;
         let shader = self.world;
         #[cfg(feature = "water")]
@@ -311,6 +319,15 @@ impl Factory<'_> {
             self.shadow_layouts.push((layout, entries.len()));
             self.shadow_layouts.len() - 1
         });
+        if let Some(start) = start {
+            trace(format!(
+                "Prism pass vs={vs} fs={} deferred={} build_us={} thread={}\n",
+                fs.unwrap_or("none"),
+                matches!(pipeline, Pipeline::Deferred(_)),
+                start.elapsed().as_micros(),
+                std::thread::current().name().unwrap_or("unnamed")
+            ));
+        }
         Pass {
             reverse,
             pipeline,

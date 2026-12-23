@@ -145,20 +145,42 @@ mod tests {
     #[test]
     #[ignore = "requires Metal"]
     fn millimetre_overlap() -> Result<(), Box<dyn std::error::Error>> {
-        use crate::{block_on, Sun};
+        use crate::block_on;
         let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
         let (d, q) = block_on(adapter.request_device(&Default::default()))?;
         let format = TextureFormat::Rgba8UnormSrgb;
-        let mut renderer = Renderer::with_options(
-            &d,
-            format,
-            RendererOptions {
+        for cel in [false, true] {
+            let serial = overlap_frames(&d, &q, format, cel, false)?;
+            let parallel = overlap_frames(&d, &q, format, cel, true)?;
+            assert!(
+                serial == parallel,
+                "parallel construction changed pixels (cel={cel})"
+            );
+        }
+        Ok(())
+    }
+
+    fn overlap_frames(
+        d: &Device,
+        q: &Queue,
+        format: TextureFormat,
+        cel: bool,
+        parallel_startup: bool,
+    ) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+        use crate::Sun;
+        let mut frames = Vec::new();
+        let mut renderer = RendererStartup {
+            parallel: parallel_startup,
+            trace: false,
+            options: RendererOptions {
                 depth: Policy::Primary,
                 partial_indices: true,
+                cel,
                 ..Default::default()
             },
-        );
-        let other = Renderer::new(&d, format);
+        }
+        .build(d, format);
+        let other = Renderer::new(d, format);
         assert!(renderer.partial_indices && !other.partial_indices);
         assert_eq!(other.depth, Policy::Forward);
         assert_eq!(renderer.depth, Policy::Primary);
@@ -206,11 +228,11 @@ mod tests {
             // Revisit primary without a prepare. Its upload is secondary,
             // but the depth convention must still be primary.
             const BYTES: usize = 64 * 256;
-            let read = buffer(&d, 3 * BYTES as u64, BufferUsages::MAP_READ);
+            let read = buffer(d, 3 * BYTES as u64, BufferUsages::MAP_READ);
             for i in 0..3 {
                 assert!(renderer.compose_for(
-                    &d,
-                    &q,
+                    d,
+                    q,
                     &mut e,
                     &view,
                     [64, 64],
@@ -255,6 +277,7 @@ mod tests {
                 pixels[..BYTES] == pixels[2 * BYTES..],
                 "held primary changed"
             );
+            frames.extend_from_slice(&pixels);
             let p = 32 * 256 + 32 * 4;
             samples.push([
                 pixels[p..p + 3].to_vec(),
@@ -266,6 +289,6 @@ mod tests {
         for i in [2, 3] {
             assert_eq!(samples[i][0], samples[0][0]);
         }
-        Ok(())
+        Ok(frames)
     }
 }
