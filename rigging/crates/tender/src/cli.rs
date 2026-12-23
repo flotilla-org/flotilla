@@ -4,7 +4,6 @@
 use std::{
     collections::BTreeSet,
     env::{consts::EXE_SUFFIX, current_exe, split_paths},
-    fs::read_to_string,
     io::{IsTerminal, stdin},
     path::{Path, PathBuf, absolute},
     process::exit,
@@ -70,7 +69,7 @@ enum Command {
     /// Print the `authorized_keys` line that lets a key open this account's
     /// Tender over SSH and do nothing else. It changes no file.
     AuthorizedKey {
-        /// The public key, or a file holding it.
+        /// The public key's own line, such as `"$(cat ada.pub)"`.
         key: String,
         /// Whose key it is. Default: the key's own comment.
         #[arg(long)]
@@ -254,7 +253,6 @@ pub async fn main() -> Result<(), String> {
             })
         }
         Command::AuthorizedKey { key, name, tender } => {
-            let key = if Path::new(&key).is_file() { read_to_string(&key).map_err(|error| format!("{key}: {error}"))? } else { key };
             let tender = match tender {
                 Some(tender) => absolute(&tender).map_err(|error| format!("{}: {error}", tender.display()))?,
                 None => installed_tender()?,

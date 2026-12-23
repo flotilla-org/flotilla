@@ -66,6 +66,7 @@ mod tests {
             Ok(format!("restrict,command=\"t\" {KEY} James's Mac").as_str())
         );
         assert!(line(KEY, None, "t").is_err(), "nobody named");
+        assert!(line(&format!("{KEY}AAAA x"), None, "t").is_err(), "more after the key");
     }
 
     // Whatever a key's sender or a name holds, the result is refused or is one

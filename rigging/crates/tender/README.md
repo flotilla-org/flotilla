@@ -257,7 +257,7 @@ tender trust list | add <key> [ROUTE] | remove <fingerprint>
                                                # --ssh DEST [--remote-tender CMD]
                                                # [--ssh-key FILE --ssh-host-key KEY]
 tender trust pair <ssh-destination> [--return DEST] [--expect-fingerprint FP] [--remote-tender CMD]
-tender authorized-key <public key or file> [--name WHOSE] [--tender PATH]
+tender authorized-key <public key> [--name WHOSE] [--tender PATH]
 tender bridge                                  # run by SSH, never by hand
 ```
 
@@ -293,7 +293,7 @@ account its Tender runs as, `tender authorized-key` prints the line for
 `~/.ssh/authorized_keys`. It changes no file:
 
 ```text
-$ tender authorized-key ada.pub --name "Ada's Mac"
+$ tender authorized-key "$(cat ada.pub)" --name "Ada's Mac"
 restrict,command="/home/fleet/.local/bin/tender bridge" ssh-ed25519 AAAA… Ada's Mac
 ```
 

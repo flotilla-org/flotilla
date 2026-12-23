@@ -178,9 +178,9 @@ async fn proof(restricted: bool) {
     let remote = format!("env TENDER_ROOT={} {}", far.root.path().display(), env!("CARGO_BIN_EXE_tender"));
     if restricted {
         let directory = sshd.directory.path();
-        let public = directory.join("client.pub");
+        let public = fs::read_to_string(directory.join("client.pub")).expect("public key");
         let binary = env!("CARGO_BIN_EXE_tender");
-        let line = far.cli(&["authorized-key", public.to_str().expect("path"), "--name", "near", "--tender", binary]).await;
+        let line = far.cli(&["authorized-key", &public, "--name", "near", "--tender", binary]).await;
         fs::write(directory.join("authorized_keys"), line.stdout).expect("authorized_keys");
         far.cli(&["trust", "add", &near.instance.key.0]).await;
         near.cli(&["trust", "add", &far.instance.key.0, "--ssh", "tender-peer"]).await;

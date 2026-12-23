@@ -103,9 +103,8 @@ impl Pair {
 
     /// The line `tender authorized-key` prints on the far side.
     async fn restricted(&self) -> String {
-        let public = self.sshd.directory.path().join("client.pub");
         let binary = env!("CARGO_BIN_EXE_tender");
-        let line = self.far.cli(&["authorized-key", public.to_str().expect("path"), "--name", "Ada's Mac", "--tender", binary]).await;
+        let line = self.far.cli(&["authorized-key", &self.public_key(), "--name", "Ada's Mac", "--tender", binary]).await;
         String::from_utf8(line.stdout).expect("UTF-8")
     }
 
@@ -343,8 +342,7 @@ async fn a_lost_connection_leaves_nothing_behind() {
     assert_eq!(timeout(DEADLINE, held.read(&mut [0])).await.expect("the held stream ends").unwrap_or(0), 0);
     eventually("the far command is gone", || async { bridges(&pair.far).is_empty() }).await;
     pair.alias.restore();
-    pair.bound().await;
-    assert!(reaches(&pair.binding()).await);
+    eventually("a fresh connection carries streams", || async { reaches(&pair.binding()).await }).await;
 }
 
 // Without a daemon there, near says so rather than that SSH failed.
@@ -390,6 +388,5 @@ async fn an_older_far_side_is_reached_until_it_is_replaced() {
     pair.alias.sever();
     pair.alias.restore();
     eventually("the link moves to the bridge", || async { bridges(&pair.far).len() == 1 }).await;
-    pair.bound().await;
-    assert!(reaches(&pair.binding()).await, "over the bridge");
+    eventually("streams go over the bridge", || async { reaches(&pair.binding()).await }).await;
 }

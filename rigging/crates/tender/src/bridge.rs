@@ -52,9 +52,9 @@ const MAX_STREAMS: u32 = 512;
 /// SSH channel's own window bounds what is in flight for all of them.
 const STREAM_WINDOW: u32 = 1024 * 1024;
 const BUFFER: usize = 64 * 1024;
-/// Either end asks a silent other end to answer, and gives up without one.
-/// This ends a far command whose network went without a word. The dialling
-/// end's `ssh` notices sooner, by its own probes.
+/// The far end asks a silent dialling end to answer, and gives up without one:
+/// it leaves when the network goes without a word. The dialling end relies on
+/// its `ssh`, whose own probes notice sooner.
 const PROBE_INTERVAL: Duration = Duration::from_secs(30);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
 
@@ -71,6 +71,10 @@ pub async fn serve(mut stdio: impl AsyncRead + AsyncWrite + Unpin + Send + 'stat
     }
     stdio.write_all(format!("{GREETING}\n").as_bytes()).await?;
     stdio.flush().await?;
+    serve_streams(stdio, peer).await
+}
+
+async fn serve_streams(stdio: impl AsyncRead + AsyncWrite + Unpin + Send + 'static, peer: PathBuf) -> io::Result<()> {
     let peer = Arc::new(peer);
     let service = service_fn(move |request| join(request, peer.clone()));
     let mut http = server::Builder::new(TokioExecutor::new());
@@ -82,8 +86,9 @@ pub async fn serve(mut stdio: impl AsyncRead + AsyncWrite + Unpin + Send + 'stat
         .initial_connection_window_size(STREAM_WINDOW * MAX_STREAMS)
         .max_send_buf_size(BUFFER)
         // These bound a hostile client. This one already holds the account's
-        // key, and may drop many streams at once.
-        .max_pending_accept_reset_streams(None)
+        // key, and may drop many streams at once. `None` would be h2's own
+        // limit of 20 for the first, and no limit for the second.
+        .max_pending_accept_reset_streams(usize::MAX)
         .max_local_error_reset_streams(None);
     http.serve_connection(TokioIo::new(stdio), service).await.map_err(io::Error::other)
 }
@@ -176,11 +181,7 @@ impl Bridge {
     pub(crate) async fn over(stream: impl AsyncRead + AsyncWrite + Unpin + Send + 'static) -> io::Result<Self> {
         let tasks = Tasks::default();
         let mut http = client::Builder::new(tasks.clone());
-        http.timer(TokioTimer::new())
-            .keep_alive_interval(PROBE_INTERVAL)
-            .keep_alive_timeout(PROBE_TIMEOUT)
-            .keep_alive_while_idle(true)
-            .initial_stream_window_size(STREAM_WINDOW)
+        http.initial_stream_window_size(STREAM_WINDOW)
             .initial_connection_window_size(STREAM_WINDOW * MAX_STREAMS)
             .max_send_buf_size(BUFFER)
             .max_local_error_reset_streams(None);
@@ -224,7 +225,7 @@ mod tests {
         net::{UnixListener, UnixStream},
         runtime::Runtime,
         sync::oneshot,
-        task::JoinHandle,
+        task::{JoinHandle, yield_now},
         time::timeout,
     };
 
@@ -347,30 +348,42 @@ mod tests {
     }
 
     // Dropping many streams at once is ordinary here, as when a viewer closes,
-    // and never ends the bridge.
+    // and never ends the bridge, even when the far end was too busy to have
+    // seen any of them open.
     #[tokio::test]
     async fn many_streams_dropped_at_once_leave_the_bridge_up() {
         let (_root, path, listener) = peer();
-        let (bridge, _far) = bridge(path).await;
-        let accepting = spawn(async move {
-            loop {
-                accept(&listener).await;
-            }
-        });
-        for _ in 0..4 {
-            let opening: Vec<_> = (0..200)
-                .map(|_| {
-                    let mut streams = bridge.streams.clone();
-                    let request = Request::builder().method(Method::CONNECT).uri("tender:0").body(Empty::new()).expect("request");
-                    spawn(async move { drop(timeout(Duration::from_micros(200), streams.send_request(request)).await) })
-                })
-                .collect();
-            for open in opening {
-                open.await.expect("open");
-            }
+        // The far end reads nothing until every stream has come and gone.
+        let (near, far) = duplex(BUFFER);
+        let bridge = Bridge::over(near).await.expect("bridge");
+        let mut opening = JoinSet::new();
+        for _ in 0..90 {
+            let mut streams = bridge.streams.clone();
+            let request = Request::builder().method(Method::CONNECT).uri("tender:0").body(Empty::new()).expect("request");
+            opening.spawn(async move { streams.send_request(request).await.map(|_| ()) });
         }
-        dial(&bridge).await;
-        accepting.abort();
+        // On one thread, each turn lets every task run until it waits.
+        for _ in 0..32 {
+            yield_now().await;
+        }
+        opening.shutdown().await;
+        for _ in 0..32 {
+            yield_now().await;
+        }
+        let far = spawn(serve_streams(far, path));
+        let mut stream = dial(&bridge).await;
+        let service = async {
+            // Whatever was accepted before it was dropped comes first.
+            loop {
+                let mut service = accept(&listener).await;
+                if service.read_u8().await.is_ok_and(|byte| byte == b'k') {
+                    break;
+                }
+            }
+        };
+        let (sent, ()) = tokio::join!(stream.write_all(b"k"), service);
+        sent.expect("key");
+        assert!(!far.is_finished());
     }
 
     // Losing either end ends both: the far command leaves, and the near
