@@ -156,6 +156,12 @@ impl Standing {
         message
     }
 
+    /// Waits until the crew's session in `convoy` is identified with a thread.
+    async fn crew_started(&self, convoy: &str) {
+        let started = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
+        self.fleet.wait_row("the crew started", "agent_session", "", started).await;
+    }
+
     /// Where a crew with no repository starts on the role's host.
     fn checkout_root(&self) -> std::path::PathBuf {
         self.fleet.config_dir().parent().expect("the host's home").join("dev/flotilla-repos")
@@ -295,8 +301,7 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         let standing = Standing::over(fleet, kind.to_owned()).await;
         standing.declare(Vec::new(), choice).await;
         let convoy = standing.active_convoy().await;
-        let started = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
-        standing.fleet.wait_row("the crew started", "agent_session", "", started).await;
+        standing.crew_started(&convoy).await;
         let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
         assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
     }
@@ -370,6 +375,7 @@ async fn a_roll_onto_a_change_starts_a_role_stopped_by_failed_launches_again() {
     let standing = Standing::start().await;
     standing.declare(Vec::new(), TERMINAL).await;
     let convoy = standing.active_convoy().await;
+    standing.crew_started(&convoy).await;
     standing.stopped_by_failed_launches(&convoy, TERMINAL).await;
     let told = standing.told().await.expect("the hold waits for a person");
     assert!(told.contains(&standing.checkout_root().display().to_string()), "{told}");

@@ -1683,6 +1683,8 @@ mod agent_contract_tests {
         // Mounts the vessel requests ahead of the agent's own /run/drydock.
         requested: Vec<ProvisionedMount>,
         root_script: Mutex<Option<String>>,
+        /// `user path` for each directory given to a user.
+        owned: Mutex<Vec<String>>,
     }
     #[async_trait]
     impl CommandRunner for Engine {
@@ -1729,10 +1731,13 @@ mod agent_contract_tests {
                     *self.root_script.lock().unwrap() = Some(script.to_string());
                     Ok(String::new())
                 }
-                // The vessel's files are this machine's here, and its crew's user this test's.
+                // The vessel's files are this machine's here, whose owners only root could change:
+                // each change of one is recorded instead.
                 ["exec", "--user", "0", "--env", _, "--env", "LD_LIBRARY_PATH=", "--env", "LD_PRELOAD=", BACKING, "/bin/sh", "-c", script, "flotilla-own-directory", user, path] =>
                 {
-                    let shell = std::process::Command::new("/bin/sh").args(["-c", script, "own", user, path]).output().unwrap();
+                    let script = script.replace("chown=/bin/chown;", "chown=/bin/echo;");
+                    let shell = std::process::Command::new("/bin/sh").args(["-c", &script, "own", user, path]).output().unwrap();
+                    self.owned.lock().unwrap().extend(String::from_utf8_lossy(&shell.stdout).lines().map(str::to_owned));
                     match shell.status.success() {
                         true => Ok(String::new()),
                         false => Err(String::from_utf8_lossy(&shell.stderr).into_owned()),
@@ -1923,22 +1928,22 @@ mod agent_contract_tests {
     // one its own. What a directory already holds stays, and a link is never followed.
     #[tokio::test]
     async fn the_containers_root_gives_the_crew_a_directory() {
-        use std::os::unix::fs::MetadataExt;
         let root = tempfile::tempdir().unwrap();
         let engine = Arc::new(Engine::default());
         let agent = provision_with(&engine, root.path(), Vec::new()).await.unwrap().agent();
         let workspace = root.path().join("with spaces/workspace");
         agent.own_dir(&workspace).await.expect("a missing directory is made");
-        let owner = std::fs::metadata(&workspace).unwrap();
-        assert_eq!(format!("{}:{}", owner.uid(), owner.gid()), host_user());
         std::fs::write(workspace.join("kept"), "work").unwrap();
         agent.own_dir(&workspace).await.expect("an existing directory is kept");
         assert_eq!(std::fs::read(workspace.join("kept")).unwrap(), b"work");
+        let given = format!("{} {}", host_user(), workspace.display());
+        assert_eq!(*engine.owned.lock().unwrap(), [given.clone(), given], "made or found, it is the crew's");
 
         let link = root.path().join("link");
         std::os::unix::fs::symlink(root.path().join("elsewhere"), &link).unwrap();
         agent.own_dir(&link).await.expect("a link is left");
         assert!(!root.path().join("elsewhere").exists());
+        assert_eq!(engine.owned.lock().unwrap().len(), 2, "what a link names is not given away");
         std::fs::write(root.path().join("file"), "").unwrap();
         assert!(agent.own_dir(&root.path().join("file/under")).await.is_err(), "a failure is told");
     }
