@@ -50,8 +50,8 @@ The window has a look of its own (the `look` setting: Cards or Classic),
 which sets the defaults of the settings that shape panels, tabs, rows and
 sections. `uishell_look()` reads those settings, and the panels, the tabs and
 the sidebar read theirs from it or from the same settings, so there is one set
-of measurements. The table of what each look sets is `rd_look_values` in
-`native/src/shell/shell_core.c`.
+of measurements. The table of what each look sets is `LOOKS` in
+`crates/wheelhouse-core/src/settings/table.rs`.
 
 ## The parts
 

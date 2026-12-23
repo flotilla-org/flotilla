@@ -2630,8 +2630,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
                     F32 value = tweak->default_value;
                     if(child_cfg != &cfg_nil_node && child_cfg->first->string.size != 0)
                     {
-                      E_Eval value_eval = e_eval_from_stringf("raw((float32)(%S))", child_cfg->first->string);
-                      value = e_value_eval_from_eval(value_eval).value.f32;
+                      value = rd_setting_f32_from_string(child_cfg->first->string);
                     }
                     if(rd_tweak_write_default_to_source(tweak, value) && child_cfg != &cfg_nil_node)
                     {
@@ -3690,10 +3689,10 @@ uishell_text_view_body(WH_ViewContext *ctx, UIShell_TextViewState *tv, C_Key tex
   if(!tv->initialized)
   {
     tv->initialized = 1;
-    tv->cursor.line = rd_view_setting_value_from_name(str8_lit("cursor_line")).s64;
-    tv->cursor.column = rd_view_setting_value_from_name(str8_lit("cursor_column")).s64;
-    tv->mark.line = rd_view_setting_value_from_name(str8_lit("mark_line")).s64;
-    tv->mark.column = rd_view_setting_value_from_name(str8_lit("mark_column")).s64;
+    tv->cursor.line = (S64)rd_view_setting_u64_from_name(str8_lit("cursor_line"));
+    tv->cursor.column = (S64)rd_view_setting_u64_from_name(str8_lit("cursor_column"));
+    tv->mark.line = (S64)rd_view_setting_u64_from_name(str8_lit("mark_line"));
+    tv->mark.column = (S64)rd_view_setting_u64_from_name(str8_lit("mark_column"));
     tv->preferred_column = tv->cursor.column;
     if(tv->cursor.line == 0) { tv->cursor.line = 1; }
     if(tv->cursor.column == 0) { tv->cursor.column = 1; }
@@ -5264,8 +5263,8 @@ WH_VIEW_UI_FUNCTION_DEF(binary)
   if(!bv->initialized)
   {
     bv->initialized = 1;
-    bv->cursor_off = rd_view_setting_addr_from_name(str8_lit("cursor"));
-    bv->mark_off = rd_view_setting_addr_from_name(str8_lit("mark"));
+    bv->cursor_off = rd_view_setting_u64_from_name(str8_lit("cursor"));
+    bv->mark_off = rd_view_setting_u64_from_name(str8_lit("mark"));
   }
   bv->cursor_off = Min(bv->cursor_off, last_off);
   bv->mark_off = Min(bv->mark_off, last_off);
@@ -5975,11 +5974,11 @@ WH_VIEW_UI_FUNCTION_DEF(bitmap)
   U64 expected_size = dim.x*dim.y*r_tex2d_format_bytes_per_pixel_table[fmt];
   Rng1U64 offset_range = r1u64(base_offset, base_offset + expected_size);
   
-  F32 zoom = rd_view_setting_value_from_name(str8_lit("zoom")).f32;
+  F32 zoom = rd_view_setting_f32_from_name(str8_lit("zoom"));
   Vec2F32 view_center_pos =
   {
-    .x = rd_view_setting_value_from_name(str8_lit("x")).f32,
-    .y = rd_view_setting_value_from_name(str8_lit("y")).f32,
+    .x = rd_view_setting_f32_from_name(str8_lit("x")),
+    .y = rd_view_setting_f32_from_name(str8_lit("y")),
   };
   if(zoom == 0)
   {
@@ -6540,7 +6539,7 @@ WH_VIEW_UI_FUNCTION_DEF(geo3d)
   UIShell_Geo3DViewState *state = wh_view_state(ctx, UIShell_Geo3DViewState);
   
   U64 count         = wh_view_setting_u64(ctx, str8_lit("count"));
-  U64 vtx_base_off  = rd_view_setting_addr_from_name(str8_lit("vtx"));
+  U64 vtx_base_off  = rd_view_setting_u64_from_name(str8_lit("vtx"));
   U64 vtx_size      = wh_view_setting_u64(ctx, str8_lit("vtx_size"));
   F32 yaw_target    = wh_view_setting_f32(ctx, str8_lit("yaw"));
   F32 pitch_target  = wh_view_setting_f32(ctx, str8_lit("pitch"));
