@@ -262,7 +262,6 @@ async fn a_finished_crew_moved_to_another_host_launches_there_and_is_kept_runnin
     let (second, _) = role.launched(&role.new).await;
     role.send("after-the-move").await;
     assert_eq!(role.received("after-the-move").await, second);
-    role.old.finished(&role.convoy).await;
 
     let environment = role.environment(&role.new, &second).await;
     assert!(role.new.vendor().vanish(&environment), "{environment} was there");
