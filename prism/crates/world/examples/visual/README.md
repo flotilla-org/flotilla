@@ -47,9 +47,27 @@ Each view is reduced to the mean of every 4 × 4 pixel cell. Then
 
 Drivers may round differently and place an edge a fraction of a pixel apart,
 so exact equality only holds for one driver. The limits lie between what two
-correct drivers were seen to differ by and the smallest errors tried:
+correct drivers were seen to differ by and a shift of the whole image by one
+pixel:
 
-* TODO: measured again and filled in with the reference set, once #5328 is on main.
+| Compared with the reference set | Worst mean | Cells off |
+| --- | ---: | ---: |
+| lavapipe again, 13 views | 0.00 | 0.00% |
+| SwiftShader, another software Vulkan driver, 41 views | 0.50 | at most 0.22% |
+| **Limit** | **1** | **0.5%** |
+| The image moved by one pixel, 14 views | 2.15 | 0.67% to 5.00% |
+| No spray droplets, worst view | 5.18 | 10.47% |
+| No strip lights, worst view | 2.71 | 4.80% |
+| No reflections between the cars, worst view | 11.52 | 21.16% |
+
+The one-pixel shift was over the limit in all 14 views. A missing effect is
+over it where it is prominent, not in every view that shows it: without
+reflections between the cars the close views fail, and the spray views, where
+those reflections are small, pass with at most 0.32% of cells off.
+
+These are software drivers. No graphics card has been measured yet. If a
+card's images look right and are over a limit, compare two cards with each
+other before raising it.
 
 The mean catches a small change over the whole view, such as a colour
 conversion or exposure. The share of cells catches a local one. A defect
