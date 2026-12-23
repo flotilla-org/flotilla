@@ -23,7 +23,7 @@ use flotilla_provider_runtime::ObservationError;
 use flotilla_change_request::observation::parse_gh_observation_value_with_crew_identity;
 use flotilla_change_request::observation::DEFAULT_REVIEW_BOT_LOGIN;
 
-use crate::issue_tracker::{check_cursor, check_pages_query};
+use crate::check_pages::CheckPages;
 
 #[cfg(test)]
 #[path = "change_request_testing.rs"]
@@ -41,21 +41,6 @@ const THREAD_COMMENT_PREVIEW_SIZE: usize = 10;
 
 /// What an observation reads of one page of a commit's checks.
 const CHECK_PAGE: &str = "nodes { ... on CheckRun { databaseId name url conclusion status } ... on StatusContext { id context targetUrl state } } pageInfo { hasNextPage endCursor }";
-
-/// Every check on a commit, or `None` where some page of them was not read.
-type Checks = Option<Vec<serde_json::Value>>;
-
-/// Adds one page's checks to `checks`, and returns the cursor of the next page if there is one.
-fn add_check_page(contexts: &serde_json::Value, checks: &mut Vec<serde_json::Value>) -> Result<Option<String>, String> {
-    // A null check is one GitHub could not read.
-    let nodes = contexts["nodes"].as_array().filter(|nodes| nodes.iter().all(serde_json::Value::is_object));
-    checks.extend(nodes.ok_or("check page is missing checks")?.iter().cloned());
-    match contexts["pageInfo"]["hasNextPage"].as_bool() {
-        Some(true) => check_cursor(contexts["pageInfo"].get("endCursor")).map(Some),
-        Some(false) => Ok(None),
-        None => Err("check page does not say whether more follow".into()),
-    }
-}
 
 enum HistoryPage {
     Comments,
@@ -313,21 +298,33 @@ impl GitHubChangeRequest {
             }
             requests.push((*number, request));
         }
-        let mut checks = self.read_checks(&requests, cooldown, &mut telemetry).await;
+        // Checks are read last, and only for what is otherwise complete.
+        let commits = requests.iter().map(|(number, request)| (format!("pr{number}"), &request["commits"]["nodes"][0]["commit"]));
+        let mut check_pages = CheckPages::new(commits);
+        if let Some(error) = cooldown {
+            check_pages.accept(Err(error));
+        }
+        while let Some((query, subjects)) = check_pages.next_query(&self.repo_slug, CHECK_PAGE)? {
+            check_pages.accept(self.read_check_pages(&query, subjects, &mut telemetry).await);
+        }
+        let mut checks = check_pages.into_outcomes();
         let mut incomplete = HashSet::new();
         for (number, mut request) in requests {
-            request["statusCheckRollup"] = match checks.remove(&number) {
-                Some(Ok(Some(checks))) => checks.into(),
-                Some(Ok(None)) => {
-                    incomplete.insert(number);
-                    serde_json::Value::Null
-                }
-                Some(Err(error)) => {
+            request["statusCheckRollup"] = match checks.remove(&format!("pr{number}")).transpose() {
+                // Without any, no check has reported on this commit.
+                Ok(checks) => checks.into(),
+                // As an error, this carries when to read again.
+                Err(error @ ObservationError::RateLimited { .. }) => {
                     statuses.insert(number, Err(error));
                     continue;
                 }
-                // No check has reported on this commit.
-                None => serde_json::Value::Null,
+                // An error would leave the last observation published, and that may say the checks
+                // pass: say instead that they are unknown.
+                Err(error) => {
+                    tracing::warn!(repository = %self.repo_slug, number, %error, "change request checks are incomplete");
+                    incomplete.insert(number);
+                    serde_json::Value::Null
+                }
             };
             statuses.insert(
                 number,
@@ -343,83 +340,14 @@ impl GitHubChangeRequest {
         Ok((statuses, incomplete))
     }
 
-    /// The checks of each request that has any. Pages after the first are read only where GitHub
-    /// says there are more, the next page of every request in one query, and from the commit the
-    /// first page named, so a push between two pages cannot mix two commits' checks. A page that
-    /// cannot be read leaves its own request's checks incomplete; a rate limit, whether met here or
-    /// already in `limited`, is the outcome of every request still unfinished.
-    async fn read_checks(
-        &self,
-        requests: &[(u64, serde_json::Value)],
-        mut limited: Option<ObservationError>,
-        telemetry: &mut ObservationTelemetry<'_>,
-    ) -> HashMap<u64, Result<Checks, ObservationError>> {
-        let mut outcomes = HashMap::new();
-        let mut unfinished = Vec::new();
-        for (number, request) in requests {
-            let commit = &request["commits"]["nodes"][0]["commit"];
-            if commit["statusCheckRollup"].is_null() {
-                continue;
-            }
-            let mut checks = Vec::new();
-            let next = add_check_page(&commit["statusCheckRollup"]["contexts"], &mut checks).and_then(|cursor| {
-                let Some(cursor) = cursor else { return Ok(None) };
-                Ok(Some((commit["oid"].as_str().ok_or("check page names no commit")?.to_owned(), cursor)))
-            });
-            match next {
-                Ok(Some((oid, cursor))) => unfinished.push((*number, checks, (format!("pr{number}"), oid, cursor))),
-                Ok(None) => {
-                    outcomes.insert(*number, Ok(Some(checks)));
-                }
-                Err(error) => {
-                    tracing::warn!(repository = %self.repo_slug, number, %error, "change request checks are incomplete");
-                    outcomes.insert(*number, Ok(None));
-                }
-            }
-        }
-        while !unfinished.is_empty() {
-            let document = match &limited {
-                Some(error) => Err(error.clone()),
-                None => {
-                    let pages = unfinished.iter().map(|(_, _, page)| page.clone()).collect::<Vec<_>>();
-                    self.read_check_pages(&pages, telemetry).await
-                }
-            };
-            if let Err(error @ ObservationError::RateLimited { .. }) = &document {
-                limited = Some(error.clone());
-            }
-            let mut next = Vec::new();
-            for (number, mut checks, (alias, oid, _)) in unfinished {
-                let page = document.as_ref().map_err(ToString::to_string).and_then(|document| {
-                    add_check_page(&document["data"]["repository"][&alias]["statusCheckRollup"]["contexts"], &mut checks)
-                });
-                match (page, &limited) {
-                    (Ok(Some(cursor)), _) => next.push((number, checks, (alias, oid, cursor))),
-                    (Ok(None), _) => {
-                        outcomes.insert(number, Ok(Some(checks)));
-                    }
-                    (Err(_), Some(limit)) => {
-                        outcomes.insert(number, Err(limit.clone()));
-                    }
-                    (Err(error), None) => {
-                        tracing::warn!(repository = %self.repo_slug, number, %error, "change request checks are incomplete");
-                        outcomes.insert(number, Ok(None));
-                    }
-                }
-            }
-            unfinished = next;
-        }
-        outcomes
-    }
-
     /// One query's reply. A request GitHub answers with an error reads as null in it.
     async fn read_check_pages(
         &self,
-        pages: &[(String, String, String)],
+        query: &str,
+        subjects: usize,
         telemetry: &mut ObservationTelemetry<'_>,
     ) -> Result<serde_json::Value, ObservationError> {
-        let query = check_pages_query(&self.repo_slug, pages, CHECK_PAGE)?;
-        let output = self.observation_call(&query, QueryShape::HistoryChecks, pages.len(), telemetry).await?;
+        let output = self.observation_call(query, QueryShape::HistoryChecks, subjects, telemetry).await?;
         if output.response.status != 200 {
             return Err(format!("GitHub check page HTTP {}: {}", output.response.status, output.stderr).into());
         }

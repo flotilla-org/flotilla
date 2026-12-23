@@ -25,6 +25,8 @@ use flotilla_provider_runtime::CommandRunner;
 
 use flotilla_issue_tracker::mission_fields;
 
+use crate::check_pages::CheckPages;
+
 const INCREMENTAL_PAGE_SIZE: usize = 100;
 
 pub struct GitHubIssueProvider {
@@ -180,45 +182,23 @@ impl GitHubIssueProvider {
     }
 
     /// Reads the check pages after the first of every pull request in a batch's `repository`, into
-    /// its first page. Each query reads the next page of all of them, so a batch costs as many
-    /// queries as its longest list has further pages. Pages are read from the commit the first page
-    /// named, so a push between two pages cannot mix two commits' checks.
+    /// its first page. One that cannot be read fails the batch.
     async fn complete_checks(
         &self,
         scope: &str,
         repository: &mut serde_json::Value,
         telemetry: &mut ObservationTelemetry<'_>,
     ) -> Result<(), String> {
-        let mut unfinished = Vec::new();
-        for (name, detail) in repository.as_object_mut().into_iter().flatten().filter(|(name, _)| name.starts_with("pr")) {
-            // The paging position is not part of the detail the poll cache stores.
-            let commit = detail.pointer_mut("/commits/nodes/0/commit").and_then(serde_json::Value::as_object_mut);
-            let Some(commit) = commit else { continue };
-            let oid = commit.remove("oid");
-            let page = commit.get_mut("statusCheckRollup").and_then(|rollup| rollup.pointer_mut("/contexts/pageInfo"));
-            let Some(page) = page.and_then(serde_json::Value::as_object_mut) else { continue };
-            let cursor = page.remove("endCursor");
-            if page.get("hasNextPage") == Some(&serde_json::Value::Bool(true)) {
-                let oid = oid.as_ref().and_then(serde_json::Value::as_str).ok_or("board check page names no commit")?.to_owned();
-                unfinished.push((name.clone(), oid, check_cursor(cursor.as_ref())?));
-            }
+        const COMMIT: &str = "/commits/nodes/0/commit";
+        let pulls = repository.as_object().into_iter().flatten().filter(|(name, _)| name.starts_with("pr"));
+        let mut pages = CheckPages::new(pulls.filter_map(|(name, detail)| Some((name.clone(), detail.pointer(COMMIT)?))));
+        while let Some((query, subjects)) = pages.next_query(scope, CHECK_PAGE)? {
+            pages.accept(Ok(self.board_graphql(&query, QueryShape::HistoryChecks, subjects, telemetry).await?));
         }
-        while !unfinished.is_empty() {
-            let query = check_pages_query(scope, &unfinished, CHECK_PAGE)?;
-            let mut document = self.board_graphql(&query, QueryShape::HistoryChecks, unfinished.len(), telemetry).await?;
-            let mut next = Vec::new();
-            for (name, oid, _) in unfinished {
-                let page = document["data"]["repository"][&name]["statusCheckRollup"]["contexts"].take();
-                let nodes = page["nodes"].as_array().ok_or("board check page is missing its checks")?;
-                let contexts = &mut repository[&name]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"];
-                contexts["nodes"].as_array_mut().ok_or("board check page is missing its checks")?.extend(nodes.iter().cloned());
-                match page["pageInfo"]["hasNextPage"].as_bool() {
-                    Some(true) => next.push((name, oid, check_cursor(page["pageInfo"].get("endCursor"))?)),
-                    Some(false) => contexts["pageInfo"]["hasNextPage"] = false.into(),
-                    None => return Err("board check page does not say whether more follow".into()),
-                }
-            }
-            unfinished = next;
+        for (name, checks) in pages.into_outcomes() {
+            let checks = checks.map_err(|error| format!("board {error}"))?;
+            repository[&name]["commits"]["nodes"][0]["commit"]["statusCheckRollup"]["contexts"] =
+                serde_json::json!({"nodes": checks, "pageInfo": {"hasNextPage": false}});
         }
         Ok(())
     }
@@ -390,27 +370,6 @@ fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::V
 /// What the board reads of one page of a commit's checks.
 const CHECK_PAGE: &str =
     "nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } pageInfo { hasNextPage endCursor }";
-
-pub(crate) fn check_cursor(cursor: Option<&serde_json::Value>) -> Result<String, String> {
-    cursor.and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("check page has no cursor to the next".into())
-}
-
-/// The next check page of each `(alias, commit, cursor)`, reading `selection` of it.
-pub(crate) fn check_pages_query(scope: &str, pages: &[(String, String, String)], selection: &str) -> Result<String, String> {
-    let quoted = |value: &str| serde_json::to_string(value).map_err(|error| error.to_string());
-    let (owner, name) = scope.split_once('/').ok_or("GitHub repository must have owner/name scope")?;
-    let mut query =
-        format!("query {{ rateLimit {{ cost remaining resetAt }} repository(owner:{},name:{}) {{", quoted(owner)?, quoted(name)?);
-    for (alias, oid, cursor) in pages {
-        query.push_str(&format!(
-            " {alias}: object(oid:{}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first:100,after:{}) {{ {selection} }} }} }} }}",
-            quoted(oid)?,
-            quoted(cursor)?
-        ));
-    }
-    query.push_str(" } }");
-    Ok(query)
-}
 
 fn normalize_board_detail(kind: &str, detail: &mut serde_json::Value) -> Result<(), String> {
     if kind == "issue" {
