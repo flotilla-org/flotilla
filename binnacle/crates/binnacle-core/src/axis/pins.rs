@@ -124,10 +124,12 @@ impl AxisState {
             .map(|p| p.due)
     }
 
-    /// Sets the `Locate` answers still due about the pinned `key`.
+    /// Sets the `Locate` answers still due about the pinned `key`. Outside
+    /// the Window the scrolling Strip skips a pin only while none is due.
     pub(crate) fn set_pin_due(&mut self, key: Key, due: u32) {
         if let Some(pin) = self.pin_mut(key) {
             pin.due = due;
+            self.sync_pins();
         }
     }
 
