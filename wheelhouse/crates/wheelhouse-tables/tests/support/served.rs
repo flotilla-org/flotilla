@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use binnacle_core::{Action, Axis, Edge, Effect, Grid, Key, Viewport};
 use binnacle_described::{Row, Schema, Wire};
-use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running};
+use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::json;
 use wheelhouse_tables::{Link, Metrics, Table};
 
@@ -45,6 +45,17 @@ pub fn terminals() -> FakeTable {
     FakeTable::new("terminals", schema).with_rows(vec![row])
 }
 
+/// A convoy's row, its message in a column that shows.
+pub fn convoy(name: &str, phase: &str, message: &str) -> Row {
+    [
+        ("name".to_owned(), text(name)),
+        ("address".to_owned(), text(&format!("project:p/convoy:{name}"))),
+        ("status.phase".to_owned(), text(phase)),
+        ("status.message".to_owned(), text(message)),
+    ]
+    .into()
+}
+
 /// Convoys, whose subject kind has verbs.
 pub fn convoys() -> FakeTable {
     let schema = Schema::from_json(&json!({
@@ -52,14 +63,12 @@ pub fn convoys() -> FakeTable {
             {"name": "name", "type": "string", "title": "Name"},
             {"name": "address", "type": "string"},
             {"name": "status.phase", "type": "string", "roles": ["state"]},
+            {"name": "status.message", "type": "string", "title": "Message"},
         ],
         "primaryKey": ["name"],
     }))
     .unwrap();
-    let row: Row =
-        [("name".to_owned(), text("a")), ("address".to_owned(), text("project:p/convoy:a")), ("status.phase".to_owned(), text("Running"))]
-            .into();
-    FakeTable::new("convoys", schema).with_rows(vec![row]).with_subject("convoy", "address")
+    FakeTable::new("convoys", schema).with_rows(vec![convoy("a", "Running", "")]).with_subject("convoy", "address")
 }
 
 /// flotillad's `verbs` table, with a read verb and a write verb on convoys.
@@ -124,6 +133,8 @@ pub fn server(table: FakeTable) -> Running {
         .table(table)
         .table(verbs())
         .table(verbs_params())
+        // Only what a test does comes: no heartbeat lands in a frame it counts.
+        .heartbeat(Duration::from_secs(3600))
         .route("POST", "/verbs/convoy.look", |request: &Request| {
             let invocation: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
             let outcomes: Vec<_> = (invocation["subjects"].as_array().unwrap().iter())
@@ -182,13 +193,25 @@ impl Host {
         }
     }
 
-    /// Waits for the table to wake its host.
-    /// Drops the wakes already sent, so the next wait is for what comes
-    /// after: a wake can be left from an earlier change.
-    pub fn forget_wakes(&mut self) {
-        while self.woken.try_recv().is_ok() {}
+    /// Waits until the convoys table has taken in all that its server had to
+    /// send for opening it. The first row doesn't say so: `synced` follows it,
+    /// and can come any number of frames later. A stream's messages come in
+    /// order, so a change to that row pushed now comes last (a new row would
+    /// bring a `count` after it). The verbs' streams need no such wait once a
+    /// menu offers a verb: they are read only when both have synced.
+    pub fn settled(&mut self, fake: &Running) {
+        fake.push(Step::Upsert { table: "convoys".into(), row: convoy("a", "Running", "Settled") });
+        self.until("the settling change", |h| {
+            let snapshot = h.grid.snapshot();
+            let row = snapshot.strip(Axis::Rows).iter().find_map(|r| r.key);
+            let mut cols = snapshot.pinned(Axis::Cols, Edge::Leading).iter().chain(snapshot.strip(Axis::Cols)).filter_map(|c| c.key);
+            row.is_some_and(|row| cols.any(|col| h.table.cell(row, col).text == "Settled"))
+        });
     }
 
+    /// Waits for the table to wake its host. The wake can be left from an
+    /// earlier change, taken in before its wake came: a frame then finds
+    /// nothing, and the next wait is for what comes after.
     pub fn wait(&mut self) {
         self.woken.recv_timeout(WAIT).expect("a wake in time");
     }

@@ -585,6 +585,21 @@ struct Shown {
     input: Option<(String, &'static str)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// The bytes of calls' arguments read on this thread, for the scale tests.
+    pub(crate) static ARGUMENTS_READ: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// Counts a read of all of `text`, a call's arguments or a piece of them, for
+/// the scale tests: reading allocates nothing they could count instead.
+#[inline]
+fn read_arguments(text: &str) {
+    #[cfg(test)]
+    ARGUMENTS_READ.with(|n| n.set(n.get() + text.len() as u64));
+    let _ = text;
+}
+
 /// How far a call's arguments have closed the JSON value they open, read a
 /// delta at a time.
 #[derive(Debug, Clone, Copy, Default)]
@@ -597,6 +612,7 @@ pub(crate) struct Nesting {
 
 impl Nesting {
     pub(crate) fn feed(&mut self, text: &str) {
+        read_arguments(text);
         for b in text.bytes() {
             match (self.string, b) {
                 (true, _) if self.escape => self.escape = false,
@@ -619,7 +635,12 @@ impl Nesting {
 impl Shown {
     fn of(name: &str, title: &str, kind: ToolKind, args: &str, closed: bool) -> Shown {
         let args = args.trim();
-        let value = if closed { serde_json::from_str::<Value>(args).ok() } else { None };
+        let value = if closed {
+            read_arguments(args);
+            serde_json::from_str::<Value>(args).ok()
+        } else {
+            None
+        };
         let title = shown_title(name, title, kind, value.as_ref());
         let input = match value {
             _ if args.is_empty() => None,
