@@ -101,16 +101,10 @@ uishell_rt_tag_from_font(U32 font)
   return uishell_rt_font_tags[font];
 }
 
-internal void *
-uishell_rt_wh_alloc(void *user, size_t size, size_t align)
-{
-  return arena_push((Arena *)user, size, Max(align, 1), 0);
-}
-
 internal WhTextAllocator
 uishell_rt_allocator(Arena *arena)
 {
-  return (WhTextAllocator){uishell_rt_wh_alloc, arena};
+  return (WhTextAllocator){fp_arena_alloc, arena};
 }
 
 ////////////////////////////////
