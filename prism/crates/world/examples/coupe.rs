@@ -3,24 +3,37 @@ use glam::Vec3;
 use prism_world::{Camera, Mesh, Renderer, Sun};
 use std::{fs, path::Path};
 use wgpu::*;
-#[path = "../src/support.rs"]
-mod support;
-use support::block_on;
+#[path = "visual/gpu.rs"]
+mod gpu;
+use gpu::{Check, Save};
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Check<()> {
     let output = std::env::args_os().nth(1).expect("output directory");
     let out = Path::new(&output);
     fs::create_dir_all(out)?;
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
-    let (device, queue) = block_on(adapter.request_device(&Default::default()))?;
+    let (device, queue) = gpu::open()?;
+    let mode = std::env::args().nth(2).unwrap_or_default();
+    let bake = std::env::args().any(|s| s == "--bake");
+    capture(&device, &queue, &mode, bake, &mut gpu::raw(out.into()))
+}
+
+/// Draw one mode's views. The empty mode is the stock inspection set.
+pub fn capture(
+    device: &Device,
+    queue: &Queue,
+    mode: &str,
+    bake: bool,
+    save: Save<'_>,
+) -> Check<()> {
     let format = TextureFormat::Rgba8UnormSrgb;
 
-    let mut renderer = Renderer::new(&device, format);
+    let mut renderer = Renderer::new(device, format);
     let size = Extent3d {
         width: 1600,
         height: 1000,
         depth_or_array_layers: 1,
     };
+    let dims = [size.width, size.height];
     let tex = device.create_texture(&TextureDescriptor {
         label: Some("Replay capture"),
         size,
@@ -42,8 +55,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut render = |mesh: &Mesh, camera: Camera| -> Result<Vec<u8>, Box<dyn std::error::Error>> {
         let mut encoder = device.create_command_encoder(&Default::default());
         renderer.draw(
-            &device,
-            &queue,
+            device,
+            queue,
             &mut encoder,
             &view,
             size.width,
@@ -75,14 +88,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Ok(pixels)
     };
     use prism_world::{Ground, Input, World, RACE};
-    let mode = std::env::args().nth(2);
-    let bake = mode.as_deref() == Some("--bake");
     let mut world = World::default();
     // Exercise the same named producer and camera publications as Orbit.
     world.select(&RACE, &[&prism_world::TOUCH])?;
     let subject = world.mount_behaviour(&RACE, "pursuit", &prism_world::COUPES)?;
     world.mount_behaviour(&RACE, "road", &prism_world::TRACKSIDE)?;
-    if matches!(mode.as_deref(), Some("--launch" | "--launch-bake")) {
+    if matches!(mode, "--launch" | "--launch-bake") {
         use prism_world::swell;
         let mut drive = prism_world::BoatDrive {
             seconds: 0.,
@@ -103,7 +114,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let mesh = &mut world.output.mesh;
         let poses = drive.fleet(world.pool.as_ref().unwrap(), mesh);
-        if mode.as_deref() == Some("--launch-bake") {
+        if mode == "--launch-bake" {
             mesh.bake_rigid();
         }
         eprintln!(
@@ -151,19 +162,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                         fov_y: 0.128,
                         ..camera
                     };
-                    fs::write(out.join("pane.rgba"), render(mesh, pane)?)?;
+                    save("pane", dims, &render(mesh, pane)?)?;
                 }
-                fs::write(
-                    out.join(format!("{name}-{side}.rgba")),
-                    render(mesh, camera)?,
-                )?;
+                save(&format!("{name}-{side}"), dims, &render(mesh, camera)?)?;
             }
         }
         return Ok(());
     }
-    if matches!(mode.as_deref(), Some("--spray" | "--spray-film")) {
+    if matches!(mode, "--spray" | "--spray-film") {
         use std::io::Write;
-        let film = mode.as_deref() == Some("--spray-film");
+        let film = mode == "--spray-film";
         let mut output = std::io::stdout().lock();
         for tick in 0..300 {
             let time = tick as f32 / 60.;
@@ -215,16 +223,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     ("side", prism_world::Shot::Race(drive).camera(1)),
                     ("tyre", tyre),
                 ] {
-                    fs::write(
-                        out.join(format!("{label}-{tick}.rgba")),
-                        render(&world.output.mesh, camera)?,
+                    save(
+                        &format!("{label}-{tick}"),
+                        dims,
+                        &render(&world.output.mesh, camera)?,
                     )?;
                 }
             }
         }
         return Ok(());
     }
-    if mode.as_deref() == Some("--trackside") {
+    if mode == "--trackside" {
         for (name, time) in [("straight", 0.), ("bend", 0.57)] {
             let state = [time, 0., 0., 0., 0., 0., 6., 0.];
             let bend = if time == 0. {
@@ -241,7 +250,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             );
             let mesh = &mut world.output.mesh;
-            if std::env::args().any(|s| s == "--bake") {
+            if bake {
                 mesh.bake_rigid();
             }
             light.set(Sun {
@@ -261,15 +270,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     target: target.into(),
                     fov_y,
                 });
-                fs::write(
-                    out.join(format!("{name}-{label}.rgba")),
-                    render(mesh, camera)?,
-                )?;
+                save(&format!("{name}-{label}"), dims, &render(mesh, camera)?)?;
             }
         }
         return Ok(());
     }
-    if mode.as_deref() == Some("--wing") {
+    if mode == "--wing" {
         let lane = (&[0.4; 256], &[[0.15; 3]; 256]);
         let mut twin = prism_world::TwinRoad::new([lane, lane]);
         for step in 0..=8 {
@@ -297,15 +303,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     target,
                     fov_y: 0.62,
                 };
-                fs::write(
-                    out.join(format!("wing-{side}-{step}.rgba")),
-                    render(&world.output.mesh, camera)?,
+                save(
+                    &format!("wing-{side}-{step}"),
+                    dims,
+                    &render(&world.output.mesh, camera)?,
                 )?;
             }
         }
         return Ok(());
     }
-    if mode.as_deref() == Some("--arches") {
+    if mode == "--arches" {
         for tick in [0, 90, 510] {
             let time = tick as f32 / 60.;
             let bend = prism_world::Bend::circuit(time, 1.);
@@ -329,15 +336,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     target,
                     fov_y: 0.68,
                 });
-                fs::write(
-                    out.join(format!("{label}-{tick}.rgba")),
-                    render(&world.output.mesh, camera)?,
+                save(
+                    &format!("{label}-{tick}"),
+                    dims,
+                    &render(&world.output.mesh, camera)?,
                 )?;
             }
         }
         return Ok(());
     }
-    if mode.as_deref() == Some("--shore") {
+    if mode == "--shore" {
         // The lane crests straddle the water plane. Millimetre steps expose
         // discontinuities when a submerged crest breaks the surface.
         for (name, lift) in [("low", -0.001), ("level", 0.), ("high", 0.001)] {
@@ -361,14 +369,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 },
             );
             let camera = prism_world::Shot::Race(drive).camera(1);
-            fs::write(
-                out.join(format!("{name}.rgba")),
-                render(&world.output.mesh, camera)?,
-            )?;
+            save(name, dims, &render(&world.output.mesh, camera)?)?;
         }
         return Ok(());
     }
-    if mode.as_deref() == Some("--pass") {
+    if mode == "--pass" {
         use std::io::Write;
         let mut output = std::io::stdout().lock();
         // 8 s at 60 Hz. Approach B, hold the door in frame while A
@@ -444,7 +449,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 _ => 0.70,
             },
         };
-        fs::write(out.join(format!("{name}.rgba")), render(mesh, camera)?)?;
+        save(name, dims, &render(mesh, camera)?)?;
     }
     // Expose the front shoulder at road level on a dry, flat crest.
     for (name, time) in [("tyre", 0.), ("tyre-roll", 0.013)] {
@@ -466,10 +471,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             target,
             fov_y: 0.67,
         };
-        fs::write(
-            out.join(format!("{name}.rgba")),
-            render(&dry.output.mesh, camera)?,
-        )?;
+        save(name, dims, &render(&dry.output.mesh, camera)?)?;
     }
     // Co-moving lens. Shift only the separation at the same course time.
     for (name, lead) in [("ahead", 0.20), ("behind", -0.20)] {
@@ -487,9 +489,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         let pose = moving.output.cars()[1].unwrap();
         let target = pose.cabin - Vec3::Y * 0.16;
-        fs::write(
-            out.join(format!("{name}.rgba")),
-            render(
+        save(
+            name,
+            dims,
+            &render(
                 &moving.output.mesh,
                 Camera {
                     eye: target + pose.axes * Vec3::new(-1.95, 0.02, -0.11),
