@@ -395,7 +395,7 @@ rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 
     {
       String8 tags = cfg_node_child_from_string(cfg, str8_lit("tags"))->first->string;
       String8 color_string = cfg_node_child_from_string(cfg, str8_lit("value"))->first->string;
-      U32 color_u32 = e_value_from_stringf("(uint32)(%S)", color_string).u32;
+      U32 color_u32 = (U32)rd_setting_u64_from_string(color_string);
       Vec4F32 color = linear_from_srgba(rgba_from_u32(color_u32));
       if(tags.size != 0)
       {

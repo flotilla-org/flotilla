@@ -149,7 +149,6 @@ struct WH_Renderer
   U64 state_size;
   WH_ContentKinds content;
   EV_ExpandRuleInfoHookFunctionType *expand;
-  String8 settings;
   // Zero: the Slot Host's generic placeholder.
   WH_SlotPlaceholderFunctionType *placeholder;
   RD_ViewRegistration *registration;
@@ -1143,6 +1142,7 @@ struct RD_State
 
   // rjf: evaluation cache
   E_Cache *eval_cache;
+  WheelhouseSettings *settings;
 
   // rjf: ambiguous path table (constructed from-scratch each frame)
   U64 ambiguous_path_slots_count;
@@ -1281,7 +1281,7 @@ read_only global WH_Renderer wh_nil_renderer =
 {
   {0},
   WH_VIEW_UI_FUNCTION_NAME(null),
-  0, 0, 0, {0}, 0,
+  0, 0, 0, 0,
   &rd_nil_view_registration,
 };
 
@@ -1453,8 +1453,6 @@ internal String8 rd_label_from_cfg(CFG_Node *cfg);
 internal String8 rd_expr_from_cfg(CFG_Node *cfg);
 internal String8 rd_path_from_cfg(CFG_Node *cfg);
 
-internal String8 rd_default_setting_from_names(String8 schema_name, String8 setting_name);
-
 internal String8 rd_setting_from_name(String8 name);
 internal B32 rd_setting_b32_from_name(String8 name);
 internal RD_GlassLevel rd_glass_level(UI_Theme *theme);
@@ -1556,6 +1554,9 @@ internal void rd_presentation_sweep(CFG_Node *host);
 // `view`'s own setting `name` (its Presentation State's, then its node's),
 // else its Renderer's schema default.
 internal String8 rd_view_setting_from_view(RD_ViewAddress view, String8 name);
+internal B32 rd_view_setting_b32_from_view(RD_ViewAddress view, String8 name);
+internal U64 rd_view_setting_u64_from_view(RD_ViewAddress view, String8 name);
+internal F32 rd_view_setting_f32_from_view(RD_ViewAddress view, String8 name);
 internal String8 rd_view_label_from_cfg(CFG_Node *view);
 // Sets `view`'s setting `name` where it lives: a logical one on its node,
 // any other in its Presentation State (a transient View's on its node).
@@ -1604,11 +1605,9 @@ internal String8 rd_view_setting_from_name(String8 string);
 internal B32 rd_setting_b32_from_string(String8 string);
 internal U64 rd_setting_u64_from_string(String8 string);
 internal F32 rd_setting_f32_from_string(String8 string);
-internal E_Value rd_view_setting_value_from_name(String8 string);
 internal B32 rd_view_setting_b32_from_name(String8 string);
 internal U64 rd_view_setting_u64_from_name(String8 string);
 internal F32 rd_view_setting_f32_from_name(String8 string);
-internal U64 rd_view_setting_addr_from_name(String8 string);
 
 //- rjf: evaluation & tag (a view's 'call') parameter extraction
 internal Rng1U64 rd_space_range_from_eval(E_Eval eval);
