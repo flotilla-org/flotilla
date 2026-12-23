@@ -5644,20 +5644,7 @@ pub async fn placement_agent_adapters(
 }
 
 pub fn convoy_fallback_slug(title: &str, id: &str) -> String {
-    let slug = format!("{title}-{id}")
-        .chars()
-        .fold((String::new(), false), |(mut output, pending_separator), character| {
-            if character.is_ascii_alphanumeric() {
-                if pending_separator && !output.is_empty() {
-                    output.push('-');
-                }
-                output.push(character.to_ascii_lowercase());
-                (output, false)
-            } else {
-                (output, true)
-            }
-        })
-        .0;
+    let slug = flotilla_resources::kebab_slug(&format!("{title}-{id}"));
     let slug = if slug.is_empty() { "convoy".to_string() } else { slug };
     const MAX_CONVOY_NAME_LEN: usize = 63;
     if slug.len() <= MAX_CONVOY_NAME_LEN {

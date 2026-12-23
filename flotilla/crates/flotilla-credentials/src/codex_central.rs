@@ -22,6 +22,7 @@ use std::{
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
@@ -31,7 +32,7 @@ use futures::future::BoxFuture;
 use notify::{EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tokio::{io::AsyncWriteExt, sync::mpsc};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 /// Same token endpoint codex-rs itself refreshes against for a login that records no issuer
@@ -475,26 +476,12 @@ fn apply_refresh(auth: &mut Value, response: &CodexRefreshResponse) -> Result<Ve
 }
 
 async fn write_auth_atomic(path: &Path, auth: &Value) -> Result<(), CodexRefreshFailure> {
-    let directory = path.parent().unwrap_or_else(|| Path::new("."));
     let mut contents = serde_json::to_vec_pretty(auth).map_err(|error| CodexRefreshFailure::Local(format!("encode auth.json: {error}")))?;
     contents.push(b'\n');
-    let temp_path = directory.join(format!(".auth.json.{}.tmp", uuid::Uuid::new_v4()));
-    let result = async {
-        // `.mode(0o600)` on the open, not a follow-up `set_permissions` call,
-        // so the file never briefly exists at the default (group/other
-        // readable) mode — it holds the freshly rotated OAuth tokens.
-        let mut file = tokio::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&temp_path).await?;
-        file.write_all(&contents).await?;
-        file.sync_all().await
-    }
-    .await;
-    if let Err(error) = result {
-        let _ = tokio::fs::remove_file(&temp_path).await;
-        return Err(CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())));
-    }
-    tokio::fs::rename(&temp_path, path)
+    // Never group or other readable, even briefly: the file holds the freshly rotated OAuth tokens.
+    write_atomic_async(path, contents, Some(0o600), Durability::File)
         .await
-        .map_err(|error| CodexRefreshFailure::Local(format!("replace auth.json at {}: {error}", path.display())))
+        .map_err(|error| CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())))
 }
 
 /// Best-effort `exp` claim readout, for tracing and for when the next refresh

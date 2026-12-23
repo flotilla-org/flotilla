@@ -10,10 +10,11 @@ use flotilla_environment::environment::runner::{CONTAINED_CODEX_AUTH_FILE, HARNE
 use flotilla_environment::environment::ProvisionedMount;
 use flotilla_environment::environment::ProvisionedMountMode;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use futures::future::BoxFuture;
-use tokio::{fs, io::AsyncWriteExt};
+use tokio::fs;
 
 use crate::{
     codex_central::codex_central_auth_path,
@@ -595,21 +596,7 @@ async fn install_read_only_copy(contents: &[u8], destination: &Path) -> Result<b
     if fs::read(destination).await.is_ok_and(|delivered| delivered == contents) {
         return Ok(false);
     }
-    let directory = destination.parent().unwrap_or_else(|| Path::new("."));
-    let temp_path = directory.join(format!(".{}.{}.tmp", CODEX_AUTH_FILE, uuid::Uuid::new_v4()));
-    let result = async {
-        // `.mode()` on the open, not a follow-up `set_permissions`, so the copy
-        // is never briefly writable or group/other readable.
-        let mut file = fs::OpenOptions::new().write(true).create_new(true).mode(CODEX_AUTH_MODE).open(&temp_path).await?;
-        file.write_all(contents).await?;
-        file.sync_all().await
-    }
-    .await;
-    if let Err(error) = result {
-        let _ = fs::remove_file(&temp_path).await;
-        return Err(format!("write Codex credential copy {}: {error}", destination.display()));
-    }
-    fs::rename(&temp_path, destination)
+    write_atomic_async(destination, contents, Some(CODEX_AUTH_MODE), Durability::File)
         .await
         .map_err(|error| format!("install Codex credential copy {}: {error}", destination.display()))?;
     Ok(true)

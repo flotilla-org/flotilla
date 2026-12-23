@@ -341,11 +341,7 @@ impl ChangeRequestQueryPort for ProviderChangeRequestQueryPort {
 }
 
 fn static_ssh_environment_id(config_key: &str) -> EnvironmentId {
-    let mut encoded = String::with_capacity(config_key.len() * 2);
-    for byte in config_key.as_bytes() {
-        use std::fmt::Write as _;
-        let _ = write!(&mut encoded, "{byte:02x}");
-    }
+    let encoded = hex::encode(config_key);
     let suffix = if encoded.is_empty() { "empty".to_string() } else { encoded };
     // Remote direct environments do not have a persisted remote identity yet.
     // Use a deterministic temporary id encoded directly from the daemon.toml

@@ -129,14 +129,9 @@ impl HookKey {
         Ok(Self(key))
     }
 
-    fn decode(hex: &str) -> Option<Self> {
-        if hex.len() != 64 {
-            return None;
-        }
+    fn decode(encoded: &str) -> Option<Self> {
         let mut key = [0_u8; 32];
-        for (index, byte) in key.iter_mut().enumerate() {
-            *byte = u8::from_str_radix(hex.get(index * 2..index * 2 + 2)?, 16).ok()?;
-        }
+        hex::decode_to_slice(encoded, &mut key).ok()?;
         Some(Self(key))
     }
 

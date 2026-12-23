@@ -472,7 +472,7 @@ pub(crate) fn readable(bundle: &Bundle, kinds: &KindRegistry) -> Result<Value, S
                 .objects
                 .get(hash)
                 .and_then(|bytes| crate::cbor_json::cbor_to_json(bytes, &Default::default()).ok())
-                .unwrap_or_else(|| json!(hash.0.iter().map(|byte| format!("{byte:02x}")).collect::<String>())),
+                .unwrap_or_else(|| json!(hex::encode(hash.0))),
         }
     };
     let mut tables = serde_json::Map::new();
