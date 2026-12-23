@@ -448,7 +448,11 @@ mod transport {
         thread,
         time::Duration,
     };
-    use tokio::sync::{oneshot, Notify};
+    use tokio::{
+        select,
+        sync::{oneshot, watch, Notify},
+        time::sleep,
+    };
 
     use crate::{
         address::sweep_before_listening,
@@ -476,6 +480,8 @@ mod transport {
         pub malformed: bool,
         /// Frames ended, the stamp of a host that gives none.
         pub frames: u64,
+        /// Whether the UI has drained the queue yet.
+        pub draining: watch::Sender<bool>,
         shutdown: Option<oneshot::Sender<()>>,
         thread: Option<thread::JoinHandle<()>>,
     }
@@ -485,6 +491,28 @@ mod transport {
         wake: Wake,
         /// Told when a patch first arrives; see `ticks` in start.
         published: Arc<Notify>,
+        draining: watch::Receiver<bool>,
+    }
+
+    /// How long the UI, once it drains the queue, may take to answer.
+    const ANSWER_WAIT: Duration = Duration::from_secs(5);
+
+    impl Shared {
+        /// The UI's answer, or none when it takes too long or has gone. The
+        /// endpoint listens before the first window opens, however long that
+        /// takes: a UI still starting is waited for, not late.
+        async fn answer<T>(&mut self, response: oneshot::Receiver<T>) -> Option<T> {
+            let late = async {
+                if self.draining.wait_for(|draining| *draining).await.is_ok() {
+                    sleep(ANSWER_WAIT).await;
+                }
+            };
+            select! {
+                biased;
+                answer = response => answer.ok(),
+                () = late => None,
+            }
+        }
     }
 
     // Request outcomes from the UI thread's drain.
@@ -512,7 +540,7 @@ mod transport {
 
     // A metadata patch, or an array of them applied together. A snapshot is
     // an array that replaces everything the endpoint's provider published.
-    async fn catalog(state: Shared, headers: HeaderMap, body: Bytes, replace: bool) -> StatusCode {
+    async fn catalog(mut state: Shared, headers: HeaderMap, body: Bytes, replace: bool) -> StatusCode {
         if headers.get("content-type").and_then(|v| v.to_str().ok()).and_then(|v| v.split(';').next()).map(str::trim)
             != Some("application/json")
         {
@@ -539,24 +567,22 @@ mod transport {
         }
         state.published.notify_one();
         (state.wake)();
-        match tokio::time::timeout(Duration::from_secs(5), response).await {
-            Ok(Ok(APPLIED)) => StatusCode::NO_CONTENT,
-            Ok(Ok(REJECTED)) => StatusCode::UNPROCESSABLE_ENTITY,
-            Ok(Ok(UNSUPPORTED)) => StatusCode::NOT_FOUND,
+        match state.answer(response).await {
+            Some(APPLIED) => StatusCode::NO_CONTENT,
+            Some(REJECTED) => StatusCode::UNPROCESSABLE_ENTITY,
+            Some(UNSUPPORTED) => StatusCode::NOT_FOUND,
             _ => StatusCode::SERVICE_UNAVAILABLE,
         }
     }
 
-    async fn workdirs(State(state): State<Shared>) -> Response {
+    async fn workdirs(State(mut state): State<Shared>) -> Response {
         let (reply, response) = oneshot::channel();
         if state.queue.try_send(Pending::Workdirs { reply }).is_err() {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
         (state.wake)();
-        match tokio::time::timeout(Duration::from_secs(5), response).await {
-            Ok(Ok(Some(value))) => {
-                ([("cache-control", "no-store"), ("content-type", "application/json")], value.to_string()).into_response()
-            }
+        match state.answer(response).await {
+            Some(Some(value)) => ([("cache-control", "no-store"), ("content-type", "application/json")], value.to_string()).into_response(),
             _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
         }
     }
@@ -606,6 +632,7 @@ mod transport {
             let automation = Arc::new(Automation::new(wake));
             let routes = automation::router(automation.clone());
             let (shutdown, stop) = oneshot::channel();
+            let (draining, drained) = watch::channel(false);
             let thread = thread::Builder::new()
                 .name("wheelhouse-ingress".into())
                 .spawn(move || {
@@ -616,7 +643,7 @@ mod transport {
                             .route("/v1/metadata/patch", post(patch))
                             .route("/v1/metadata/snapshot", post(snapshot))
                             .route("/v1/observed/workdirs", get(workdirs))
-                            .with_state(Shared { queue, wake, published: published.clone() })
+                            .with_state(Shared { queue, wake, published: published.clone(), draining: drained })
                             .merge(routes);
                         if let Some((path, bytes, files)) = recording {
                             let recorder = crate::recording::Recorder::start(path, bytes, files);
@@ -648,6 +675,7 @@ mod transport {
                 running: Running::default(),
                 malformed: false,
                 frames: 0,
+                draining,
                 shutdown: Some(shutdown),
                 thread: Some(thread),
             })
@@ -679,9 +707,40 @@ mod transport {
             });
             let mut headers = HeaderMap::new();
             headers.insert("content-type", "application/json".parse().unwrap());
-            let response = patch(State(Shared { queue, wake, published: Default::default() }), headers, Bytes::from_static(request)).await;
+            let response = patch(
+                State(Shared { queue, wake, published: Default::default(), draining: watch::channel(true).1 }),
+                headers,
+                Bytes::from_static(request),
+            )
+            .await;
             assert_eq!(response, StatusCode::NO_CONTENT);
             host.join().unwrap();
+        }
+
+        // The endpoint listens before the UI drains its queue: a patch that
+        // comes then waits for it, and only a UI that drains can be late.
+        #[tokio::test(start_paused = true)]
+        async fn a_patch_waits_for_a_ui_that_is_starting_and_not_for_one_that_stalls() {
+            use tokio::time::Instant;
+            extern "C" fn wake() {}
+            const STARTING: Duration = Duration::from_secs(3600);
+            for (stalls, expected) in [(false, StatusCode::NO_CONTENT), (true, StatusCode::SERVICE_UNAVAILABLE)] {
+                let (queue, receiver) = mpsc::sync_channel(1);
+                let (draining, drained) = watch::channel(false);
+                let shared = Shared { queue, wake, published: Default::default(), draining: drained };
+                let headers = [("content-type".parse().unwrap(), "application/json".parse().unwrap())].into_iter().collect();
+                let request = tokio::spawn(patch(State(shared), headers, Bytes::from_static(br#"{"type":"metadata-patch"}"#)));
+                sleep(STARTING).await;
+                assert!(!request.is_finished(), "a UI still starting was taken as late");
+                draining.send_replace(true);
+                let Ok(Pending::Patch { reply, .. }) = receiver.try_recv() else { panic!("expected a patch") };
+                if !stalls {
+                    reply.send(APPLIED).unwrap();
+                }
+                let drained = Instant::now();
+                assert_eq!(request.await.unwrap(), expected);
+                assert_eq!(drained.elapsed(), if stalls { ANSWER_WAIT } else { Duration::ZERO });
+            }
         }
 
         // What a request's handler queues, with its HTTP status once the
@@ -698,7 +757,13 @@ mod transport {
             });
             let mut headers = HeaderMap::new();
             headers.insert("content-type", "application/json".parse().unwrap());
-            let status = catalog(Shared { queue, wake, published: Default::default() }, headers, Bytes::from_static(body), replace).await;
+            let status = catalog(
+                Shared { queue, wake, published: Default::default(), draining: watch::channel(true).1 },
+                headers,
+                Bytes::from_static(body),
+                replace,
+            )
+            .await;
             (host.join().unwrap(), status)
         }
         #[tokio::test]
@@ -902,6 +967,7 @@ mod transport {
                 running: Running::default(),
                 malformed: false,
                 frames: 0,
+                draining: watch::Sender::default(),
                 shutdown: None,
                 thread: None,
             }
@@ -1435,6 +1501,9 @@ pub unsafe extern "C" fn wheelhouse_ingress_poll_observed(
 ) {
     #[cfg(any(unix, windows))]
     if let Some(server) = server.as_mut() {
+        if !*server.draining.borrow() {
+            server.draining.send_replace(true);
+        }
         struct Snapshot {
             values: Vec<serde_json::Value>,
             valid: bool,

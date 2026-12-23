@@ -43,13 +43,8 @@ SDL3_PROFILES = {
 PROBE_SECONDS = 2.0  # the probes' default --secs
 
 RMS_TOLERANCE = 0.03  # relative
-PEAK_TOLERANCE = 0.02  # absolute, of full scale
 FREQ_TOLERANCE_HZ = 1.0
 MIN_PURITY = 0.98
-# Callback probes play for a wall-clock interval and the device drains a
-# buffer either side, so the length is only roughly the requested time.
-MIN_LENGTH = 0.8
-MAX_LENGTH = 1.5
 
 
 def disk_env(output):
@@ -74,6 +69,28 @@ def synth(seconds=1.0, freq=tone.FREQ, amplitude=tone.AMPLITUDE, channels=tone.C
     frames = int(seconds * tone.RATE)
     x = [amplitude * math.sin(2 * math.pi * freq * i / tone.RATE) for i in range(frames)]
     return [list(x) for _ in range(channels)]
+
+
+def assert_whole_tone(test, outputs, probe_log, context, silences_allowed):
+    """The outputs, one (name, bytes, format) per device the probe opened in
+    order, hold every sample it produced, once and in order, however late the
+    threads ran. silences_allowed(silences, frames, starved) judges an output's
+    runs of silence by its length and how often the app's queue had run dry."""
+    starved = [int(count) for count in re.findall(r"^seg\d+ done starved=(\d+)", probe_log, re.MULTILINE)]
+    produced = re.search(r"\btone_frames=(\d+)", probe_log)
+    test.assertEqual(len(starved), len(outputs), f"{probe_log}\n{context}")
+    test.assertIsNotNone(produced, context)
+    frame = 0
+    for (name, data, fmt), dry in zip(outputs, starved):
+        channels = tone.decode_raw(data, fmt)
+        test.assertEqual(channels[0], channels[1], f"{name}: channels differ\n{context}")
+        start = frame
+        frame, silences, mismatch = tone.follow_tone(channels[0], start)
+        summary = f"{name}: tone frames {start} to {frame}, silences {silences}, starved {dry} times\n{context}"
+        test.assertIsNone(mismatch, f"sample {mismatch} is not the tone's next\n{summary}")
+        test.assertTrue(silences_allowed(silences, len(channels[0]), dry), f"more silences than the queue ran dry\n{summary}")
+    test.assertEqual(frame, int(produced.group(1)), f"the output does not hold all the app produced\n{context}")
+    test.assertGreaterEqual(frame, PROBE_SECONDS * tone.RATE, context)
 
 
 class ToneAnalysisTests(unittest.TestCase):
@@ -182,21 +199,13 @@ class AudioProbeLauncherTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, context)
             self.assertIn("driver=disk", probe_log, f"probe did not select SDL's disk audio driver\n{context}")
             files = [output] + [Path(f"{output}.seg2")] * (segments - 1)
-            expected_frames = PROBE_SECONDS / segments * tone.RATE
             for path in files:
                 self.assertTrue(path.exists(), f"{path.name} was not written\n{context}")
-                fmt, stats = tone.analyze_file(path)
-                summary = f"{path.name} read as 0x{fmt:04x}: {tone.describe(stats)}\n{context}"
-                self.assertGreater(stats["active"], 0, summary)
-                self.assertAlmostEqual(stats["freq"], tone.FREQ, delta=FREQ_TOLERANCE_HZ, msg=summary)
-                self.assertAlmostEqual(stats["rms"] / tone.EXPECTED_RMS, 1.0, delta=RMS_TOLERANCE, msg=summary)
-                self.assertAlmostEqual(stats["peak"], tone.AMPLITUDE, delta=PEAK_TOLERANCE, msg=summary)
-                self.assertGreater(stats["purity"], MIN_PURITY, summary)
-                self.assertEqual(stats["glitches"], 0, summary)
-                self.assertEqual(stats["dropouts"], 0, summary)
-                self.assertTrue(stats["ch_match"], summary)
-                self.assertGreater(stats["active"], MIN_LENGTH * expected_frames, summary)
-                self.assertLess(stats["active"], MAX_LENGTH * expected_frames, summary)
+            outputs = [(path.name, data, tone.guess_format(data)) for path in files for data in [path.read_bytes()]]
+            # The device also plays silence before the app starts it and after
+            # the app is done.
+            assert_whole_tone(self, outputs, probe_log, context,
+                              lambda silences, frames, starved: sum(first > 0 and end < frames for first, end in silences) <= starved)
 
     @staticmethod
     def probe_output(launcher_output):

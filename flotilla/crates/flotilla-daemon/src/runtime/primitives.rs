@@ -30,7 +30,10 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::Arc,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
     time::Duration,
 };
 
@@ -132,6 +135,8 @@ struct InFlight {
     /// What the harness's transcript says of it, for one that records its prompts there: then
     /// nothing else is evidence of it.
     prompt: Option<Arc<TypedPrompt>>,
+    /// Its feeder's thread showed the run it was given as.
+    taken: Arc<AtomicBool>,
 }
 
 pub(super) struct MessageDelivery {
@@ -323,8 +328,8 @@ impl MessageDelivery {
         };
         primitives.service().on_commit(Arc::downgrade(&commit));
         primitives.service().on_heard(Arc::downgrade(&heard));
-        // A held turn is confirmed by a tool call, prompt submit or hook, which only this daemon's memory
-        // holds: they wake a pass while a turn is held.
+        // A held turn is confirmed by a tool call, prompt submit or hook, or by its feeder's thread, which
+        // only this daemon's memory holds: they wake a pass while a turn is held.
         let evidence: Arc<flotilla_resources::agent_activity::ProgressListener> = {
             let (wake, causes, holding) = (Arc::clone(&wake), Arc::clone(&causes), Arc::clone(&holding));
             Arc::new(move |_: &str| {
@@ -335,6 +340,7 @@ impl MessageDelivery {
             })
         };
         state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
+        state.feeder_runs.on_taken(Arc::downgrade(&evidence));
         let logs = Arc::clone(state.session_logs.get_or_init(Arc::default));
         // As a message records when it was admitted.
         let started_at = to_the_millisecond(state.daemon.clock().now());
@@ -1302,9 +1308,14 @@ impl MessageDelivery {
     }
 
     /// Whether the launch held turn `turn` was typed into took it up, by that launch's own evidence.
+    /// A feeder's thread names the turn it took. Its activity may not show it: a turn over by the time
+    /// the thread is read leaves an idle agent idle.
     fn took_up(&self, turn: &InFlight) -> Result<bool, String> {
         if let Some(prompt) = &turn.prompt {
             return Ok(prompt.standing() == Standing::TakenUp);
+        }
+        if turn.taken.load(Ordering::SeqCst) {
+            return Ok(true);
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
         Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at)))
@@ -1624,6 +1635,8 @@ impl MessageDelivery {
         // A finished turn wakes a pass to record its receipts.
         let finished = FinishedTurn(Arc::clone(&self.wake));
         let drafts = Arc::clone(&self.state.composer_drafts);
+        let (runs, taken) = (Arc::clone(&self.state), Arc::<AtomicBool>::default());
+        let taking = Arc::clone(&taken);
         let session = key.clone();
         let prompt = match &holder.launch {
             HeldLaunch::Terminal { launch, .. } => TypedPrompt::new(&self.state, launch, &text, self.evidence_wake()),
@@ -1649,7 +1662,8 @@ impl MessageDelivery {
                     }
                     // The server answers once the feeder took the run: it is confirmed then.
                     Channel::Fearnought { socket, thread, mode } => {
-                        super::fearnought::run_turn(&socket, &thread, &turn_key(&typed_members), &typed, mode).await?;
+                        super::fearnought::run_turn((&runs.feeder_runs, taking), &socket, &thread, &turn_key(&typed_members), &typed, mode)
+                            .await?;
                         Ok(TerminalDeliveryOutcome::Confirmed)
                     }
                 }
@@ -1659,7 +1673,7 @@ impl MessageDelivery {
         deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
         let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false, waiting: false, prompt });
+        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false, waiting: false, prompt, taken });
         Ok(true)
     }
 }

@@ -39,9 +39,13 @@ To add a diagnostic, add an entry where it should run in the order:
 ```toml
 [[diagnostic]]
 flag = "table"           # ./build/wheelhouse --table_diagnostics
-prefix = "table"         # --user:"$task_dir/table-user" --project:"$task_dir/table-project"
+prefix = "table"         # --user:"$task_dir/table/user" --project:"$task_dir/table/project"
 os = ["linux", "macos", "windows"]
 ```
+
+The app saves its Dashboard beside its `--user` file, so entries with different
+prefixes start from nothing, and entries with one prefix from what the last of
+them left (`tab_edge` checks a relaunch so).
 
 Optional keys: `args` (after the flag), `pre_args` (before it) and `env`,
 variables for that run only; all three may use `$task_dir`. Windows ignores
