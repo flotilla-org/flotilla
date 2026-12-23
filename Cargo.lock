@@ -8439,6 +8439,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "prism-panels"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "prism-world",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "prism-world"
 version = "0.1.0"
 dependencies = [

@@ -30,8 +30,8 @@ pub(super) fn refresh(cache: &mut Vec<PanelContacts>, mesh: &Mesh) -> std::ops::
         .chain(&mesh.surface_contacts)
         .chain(
             mesh.assemblies
-                .iter()
-                .flat_map(|m| &m.source.surface_contacts),
+                .entries()
+                .flat_map(|(id, m)| mesh.mounted_rows(id, &m.source)),
         );
     for (index, row) in rows.enumerate() {
         if let Some(old) = cache.get_mut(index) {

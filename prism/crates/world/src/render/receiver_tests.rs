@@ -322,3 +322,41 @@ fn steady_and_changing_snapshots() {
         );
     }
 }
+
+#[test]
+fn per_occurrence_materials_follow_order_and_expire_on_replacement() {
+    let mut model = Mesh::default();
+    let slot = model.panel_palette(&[[0.; 4]]);
+    let mut lit = model.material_table();
+    let held = lit.clone();
+    lit.set_panel_palette(slot, &[[1.; 4]]);
+    let source = Arc::new(model);
+    let mount = || Assembly {
+        source: source.clone(),
+        translation: Vec3::ZERO,
+        palette: Vec::new(),
+        contacts: Default::default(),
+    };
+    let mut world = Mesh::default();
+    let a = world.assemblies.mount("a", mount()).unwrap();
+    let b = world.assemblies.mount("b", mount()).unwrap();
+    let mut cache = Vec::new();
+    let mut update = |world: &Mesh| super::receivers::refresh(&mut cache, world);
+    assert_eq!(update(&world), 0..5);
+    assert!(world.set_mounted_materials(a, Some(&lit)));
+    assert_eq!(update(&world), 3..4);
+    assert!(world.set_mounted_materials(b, Some(&held)));
+    assert!(update(&world).is_empty());
+    world.assemblies.swap_order(a, b).unwrap();
+    assert_eq!(update(&world), 3..5);
+    let new_a = world.assemblies.replace(a, mount()).unwrap();
+    assert!(!world.set_mounted_materials(a, Some(&lit)));
+    assert_eq!(update(&world), 4..5);
+    let mut foreign = Mesh::default();
+    foreign.panel_palette(&[[0.; 4]]);
+    assert!(!world.set_mounted_materials(new_a, Some(&foreign.material_table())));
+    assert!(world.set_mounted_materials(new_a, Some(&lit)));
+    assert_eq!(update(&world), 4..5);
+    assert!(world.set_mounted_materials(new_a, None));
+    assert_eq!(update(&world), 4..5);
+}
