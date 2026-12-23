@@ -21,6 +21,7 @@ mod fleet_people;
 mod fleets;
 mod gone_homes;
 mod host_cap;
+mod inbox_view;
 mod message_delivery;
 mod message_framing;
 mod moved_crews;

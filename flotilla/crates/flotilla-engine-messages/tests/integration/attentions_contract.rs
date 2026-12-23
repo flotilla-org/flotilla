@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, time::Duration};
 use chrono::{DateTime, Utc};
 
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
-use flotilla_engine_messages::view::record_name;
+use flotilla_engine_messages_testkit::{acknowledge, person_messages};
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
     ConvoyEnsure, ConvoySpec,
@@ -70,17 +70,11 @@ impl Engine {
     async fn acknowledge(&self, fact: &Fact) {
         let primitives = self.home.messages.primitives();
         let sender = format!("fleet:lab/role:{}", fact.sender().role());
-        let pending: Vec<_> = primitives
-            .person_messages(NAMESPACE)
-            .await
-            .expect("messages")
-            .into_iter()
-            .filter(|(_, message)| message.spec().sender.as_str() == sender)
-            .collect();
-        for (_, message) in pending {
+        let pending = person_messages(primitives, NAMESPACE).await;
+        for message in pending.iter().filter(|message| message.spec().sender.as_str() == sender) {
             let about = message.spec().subject().expect("subject").address.clone();
             if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
-                primitives.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge");
+                acknowledge(primitives, NAMESPACE, message).await;
             }
         }
     }
@@ -369,8 +363,7 @@ async fn another_homes_attentions_signal_their_readers_when_they_arrive() {
     let seen = b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b");
     assert_eq!(seen.len(), 1, "home b reads home a's hold");
 
-    let (_, message) = a.person_messages(NAMESPACE).await.expect("messages").into_iter().next().expect("the hold");
-    a.acknowledge(NAMESPACE, &record_name(message.name()).expect("record")).await.expect("acknowledge at home a");
+    acknowledge(a, NAMESPACE, person_messages(a, NAMESPACE).await.first().expect("the hold")).await;
     follow(a_store, "home-a", b_store, &mut cursor);
     next_signal(&mut signal, "the acknowledgement's entries signal home b's readers").await;
     assert!(b.open(NAMESPACE, Some(sender), Some(&subject)).await.expect("open at home b").is_empty());

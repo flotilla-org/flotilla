@@ -46,17 +46,21 @@ use flotilla_credentials::{codex_central_auth_path, AgentMaterialRegistry, Codex
 use flotilla_crew::convoy::ConvoyReconciler;
 use flotilla_crew::reconcilers::vessel::{ConvoyVesselWake, VesselPlanning, VesselPlanningReads};
 use flotilla_discovery::registry::ProviderRegistry;
+use flotilla_engine_messages::inbox_view::InboxView;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::CanonicalHostId;
 use flotilla_provisioning::checkout_runtime::ChangeRequestObservations;
 use flotilla_provisioning::engine::ProvisioningLifecycles;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
+use flotilla_provisioning::stored::{definition::FleetDesignationDefinition, project::ProjectDefinition};
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::LANDING_EVIDENCE_TTL;
 use flotilla_resources::{
     host_direct_environment_name, ConditionValue, Convoy, HostCondition, Repository, Resource, ResourceError, Vessel,
 };
+use flotilla_schema::Kind;
 use flotilla_store::{
+    keyed_table::KeyedTable,
     kind_ports::KindKeyed,
     load_metrics::{attributed, caller, inherit_or, within, Attributed},
 };
@@ -239,6 +243,13 @@ impl DaemonRuntime {
         // Message path the daemon opened over it.
         let (provisioning, lifecycle_followers) = open_provisioning_lifecycles(&daemon).await?;
         daemon.require_lifecycle_reads_installed()?;
+        // Installed before this returns, as it is served from then on; a read brings it up to date.
+        let inbox = InboxView::new(
+            daemon.message_primitives(),
+            options.namespace.clone(),
+            vec![FleetDesignationDefinition::CODE, ProjectDefinition::CODE],
+        );
+        daemon.install_keyed_table(Arc::clone(&inbox) as Arc<dyn KeyedTable>);
         // The account draw reads this host's own crews' usage, and with `[admission]
         // usage_query_url` every host's from the metrics server (#5046).
         let usage = crate::account_usage::FleetUsage::new(
@@ -586,6 +597,7 @@ impl DaemonRuntime {
         }
         tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
         tasks.push(spawn_charter_head_observer_task(Arc::clone(&daemon)));
+        tasks.push(tokio::spawn(attributed(caller("inbox table"), inbox.follow())));
         if let Some(manifests) = manifests.clone() {
             if manifest_reconciler_enabled(&manifests.reconciler_root, &profile.host_id) {
                 tasks.push(spawn_manifest_reconciler_task(

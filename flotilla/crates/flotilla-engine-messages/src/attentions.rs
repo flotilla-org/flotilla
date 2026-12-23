@@ -16,15 +16,13 @@ use flotilla_resources::{
 };
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
-    machines::{
-        consumer::ConsumerKind,
-        message::{sent, DropReason, Message, MessageBody, MessageRef, MessageState},
-    },
+    machines::message::{sent, DropReason, Message, MessageBody, MessageRef, MessageState},
     Resource, Version,
 };
 
 use super::{
     attention::{convoy_of, Attention, Cause, Read},
+    moot,
     roles::FleetRoles,
     MessagePrimitives,
 };
@@ -57,11 +55,9 @@ impl Held {
         *self.message.state() == MessageState::Pending
     }
 
-    /// Whether a person acknowledged it at or after `began_at`: a settled message's time is when
-    /// it settled.
+    /// Whether a person acknowledged it at or after `began_at`.
     fn answers(&self, began_at: DateTime<Utc>) -> bool {
-        matches!(self.message.state(), MessageState::Settled { receiver: Some(receiver), .. } if receiver.kind == ConsumerKind::Person)
-            && self.message.since() >= Timestamp::from_datetime(&began_at)
+        moot::acknowledged(&self.message).is_some_and(|at| at >= Timestamp::from_datetime(&began_at))
     }
 }
 

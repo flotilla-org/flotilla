@@ -8,6 +8,7 @@ use std::future::Future;
 
 use flotilla_address::Address;
 use flotilla_engine_convoys_testkit::EngineHome;
+use flotilla_engine_messages::inbox_view::{waiting_on, InboxView};
 use flotilla_engine_messages_testkit::{designate_fleet, party};
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::Intent;
@@ -135,10 +136,6 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     assert_eq!(late.expect("settled since").len(), 2, "two settled after the mark");
     assert_eq!(cost.0, 3, "a settled-since read loads those and the one that ends it");
 
-    let (person, cost) = measured(primitives.person_messages(NAMESPACE)).await;
-    assert_eq!(person.expect("person messages").len(), 1);
-    assert_eq!(cost.0, 1, "a person's waiting messages load only those");
-
     let (named, cost) = measured(primitives.view_for_person(NAMESPACE, "for-a-person")).await;
     assert_eq!(named.expect("a person's message").object.metadata.name, "for-a-person");
     assert_eq!(cost, (1, 1), "a person's message by name loads and converts one");
@@ -147,4 +144,16 @@ async fn reads_by_receiver_and_by_name_load_only_their_messages() {
     let (listed, cost) = measured(home.listed::<flotilla_resources::Message>().local(NAMESPACE)).await;
     assert_eq!(listed.expect("verb listing").len(), total);
     assert_eq!(cost.0, total as u64, "the verb's listing loads every message once");
+
+    // The inbox table loads what a home holds when it first sees it, and then only what changes.
+    let table = InboxView::new(Arc::clone(primitives), NAMESPACE.to_owned(), Vec::new());
+    let (waiting, cost) = measured(waiting_on(table.as_ref(), "operator")).await;
+    assert_eq!(waiting.expect("the person's inbox").len(), 1);
+    assert_eq!(cost.0, total as u64, "the first read loads every message once");
+    let (waiting, cost) = measured(waiting_on(table.as_ref(), "project:flotilla/role:coder")).await;
+    assert_eq!((waiting.expect("the coder's inbox").len(), cost.0), (3, 0), "a read with nothing changed loads none");
+    primitives.admit("another", &to_person).await.expect("admit");
+    let (waiting, cost) = measured(waiting_on(table.as_ref(), "operator")).await;
+    assert_eq!(waiting.expect("the person's inbox").len(), 2);
+    assert!(cost.0 <= 2, "a change loads the message it is of, for its row and for what it answers: {cost:?}");
 }

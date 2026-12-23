@@ -2,6 +2,7 @@
 //! have one implementation shared by every carrier and both storage adapters.
 mod decided;
 pub(crate) mod filter;
+mod keyed;
 mod position;
 mod query;
 #[cfg(test)]
@@ -14,7 +15,7 @@ use flotilla_read_surface::{DynamicWatchRequest, ResourceReads};
 use flotilla_resources::ResourceProvenance;
 use flotilla_resources::{ResourceError, WatchStart};
 use flotilla_schema::{ColumnType, Described, Filterable, Layout, Table, TableSet};
-use flotilla_store::{replica::ORIGIN_ROOT_ANNOTATION, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
+use flotilla_store::{keyed_table::KeyedTable, replica::ORIGIN_ROOT_ANNOTATION, ConvoyName, StoreQuery, REGISTERED_RESOURCE_KINDS};
 use flotilla_verbs::SubjectTable;
 use futures::{stream::BoxStream, StreamExt};
 pub(crate) use position::Positions;
@@ -376,6 +377,14 @@ impl Query {
     fn keeps(&self, row: &Row) -> bool {
         self.filter.as_ref().is_none_or(|filter| filter::keeps(filter, &self.fields, row))
     }
+    /// Whether `row` is in the read's scope.
+    fn scopes(&self, row: &Row) -> bool {
+        self.scope.as_ref().is_none_or(|scope| filter::keeps(scope, &self.fields, row))
+    }
+    /// Which `where`s keep `row`.
+    fn kept(&self, row: &Row) -> Vec<bool> {
+        self.clauses.iter().map(|clause| filter::keeps(&clause.condition, &self.fields, row)).collect()
+    }
     /// Whether the read sends a summary of its scope: a count with its total, or distinct values.
     fn summarised(&self) -> bool {
         self.count.is_some() || !self.distinct.is_empty()
@@ -388,42 +397,16 @@ impl Query {
     /// scope: its total, and each requested field's distinct values over the rows matching every
     /// `where` but those mentioning only that field.
     fn summarise(&self, mut scoped: Snapshot) -> Snapshot {
-        let total = scoped.rows.len() as u64;
-        let kept: Vec<Vec<bool>> = scoped
-            .rows
-            .iter()
-            .map(|row| self.clauses.iter().map(|clause| filter::keeps(&clause.condition, &self.fields, row)).collect())
-            .collect();
-        let values = self
-            .distinct
-            .iter()
-            .map(|field| {
-                let mut counts: BTreeMap<String, (Value, u64)> = BTreeMap::new();
-                for (row, kept) in scoped.rows.iter().zip(&kept) {
-                    let applies = self.clauses.iter().zip(kept).all(|(clause, kept)| *kept || clause.only.as_ref() == Some(field));
-                    if applies {
-                        let value = row.get(field).cloned().unwrap_or(Value::Null);
-                        counts.entry(value.to_string()).or_insert((value, 0)).1 += 1;
-                    }
-                }
-                let mut ranked: Vec<(Value, u64)> = counts.into_values().collect();
-                ranked.sort_by(|(a, a_count), (b, b_count)| b_count.cmp(a_count).then_with(|| compare(a, b)));
-                let more = ranked.len() > DISTINCT;
-                ranked.truncate(DISTINCT);
-                (field.clone(), Distinct { ranked, more })
-            })
-            .collect();
-        let rows = std::mem::take(&mut scoped.rows);
-        scoped.rows = rows.into_iter().zip(kept).filter(|(_, kept)| kept.iter().all(|kept| *kept)).map(|(row, _)| row).collect();
-        scoped.summary = Some(Summary { total, values });
+        let mut tally = Tally::new(self);
+        scoped.rows.retain(|row| tally.weigh(self, row, Weigh::In));
+        scoped.summary = Some(tally.summary());
         scoped
     }
-    /// The `count` and `values` messages of `snapshot`, in full.
-    fn summary(&self, snapshot: &Snapshot) -> Vec<Message> {
-        let Some(summary) = &snapshot.summary else { return Vec::new() };
-        let sequence = snapshot.sequence;
+    /// The `count` and `values` messages of `summary`, in full.
+    fn summary(&self, summary: Option<&Summary>, sequence: u64) -> Vec<Message> {
+        let Some(summary) = summary else { return Vec::new() };
         let count = self.count.as_ref().map(|mode| Message::Count {
-            count: snapshot.rows.len() as u64,
+            count: summary.count,
             total: summary.total,
             estimate: mode == "estimate",
             sequence,
@@ -435,6 +418,20 @@ impl Query {
             sequence,
         });
         count.into_iter().chain(values).collect()
+    }
+    /// The `count` and `values` messages of what changed from `before` to `after`.
+    fn summary_changes(&self, before: &Summary, after: &Summary, sequence: u64) -> Vec<Message> {
+        let mut messages = Vec::new();
+        if let Some(mode) = self.count.as_ref().filter(|_| (before.count, before.total) != (after.count, after.total)) {
+            messages.push(Message::Count { count: after.count, total: after.total, estimate: mode == "estimate", sequence });
+        }
+        for ((field, before), (_, after)) in before.values.iter().zip(&after.values) {
+            let values = before.changes(after);
+            if !values.is_empty() || before.more != after.more {
+                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence });
+            }
+        }
+        messages
     }
     pub(crate) fn values(&self, row: &Row) -> Vec<Value> {
         self.sort.iter().map(|(name, _)| row.get(name).cloned().unwrap_or(Value::Null)).collect()
@@ -571,10 +568,92 @@ pub(crate) struct Snapshot {
 /// What a read sends about its scope beside its rows.
 #[derive(Clone, Debug, PartialEq)]
 struct Summary {
+    /// The rows matching the scope and every `where`.
+    count: u64,
     /// The rows matching the scope.
     total: u64,
     /// Each requested field's distinct values, in the query's order.
     values: Vec<(String, Distinct)>,
+}
+
+/// Whether a row joins a tally or leaves it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Weigh {
+    In,
+    Out,
+}
+
+impl Weigh {
+    fn step(self, count: &mut u64) {
+        match self {
+            Weigh::In => *count += 1,
+            Weigh::Out => *count = count.saturating_sub(1),
+        }
+    }
+}
+
+/// A field's distinct values by their text, each with how many rows hold it.
+type Weighed = BTreeMap<String, (Value, u64)>;
+
+/// A [`Summary`] as its rows are counted, one at a time.
+#[derive(Clone)]
+struct Tally {
+    count: u64,
+    total: u64,
+    /// Every distinct value of each requested field, by its text.
+    values: Vec<(String, Weighed)>,
+}
+
+impl Tally {
+    fn new(query: &Query) -> Self {
+        Self { count: 0, total: 0, values: query.distinct.iter().map(|field| (field.clone(), BTreeMap::new())).collect() }
+    }
+
+    /// Counts `row`, which matches the scope, in or out. Whether it matches every `where`.
+    fn weigh(&mut self, query: &Query, row: &Row, way: Weigh) -> bool {
+        let kept = query.kept(row);
+        let all = kept.iter().all(|kept| *kept);
+        way.step(&mut self.total);
+        if all {
+            way.step(&mut self.count);
+        }
+        for field in 0..self.values.len() {
+            self.weigh_value_kept(query, field, row, &kept, way);
+        }
+        all
+    }
+
+    /// Counts the value of requested field `field` alone, as [`Self::weigh`] does.
+    fn weigh_value(&mut self, query: &Query, field: usize, row: &Row, way: Weigh) {
+        let kept = query.kept(row);
+        self.weigh_value_kept(query, field, row, &kept, way);
+    }
+
+    fn weigh_value_kept(&mut self, query: &Query, field: usize, row: &Row, kept: &[bool], way: Weigh) {
+        let (field, counts) = &mut self.values[field];
+        if !query.clauses.iter().zip(kept).all(|(clause, kept)| *kept || clause.only.as_ref() == Some(field)) {
+            return;
+        }
+        let value = row.get(field).cloned().unwrap_or(Value::Null);
+        let text = value.to_string();
+        let held = counts.entry(text.clone()).or_insert((value, 0));
+        way.step(&mut held.1);
+        if held.1 == 0 {
+            counts.remove(&text);
+        }
+    }
+
+    fn summary(&self) -> Summary {
+        let ranked = |counts: &BTreeMap<String, (Value, u64)>| {
+            let mut ranked: Vec<(Value, u64)> = counts.values().cloned().collect();
+            ranked.sort_by(|(a, a_count), (b, b_count)| b_count.cmp(a_count).then_with(|| compare(a, b)));
+            let more = ranked.len() > DISTINCT;
+            ranked.truncate(DISTINCT);
+            Distinct { ranked, more }
+        };
+        let values = self.values.iter().map(|(field, counts)| (field.clone(), ranked(counts))).collect();
+        Summary { count: self.count, total: self.total, values }
+    }
 }
 
 /// A field's most frequent values, most frequent first, ties in value order.
@@ -627,6 +706,8 @@ pub(crate) struct Catalog {
     pub derived: Vec<Arc<DerivedSet>>,
     /// Tables this host serves from its memory.
     pub memory: Vec<Arc<dyn MemoryTable>>,
+    /// Tables this host keeps up by change and reads by their indexes.
+    pub keyed: Vec<Arc<dyn KeyedTable>>,
     pub queries: Option<Arc<QueryFeed>>,
     /// The daemon run, the incarnation of tables whose sequences restart with it.
     pub incarnation: String,
@@ -642,7 +723,17 @@ impl Catalog {
         subjects: SubjectTables,
         incarnation: String,
     ) -> Self {
-        Self { reads, service, subjects, derived: Vec::new(), memory: Vec::new(), queries: None, incarnation, positions: Arc::default() }
+        Self {
+            reads,
+            service,
+            subjects,
+            derived: Vec::new(),
+            memory: Vec::new(),
+            keyed: Vec::new(),
+            queries: None,
+            incarnation,
+            positions: Arc::default(),
+        }
     }
 
     /// Where the subject at `address` is held, read from `table`, the table its kind's owner
@@ -785,6 +876,12 @@ pub(crate) enum TableSource {
         name: String,
         incarnation: String,
     },
+    /// A table this host keeps up by change, whose positions start again with each daemon run.
+    Keyed {
+        table: Arc<dyn KeyedTable>,
+        name: String,
+        incarnation: String,
+    },
     Query(query::Source),
 }
 pub(crate) struct Description {
@@ -810,8 +907,9 @@ impl TableSource {
             let names: Vec<_> = derived.set.tables.iter().map(|table| table.name.clone()).collect();
             json!({"kind":derived.set.kind,"root":names[0],"tables":names})
         }));
-        kinds.extend(catalog.memory.iter().map(|memory| {
-            let set = memory.description();
+        let described =
+            catalog.memory.iter().map(|memory| memory.description()).chain(catalog.keyed.iter().map(|keyed| keyed.description()));
+        kinds.extend(described.map(|set| {
             let table = &set.tables[0];
             let subjects: Vec<_> = table.subject.iter().map(|_| table.name.clone()).collect();
             json!({"kind":set.kind,"root":table.name,"tables":[table.name],"subjects":subjects})
@@ -873,6 +971,9 @@ impl TableSource {
         if let Some(table) = catalog.memory.iter().find(|memory| memory.description().tables[0].name == name) {
             return Ok(Self::Memory { table: Arc::clone(table), name, incarnation: catalog.incarnation.clone() });
         }
+        if let Some(table) = catalog.keyed.iter().find(|keyed| keyed.description().tables[0].name == name) {
+            return Ok(Self::Keyed { table: Arc::clone(table), name, incarnation: catalog.incarnation.clone() });
+        }
         if let Some(source) = query::Source::open(&name, catalog.queries.as_ref()) {
             return Ok(Self::Query(source));
         }
@@ -882,6 +983,15 @@ impl TableSource {
     pub(crate) fn with_query(self, query: Option<&str>) -> Result<Self, Failure> {
         let query = query.map(serde_json::from_str).transpose().map_err(|error| bad("invalid_request", format!("query: {error}")))?;
         self.with_query_id(query)
+    }
+    /// `params` as this table reads them: in its own order where they name no sort and it has one.
+    pub(crate) fn ordered(&self, mut params: Vec<(String, String)>) -> Vec<(String, String)> {
+        if let Self::Keyed { table, .. } = self {
+            if !params.iter().any(|(name, _)| name == "sort") {
+                params.push(("sort".into(), table.shape().order.into()));
+            }
+        }
+        params
     }
     /// Holds a named query's demand for one read; other sources need none.
     pub(crate) async fn hold(&self) -> Result<Option<query::Hold>, Failure> {
@@ -897,7 +1007,11 @@ impl TableSource {
     }
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::Resource { name, .. } | Self::Decided { name, .. } | Self::Derived { name, .. } | Self::Memory { name, .. } => name,
+            Self::Resource { name, .. }
+            | Self::Decided { name, .. }
+            | Self::Derived { name, .. }
+            | Self::Memory { name, .. }
+            | Self::Keyed { name, .. } => name,
             Self::Query(source) => source.name(),
         }
     }
@@ -913,12 +1027,8 @@ impl TableSource {
                 mark_scalar_columns(&mut table);
                 Ok(Description { schema: derived.set.frictionless(&table), markdown: flotilla_schema::render_view([&derived.set]), table })
             }
-            Self::Memory { table, .. } => {
-                let set = table.description();
-                let mut table = set.tables[0].clone();
-                mark_scalar_columns(&mut table);
-                Ok(Description { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([&set]), table })
-            }
+            Self::Memory { table, .. } => Ok(one_table(table.description())),
+            Self::Keyed { table, .. } => Ok(one_table(table.description())),
             Self::Query(source) => {
                 let set = source.set();
                 let mut table = set.tables.iter().find(|table| table.name == source.name()).expect("opened table").clone();
@@ -960,7 +1070,7 @@ impl TableSource {
                 mark_scalar_columns(&mut table);
                 Ok(Description { schema: set.frictionless(&table), table, markdown })
             }
-            Self::Derived { .. } | Self::Memory { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
+            Self::Derived { .. } | Self::Memory { .. } | Self::Keyed { .. } | Self::Query(_) => Err(bad("not_found", "not a stored table")),
         }
     }
     /// The table serving `subject`, from what its owner declared: a resource kind's table from the
@@ -1006,6 +1116,12 @@ impl TableSource {
         // A summary reads the scope, and narrows it by each `where` here, once for every source.
         let mut snapshot =
             if query.summarised() { query.summarise(self.read(table, &query.scoped()).await?) } else { self.read(table, query).await? };
+        snapshot.incarnation = self.incarnation(&snapshot.incarnation, query)?;
+        Ok(snapshot)
+    }
+    /// The incarnation of a subscription to a source whose own is `source`: `query`'s parameters
+    /// named beside it.
+    fn incarnation(&self, source: &str, query: &Query) -> Result<String, Failure> {
         let named = match self {
             Self::Query(source) => Some(source.query()?),
             _ => None,
@@ -1016,9 +1132,7 @@ impl TableSource {
             if query.bindings.is_empty() { serde_json::to_vec(&parameters) } else { serde_json::to_vec(&(parameters, &query.bindings)) }
                 .map_err(|error| Failure::from(error.to_string()))?;
         let digest = Sha256::digest(parameters);
-        snapshot.incarnation =
-            format!("{}~{}", snapshot.incarnation, digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-        Ok(snapshot)
+        Ok(format!("{source}~{}", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
     }
     async fn read(&self, table: &Table, query: &Query) -> Result<Snapshot, Failure> {
         match self {
@@ -1083,6 +1197,7 @@ impl TableSource {
                     summary: None,
                 })
             }
+            Self::Keyed { .. } => unreachable!("a keyed table is read by its indexes"),
             Self::Query(source) => {
                 let (rows, sequence, incarnation) = source.rows().await?;
                 Ok(Snapshot { rows: rows.into_iter().filter(|row| query.keeps(row)).collect(), sequence, incarnation, summary: None })
@@ -1130,6 +1245,7 @@ impl TableSource {
                 });
                 futures::stream::once(async { Ok(()) }).chain(changes).boxed()
             }
+            Self::Keyed { .. } => unreachable!("a keyed table's changes are its own"),
             Self::Query(source) => source.events(),
         }
     }
@@ -1156,6 +1272,10 @@ impl TableSource {
                 ));
             }
         }
+        if let Self::Keyed { table, incarnation, .. } = &self {
+            let incarnation = self.incarnation(incarnation, &query)?;
+            return keyed::messages(Arc::clone(table), description, query, incarnation, resume).await;
+        }
         let (snapshot, events) = if query.watch {
             let (snapshot, events) = self.watched(&description.table, &query).await?;
             (snapshot, Some(events))
@@ -1166,7 +1286,7 @@ impl TableSource {
             resume.as_ref().is_some_and(|resume| resume.incarnation == snapshot.incarnation && resume.sequence == snapshot.sequence);
         let initial = match resume {
             Some(_) if resumed => {
-                let mut messages = query.summary(&snapshot);
+                let mut messages = query.summary(snapshot.summary.as_ref(), snapshot.sequence);
                 messages.push(Message::Synced { sequence: snapshot.sequence });
                 messages
             }
@@ -1184,6 +1304,13 @@ impl TableSource {
         let state = Live { source: self, description, query, snapshot, events, pending: initial.into(), failures: 0, done: false, quiet };
         Ok(live(state))
     }
+}
+
+/// The description of a set of one table this host serves from its memory.
+fn one_table(set: TableSet) -> Description {
+    let mut table = set.tables[0].clone();
+    mark_scalar_columns(&mut table);
+    Description { schema: set.frictionless(&table), markdown: flotilla_schema::render_view([&set]), table }
 }
 
 /// Marks a decided, derived or query table's scalar columns sortable, and describes each column's
@@ -1301,15 +1428,35 @@ fn source_failure(error: flotilla_resources::ResourceError) -> Failure {
         _ => Failure::from(error.to_string()),
     }
 }
-fn page(name: &str, mut schema: Value, query: &Query, snapshot: &Snapshot) -> Result<Vec<Message>, Failure> {
-    let mut messages = vec![];
-    let after = match query.after(name) {
-        Ok(after) => after,
-        Err(reason) => {
-            messages.push(Message::Resync { reason });
-            None
-        }
-    };
+fn page(name: &str, schema: Value, query: &Query, snapshot: &Snapshot) -> Result<Vec<Message>, Failure> {
+    let (mut messages, after) = resumed_after(name, query);
+    let mut rows = snapshot.rows.clone();
+    rows.sort_by(|a, b| query.compare(&query.values(a), &query.values(b)));
+    if let Some(after) = after {
+        rows.retain(|row| query.compare(&query.values(row), &after) == Ordering::Greater)
+    }
+    let summary = query.summary(snapshot.summary.as_ref(), snapshot.sequence);
+    let opened = Opened { incarnation: &snapshot.incarnation, sequence: snapshot.sequence, summary };
+    messages.extend(opening(name, schema, query, opened, rows)?);
+    Ok(messages)
+}
+/// The sort values `query`'s cursor continues after; a cursor of another query starts again, saying why.
+fn resumed_after(name: &str, query: &Query) -> (Vec<Message>, Option<Vec<Value>>) {
+    match query.after(name) {
+        Ok(after) => (Vec::new(), after),
+        Err(reason) => (vec![Message::Resync { reason }], None),
+    }
+}
+/// What a read's first messages say beside its rows.
+struct Opened<'a> {
+    incarnation: &'a str,
+    sequence: u64,
+    summary: Vec<Message>,
+}
+/// The messages that open a read whose rows after its cursor, in order, are `rows`: those past its
+/// page only say that there are more.
+fn opening(name: &str, mut schema: Value, query: &Query, opened: Opened<'_>, rows: Vec<Row>) -> Result<Vec<Message>, Failure> {
+    let Opened { incarnation, sequence, summary } = opened;
     schema["fields"]
         .as_array_mut()
         .expect("fields")
@@ -1321,20 +1468,15 @@ fn page(name: &str, mut schema: Value, query: &Query, snapshot: &Snapshot) -> Re
             })
         });
     }
-    messages.push(Message::Table { table: name.into(), schema, incarnation: snapshot.incarnation.clone(), sequence: snapshot.sequence });
-    messages.extend(query.summary(snapshot));
-    let mut rows = snapshot.rows.clone();
-    rows.sort_by(|a, b| query.compare(&query.values(a), &query.values(b)));
-    if let Some(after) = after {
-        rows.retain(|row| query.compare(&query.values(row), &after) == Ordering::Greater)
-    }
+    let mut messages = vec![Message::Table { table: name.into(), schema, incarnation: incarnation.to_owned(), sequence }];
+    messages.extend(summary);
     let mut rows: Vec<_> = rows.into_iter().skip(query.offset).collect();
     let more = rows.len() > query.limit;
     let partial = more || query.offset > 0 || query.cursor.is_some();
     rows.truncate(query.limit);
     let cursor = if more && !name.ends_with(".log") { rows.last().map(|row| query.cursor(name, row)).transpose()? } else { None };
-    messages.extend(batches(rows.iter().map(|row| query.project(row)).collect(), snapshot.sequence, partial, cursor)?);
-    messages.push(Message::Synced { sequence: snapshot.sequence });
+    messages.extend(batches(rows.iter().map(|row| query.project(row)).collect(), sequence, partial, cursor)?);
+    messages.push(Message::Synced { sequence });
     Ok(messages)
 }
 type RowIndex = BTreeMap<Vec<u8>, (Vec<Value>, Row)>;
@@ -1362,22 +1504,7 @@ fn diff(previous: &Snapshot, next: &Snapshot, query: &Query) -> Result<Vec<Messa
         }
     }
     if let (Some(before), Some(after)) = summaries {
-        if let Some(mode) = &query.count {
-            if previous.len() != current.len() || before.total != after.total {
-                messages.push(Message::Count {
-                    count: current.len() as u64,
-                    total: after.total,
-                    estimate: mode == "estimate",
-                    sequence: next.sequence,
-                })
-            }
-        }
-        for ((field, before), (_, after)) in before.values.iter().zip(&after.values) {
-            let values = before.changes(after);
-            if !values.is_empty() || before.more != after.more {
-                messages.push(Message::Values { field: field.clone(), values, more: after.more, sequence: next.sequence })
-            }
-        }
+        messages.extend(query.summary_changes(before, after, next.sequence));
     }
     if messages.is_empty() {
         messages.push(Message::Progress { sequence: next.sequence })

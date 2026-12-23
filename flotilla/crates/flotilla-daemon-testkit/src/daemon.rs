@@ -850,10 +850,7 @@ impl TestDaemon {
         let mut target = format!("/tables/{table}/rows?limit=10000");
         if !condition.is_empty() {
             target.push_str("&where=");
-            target.extend(condition.bytes().map(|byte| match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
-                _ => format!("%{byte:02X}"),
-            }));
+            target.push_str(&url_encoded(condition));
         }
         let (status, body) = local_get(&self.daemon, &target).await;
         assert_eq!(status, 200, "GET {target}: {}", String::from_utf8_lossy(&body));
@@ -874,12 +871,18 @@ impl TestDaemon {
     /// A watch of the table `table`, as an operator streams it from
     /// `/tables/{table}/rows?watch=true`.
     pub async fn watch_table(&self, table: &str) -> TableWatch {
+        self.watch_table_as(table, &[]).await
+    }
+
+    /// [`Self::watch_table`] with more of the tables API's parameters, such as `where` and `count`.
+    pub async fn watch_table_as(&self, table: &str, params: &[(&str, &str)]) -> TableWatch {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
         let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
+        let params: String = params.iter().map(|(name, value)| format!("&{name}={}", url_encoded(value))).collect();
         let request = format!(
-            "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
+            "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true{params} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
         );
         client.write_all(request.as_bytes()).await.expect("send request");
         let mut body = tokio::io::BufReader::new(client);
@@ -1123,6 +1126,16 @@ impl Drop for StoreHold {
             thread.join().expect("the store's holder");
         }
     }
+}
+
+/// `text` as a query parameter's value.
+fn url_encoded(text: &str) -> String {
+    text.bytes()
+        .map(|byte| match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
+            _ => format!("%{byte:02X}"),
+        })
+        .collect()
 }
 
 /// A table watch over the daemon's local HTTP surface; dropping it disconnects.

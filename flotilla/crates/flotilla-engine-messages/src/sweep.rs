@@ -16,7 +16,7 @@ use std::{
 };
 
 use flotilla_address::Address;
-use flotilla_engine_store::views::Views;
+use flotilla_engine_store::views::{ViewRead, Views};
 use flotilla_resources::{
     convoy::engine::{convoy_records, launch_address, seat_address},
     lifecycle_reads::LifecycleReads,
@@ -802,11 +802,10 @@ impl MessagePrimitives {
             .map_err(|error| error.to_string())
     }
 
-    /// Whether the convoy at `convoy` ended, read from the replica: one no longer held here ended
-    /// and was archived.
+    /// [`ended_convoy`], read from the replica.
     fn ended_convoy(&self, convoy: &Address) -> Result<bool, String> {
         let read = Views::of(&self.service().store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
-        Ok(convoy_records(convoy).iter().flat_map(|name| read.named::<Resource<Convoy>>(name)).all(|launch| ended(launch.value.label())))
+        Ok(ended_convoy(&read, convoy))
     }
 
     /// The launch address of the ended convoy whose seat `inbox` is, read from the replica; `None`
@@ -833,6 +832,11 @@ impl MessagePrimitives {
         }
         Ok(by)
     }
+}
+
+/// Whether the convoy at `convoy` ended: one no longer held here ended and was archived.
+pub(crate) fn ended_convoy(read: &ViewRead, convoy: &Address) -> bool {
+    convoy_records(convoy).iter().flat_map(|name| read.named::<Resource<Convoy>>(name)).all(|launch| ended(launch.value.label()))
 }
 
 fn ended(convoy: ConvoyLabel) -> bool {

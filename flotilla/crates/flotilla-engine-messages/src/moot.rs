@@ -1,10 +1,19 @@
 //! Which messages waiting for a person stop telling them anything before they are read: one that
-//! only makes sense while its convoy runs, once it ended, and one a later message says again.
+//! only makes sense while its convoy runs, once it ended, and one a later message says again. And
+//! whether what one tells of still holds after a person acknowledged it.
 
 use std::collections::BTreeMap;
 
 use flotilla_address::{Address, Kind};
-use flotilla_state_machines::machines::message::{Expectation, MessageSpec, Relation};
+use flotilla_resources::Stalls;
+use flotilla_schema::Timestamp;
+use flotilla_state_machines::{
+    machines::{
+        consumer::ConsumerKind,
+        message::{Expectation, Message, MessageSpec, MessageState, Relation},
+    },
+    Resource,
+};
 
 use super::{
     attention::convoy_of,
@@ -22,6 +31,9 @@ pub struct Tells {
     same: Option<(Address, Address)>,
     /// Whether that later message replaces this one here; an attention's writer replaces its own.
     replaced: bool,
+    /// The seat or convoy whose stall it tells of: the one cause that can be read once it is
+    /// acknowledged.
+    pub stall: Option<Address>,
 }
 
 /// The latest message seen that says one thing.
@@ -47,7 +59,7 @@ impl Tells {
         let subject = spec.subject().map(|reference| &reference.address);
         if let Some(receiver) = flotilla_inbox::undelivered_to(name, spec) {
             let while_running = convoy_of(&receiver);
-            return Some(Self { while_running, same: Some((receiver, spec.inbox.clone())), replaced: true });
+            return Some(Self { while_running, same: Some((receiver, spec.inbox.clone())), replaced: true, stall: None });
         }
         let convoy = subject.and_then(convoy_of).or_else(|| spec.references.iter().find_map(|reference| convoy_of(&reference.address)));
         // Shim `stall-escalation-message`: a stall an earlier build sent a person as its seat's own
@@ -57,14 +69,34 @@ impl Tells {
             let about = if from { spec.sender.clone() } else { convoy.clone()? };
             return (from || role == Some(STALL_JUDGE.name)).then(|| Self {
                 while_running: convoy.clone(),
+                stall: Some(about.clone()),
                 same: convoy.map(|convoy| (about, convoy)),
                 replaced: true,
             });
         }
         let runs = [CAPABILITIES, STALL_JUDGE, TURN_RULES].iter().any(|sender| role == Some(sender.name));
-        let same = subject.filter(|_| role == Some(STALL_JUDGE.name)).cloned().zip(convoy.clone());
-        runs.then_some(Self { while_running: convoy, same, replaced: false })
+        let stall = subject.filter(|_| role == Some(STALL_JUDGE.name)).cloned();
+        let same = stall.clone().zip(convoy.clone());
+        runs.then_some(Self { while_running: convoy, same, replaced: false, stall })
     }
+
+    /// Whether the stall it tells of, acknowledged at `acknowledged`, still holds among `stalls`,
+    /// its running convoy's: a seat that carried on and stopped again is another stall.
+    pub fn still_holds(&self, stalls: &Stalls, acknowledged: Timestamp) -> bool {
+        self.stall.as_ref().is_some_and(|about| {
+            let role = (about.kind() == Kind::Role).then(|| about.name());
+            stalls
+                .iter()
+                .any(|stall| stall.seat().map(|(_, role)| role) == role && acknowledged >= Timestamp::from_datetime(&stall.began_at))
+        })
+    }
+}
+
+/// When a person acknowledged `message`, which settled it: a settled message's time is when it
+/// settled.
+pub fn acknowledged(message: &Resource<Message>) -> Option<Timestamp> {
+    matches!(message.state(), MessageState::Settled { receiver: Some(receiver), .. } if receiver.kind == ConsumerKind::Person)
+        .then(|| message.since())
 }
 
 impl Told {
