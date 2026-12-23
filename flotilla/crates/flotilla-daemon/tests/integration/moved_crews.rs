@@ -226,6 +226,26 @@ impl Move {
     }
 }
 
+// Behaviour: a standing role rolled onto another host launches there once its launch here has
+// ended, with nothing else touching its convoy, and carries its thread on. So does its move back,
+// whose roll is known everywhere before the launch it ends, at `new`, has ended.
+#[tokio::test(start_paused = true)]
+async fn a_crew_moved_to_another_host_launches_there_by_itself() {
+    let mut role = Move::ready(FEEDER, "").await;
+    let (first, thread) = role.launched(&role.old.fleet).await;
+    shipped_log(&role.old.fleet, "dummy", &thread, |generation| generation.launch == first).await;
+    let home = role.old.kind.clone();
+    for (kind, back) in [(ON_NEW, false), (home.as_str(), true)] {
+        role.roll_onto(kind).await;
+        let rolled = tokio::time::Instant::now();
+        let to = if back { &role.old.fleet } else { &role.new };
+        let (next, continued) = role.launched_after(to, &first).await;
+        assert_eq!(continued, thread, "{next} continues the thread of {first}");
+        assert!(rolled.elapsed() < Duration::from_secs(60), "no wait ran out: {:?}", rolled.elapsed());
+        shipped_log(to, "dummy", &thread, |generation| generation.launch == next).await;
+    }
+}
+
 // Behaviour: the new host starts the crew only from a log its last launch has closed, however long
 // the old host takes to ship the end of it: the new launch's part begins where all of the old's ends.
 #[tokio::test(start_paused = true)]

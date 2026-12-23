@@ -1,5 +1,5 @@
 //! Vessel requests (#4412) as their own policy on the engine's shared [`Runner`], not a loop of
-//! their own: the runner follows the convoys at every home, and this home's vessel and checkout
+//! their own: the runner follows the convoys and vessels at every home, and this home's checkout
 //! records, in the store's log.
 //!
 //! It decides for convoys, each named by its key (its name and home), and passes the convoys a
@@ -7,7 +7,8 @@
 //!
 //! - every live convoy and the convoy of each live launch here, at the start and at a rescan;
 //! - a convoy, at a commit of its record, its own home's or replicated;
-//! - a launch's convoy, at a commit of a launch here;
+//! - a launch's convoy, at a commit of the launch, its own home's or replicated: a work's next launch
+//!   here may wait for its last one, at another home, to end;
 //! - an ended convoy whose launches wait for its checkouts to go, at a commit of a checkout it holds;
 //! - a convoy whose launch a host holds, at a commit of any launch here, of any host's spec, or of
 //!   a host's observation here;
@@ -76,9 +77,9 @@ impl VesselRequestsPolicy {
         &self.here
     }
 
-    /// The convoy launch `name` here was made for.
-    fn launch_convoy(&self, name: &str) -> Result<Option<ConvoyKey>, String> {
-        Ok(self.reads.vessels()?.get(name, None)?.map(|record| (record.convoy, record.convoy_home)))
+    /// The convoy vessel launch `launch`, at any home, was made for.
+    fn launch_convoy(&self, launch: &Identity) -> Result<Option<ConvoyKey>, String> {
+        Ok(self.reads.vessels()?.get(&launch.name, Some(&launch.home))?.map(|record| (record.convoy, record.convoy_home)))
     }
 
     /// The waiting convoys checkout `identity` names: the one holding it; every one when it is
@@ -125,9 +126,11 @@ impl Policy for VesselRequestsPolicy {
 
     fn touches(&self, followed: &Followed) -> Vec<ConvoyKey> {
         match followed {
-            Followed::Changed(identity) if self.vessels.contains(&identity.kind) && identity.home == self.here => {
-                let mut convoys: Vec<ConvoyKey> = self.held.iter().cloned().collect();
-                match self.launch_convoy(&identity.name) {
+            Followed::Changed(identity) if self.vessels.contains(&identity.kind) => {
+                // Only a launch here holds a slot here.
+                let held = self.held.iter().filter(|_| identity.home == self.here);
+                let mut convoys: Vec<ConvoyKey> = held.cloned().collect();
+                match self.launch_convoy(identity) {
                     Ok(convoy) => convoys.extend(convoy),
                     Err(error) => warn!(launch = %identity.name, %error, "a changed launch could not be read"),
                 }
