@@ -31,17 +31,17 @@ use flotilla_state_machines::{
         awaiting_reply::{AwaitingReply, AwaitingReplyState},
         convoy::{Convoy, ConvoyLabel},
         message::{
-            Deliver, DropReason, Expectation, InboxBinding, Message, MessageSpec, MessageState, Receipts, Settle, Settlement, Supersedes,
+            Deliver, DropReason, Expectation, InboxBinding, Message, MessageRef, MessageSpec, MessageState, Settle, Settlement, Supersedes,
         },
         person::Person,
         service::Service,
     },
-    Ref, Resource, Source,
+    Ref, Resource,
 };
 
 use super::{
     awaiting::AwaitingReplies,
-    moot,
+    crews, moot,
     phase_changes::{Changed, PhaseChanges},
     roles::FleetRoles,
     MessagePrimitives,
@@ -149,6 +149,8 @@ pub struct OpenMessages {
     refusals: BTreeMap<String, u32>,
     /// The pending messages here, by inbox: who may have a turn to take.
     pending: Keyed<Address>,
+    /// Those at the other homes followed, each named with its home: a crew that moved here takes them.
+    pending_elsewhere: Keyed<Address>,
     /// The open messages the next sweep looks at.
     due: BTreeSet<String>,
     /// The open messages time alone makes due, by when.
@@ -239,10 +241,15 @@ impl OpenMessages {
         self.open.iter().map(String::as_str)
     }
 
-    /// The inboxes with a message pending here, as of the last refresh: only a consumer bound to
-    /// one of them has anything to take.
+    /// The inboxes with a message pending at any home, as of the last refresh: only a consumer bound
+    /// to one of them has anything to take.
     pub fn pending_inboxes(&self) -> impl Iterator<Item = &Address> {
-        self.pending.names.keys()
+        self.pending.names.keys().chain(self.pending_elsewhere.names.keys())
+    }
+
+    /// The inboxes with a message pending here, each with those messages.
+    pub fn pending_here(&self) -> impl Iterator<Item = (&Address, &BTreeSet<String>)> {
+        self.pending.names.iter()
     }
 
     /// Reads what the views hold written at every followed home since the last
@@ -356,6 +363,9 @@ impl OpenMessages {
             } else if [Resource::<AgentSession>::CODE, Resource::<Person>::CODE, Resource::<Service>::CODE].contains(&identity.kind) {
                 let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
                 self.receipts(&views, &own, &identity, since)?;
+                if identity.kind == Resource::<AgentSession>::CODE && identity.home != own {
+                    self.follow_end(&read, &identity)?;
+                }
             } else if identity.kind == Resource::<Convoy>::CODE {
                 // One that cannot be read is not known to have ended.
                 let convoy = read.get::<Resource<Convoy>>(&identity.name, &identity.home);
@@ -405,6 +415,19 @@ impl OpenMessages {
         Ok(())
     }
 
+    /// Makes due what is pending here for the crew of session `identity`, once that has ended: its
+    /// inbox is bound at that home no longer.
+    fn follow_end(&mut self, read: &ViewRead, identity: &Identity) -> Result<(), String> {
+        let Some(session) = read.get::<Resource<AgentSession>>(&identity.name, &identity.home) else { return Ok(()) };
+        if self.pending.names.is_empty() || session.state().end_reason().is_none() {
+            return Ok(());
+        }
+        for inbox in crews::inboxes_of(read, &session)? {
+            self.due.extend(self.pending.named(&inbox).cloned());
+        }
+        Ok(())
+    }
+
     fn observe_message(&mut self, primitives: &LogSources, own: &str, home: &str, message: Resource<Message>) -> Result<(), String> {
         // Store reads finish before this home's sender writes its record.
         primitives.awaiting.observe_drop(home, &message, primitives.world.now())?;
@@ -432,6 +455,8 @@ impl OpenMessages {
             // message of the same name must not stop sweeping a live one here.
             if home == own {
                 self.forget(&name);
+            } else {
+                self.pending_elsewhere.remove(&at_home(home, &name));
             }
             return;
         };
@@ -459,6 +484,10 @@ impl OpenMessages {
             } else {
                 self.forget(&name);
             }
+        } else if *message.state() == MessageState::Pending {
+            self.pending_elsewhere.set(&at_home(home, &name), [spec.inbox.clone()]);
+        } else {
+            self.pending_elsewhere.remove(&at_home(home, &name));
         }
     }
 
@@ -508,6 +537,11 @@ impl OpenMessages {
     }
 }
 
+/// Message `name` at `home`, as one name.
+fn at_home(home: &str, name: &str) -> String {
+    format!("{home} {name}")
+}
+
 /// What a sweep judges the messages it looks at by.
 struct Judge<'a> {
     namespace: &'a str,
@@ -544,7 +578,8 @@ impl MessagePrimitives {
     ///   long backlog neither holds up the turns between them nor starts over after a restart;
     /// - a passed deadline expires it, with the bound consumer's host's stream
     ///   watermark as `AppliedThrough` (a consumer homed here is applied through now);
-    /// - an inbox left unbound past its threshold drops it as undeliverable.
+    /// - an inbox left unbound past its threshold drops it as undeliverable; one whose crew runs at
+    ///   another home is bound there.
     ///
     /// A refused edge is evidence not yet observed; the next sweep retries.
     pub async fn sweep(&self, namespace: &str, now: Timestamp, index: &mut OpenMessages) -> Result<SweepReport, String> {
@@ -626,6 +661,11 @@ impl MessagePrimitives {
             Some(InboxBinding::Unbound { since }) if state == MessageState::Pending => Some(since.max(message.since())),
             _ => None,
         };
+        let bound_at = match unbound {
+            Some(_) => self.running_elsewhere(&spec.inbox)?,
+            None => BTreeSet::new(),
+        };
+        let unbound = unbound.filter(|_| bound_at.is_empty());
         // Dropped as undeliverable once strictly past the threshold, and expired past the deadline.
         let undeliverable = unbound.map(|since| since.saturating_add(spec.unbound_after).saturating_add(1));
         let expires = spec.deadline.map(|deadline| deadline.saturating_add(1));
@@ -789,7 +829,15 @@ impl MessagePrimitives {
                 }
             }
         }
-        if spec.deadline.is_some_and(|deadline| now > deadline) {
+        if let Some(deadline) = spec.deadline.filter(|deadline| now > *deadline) {
+            // It may have been received at the crew's home before the deadline.
+            let heard = |home: &String| self.service().watermark(home).is_ok_and(|mark| mark.applied_through > deadline);
+            let unheard: Vec<_> = bound_at.iter().filter(|home| !heard(home)).cloned().collect();
+            if !unheard.is_empty() {
+                index.due.insert(name.to_owned());
+                report.awaiting_heard.extend(unheard);
+                return Ok(());
+            }
             if drop_message(inbox, name, DropReason::Expired).await {
                 report.expired += 1;
                 return Ok(());
@@ -815,18 +863,7 @@ impl MessagePrimitives {
         &self,
         message: &str,
     ) -> Result<Option<(flotilla_state_machines::machines::consumer::Receiver, flotilla_state_machines::Transport)>, String> {
-        self.service()
-            .with_reader(|store| {
-                let mut read = store.read()?;
-                let log = self
-                    .receipts
-                    .receipt_log(&mut read, [message])
-                    .map_err(|error| flotilla_schema_sqlite::StoreError::Stream(error.to_string()))?;
-                Ok(log
-                    .lookup(&Ref::<Receipts>::new(message))
-                    .and_then(|(_, rows)| rows.iter().next().map(|(receiver, transport)| (receiver.clone(), *transport))))
-            })
-            .map_err(|error| error.to_string())
+        Ok(self.receivers(&MessageRef::new(message, self.home()))?.into_iter().next())
     }
 
     /// [`ended_convoy`], read from the replica.
@@ -957,6 +994,10 @@ impl TurnHolds {
 
     pub fn release(&mut self, message: &str) {
         self.until.remove(message);
+    }
+
+    pub fn names(&self) -> BTreeSet<String> {
+        self.until.keys().cloned().collect()
     }
 
     pub fn is_held(&self, message: &str) -> bool {

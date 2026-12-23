@@ -210,6 +210,15 @@ pub fn dead_letter_name(supervisor: &Address, message: &str) -> Result<MessageId
     message_address(supervisor, &format!("{DEAD_LETTER_PREFIX}{}", &digest["message-".len()..]))
 }
 
+/// How message `message` reaches its consumer under `rules`: a dead letter is only noted.
+pub fn mode_of(message: &str, spec: &MessageSpec, rules: &Rules) -> Transport {
+    if is_dead_letter(message) {
+        Transport::Notify
+    } else {
+        rules.choose(spec)
+    }
+}
+
 fn is_dead_letter(message: &str) -> bool {
     message
         .parse::<Address>()
@@ -526,13 +535,20 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let Some(resource) = state.home.log_mut().load(name)? else { return Ok(false) };
         Self::validate_admission(&resource)?;
         if matches!(resource.state(), MessageState::Pending | MessageState::Awaiting { .. }) {
-            let receipts = state.home.log_mut().receipts(name)?;
-            if !receipts.is_empty() {
-                state.receipts.insert(name.to_owned(), receipts);
-            }
+            Self::read_receipts(state, name)?;
         }
         Self::restore(state, resource)?;
         Ok(true)
+    }
+
+    /// Takes message `name`'s receipts as the log has them: a consumer at another home writes its
+    /// own there.
+    fn read_receipts(state: &mut State<L>, name: &str) -> Result<(), Error> {
+        let receipts = state.home.log_mut().receipts(name)?;
+        if !receipts.is_empty() {
+            state.receipts.insert(name.to_owned(), receipts);
+        }
+        Ok(())
     }
 
     /// Holds `resource` resident, as storage holds it; refused for a name held already.
@@ -978,8 +994,13 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let was_open =
             state.resident.get(message).is_some_and(|r| matches!(r.state(), MessageState::Pending | MessageState::Awaiting { .. }));
         let previous = state.resident.get(message).map(|resource| resource.spec().admitted_seq);
-        let mut world = self.world(state, Some(message))?;
         let edge = edge.into();
+        if let MessageEdge::Deliver(deliver) = &edge {
+            if was_open && !state.receipts.get(message).is_some_and(|receipts| receipts.contains_key(&deliver.receiver)) {
+                Self::read_receipts(state, message)?;
+            }
+        }
+        let mut world = self.world(state, Some(message))?;
         if let MessageEdge::Drop(drop) = &edge {
             match &drop.reason {
                 DropReason::Superseded { by } => {
@@ -1152,7 +1173,7 @@ impl<L: InboxLog + 'static> InboxBackend for EngineInbox<L> {
                                 resource.judge(world, backend.observations.now(), |h| pending_for(h, &query_consumer)).value
                             })?;
                             if allowed {
-                                let mode = if is_dead_letter(&name) { Transport::Notify } else { query_rules.choose(resource.spec()) };
+                                let mode = mode_of(&name, resource.spec(), &query_rules);
                                 let pending = Pending { message: name.clone(), spec: resource.spec().clone(), mode };
                                 if mode != Transport::Turn {
                                     backend.receive_locked(state, &query_consumer, &name, mode)?;

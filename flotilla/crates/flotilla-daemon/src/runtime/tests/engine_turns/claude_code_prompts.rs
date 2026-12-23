@@ -435,6 +435,28 @@ async fn a_message_taken_up_while_no_daemon_ran_is_received_by_the_next() {
     assert_eq!(crew.typed().await.len(), 1);
 }
 
+// The launch takes the message up and ends, all before the next daemon starts.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_by_a_launch_that_ended_while_no_daemon_ran_is_not_typed_to_the_next() {
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("taken-up", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.send("queued", "Waiting message 2.").await;
+    crew.stop_daemon().await;
+    crew.play_through("attachment").await;
+    let first = crew.crew.launch.clone();
+    engine(&crew.crew.daemon).terminals.exited(&first, "rolled");
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    crew.start_daemon().await;
+    assert_eq!(crew.received_by("taken-up").await, Some(first), "its transcript shows it taken up");
+    crew.relaunch();
+    crew.settle().await;
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert!(typed[2].contains("Waiting message 2.") && !typed[2].contains("Waiting message 1."), "{typed:?}");
+}
+
 // Delivery learns of the launch's end only once its vessel, and the transcript in it, are gone.
 #[tokio::test(start_paused = true)]
 async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log() {

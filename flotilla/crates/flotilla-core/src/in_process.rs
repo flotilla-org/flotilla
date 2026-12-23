@@ -2843,6 +2843,13 @@ impl InProcessDaemon {
         })?;
         let (change_request, issue) = self.crew.message_observation_staleness();
         primitives.install_observation_staleness(change_request, issue)?;
+        let views = self.views().clone();
+        primitives.install_host_names(Arc::new(move |home| {
+            use flotilla_provisioning::stored::host::{Connection, HostRecord};
+            let hosts = views.read().ok()?.every::<HostRecord>(home);
+            let named = |host: &HostRecord| matches!(host.connection, Connection::Daemon) && !host.display_name.is_empty();
+            hosts.into_iter().find(|host| named(&host.value)).map(|host| host.value.display_name.to_string())
+        }))?;
         self.attentions.install(Arc::clone(&primitives) as Arc<dyn flotilla_resources::attentions::Attentions>);
         let records = Arc::new(MessageRecords::new(primitives, Arc::clone(&self.provisioning_namespace)));
         install_engine_port(&self.resource_reads, records)?;

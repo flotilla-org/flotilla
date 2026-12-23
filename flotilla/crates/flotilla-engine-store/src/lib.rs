@@ -153,8 +153,9 @@ fn lock_store(store: &StoreHandle) -> StoreGuard<'_> {
 }
 
 /// One home's engine log over a shared [`Store`]. Every kind the store
-/// registers is written through the same handle, so a consumer's `Receive`
-/// and the Message it names commit to one store and home.
+/// registers is written through the same handle. A consumer's `Receive` commits
+/// at the consumer's home, about the Message at the home that stores it: this
+/// one, unless the log is [`StoreLog::about_messages_at`] another.
 #[derive(Clone)]
 pub struct StoreLog {
     store: Arc<StoreHandle>,
@@ -162,6 +163,8 @@ pub struct StoreLog {
     /// The store's kinds by name: a step's read of one is a read of a record at this home.
     records: Arc<std::collections::BTreeMap<String, flotilla_schema::KindCode>>,
     receipts: ReceiptLog,
+    /// The home storing the Messages its receipts are about, where that is another.
+    messages_at: Option<String>,
 }
 
 impl StoreLog {
@@ -171,7 +174,7 @@ impl StoreLog {
             let store = lock_store(&store);
             (store.home().to_owned(), store.kinds().iter().map(|set| (set.kind.clone(), set.code)).collect())
         };
-        Self { store, home, records: Arc::new(records), receipts: ReceiptLog::new() }
+        Self { store, home, records: Arc::new(records), receipts: ReceiptLog::new(), messages_at: None }
     }
 
     /// Accept `Receive` receipts from consumer kind `M` too.
@@ -182,6 +185,11 @@ impl StoreLog {
     {
         self.receipts = self.receipts.consumer::<M>();
         self
+    }
+
+    /// This log, its receipts about Messages stored at `home`.
+    pub fn about_messages_at(&self, home: &str) -> Self {
+        Self { messages_at: Some(home.to_owned()), ..self.clone() }
     }
 
     pub fn store(&self) -> &Arc<StoreHandle> {
@@ -197,12 +205,17 @@ impl StoreLog {
         self.receipts.clone()
     }
 
-    /// The receipts about each of `messages` homed here, from `Read::about`:
+    /// The receipts, at every home, about each of `messages` stored at `home`, from `Read::about`:
     /// every entry naming the message as its master, paged in time order.
-    pub fn receipt_log<'a>(&self, read: &mut Read<'_>, messages: impl IntoIterator<Item = &'a str>) -> Result<ReceiptLog, ReadError> {
+    pub fn receipt_log<'a>(
+        &self,
+        read: &mut Read<'_>,
+        home: &str,
+        messages: impl IntoIterator<Item = &'a str>,
+    ) -> Result<ReceiptLog, ReadError> {
         let mut log = self.receipts.clone();
         for message in messages {
-            let Some(id) = read.resolve(Resource::<Message>::CODE, message, &self.home)? else { continue };
+            let Some(id) = read.resolve(Resource::<Message>::CODE, message, home)? else { continue };
             let entries = about(read, id)?;
             log.insert(message, &entries).map_err(|error| ReadError::Decode(error.to_string()))?;
         }
@@ -594,8 +607,9 @@ impl StoreLog {
         EdgePayload<M::Edge>: Cbor,
         M::Edge: Cbor,
     {
-        // An edge's master is a Message homed beside its consumer (ADR 0064).
-        let master = |name: &str| Identity { kind: Resource::<Message>::CODE, name: name.to_owned(), home: self.home.clone() };
+        // An edge's master is a Message (ADR 0064), at the home that stores it.
+        let home = self.messages_at.as_ref().unwrap_or(&self.home);
+        let master = |name: &str| Identity { kind: Resource::<Message>::CODE, name: name.to_owned(), home: home.clone() };
         let edge = next.stored_edge_about(previous, event, master).map_err(refused)?;
         let edge = writes.iter().try_fold(edge, |edge, write| write.store(edge)).map_err(refused)?;
         let mut store = lock_store(&self.store);

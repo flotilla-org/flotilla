@@ -149,7 +149,7 @@ impl InboxLog for MessageLog {
     fn receipts(&mut self, name: &str) -> Result<BTreeMap<Receiver, flotilla_state_machines::Transport>, Error> {
         let mut store = self.store().reader().map_err(storage)?;
         let mut read = store.read().map_err(storage)?;
-        let log = self.receipt_log(&mut read, [name]).map_err(storage)?;
+        let log = self.receipt_log(&mut read, self.home(), [name]).map_err(storage)?;
         Ok(log.lookup(&Ref::<Receipts>::new(name)).map(|(_, receipts)| receipts.clone()).unwrap_or_default())
     }
     fn receipt(&mut self, _: &Address, _: &str, _: &Receiver, _: flotilla_state_machines::Transport) -> Result<(), Error> {

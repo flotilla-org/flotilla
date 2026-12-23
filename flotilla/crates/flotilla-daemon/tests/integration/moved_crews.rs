@@ -13,7 +13,7 @@ use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{FulfilmentKind, Host, ResourceObject};
+use flotilla_resources::{FulfilmentKind, Host, Message, ResourceObject};
 use futures::stream::BoxStream;
 use object_store::{
     memory::InMemory, path::Path, GetOptions, GetResult, ListResult, MultipartUpload, ObjectMeta, ObjectStore, PutMultipartOptions,
@@ -180,15 +180,7 @@ impl Move {
 
     /// [`Self::launched`], for a launch other than `earlier`.
     async fn launched_after(&self, daemon: &TestDaemon, earlier: &str) -> (String, String) {
-        let home = daemon.home();
-        let ours = |row: &Row| {
-            text(row, "convoy") == self.convoy
-                && text(row, "resource.name") != earlier
-                && text(row, "resource.home") == home
-                && !text(row, "thread_id").is_empty()
-        };
-        let session = daemon.wait_row("the crew's session identified", "agent_session", "", ours).await;
-        (text(&session, "resource.name").to_owned(), text(&session, "thread_id").to_owned())
+        launched(daemon, &self.convoy, earlier).await
     }
 
     /// The environment crew launch `launch` runs in at `daemon`.
@@ -203,11 +195,12 @@ impl Move {
     }
 
     async fn send_to(&self, convoy: &str, name: &str) {
-        let project = flotilla_address::Address::project("fleet").expect("the fleet project");
-        let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
-        let document = operator_message(name, &inbox.to_string());
-        let applied = self.old.fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
-        assert!(!matches!(applied, CommandValue::Error { .. }), "{name} is admitted: {applied:?}");
+        tell(&self.old.fleet, convoy, name, "Carry on.").await;
+    }
+
+    /// Sends the crew message `name`, whose text is its name too, as its operator at `from`.
+    async fn tell_from(&self, from: &TestDaemon, name: &str) {
+        tell(from, &self.convoy, name, &said(name)).await;
     }
 
     /// Asserts that message `name` waits undelivered, received by no launch.
@@ -220,13 +213,109 @@ impl Move {
 
     /// The launch that received message `name`, once one has.
     async fn received(&self, name: &str) -> String {
+        text(&self.settled(name).await, "receiver_id").to_owned()
+    }
+
+    async fn settled(&self, name: &str) -> Row {
         let suffix = format!("/message:{name}");
         let settled = |row: &Row| {
             text(row, "resource.name").ends_with(&suffix) && text(row, "state") == "Settled" && !text(row, "receiver_id").is_empty()
         };
-        text(&self.old.fleet.wait_row("the message received", "message", "", settled).await, "receiver_id").to_owned()
+        self.old.fleet.wait_row("the message received", "message", "", settled).await
+    }
+
+    /// Sends the crew each of `names` while its launch at `old` is on a long turn, so that each is
+    /// typed behind that turn and none is taken up.
+    async fn queue_behind_a_turn(&self, names: &[&str]) {
+        for name in names {
+            let typed = self.old.fleet.counts().turns_received;
+            self.tell_from(&self.old.fleet, name).await;
+            while self.old.fleet.counts().turns_received == typed {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(5)).await;
+    }
+
+    /// Asserts that `launch` received each of `names`, and that the crew took each up once, in order.
+    async fn received_once_by(&self, launch: &str, names: &[&str]) {
+        for name in names {
+            let message = self.settled(name).await;
+            assert_eq!(text(&message, "receiver_id"), launch, "{message:?}");
+        }
+        self.taken_up_once(names).await;
+    }
+
+    /// Asserts that the crew's launches come to have taken up each of `names` once between them, in
+    /// order, as their transcripts say.
+    async fn taken_up_once(&self, names: &[&str]) {
+        for name in names {
+            self.settled(name).await;
+        }
+        // Long enough for one typed twice to be taken up twice.
+        tokio::time::sleep(LONG_TURN * 3).await;
+        let entries = self.old.fleet.rows("agent_session.log", "").await;
+        let launches: Vec<&str> =
+            entries.iter().filter(|entry| text(entry, "cause") == "Create").map(|entry| text(entry, "name")).collect();
+        let mut log = String::new();
+        for launch in launches {
+            for generation in self.old.fleet.session_log("claude-code", &thread_of(launch)).await.unwrap_or_default() {
+                log.push_str(&String::from_utf8_lossy(&generation.bytes));
+            }
+        }
+        let at: Vec<Vec<usize>> = names.iter().map(|name| log.match_indices(&said(name)).map(|(at, _)| at).collect()).collect();
+        assert!(at.iter().all(|at| at.len() == 1), "each once: {names:?} at {at:?}");
+        assert!(at.is_sorted(), "in order: {names:?} at {at:?}");
     }
 }
+
+/// The launch of `convoy`'s crew at `daemon`, other than `earlier`, once its AgentSession names its
+/// thread: its name and thread.
+async fn launched(daemon: &TestDaemon, convoy: &str, earlier: &str) -> (String, String) {
+    let home = daemon.home();
+    let ours = |row: &Row| {
+        text(row, "convoy") == convoy
+            && text(row, "resource.name") != earlier
+            && text(row, "resource.home") == home
+            && !text(row, "thread_id").is_empty()
+    };
+    let session = daemon.wait_row("the crew's session identified", "agent_session", "", ours).await;
+    (text(&session, "resource.name").to_owned(), text(&session, "thread_id").to_owned())
+}
+
+/// The thread of crew launch `launch`: the dummy crew's Claude Code reports its crew id, in the
+/// characters a session id has.
+fn thread_of(launch: &str) -> String {
+    launch.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).collect()
+}
+
+/// Sends the crew of `convoy` message `name`, as its operator at `from`.
+async fn tell(from: &TestDaemon, convoy: &str, name: &str, body: &str) {
+    let project = flotilla_address::Address::project("fleet").expect("the fleet project");
+    let inbox = flotilla_resources::convoy::engine::seat_address(&project, convoy, "coder").expect("the coder's seat");
+    let mut document = operator_message(name, &inbox.to_string());
+    document["spec"]["body"] = body.into();
+    let applied = from.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "{name} is admitted: {applied:?}");
+}
+
+/// Where message `name` stands as `daemon` shows it to a person, and what it says of that.
+async fn status(daemon: &TestDaemon, name: &str) -> (String, String) {
+    let suffix = format!("/message:{name}");
+    let row = daemon.wait_row("the message", "message", "", |row| text(row, "resource.name").ends_with(&suffix)).await;
+    let shown =
+        daemon.list::<Message>().await.into_iter().find(|message| message.metadata.name.ends_with(name)).expect("the message is listed");
+    (text(&row, "state").to_owned(), shown.status.and_then(|status| status.reason).unwrap_or_default())
+}
+
+/// The text of message `name`: its own, as no other message's is part of it.
+fn said(name: &str) -> String {
+    format!("<{name}>")
+}
+
+/// A crew whose every turn takes this long.
+const LONG_TURN: Duration = Duration::from_secs(120);
+const LONG_TURNS: &str = "turn_delay_ms = 120_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
 
 // Behaviour: a standing role rolled onto another host launches there once its launch here has
 // ended, with nothing else touching its convoy, and carries its thread on. So does its move back,
@@ -314,21 +403,133 @@ async fn a_moved_crew_whose_log_is_never_closed_launches_after_a_bounded_wait_an
     role.undelivered("on-its-way").await;
 }
 
-// Behaviour: a message typed behind the turn its crew is on as it is moved was never taken up, and
-// is left undelivered: the launch it was typed into is not said to have received it.
+// Behaviour: messages typed behind the turn their crew is on as it is moved were never taken up. The
+// new launch is given them, with nothing sent after the move: each once, in the order sent.
 #[tokio::test(start_paused = true)]
-async fn a_message_waiting_behind_a_turn_as_its_crew_moves_is_left_undelivered() {
-    let mut role = Move::ready(TERMINAL, "turn_delay_ms = 600_000\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0").await;
+async fn messages_waiting_as_their_crew_moves_reach_its_new_launch_once_and_in_order() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
     role.launched(&role.old.fleet).await;
-    let typed = role.old.fleet.counts().turns_received;
-    role.send("behind-a-turn").await;
-    while role.old.fleet.counts().turns_received == typed {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    role.queue_behind_a_turn(&["first", "second"]).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    role.received_once_by(&moved, &["first", "second"]).await;
+}
+
+// Behaviour: a message the crew took up just before it moved is the old launch's, and is not given to
+// the new one.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_just_before_its_crew_moves_is_not_typed_again() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let (first, thread) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["taken-up"]).await;
+    let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("taken-up"));
+    shipped_log(&role.old.fleet, "claude-code", &thread, |generation| taken(&generation.bytes)).await;
     role.roll().await;
     role.launched(&role.new).await;
-    role.undelivered("behind-a-turn").await;
+    role.received_once_by(&first, &["taken-up"]).await;
+}
+
+// Behaviour: a crew moved to another host and back again takes up what waited for it once.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_as_its_crew_moves_there_and_back_is_taken_up_once() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let home = role.old.kind.clone();
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    role.launched(&role.new).await;
+    role.roll_onto(&home).await;
+    role.launched_after(&role.old.fleet, &first).await;
+    role.taken_up_once(&["waiting"]).await;
+}
+
+// Behaviour: so does one moved back before its launch on the other host has started.
+#[tokio::test(start_paused = true)]
+async fn a_message_waiting_as_its_crew_moves_twice_quickly_is_taken_up_once() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let home = role.old.kind.clone();
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    role.roll_onto(&home).await;
+    role.launched_after(&role.old.fleet, &first).await;
+    role.taken_up_once(&["waiting"]).await;
+}
+
+// Behaviour: messages sent while the crew is between hosts, from either of them, reach its new
+// launch.
+#[tokio::test(start_paused = true)]
+async fn messages_sent_from_either_host_during_a_move_reach_the_new_launch() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.old_uplink.now_serves(Serves::Slowly(Duration::from_secs(8)));
+    role.roll().await;
+    role.old.fleet.wait_logged("terminal_session", &first, "Gone").await;
+    role.tell_from(&role.old.fleet, "from-the-old-host").await;
+    role.tell_from(&role.new, "from-the-new-host").await;
+    let (moved, _) = role.launched(&role.new).await;
+    role.received_once_by(&moved, &["from-the-old-host", "from-the-new-host"]).await;
+}
+
+// Behaviour: the new host records what its launch takes up while the message's own host is down, and
+// types it to nobody again. The message's host records the delivery once it is back.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_while_its_host_is_down_is_recorded_as_delivered_once_that_is_back() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    let old = role.old.fleet.stop().await;
+    let taken = |bytes: &[u8]| String::from_utf8_lossy(bytes).contains(&said("waiting"));
+    shipped_log(&role.new, "claude-code", &thread_of(&moved), |generation| taken(&generation.bytes)).await;
+    role.new = role.new.restart().await;
+    tokio::time::sleep(LONG_TURN * 3).await;
+    assert_eq!(status(&role.new, "waiting").await.0, "Pending", "only its own host changes it");
+    role.old.fleet = old.start().await;
+    role.received_once_by(&moved, &["waiting"]).await;
+}
+
+// Behaviour: the new host restarts with a message typed and not yet taken up: it is not typed again.
+#[tokio::test(start_paused = true)]
+async fn a_new_host_that_restarts_before_its_receipt_types_nothing_again() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["first", "second"]).await;
+    let typed = role.new.counts().turns_received;
+    role.roll().await;
+    let (moved, _) = role.launched(&role.new).await;
+    while role.new.counts().turns_received == typed {
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+    assert_eq!(status(&role.new, "first").await.0, "Pending", "it is typed behind the launch's first turn");
+    let typed = role.new.counts().turns_received;
+    role.new = role.new.restart().await;
+    role.received_once_by(&moved, &["first", "second"]).await;
+    assert_eq!(role.new.counts().turns_received, typed, "nothing is typed again");
+}
+
+// Behaviour: the old host goes down before it has said that the crew's launch there ended. That
+// launch may have taken the message up, so it waits, saying for which host, until that is back.
+#[tokio::test(start_paused = true)]
+async fn a_message_waits_on_a_host_that_went_down_before_its_launch_was_seen_to_end() {
+    let mut role = Move::ready(TERMINAL, LONG_TURNS).await;
+    let (first, _) = role.launched(&role.old.fleet).await;
+    role.queue_behind_a_turn(&["waiting"]).await;
+    role.old_uplink.now_serves(Serves::NoUpload);
+    role.roll().await;
+    role.old.fleet.wait_logged("terminal_session", &first, "Releasing").await;
+    let old = role.old.fleet.stop().await;
+    let (moved, _) = launched(&role.new, &role.convoy, "").await;
+    tell(&role.new, &role.convoy, "sent-since", &said("sent-since")).await;
+    tokio::time::sleep(LONG_TURN * 3).await;
+    let (state, reason) = status(&role.new, "waiting").await;
+    assert_eq!(state, "Pending");
+    assert!(reason.contains("waiting on host old"), "{reason}");
+    assert_ne!(status(&role.new, "sent-since").await.0, "Pending", "what was sent to the new launch does not wait");
+    role.old_uplink.now_serves(Serves::Promptly);
+    role.old.fleet = old.start().await;
+    role.received_once_by(&moved, &["sent-since", "waiting"]).await;
 }
 
 // Behaviour: a launch that could not read its crew's memory files says so, and does not go on to
