@@ -172,6 +172,8 @@ uishell_arrange_diagnostics(void)
   rd_state->frame_replay.inject_input = 1;
   uishell_arrange_diag_frames(d, 3);
   CFG_Node *workspace = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
+  // Without its sidebar, the smallest window CI opens has room for a dock.
+  cfg_node_new(rd_state->cfg, window, str8_lit("control_split_collapsed"));
   ws->root_controlled_split_initialized = 1;
   ws->root_controlled_split_selected_workspace_id = workspace->id;
   d->left = rd_fixture_leaf(rd_fixture_owner(workspace));
