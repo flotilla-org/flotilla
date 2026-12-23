@@ -18,11 +18,11 @@ use std::{
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use jackstay::local::{
-    self, Endpoint, Listener, PipeStream, Scope, ShutdownHandle as PipeShutdown, Transport,
+    self, Arrival, Endpoint, Listener, PipeStream, Scope, ShutdownHandle as PipeShutdown, Transport,
 };
 use windows_sys::Win32::{
     Foundation::{DUPLICATE_CLOSE_SOURCE, DUPLICATE_SAME_ACCESS, DuplicateHandle, WAIT_OBJECT_0},
@@ -33,7 +33,9 @@ use windows_sys::Win32::{
             JobObjectExtendedLimitInformation, SetInformationJobObject, TerminateJobObject,
         },
         Pipes::DisconnectNamedPipe,
-        Threading::{GetCurrentProcess, WaitForSingleObject},
+        Threading::{
+            GetCurrentProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, WaitForSingleObject,
+        },
     },
 };
 
@@ -41,9 +43,6 @@ use windows_sys::Win32::{
 pub type Payload<'a> = BorrowedHandle<'a>;
 /// A payload object as Jackstay exports it.
 pub type OwnedPayload = OwnedHandle;
-
-/// How long a started helper has to open its pipe.
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
 pub fn borrow(object: &OwnedPayload) -> Payload<'_> {
     object.as_handle()
@@ -69,8 +68,9 @@ pub(super) struct Spawned {
 }
 
 /// Start the helper with a private pipe name in `LUCHS_HELPER_PIPE` and wait
-/// until it connects. A helper that exits first yields a closed stream, as a
-/// Unix helper that exits without writing yields EOF.
+/// until it connects or exits. A helper that has already closed its pipe, or
+/// exits without opening it, yields a closed stream: what it wrote, then EOF,
+/// as from a Unix helper.
 pub(super) fn spawn(command: &mut Command) -> io::Result<Spawned> {
     let (listener, name) = listen()?;
     open(listener, start(command, &name)?)
@@ -96,22 +96,22 @@ fn start(command: &mut Command, name: &str) -> io::Result<Process> {
 
 /// Wait for the started helper's connection and set up its streams.
 fn open(listener: Listener, mut process: Process) -> io::Result<Spawned> {
-    let connected = accept(&listener, &process);
+    let opened = accept(&listener, &process);
     drop(listener);
-    let connected = match connected {
-        Ok(connected) => connected,
+    let closed = |process, reader| Spawned {
+        process,
+        reader: Reader(reader),
+        writer: Writer(None),
+        link: Link(None),
+    };
+    let (stream, peer) = match opened {
+        Ok(Opened::Connected(stream, peer)) => (stream, peer),
+        Ok(Opened::Left(stream)) => return Ok(closed(process, Some(stream))),
+        Ok(Opened::Exited) => return Ok(closed(process, None)),
         Err(error) => {
             process.kill_and_reap();
             return Err(error);
         }
-    };
-    let Some((stream, peer)) = connected else {
-        return Ok(Spawned {
-            process,
-            reader: Reader(None),
-            writer: Writer(None),
-            link: Link(None),
-        });
     };
     let pipe = stream.into_handle()?;
     let control = pipe.try_clone()?;
@@ -173,67 +173,79 @@ fn listen() -> io::Result<(Listener, String)> {
     }
 }
 
-/// Accept the helper's connection. `None`: the helper exited without connecting.
-fn accept(
-    listener: &Listener,
-    process: &Process,
-) -> io::Result<Option<(PipeStream, Arc<OwnedHandle>)>> {
-    let deadline = Instant::now() + CONNECT_TIMEOUT;
+/// What became of the started helper's connection.
+enum Opened {
+    Connected(PipeStream, Arc<OwnedHandle>),
+    /// It closed the pipe before Rust looked: its records remain, then EOF.
+    Left(PipeStream),
+    /// It exited without connecting.
+    Exited,
+}
+
+/// Wait until the helper connects or exits. There is no time limit: a loaded
+/// machine can take any time to start a process.
+fn accept(listener: &Listener, process: &Process) -> io::Result<Opened> {
     let child = process.child.as_handle();
     let job = process.job.as_handle();
     let pid = process.child.id();
     let done = AtomicBool::new(false);
     thread::scope(|scope| {
         // Wake the accept once the helper can no longer connect.
-        let watcher = scope.spawn(|| {
+        scope.spawn(|| {
             while !done.load(Ordering::Acquire) {
                 // SAFETY: the child handle outlives this scope.
                 if unsafe { WaitForSingleObject(child.as_raw_handle(), 10) } == WAIT_OBJECT_0 {
                     listener.cancel();
-                    return false;
-                }
-                if Instant::now() >= deadline {
-                    listener.cancel();
-                    return true;
+                    return;
                 }
             }
-            false
         });
-        let accepted = loop {
-            match listener.accept() {
-                Ok(connection) => {
+        let opened = loop {
+            match listener.accept_arrival() {
+                Ok(Arrival::Connected(connection)) => {
                     let peer_pid = connection.peer().pid;
                     let stream = connection.into_stream();
-                    // A peer that left during identification cannot be the helper's
-                    // live connection; keep waiting.
-                    let Ok(peer) = stream.peer_process() else {
-                        continue;
+                    let peer = match stream.peer_process() {
+                        Ok(peer) => peer,
+                        Err(error) => break Err(error),
                     };
-                    match in_job(&peer, job) {
-                        Ok(true) => break Ok(Some((stream, peer))),
-                        // Fails closed: if the job check errors, only the
-                        // started process itself is accepted, never a launcher's child.
-                        _ if peer_pid == pid => break Ok(Some((stream, peer))),
-                        // Another process of this user found the pipe: refuse it.
-                        _ => {}
+                    // Fails closed: if the job check errors, only the started
+                    // process itself is accepted, never a launcher's child.
+                    if peer_pid == pid || in_job(&peer, job).unwrap_or(false) {
+                        break Ok(Opened::Connected(stream, peer));
+                    }
+                    // Another process of this user found the pipe: refuse it.
+                }
+                // The held child handle keeps its PID from being reused. A
+                // launcher's child that has exited too cannot be told from a
+                // stranger, so it counts as gone when the launcher exits.
+                Ok(Arrival::Left(stream)) => {
+                    let helper = stream
+                        .peer_pid()
+                        .is_ok_and(|peer| peer == pid || pid_in_job(peer, job).unwrap_or(false));
+                    if helper {
+                        break Ok(Opened::Left(stream));
                     }
                 }
-                Err(local::Error::Cancelled) => break Ok(None),
+                Err(local::Error::Cancelled) => break Ok(Opened::Exited),
                 Err(local::Error::RefusedPeer(_)) => {}
                 Err(local::Error::Io(error)) => break Err(error),
                 Err(error) => break Err(io::Error::other(error)),
             }
         };
         done.store(true, Ordering::Release);
-        let timed_out = watcher.join().unwrap_or(false);
-        match accepted {
-            Ok(None) if timed_out => Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "renderer did not connect to its helper pipe",
-            )),
-            accepted => accepted,
-        }
+        opened
     })
+}
+
+fn pid_in_job(pid: u32, job: BorrowedHandle<'_>) -> io::Result<bool> {
+    // SAFETY: scalar arguments; a non-null result is a fresh owned handle.
+    let raw = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+    if raw.is_null() {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: as above.
+    in_job(&unsafe { OwnedHandle::from_raw_handle(raw) }, job)
 }
 
 fn in_job(process: &OwnedHandle, job: BorrowedHandle<'_>) -> io::Result<bool> {
@@ -404,7 +416,7 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
+    use std::{fs, time::Duration};
 
     /// Only ends a test that hangs.
     const TIMEOUT: Duration = Duration::from_secs(50);
