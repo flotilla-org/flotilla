@@ -84,9 +84,20 @@ fn private_parent(path: &Path) -> io::Result<()> {
     Ok(())
 }
 
-/// Exclusive ownership of `<path>.lock`, released when the descriptor closes.
+/// Exclusive ownership of `<path>.lock`, released on drop.
 #[cfg(unix)]
-fn lock_owner(path: &Path) -> io::Result<File> {
+struct OwnerLock(File);
+#[cfg(unix)]
+impl Drop for OwnerLock {
+    fn drop(&mut self) {
+        // Closing the file would not release it while a child being started still
+        // has a copy of the descriptor, which it keeps until `exec`.
+        let _ = self.0.unlock();
+    }
+}
+
+#[cfg(unix)]
+fn lock_owner(path: &Path) -> io::Result<OwnerLock> {
     let mut lock_path = OsString::from(path);
     lock_path.push(".lock");
     // Never unlink the lock file: a newcomer could then lock a fresh inode
@@ -107,7 +118,7 @@ fn lock_owner(path: &Path) -> io::Result<File> {
             error
         });
     }
-    Ok(file)
+    Ok(OwnerLock(file))
 }
 
 #[cfg(unix)]
@@ -115,7 +126,8 @@ struct SocketGuard {
     path: PathBuf,
     dev: u64,
     ino: u64,
-    _lock: File,
+    /// Released after `drop` has removed the socket.
+    _lock: OwnerLock,
     /// Left in place: another process serves the socket after this one.
     kept: bool,
 }

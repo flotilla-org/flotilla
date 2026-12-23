@@ -11,7 +11,7 @@ use porthole_core::{
     placement::GeometrySnapshot,
 };
 use porthole_protocol::agent_permissions::{AgentPermissionDuration, CreateAgentIdentityRequest, CreateAgentIdentityResponse};
-use portholed::server::serve;
+use portholed::{agent_store::AgentPolicyStore, events::EventBus, server::serve_with_agent_policy};
 
 #[tokio::test]
 async fn artifact_launch_place_replace_autodismiss_over_uds() {
@@ -34,7 +34,9 @@ async fn artifact_launch_place_replace_autodismiss_over_uds() {
 
     let socket_for_serve = socket.clone();
     let adapter_for_serve: Arc<dyn porthole_core::adapter::Adapter> = adapter.clone();
-    let server_task = tokio::spawn(async move { serve(adapter_for_serve, socket_for_serve).await });
+    let agent_store = AgentPolicyStore::open_in_memory().await.unwrap();
+    let server_task =
+        tokio::spawn(async move { serve_with_agent_policy(adapter_for_serve, socket_for_serve, agent_store, EventBus::new()).await });
 
     for _ in 0..200 {
         if socket.exists() {
