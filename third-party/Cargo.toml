@@ -91,6 +91,7 @@ path = "lib.rs"
 "pkg-config" = {version = "=0.3.34"}
 "png" = {version = "=0.18.1"}
 "png-0_17" = {version = "=0.17.16", package = "png"}
+"pollster" = {version = "=0.4.0"}
 "postcard" = {version = "=1.2.0", features = ["alloc"]}
 "proc-macro2" = {version = "=1.0.107", features = ["default", "proc-macro"]}
 "prometheus-parse" = {version = "=0.2.5"}

@@ -131,9 +131,13 @@ pub(super) struct Tree {
 }
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Metrics {
+    pub children_layout: Option<Arrangement>,
     pub spend: Option<f64>,
     pub revenue: Option<f64>,
     pub prs: Option<f64>,
+    pub x: Option<f64>,
+    pub y: Option<f64>,
+    pub z: Option<f64>,
 }
 impl Tree {
     pub(super) fn resolve(
@@ -151,6 +155,7 @@ impl Tree {
         let focus = current.and_then(|w| items.open_in(w)).map(|id| membership(&items.description, &items.read, &structure, id));
         let mut layout = LogicalLayout::default();
         let mut metrics = vec![];
+        let axes = doc.resolution(0, None);
         let mut nodes = vec![Node { profile: doc.arrangement(0, None), ..Node::default() }];
         // Queries keep their Binnacle membership path. Keep only leaf queries for lazy opening.
         let mut stack = vec![(0usize, 0usize, 0u64, Query::new(structure))];
@@ -171,12 +176,30 @@ impl Tree {
                 };
                 let entity = EntityRef::new("presentation", format!("{field:?}"), format!("{parent_id}/{:?}", g.key));
                 let id = subject_id(&entity);
+                let profile = doc.arrangement(depth + 1, Some(id.0));
                 let group = if depth == 0 {
                     let val = |i: usize| g.aggregates.get(i).and_then(|v| (*v).number());
                     let spend = val(2);
                     let revenue = if field == Field::Project { val(3) } else { None };
                     let prs = val(4);
-                    metrics.push(Metrics { spend, revenue, prs });
+                    let axis = |k: &str| match axes.text(k)? {
+                        "count" => Some(g.count as f64),
+                        "needsYou" => val(1),
+                        "sum(spend)" => spend,
+                        "revenue" => revenue,
+                        "sum(prs)" => prs,
+                        _ => None,
+                    };
+                    metrics.push(Metrics {
+                        // Nodes are temporary. Only nested groups have captions after placement.
+                        children_layout: profile,
+                        spend,
+                        revenue,
+                        prs,
+                        x: axis("bindings.x"),
+                        y: axis("bindings.y"),
+                        z: axis("bindings.z"),
+                    });
                     layout.groups.push(Group {
                         id: id.0,
                         key: GroupKey { head: Some(entity.clone()) },
@@ -189,7 +212,6 @@ impl Tree {
                 };
                 let index = nodes.len();
                 nodes[parent].children.push(index);
-                let profile = doc.arrangement(depth + 1, Some(id.0));
                 let path = if parent == 0 { title.clone() } else { format!("{} › {title}", nodes[parent].path) };
                 let mut node =
                     Node { parent: parent_id, id: id.0, depth: depth + 1, path, group, title: title.clone(), profile, ..Node::default() };

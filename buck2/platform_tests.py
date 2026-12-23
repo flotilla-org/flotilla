@@ -5,9 +5,12 @@
     buck2/platform_tests.py OS --run [--base REV]  # and run it
 
 Linux checks every crate (buck2.yml's Format, Clippy and Test jobs). macOS
-and Windows check the crates each project's Cargo jobs checked there before
-the cut-over (the PLATFORMS table below): Clippy over `clippy`, a build of
-`build`, and the tests of `test`. An entry is a package name, which stands for
+and Windows check only what differs there (the PLATFORMS table below): code
+behind that system's `cfg`, and code whose meaning is the system's (sockets,
+processes, terminals, file watching, linking C). A crate with neither belongs
+to Linux alone, and a test that needs a small piece of system code builds that
+piece, not the daemon (#5256). Clippy runs over `clippy`, a build of `build`,
+and the tests of `test`. An entry is a package name, which stands for
 all of its targets (not its feature variants), a `<package>--<variant>`
 for that variant, or a Buck target or pattern (`//porthole:`, a project's
 every target and variant); a
@@ -40,14 +43,31 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PLATFORMS = {
     "macos": {
         "clippy": [
-            "cleat--no-vt", "drydock-agent", "//fearnought:", "//jackstay:", "//luchs:", "//porthole:",
+            "cleat--no-vt", "drydock-agent", "fearnought", "fearnought-client",
+            "jackstay", "jackstay-net--vp9", "jackstay-producer", "luchs",
+            "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
         ],
         "build": [],
         "test": [
-            # Every test of these projects, as their macOS jobs ran them;
-            # jackstay with and without its backend, and with vp9.
-            "//binnacle:", "//fearnought:", "//jackstay:", "//luchs:", "//porthole:", "//wheelhouse:",
-            "drydock-agent",
+            # binnacle: its HTTP over local sockets, its inline terminal, and
+            # the C program that links its static library.
+            "binnacle-described-http",
+            ("//binnacle:binnacle-ratatui-unittest", []),
+            ("//binnacle:binnacle-ffi-test-c_smoke", []),
+            "fearnought", "fearnought-client", "drydock-agent",
+            # jackstay with its macOS backend; Linux tests it without one.
+            "jackstay", "jackstay-net--vp9", "jackstay-producer", "luchs",
+            "jackstay-bridge", "porthole", "porthole-adapter-macos", "porthole-transport", "portholed", "xtask",
+            # wheelhouse: AppKit accessibility, the C layers built as
+            # Objective-C, sockets, file watching and Core Text's shaping.
+            "wheelhouse-accesskit", "wheelhouse-arrangement-oracle", "wheelhouse-glyph-cache",
+            "wheelhouse-git-watcher", "wheelhouse-ingress",
+            ("//wheelhouse:wheelhouse-ffi-unittest", []),
+            ("//wheelhouse:wheelhouse-ffi-test-agent_publication", []),
+            ("//wheelhouse:wheelhouse-tables-unittest", []),
+            ("//wheelhouse:wheelhouse-tables-test-binding", []),
+            ("//wheelhouse:wheelhouse-tables-test-subjects", []),
+            ("//wheelhouse:wheelhouse-text-test-parity", []),
             # cleat's transfer primitives without ghostty-vt; the lab's Darwin
             # runner tests cleat with it (.forgejo/workflows/cleat-ci.yml).
             ("//cleat:cleat--no-vt-test-fd_transfer", []),
@@ -55,38 +75,26 @@ PLATFORMS = {
             ("//cleat:cleat--no-vt-test-child_observation", []),
             ("//cleat:cleat--no-vt-test-transfer", []),
             ("//cleat:cleat--no-vt-test-lifecycle", ["tree_signal", "delete_escalates", "kill_terminates_background_children"]),
-            # flotilla: the tests that exercise macOS paths
-            # (flotilla/ci/platform-tests/selectors.txt before #5004).
-            ("//flotilla:flotilla-daemon-unittest", ["server::caller::tests::"]),
-            ("//flotilla:flotilla-bin-flotilla-unittest", ["resource_validate::frozen::tests::"]),
-            ("//flotilla:flotilla-credentials-unittest", [
-                "pre_roll_skill_probe_checks_authority_pin_and_preserves_operator_tokens",
-                "cancelled_host_image_operation_removes_private_config",
-                "registry_pull_admission_is_in_memory",
-            ]),
-            ("//flotilla:flotilla-environment-unittest", [
-                "environment::image_tests::", "environment::registry_client_tests::",
-                "anonymous_config_owns_private_empty_directory", "docker_readiness_reports_endpoint_host_requirements",
-            ]),
+            # Reading another process's identity, which the daemon's caller rules
+            # use; Linux tests the rules (flotilla-daemon's server::caller).
+            ("//rigging:rigging-process-test-running", []),
+            # The client's spawn lock: a file lock and sockets raced for real.
             ("//flotilla:flotilla-client-unittest", ["spawn_lock_tests::"]),
-            ("//flotilla:flotilla-admission-unittest", ["provider_placement::tests::"]),
         ],
     },
     "windows": {
         "clippy": [
-            "//cleat:", "drydock-host", "drydock", "drydock-client", "//fearnought:",
+            "cleat", "cleat--no-vt", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
-            "//jackstay:", "//luchs:", "//porthole:",
+            "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
+            "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
         ],
         "build": [
-            # rigging's Windows job checked every target; flotilla's built the
-            # client, checked the TUI, and checked these libraries' Windows
-            # paths from Linux.
-            "//rigging:", "//flotilla:flotilla-bin-flotilla", "flotilla-tui",
-            "flotilla-resources", "flotilla-protocol", "flotilla-paths", "flotilla-daemon-api",
+            # The binaries Windows users run.
+            "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
         ],
         "test": [
-            "cleat", "terminal-screen",
+            "cleat",
             ("//cleat:cleat--no-vt-unittest", []),
             ("//cleat:cleat--no-vt-test-windows_daemon_launch", []),
             ("//cleat:cleat--no-vt-test-attach_existing", []),
@@ -98,12 +106,21 @@ PLATFORMS = {
             ("//rigging:tender-unittest", []),
             ("//rigging:tender-test-daemon", []),
             ("//rigging:tender-test-bindings", []),
-            "//fearnought:", "//jackstay:", "//luchs:", "//porthole:", "//wheelhouse:",
+            "fearnought", "fearnought-client", "jackstay", "jackstay-producer", "luchs",
+            "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
+            # wheelhouse: UI Automation, quoting for cmd, named pipes, file
+            # watching and DirectWrite's shaping.
+            "wheelhouse-accesskit", "wheelhouse-git-watcher", "wheelhouse-ingress",
+            ("//wheelhouse:wheelhouse-core-unittest", []),
+            ("//wheelhouse:wheelhouse-ffi-unittest", []),
+            ("//wheelhouse:wheelhouse-ffi-test-agent_publication", []),
+            ("//wheelhouse:wheelhouse-tables-unittest", []),
+            ("//wheelhouse:wheelhouse-tables-test-binding", []),
+            ("//wheelhouse:wheelhouse-tables-test-subjects", []),
+            ("//wheelhouse:wheelhouse-text-test-parity", []),
             ("//flotilla:flotilla-client-unittest", ["windows_tests::", "endpoint::", "reconnect::tests::"]),
-            ("//flotilla:flotilla-cli-unittest", ["cli::args::tests::", "terminal::tests::", "remote_connector_keeps_viewer_locality"]),
+            ("//flotilla:flotilla-cli-unittest", ["terminal::tests::"]),
             ("//flotilla:flotilla-manifest-unittest", ["sink::tests::"]),
-            ("//flotilla:flotilla-admission-unittest", ["provider_placement::tests::"]),
-            ("//flotilla:flotilla-environment-unittest", ["docker_readiness_reports_endpoint_host_requirements"]),
         ],
     },
 }

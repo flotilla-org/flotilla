@@ -2048,6 +2048,8 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     let summary = projection.tiles()[0];
     assert_eq!(summary.item, 0);
     assert_eq!(projection.tiles().len(), 129);
+    assert_eq!(projection.tiles().iter().map(|t| t.summary_count.max(1)).sum::<u32>(), 130);
+    assert_eq!(projection.tiles().iter().filter(|t| t.summary_count > 0).count(), 1);
     assert!(projection.tiles()[1..].iter().all(|t| t.item != 0));
     assert_eq!(
         projection.destination(fleet.content_version(), summary.group, summary.group, summary.cluster, 0),
@@ -2241,4 +2243,38 @@ fn tile_profiles_follow_the_arrangement_of_the_containing_leaf() {
     book.revert();
     win.set_document(Some(book.draft().clone()), 5.);
     assert_eq!(labels(&win), [true, true]);
+}
+
+#[test]
+fn spatial_projection_tracks_profile_axes_and_depth_independently_of_membership() {
+    use super::{document::Book, spatial::SpatialInputs};
+    let mut file: serde_json::Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
+    file["catalog"]["defs"]["groups"]["shared"]["Cost vs revenue"]["bindings.z"] = "sum(prs)".into();
+    let mut book = Book::read(&file.to_string()).unwrap();
+    book.jump(3);
+    let mut window = OverviewWindow::default();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 0.);
+    window.set_document(Some(book.draft().clone()), 0.);
+    window.set_facts(vec![Facts {
+        id: "task".into(),
+        kind: "agent".into(),
+        status: "working".into(),
+        project: Some("demo".into()),
+        convoy: None,
+        hosts: vec![],
+        spend: 20,
+        prs: 2,
+        revenue: Some(35),
+    }]);
+    window.update(vec![entry("source", vec![segment("agents", entity("agent", "task"))], 1)], None, 1.6, 1.);
+    let mut projection = SpatialInputs::default();
+    assert!(projection.refresh(&window));
+    let flat = projection.tiles()[0];
+    assert_eq!(flat.axes, [20., 35., 0.]);
+    assert!(projection.refresh_with_depth(&window, true));
+    assert_eq!(projection.tiles()[0], super::spatial::Tile { axes: [20., 35., 2.], ..flat });
+    assert!(!projection.refresh_with_depth(&window, true));
+    assert!(projection.refresh(&window));
+    assert_eq!(projection.tiles()[0], flat);
 }
