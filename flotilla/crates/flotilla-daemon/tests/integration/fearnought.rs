@@ -333,6 +333,11 @@ async fn a_feeders_conversation_is_a_facet_follows_its_status_and_takes_messages
     let of_role =
         |role: &'static str| move |row: &Row| text(row, "launch_of").ends_with(&format!("-{role}")) && text(row, "state") == "Realised";
 
+    // From here the test waits on what the feeders do in processes of their own, which the watch of
+    // their threads hears of on a thread of its own: the runtime sees neither, so a paused clock
+    // would run out the waits meanwhile. It would also give a turn and the work it starts one
+    // instant, and delivery tells by their order that the agent took the turn.
+    tokio::time::resume();
     let coder = daemon.wait_row("the coder's feeder running", "process", "", of_role("coder")).await;
     let session = text(&coder, "resource.name").to_owned();
     let vessel = text(&coder, "holder").strip_prefix("vessel:").expect("held for its vessel").to_owned();
