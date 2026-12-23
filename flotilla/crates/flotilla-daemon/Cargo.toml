@@ -42,6 +42,7 @@ flotilla-discovery-api = {workspace = true}
 flotilla-dummy-fleet = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 flotilla-provisioning = {workspace = true}
+flotilla-relay-store = {workspace = true}
 flotilla-review-bundle-object-store = {workspace = true}
 rigging-tls = {workspace = true}
 object_store = {workspace = true, features = ["aws"]}
@@ -107,6 +108,7 @@ flotilla-drydock = {workspace = true}
 libc = {workspace = true, features = ["extra_traits"]}
 
 [dev-dependencies]
+flotilla-relay-store-testkit = {workspace = true}
 binnacle-described = {workspace = true}
 flotilla-log-testkit = {workspace = true}
 flotilla-engine-convoys-testkit = {workspace = true}
