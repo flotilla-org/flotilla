@@ -1,5 +1,5 @@
 //! Host texture submission, panel projection and picking. See docs/design/overview-rust.md.
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 use super::*;
 
 pub const WHEELHOUSE_MOTION_STATIC: u32 = 0;
@@ -11,9 +11,10 @@ pub const WHEELHOUSE_MOTION_RESIDENT: u32 = 2;
 #[cfg(all(target_os = "macos", feature = "prism"))]
 #[no_mangle]
 pub extern "C" fn wheelhouse_spatial_open(pooled: u32, models: u32, motion: u32, wake: extern "C" fn()) -> *mut std::ffi::c_void {
-    use prism_overview::{Layer, LayerOptions, MotionProvider};
+    use prism_overview::metal::{Layer, Metal};
+    use prism_overview::{LayerOptions, MotionProvider};
     let options = LayerOptions { pooled: pooled != 0, models: models != 0 };
-    let Some(mut layer) = Layer::open(options, Some(wake)) else { return std::ptr::null_mut() };
+    let Some(mut layer) = Layer::open(Metal, options, Some(wake)) else { return std::ptr::null_mut() };
     let motion = match motion {
         WHEELHOUSE_MOTION_CPU => MotionProvider::Cpu,
         WHEELHOUSE_MOTION_RESIDENT => MotionProvider::Resident,
@@ -43,7 +44,7 @@ pub unsafe extern "C" fn wheelhouse_spatial_render(
     texture: *mut *const std::ffi::c_void,
     progress: *mut WheelhouseSpatialProgress,
 ) -> i32 {
-    use prism_overview::{submit, Layer};
+    use prism_overview::metal::Layer;
     run(h, std::ptr::null_mut(), |h| {
         let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
         let texture = texture.as_mut().ok_or("null texture")?;
@@ -51,12 +52,12 @@ pub unsafe extern "C" fn wheelhouse_spatial_render(
         if !h.navigation.matches_revision(revision) || h.spatial_inputs.revision() != Some(revision) {
             return Ok(-1);
         }
-        let result = submit(layer, &h.spatial_inputs, width, height, texture, h.navigation.sample(), revision);
+        let result = layer.submit(&h.spatial_inputs, [width, height], texture, h.navigation.sample(), revision);
         if !progress.is_null() {
             let (requested, shown, branch) = layer.spatial_progress();
             progress.write(WheelhouseSpatialProgress { requested, shown, branch });
         }
-        Ok(result)
+        Ok(result as i32)
     })
     .unwrap_or(-1)
 }
@@ -75,7 +76,7 @@ pub unsafe extern "C" fn wheelhouse_flat_render(
     texture: *mut *const std::ffi::c_void,
     counts: *mut usize,
 ) -> i32 {
-    use prism_overview::{submit_flat, FlatTile as Tile, Layer, MAX};
+    use prism_overview::{metal::Layer, FlatTile as Tile, MAX};
     run(h, std::ptr::null_mut(), |h| {
         let layer = layer.cast::<Layer>().as_mut().ok_or("null layer")?;
         let texture = texture.as_mut().ok_or("null texture")?;
@@ -146,7 +147,8 @@ pub unsafe extern "C" fn wheelhouse_flat_render(
             };
         }
         let scale = 1536.0 / w.max(height);
-        Ok(submit_flat(layer, &parts[..n], (w * scale).max(32.0) as u32, (height * scale).max(32.0) as u32, texture))
+        let step = layer.submit_flat(&parts[..n], (w * scale).max(32.0) as u32, (height * scale).max(32.0) as u32, texture);
+        Ok(step as i32)
     })
     .unwrap_or(-1)
 }
@@ -171,7 +173,7 @@ pub struct WheelhouseProjection {
 /// Project the original live overview frame into caller-owned frame storage.
 /// Provide capacity for max(group_count, cluster_count) panels. Only the
 /// returned count is initialized. The projection owns no references.
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_project_panels(
     frame: *const WheelhouseOverviewFrame,
@@ -241,7 +243,7 @@ pub unsafe extern "C" fn wheelhouse_project_panels(
 
 /// Pick the nearest visible panel from the exact matrices used for drawing.
 /// On success write the source-space point and return the panel index.
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, count: usize, x: f32, y: f32, point: *mut f32) -> usize {
     if panels.is_null() || point.is_null() || !x.is_finite() || !y.is_finite() {
@@ -255,7 +257,7 @@ pub unsafe extern "C" fn wheelhouse_pick_panel(panels: *const WheelhousePanel, c
     index
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 fn panel_index(projection: &WheelhouseProjection, clusters: &[WheelhouseOverviewCluster], tile: &WheelhouseOverviewTile) -> usize {
     if projection.uses_clusters == 0 {
         return tile.group;
@@ -270,12 +272,12 @@ fn panel_index(projection: &WheelhouseProjection, clusters: &[WheelhouseOverview
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 pub const WHEELHOUSE_PANEL_ATLAS_EDGE: u32 = 2048;
 
 /// Write one demand flag per tile into caller storage. Pass the frame
 /// and panels used to draw the atlas. Uncertain visibility stays live.
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_panel_previews(
     frame: *const WheelhouseOverviewFrame,
@@ -324,7 +326,7 @@ pub unsafe extern "C" fn wheelhouse_panel_previews(
 /// Derive placement annotations in one pass from the displayed panels.
 /// Supply the original frame and its projection. Write one viewport rect
 /// per tile, empty for a hidden occurrence. No pointers survive this call.
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_panel_targets(
     frame: *const WheelhouseOverviewFrame,

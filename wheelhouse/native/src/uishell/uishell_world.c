@@ -1,4 +1,4 @@
-// Spatial overview bridge. See tools/prism-overview/SPATIAL-COMPOSITION.md.
+// Spatial overview bridge. See crates/prism-overview/SPATIAL-COMPOSITION.md.
 typedef struct {U64 group,cluster,item; F32 x,y;} WH_WorldTarget;
 extern _Bool wh_world_pending_focus(void *,U64,U64,U64);
 extern U64 wh_world_pick_generation(void *,U64,U32);

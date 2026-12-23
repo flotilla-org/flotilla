@@ -1,34 +1,7 @@
-# Prism overview adapter
+# Checks of the native Prism overview
 
-This cut joins the portable Wheelhouse overview to the shared Prism
-crates. It does not switch the ordinary Wheelhouse build to Prism.
-
-* Wheelhouse owns the profile book, Binnacle membership and the
-  identities of occurrences. SpatialInputs projects those identities,
-  summary counts, child layout, activity and scatter axes once per
-  content revision and depth selection.
-* On macOS native/world.rs accepts that projection and a per-window
-  camera. native/cast.rs positions the children. A displayed generation
-  ties picking to the frame that reached the host.
-* native/tiles.rs keeps flat atlas rectangles and label extents out of
-  the spatial records. The two inputs share a worker and bounded
-  storage. native/targets.rs handles target reuse.
-
-From the monorepo root run
-
-```sh
-cargo test --locked -p prism-overview
-cargo test --locked -p wheelhouse-core --lib overview
-cargo test --locked -p wheelhouse-core --test allocations
-cargo test --locked -p wheelhouse-ffi --test overview_allocations
-# On a Mac with Metal
-cargo test --locked -p prism-overview --lib -- --ignored --test-threads=1
-```
-
-The native window wiring, ordinary-host fallback, curved pages and
-interrupted camera transitions have separate acceptance checks in the
-[overview plan](../../docs/design/overview-rust.md). The controller and
-adapter can be reviewed without enabling the optional client.
+Scripts that drive the signed Mac client. The renderer's adapter they check is
+the crate [prism-overview](../../crates/prism-overview/README.md).
 
 ## Verify the native host
 
@@ -79,22 +52,6 @@ The two-workspace allocation test measured 5,158 allocations on the first
 projected update including sidebar setup, then zero over 1,000 idle updates.
 It checks that activating the second tile focuses the second workspace.
 Build without WHEELHOUSE_PRISM_BUILD to return to the ordinary client.
-
-### Sleeping windows and renderer loss
-
-The Metal adapter calls the process-wide window wakeup after publishing a
-reply and after closing the reply channels. It never retains a pointer to
-a native window. Under pool pressure the last reader drops its texture
-reference before signalling the waiting observer. A disconnected worker
-leaves the native overview usable for the rest of that window's lifetime.
-A worker that stays alive without delivering anything cannot signal loss.
-
-Run the GPU tests serially as above. The sleeping-host test waits for each
-notification, including pool exhaustion, final read completion and idle
-disconnect. The previous signed worker-loss replay used an intentionally
-terminating worker. Its driver and matching renderer are preserved at
-`58fd4fa` for comparison. The current adapter has no worker-exit switch.
-The automated disconnect check now covers the Metal boundary only.
 
 ### First use
 

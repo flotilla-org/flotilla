@@ -1,9 +1,9 @@
 //! Shared Scatter and terrain platforms. See SPATIAL-COMPOSITION.md.
-use super::{Branch, HitBox, Tile};
-use crate::{quad, slab};
+use crate::{motion::Motion, quad, slab, world::HitBox};
 use glam::{vec3 as v, Quat, Vec3};
 use prism_world::{Assemblies, Assembly, Mesh};
 use std::fmt::Write;
+use wheelhouse_core::overview::spatial::{Branch, Tile};
 
 const HULL: Vec3 = v(0.034, 0.064, 0.114);
 const SILVER: Vec3 = v(0.48, 0.63, 0.76);
@@ -155,7 +155,7 @@ struct Deck {
 #[derive(Default)]
 pub(super) struct Scratch {
     pub models: Option<Models>,
-    pub motion: Option<super::motion::Motion>,
+    pub motion: Option<Motion>,
     decks: Vec<Deck>,
     pub(super) beacons: Vec<Beacon>,
     pub(super) platform: Option<Platform>,
@@ -407,7 +407,7 @@ pub(super) fn build(mesh: &mut Mesh, origin: Vec3, tiles: &[Tile], boxes: &mut V
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::tests::ALLOCS;
+    use crate::testing::ALLOCS;
 
     fn branch(group: u64, id: u64, parent: u64, layout: u32) -> Branch {
         Branch { group, id, parent, layout }

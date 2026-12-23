@@ -6552,7 +6552,9 @@ uishell_sidebar_poll_live(void)
   uishell_subscriptions_poll();
   if(uishell_ingress != 0 || uishell_subscriptions.first != 0)
   {
-    if(uishell_ingress != 0)
+    // The first poll comes before the first window: what is published while
+    // Wheelhouse starts stays queued for a window's core to take it.
+    if(uishell_ingress != 0 && rd_state->first_window_state != &rd_nil_window_state)
     {
       // Its producers share the host's provider, so it takes no snapshots.
       wheelhouse_ingress_poll_observed(uishell_ingress, uishell_sidebar_apply_live, 0, uishell_sidebar_observed_workdirs, 0);

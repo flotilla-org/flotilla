@@ -214,17 +214,32 @@ uishell_skipped_frame_diagnostics(void)
     fprintf(stderr, "skipped frames: presentation resumes once the link fires: %s\n", resumed ? "passed" : "FAILED");
     ok = ok && resumed;
   }
-  // A link that keeps firing is kept.
+  // A link that keeps firing is kept. Whether one fires is the machine's
+  // display's doing, and CI's can go quiet for seconds: while no build is
+  // presented, the check hears from the link in the display's place. A link
+  // that fires unheard still presents, so it is replaced and fails.
   {
     CAMetalDisplayLink *firing_link = mtl_window->display_link;
     U64 steps_before = uishell_skipped_frame_step, unpresented_before = uishell_skipped_frame_unpresented;
     B32 visible = !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible);
-    U64 begin = now_time_us();
-    while(now_time_us()-begin < 2*R_MTL_DISPLAY_RELINK_INTERVAL_US) { update(); }
+    U64 begin = now_time_us(), presented = 0, presented_us = begin, stood_in = 0;
+    mtl_window->link_heard_us = begin;
+    while(now_time_us()-begin < 2*R_MTL_DISPLAY_RELINK_INTERVAL_US)
+    {
+      update();
+      U64 now = now_time_us();
+      U64 presented_now = (uishell_skipped_frame_step-steps_before) - (uishell_skipped_frame_unpresented-unpresented_before);
+      if(presented_now != presented) { presented = presented_now; presented_us = now; }
+      else if(now-presented_us >= R_MTL_DISPLAY_RELINK_INTERVAL_US/2)
+      {
+        mtl_window->link_heard_us = presented_us = now;
+        stood_in += 1;
+      }
+    }
     B32 kept = mtl_window->display_link == firing_link;
     U64 steps = uishell_skipped_frame_step-steps_before, unpresented = uishell_skipped_frame_unpresented-unpresented_before;
-    fprintf(stderr, "skipped frames: a firing display link is kept (%llu of %llu builds unpresented, visible %d then %d): %s\n",
-            unpresented, steps, visible, !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
+    fprintf(stderr, "skipped frames: a firing display link is kept (%llu of %llu builds unpresented, the display stood in for %llu times, visible %d then %d): %s\n",
+            unpresented, steps, stood_in, visible, !!([native->ns_window occlusionState] & NSWindowOcclusionStateVisible), kept ? "passed" : "FAILED");
     ok = ok && kept;
   }
   rd_state->frame_replay.prepare_window = 0;

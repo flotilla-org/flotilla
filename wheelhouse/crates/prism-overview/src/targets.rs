@@ -9,7 +9,7 @@ enum Slot<T> {
 }
 
 /// Only an exclusive slot can become a render attachment. Results, the
-/// displayed frame and the host's Metal reads each carry their own lease.
+/// displayed frame and the host's GPU reads each carry their own lease.
 pub(super) struct Targets<T, const N: usize> {
     #[cfg(test)]
     pub reused: bool,
@@ -37,7 +37,12 @@ impl<T, const N: usize> Targets<T, N> {
             .sum()
     }
 
-    pub fn acquire(&mut self, size: [u32; 2], make: impl FnOnce() -> T) -> Option<Arc<T>> {
+    #[cfg(test)]
+    pub fn take(&mut self, size: [u32; 2], make: impl FnOnce() -> T) -> Option<Arc<T>> {
+        self.acquire::<std::convert::Infallible>(size, || Ok(make())).unwrap()
+    }
+
+    pub fn acquire<E>(&mut self, size: [u32; 2], make: impl FnOnce() -> Result<T, E>) -> Result<Option<Arc<T>>, E> {
         let mut vacant = None;
         let mut reusable = None;
         for (index, slot) in self.slots.iter_mut().enumerate() {
@@ -74,12 +79,12 @@ impl<T, const N: usize> Targets<T, N> {
             {
                 self.reused = true;
             }
-            return Some(image);
+            return Ok(Some(image));
         }
-        let i = vacant?;
-        let image = Arc::new(make());
+        let Some(i) = vacant else { return Ok(None) };
+        let image = Arc::new(make()?);
         self.slots[i] = Some((size, Slot::Resident(image.clone())));
-        Some(image)
+        Ok(Some(image))
     }
 }
 
@@ -89,11 +94,11 @@ mod tests {
     #[test]
     fn late_read_retirement_is_observed_even_on_a_cache_hit() {
         let mut pool = Targets::<_, 3>::default();
-        let first = pool.acquire([2048, 2048], || 1).unwrap();
-        let held = pool.acquire([2048, 2048], || 2).unwrap();
+        let first = pool.take([2048, 2048], || 1).unwrap();
+        let held = pool.take([2048, 2048], || 2).unwrap();
         assert_eq!(pool.pixels(), 2 * 2048 * 2048);
         drop(first);
-        let small = pool.acquire([128, 128], || 3).unwrap();
+        let small = pool.take([128, 128], || 3).unwrap();
         assert_eq!(pool.pixels(), 2048 * 2048 + 128 * 128);
         assert_eq!(*held, 2);
         let observer = Arc::downgrade(&held);
@@ -101,7 +106,7 @@ mod tests {
         assert!(observer.upgrade().is_none());
         assert_eq!(pool.pixels(), 128 * 128);
         drop(small);
-        assert_eq!(*pool.acquire([128, 128], || panic!()).unwrap(), 3);
+        assert_eq!(*pool.take([128, 128], || panic!()).unwrap(), 3);
         assert_eq!(pool.pixels(), 128 * 128);
     }
 
@@ -110,13 +115,13 @@ mod tests {
         let mut pool = Targets::<_, 6>::default();
         for round in 0..64 {
             let extent = [512 + round, 256];
-            let readers: Vec<_> = (0..6).map(|id| pool.acquire(extent, || id).unwrap()).collect();
+            let readers: Vec<_> = (0..6).map(|id| pool.take(extent, || id).unwrap()).collect();
             let next = [2048, 2048];
-            assert!(pool.acquire(next, || panic!()).is_none());
+            assert!(pool.take(next, || panic!()).is_none());
             let completion = readers[2].clone();
             let old = Arc::downgrade(&completion);
             drop(readers);
-            let displayed = pool.acquire(next, || 9).unwrap();
+            let displayed = pool.take(next, || 9).unwrap();
             assert_eq!(*completion, 2);
             assert_eq!(pool.pixels(), 2048 * 2048 + u64::from(extent[0]) * 256);
             drop(completion);
@@ -127,19 +132,26 @@ mod tests {
     }
 
     #[test]
+    fn a_target_the_host_cannot_make_takes_no_slot() {
+        let mut pool = Targets::<u32, 1>::default();
+        assert_eq!(pool.acquire([64, 48], || Err("no memory")), Err("no memory"));
+        assert_eq!(*pool.take([64, 48], || 1).unwrap(), 1);
+    }
+
+    #[test]
     fn two_readers_resize_exhaustion_and_worker_replacement() {
         let mut pool = Targets::<_, 2>::default();
-        let shown = pool.acquire([64, 48], || 1).unwrap();
+        let shown = pool.take([64, 48], || 1).unwrap();
         let other = shown.clone();
-        let in_flight = pool.acquire([96, 48], || 2).unwrap();
+        let in_flight = pool.take([96, 48], || 2).unwrap();
         drop(shown);
-        assert!(pool.acquire([64, 48], || panic!()).is_none());
+        assert!(pool.take([64, 48], || panic!()).is_none());
         assert_eq!(*other, 1);
         drop(other);
-        let resumed = pool.acquire([64, 48], || panic!()).unwrap();
+        let resumed = pool.take([64, 48], || panic!()).unwrap();
         assert_eq!(*resumed, 1);
         drop(resumed);
-        let bigger = pool.acquire([128, 96], || 3).unwrap();
+        let bigger = pool.take([128, 96], || 3).unwrap();
         drop(pool);
         assert_eq!((*in_flight, *bigger), (2, 3));
     }

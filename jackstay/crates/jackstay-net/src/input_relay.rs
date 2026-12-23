@@ -50,7 +50,7 @@ pub type Connector = Box<dyn Fn() -> std::io::Result<Stream> + Send + Sync>;
 
 /// Bytes read from a local stream per relayed message.
 const CHUNK: usize = 16 * 1024;
-/// How long a local peer may refuse bytes before its stream is cut.
+/// [`InputRelay::write_timeout`] outside the tests.
 const LOCAL_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Relayed streams one link carries at once, unless set otherwise.
 pub const MAX_STREAMS: usize = 8;
@@ -79,6 +79,8 @@ pub struct InputRelay {
     /// What an `INPUT_OPEN` from the peer connects to; `None` on the side
     /// that opens streams itself.
     target: Option<Connector>,
+    /// How long a local peer may refuse bytes before its stream is cut.
+    write_timeout: Duration,
     stop: Arc<AtomicBool>,
     pub opened: AtomicU64,
     pub closed: AtomicU64,
@@ -98,6 +100,10 @@ impl InputRelay {
     /// for the local stream, for an executor reached some other way than a
     /// socket path (such as a fresh track handshake).
     pub fn with_connector(outbound: Outbound, target: Option<Connector>, stop: Arc<AtomicBool>) -> Arc<Self> {
+        Self::with_write_timeout(outbound, target, stop, LOCAL_WRITE_TIMEOUT)
+    }
+
+    fn with_write_timeout(outbound: Outbound, target: Option<Connector>, stop: Arc<AtomicBool>, write_timeout: Duration) -> Arc<Self> {
         Arc::new(Self {
             outbound,
             streams: Mutex::new(HashMap::new()),
@@ -107,6 +113,7 @@ impl InputRelay {
             seq: AtomicU64::new(1 << 32),
             next_id: AtomicU32::new(1),
             target,
+            write_timeout,
             stop,
             opened: AtomicU64::new(0),
             closed: AtomicU64::new(0),
@@ -164,31 +171,29 @@ impl InputRelay {
                 let _ = self.send(id, flags::INPUT_CLOSE, Vec::new());
                 return;
             }
-            pending.insert(id, Pending::default());
+            // The opener makes the stream live once nothing is held for it, so
+            // the open's own bytes are held before it starts: written after,
+            // they would go to the local peer from here and wait on it.
+            let mut opening = Pending::default();
+            let overflowed = self.hold(&mut opening, message);
+            pending.insert(id, opening);
             drop(pending);
             if let Err(e) = self.spawn_opener(id) {
                 eprintln!("input relay: open of stream {id} did not start: {e}");
                 self.pending.lock().expect("relay pending poisoned").remove(&id);
                 let _ = self.send(id, flags::INPUT_CLOSE, Vec::new());
-                return;
+            } else if overflowed {
+                self.cut_overflowed(id);
             }
+            return;
         }
         {
             let mut pending = self.pending.lock().expect("relay pending poisoned");
             if let Some(p) = pending.get_mut(&id) {
-                if !p.closed {
-                    p.held.extend_from_slice(&message.body);
-                    self.bytes_in.fetch_add(message.body.len() as u64, Ordering::Relaxed);
-                    if p.held.len() > PENDING_LIMIT {
-                        p.closed = true;
-                        drop(pending);
-                        eprintln!("input relay: stream {id} sent too much while connecting; cutting it");
-                        let _ = self.send(id, flags::INPUT_CLOSE, Vec::new());
-                        return;
-                    }
-                }
-                if message.header.flags & flags::INPUT_CLOSE != 0 {
-                    p.closed = true;
+                let overflowed = self.hold(p, message);
+                drop(pending);
+                if overflowed {
+                    self.cut_overflowed(id);
                 }
                 return;
             }
@@ -211,6 +216,25 @@ impl InputRelay {
         if message.header.flags & flags::INPUT_CLOSE != 0 {
             self.close_local(id);
         }
+    }
+
+    /// Holds what `message` carries for a stream still connecting. Whether it
+    /// was more than fits, which closes the stream.
+    fn hold(&self, pending: &mut Pending, message: &Message) -> bool {
+        let mut overflowed = false;
+        if !pending.closed {
+            pending.held.extend_from_slice(&message.body);
+            self.bytes_in.fetch_add(message.body.len() as u64, Ordering::Relaxed);
+            overflowed = pending.held.len() > PENDING_LIMIT;
+        }
+        pending.closed |= overflowed || message.header.flags & flags::INPUT_CLOSE != 0;
+        overflowed
+    }
+
+    /// Tells the peer its stream was closed for sending too much too soon.
+    fn cut_overflowed(&self, id: u32) {
+        eprintln!("input relay: stream {id} sent too much while connecting; cutting it");
+        let _ = self.send(id, flags::INPUT_CLOSE, Vec::new());
     }
 
     /// Whether the relay currently carries `id`.
@@ -276,7 +300,7 @@ impl InputRelay {
     /// until nothing is, then makes the stream live and returns its pump's
     /// reader. `None` when the stream was closed meanwhile.
     fn deliver_held(&self, id: u32, mut stream: Stream) -> std::io::Result<Option<Stream>> {
-        let reader = Self::prepare(&stream)?;
+        let reader = self.prepare(&stream)?;
         loop {
             let held = {
                 let mut pending = self.pending.lock().expect("relay pending poisoned");
@@ -298,18 +322,18 @@ impl InputRelay {
     }
 
     /// Readies a local stream for relaying and returns a reader clone.
-    fn prepare(stream: &Stream) -> std::io::Result<Stream> {
+    fn prepare(&self, stream: &Stream) -> std::io::Result<Stream> {
         // macOS accepted sockets inherit the listener's O_NONBLOCK; the pump
         // reads blocking and must not read a spurious WouldBlock as EOF.
         stream.set_nonblocking(false)?;
-        stream.set_write_timeout(Some(LOCAL_WRITE_TIMEOUT))?;
+        stream.set_write_timeout(Some(self.write_timeout))?;
         stream.try_clone()
     }
 
     /// Records `stream` under `id` and returns a reader clone for its pump.
     /// The pump is started separately so the caller can order the open first.
     fn insert(&self, id: u32, stream: Stream) -> std::io::Result<Stream> {
-        let reader = Self::prepare(&stream)?;
+        let reader = self.prepare(&stream)?;
         self.streams.lock().expect("relay streams poisoned").insert(id, stream);
         self.opened.fetch_add(1, Ordering::Relaxed);
         Ok(reader)
@@ -555,23 +579,35 @@ mod tests {
     }
 
     /// A local peer that never reads, while held bytes are being written to
-    /// it, does not stall the caller either.
+    /// it, does not stall the caller either: not even when the open's own
+    /// bytes are the ones it won't take and it connects at once.
     #[test]
     fn a_stuck_local_peer_does_not_stall_the_caller() {
         let stop = Arc::new(AtomicBool::new(false));
         let (link_near, _link_far) = UnixStream::pair().unwrap();
         let (executor_near, mut executor) = UnixStream::pair().unwrap();
         small_send_buffer(&executor_near);
+        executor.set_read_timeout(Some(HANG)).unwrap();
         let slot = Mutex::new(Some(executor_near));
         let connector: Connector = Box::new(move || slot.lock().unwrap().take().ok_or_else(|| std::io::Error::other("used")));
-        let relay = InputRelay::with_connector(Arc::new(Mutex::new(link_near)), Some(connector), stop.clone());
-        relay.on_message(&input(1, flags::INPUT_OPEN, &[0; PENDING_LIMIT]));
+        // The write isn't cut while the test looks: only the peer ending ends it.
+        let relay = InputRelay::with_write_timeout(Arc::new(Mutex::new(link_near)), Some(connector), stop.clone(), HANG);
+        // Holds the caller where it has started the opener and not yet
+        // returned, so the opener always gets there first.
+        let pumps = relay.pumps.lock().unwrap();
+        let caller = std::thread::spawn({
+            let relay = relay.clone();
+            move || {
+                relay.on_message(&input(1, flags::INPUT_OPEN, &[0; PENDING_LIMIT]));
+                relay.on_message(&input(1, 0, b"more"));
+                relay.on_message(&input(2, flags::INPUT_CLOSE, b""));
+            }
+        });
         // Its first byte is here, so the opener is writing the rest, which the peer never reads and
         // no buffer holds.
-        executor.set_read_timeout(Some(HANG)).unwrap();
-        executor.read_exact(&mut [0]).unwrap();
-        relay.on_message(&input(1, 0, b"more"));
-        relay.on_message(&input(2, flags::INPUT_CLOSE, b""));
+        executor.read_exact(&mut [0]).expect("the opener writes the open's own bytes");
+        drop(pumps);
+        caller.join().unwrap();
         // The write ends by being cut, which ends the stream's wait to open.
         assert!(relay.pending.lock().unwrap().contains_key(&1), "on_message waited for the write");
         // Ending the peer fails the write; the stream is closed, not opened.

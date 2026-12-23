@@ -80,6 +80,8 @@ pub(super) struct ControllerRuntimeState {
     pub(super) delivery_stop: Arc<super::primitives::DeliveryStop>,
     /// Composer drafts set aside for machinery turns, held only in memory.
     pub(super) composer_drafts: Arc<flotilla_terminal::drafts::ComposerDrafts>,
+    /// The runs given to feeders and not yet read to their end.
+    pub(super) feeder_runs: super::feeder_runs::FeederRuns,
     /// Serialises a launch's delivery of an account with the provision controller's withdrawal of
     /// one (#3910 review), keyed by the place and the material directory both write: a rebound
     /// requester's bindings share it (#5169).
@@ -404,6 +406,7 @@ impl ControllerRuntimeState {
             terminal_deliveries: StdMutex::new(HashMap::new()),
             delivery_stop: Arc::default(),
             composer_drafts: Arc::default(),
+            feeder_runs: Default::default(),
             account_deliveries: StdMutex::new(HashMap::new()),
             exit_receipts: ExitReceiptObserver::default(),
             checkout_removal_concurrency: DEFAULT_CHECKOUT_REMOVAL_CONCURRENCY,

@@ -1,6 +1,6 @@
 //! Retained occurrence checks against cold frames.
 use super::*;
-use crate::native::tests::ALLOCS;
+use crate::testing::ALLOCS;
 
 fn model_stage(gpu: bool) -> Stage {
     let mut stage = Stage::default();

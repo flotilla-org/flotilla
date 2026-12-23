@@ -2076,7 +2076,7 @@ fn no_two_cores_share_an_identity() {
     }
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[test]
 fn overview_projected_clusters_use_the_drawn_pose_after_frame_release() {
     unsafe {
@@ -2163,7 +2163,7 @@ fn a_detached_commands_failure_reports_its_stderr() {
     assert!(failed.recv_timeout(std::time::Duration::from_secs(10)).is_err(), "a success reports nothing");
 }
 
-#[cfg(all(target_os = "macos", feature = "prism"))]
+#[cfg(feature = "prism")]
 #[test]
 fn overview_nested_cluster_indices_are_local_to_the_projected_group() {
     use wheelhouse_core::overview::{entries, OverviewStep};

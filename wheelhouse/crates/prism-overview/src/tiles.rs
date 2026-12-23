@@ -1,7 +1,9 @@
 //! One batch type per submission, with one shared pool of immutable slots.
 //! A queued frame keeps its original type across a projection change.
-use super::{Tile, MAX};
 use std::sync::Arc;
+use wheelhouse_core::overview::spatial::Tile;
+
+pub const MAX: usize = 512;
 
 /// Preserve the wh_prism_step ABI. Only the flat adapter needs the atlas
 /// rectangle and label extent. The trailing fields remain for C clients.
