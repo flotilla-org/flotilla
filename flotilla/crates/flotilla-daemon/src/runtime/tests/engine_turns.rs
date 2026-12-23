@@ -664,22 +664,28 @@ async fn a_turn_held_as_its_launch_ends_is_settled_by_that_launchs_own_reports()
     }
 }
 
-// Behaviour (#5189): a launch can report taking its turn up and end while a pass runs, after that
-// pass confirmed what it had heard. Its end judges the turn again, so the turn is received, not freed.
+// Behaviour: a launch can report taking its turn up and end while a pass runs, after that pass
+// confirmed what it had heard. Its end judges the turn again: received where its log closed, and
+// due again where it never did, since the next launch may not find the turn there.
 #[tokio::test(start_paused = true)]
-async fn a_turn_reported_taken_as_its_launch_ends_is_received() {
-    let pool = lossy_pool();
-    let crew = engine_crew("claude-code", pool.clone()).await;
-    crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
-    let mut delivery = crew.delivery();
-    crew.send("late-report", "system:turn-rules", MessageRelation::System, "wake").await;
-    passes(&mut delivery, 20).await;
-    assert!(!crew.delivered("late-report").await, "the turn is held");
-    crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
-    // The step a pass takes just before it ends the launch's session.
-    assert!(!delivery.settle_held(&crew.launch).await, "nothing is due again");
-    delivery.state.daemon.views().caught_up().await;
-    assert!(crew.delivered("late-report").await, "the launch received its turn");
+async fn a_turn_reported_taken_as_its_launch_ends_is_received_once_its_log_is_closed() {
+    for closed in [true, false] {
+        let pool = lossy_pool();
+        let crew = engine_crew("claude-code", pool.clone()).await;
+        crew.primitives.sessions().observe_screen(&crew.launch, Activity::Idle, EngineCrew::at(crew.now())).expect("idle before the turn");
+        let mut delivery = crew.delivery();
+        crew.send("late-report", "system:turn-rules", MessageRelation::System, "wake").await;
+        passes(&mut delivery, 20).await;
+        assert!(!crew.delivered("late-report").await, "the turn is held");
+        crew.daemon.crew_progress().prompt_submit(&crew.launch, crew.now());
+        if !closed {
+            delivery.logs.never_closes(&crew.launch);
+        }
+        // The step a pass takes just before it ends the launch's session.
+        assert_eq!(delivery.settle_held(&crew.launch).await, !closed, "due again only from a log never closed");
+        delivery.state.daemon.views().caught_up().await;
+        assert_eq!(crew.delivered("late-report").await, closed, "received only in a closed log");
+    }
 }
 
 // A held turn whose message ends before its receipt (an operator withdraws it here; on b3 a newer

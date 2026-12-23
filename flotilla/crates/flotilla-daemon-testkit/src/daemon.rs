@@ -113,7 +113,7 @@ struct Composition {
     fearnought: bool,
     tender: Option<Arc<TestTender>>,
     /// The store session logs ship to, kept across restarts as a fleet store outlives a daemon.
-    session_logs: Option<Arc<object_store::memory::InMemory>>,
+    session_logs: Option<Arc<dyn object_store::ObjectStore>>,
 }
 
 /// The transports the real forge providers reach their forges through:
@@ -190,6 +190,9 @@ impl TestDaemon {
         /// [`TestDaemon::session_log`], as a host with a `[[blob_stores]]` store ships them.
         #[builder(default)]
         session_log_store: bool,
+        /// Ship them to this store instead, as hosts whose `[[blob_stores]]` name one store do: the
+        /// daemon's object store service, which a test may stand in for.
+        session_logs_in: Option<Arc<dyn object_store::ObjectStore>>,
     ) -> Self {
         assert_virtual_time();
         let dir = HostDir(tempfile::TempDir::new().expect("tempdir"));
@@ -212,7 +215,9 @@ impl TestDaemon {
                 Some(daemon) => Some(Arc::clone(daemon.composition.tender.as_ref().expect("a TestDaemon started with Tender"))),
                 None => tender.then(|| Arc::new(TestTender::start(&dir.path().join("t")))),
             },
-            session_logs: session_log_store.then(|| Arc::new(object_store::memory::InMemory::new())),
+            session_logs: session_logs_in.or_else(|| {
+                session_log_store.then(|| Arc::new(object_store::memory::InMemory::new()) as Arc<dyn object_store::ObjectStore>)
+            }),
         };
         let mut discovery = discovery(&dir, &composition);
         let fleet = install_dummy_fleet(&daemon_config, config.state_dir().as_path(), &mut discovery)
@@ -378,10 +383,7 @@ async fn compose(
         environment_sockets: Some(front_door.socket_service()),
         hook_endpoint: Some(hooks),
         tender_runtime: composition.tender.as_ref().map(|tender| Ok(tender.runtime.clone())),
-        session_log_stores: composition
-            .session_logs
-            .as_ref()
-            .map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store) as Arc<dyn object_store::ObjectStore>)]),
+        session_log_stores: composition.session_logs.as_ref().map(|store| vec![(SESSION_LOG_STORE.to_owned(), Arc::clone(store))]),
         push_http: composition.http.clone().map(flotilla_daemon::runtime::PushHttp),
         ..harness_options(composition.resync)
     };
@@ -412,7 +414,7 @@ async fn compose(
 
 impl TestDaemon {
     /// The session log of `harness`'s `thread` as the store holds it, each generation whole and
-    /// checked; the daemon must have been started with `.session_log_store(true)`.
+    /// checked; the daemon must have been started with a session-log store.
     pub async fn session_log(
         &self,
         harness: &str,

@@ -1405,7 +1405,8 @@ fn spawn_feeder_controller(
     let provider =
         Arc::new(fearnought::FearnoughtServers::new(Arc::clone(state), Arc::new(flotilla_provider_runtime::ProcessCommandRunner)));
     let records = Arc::clone(&engine.feeder_records) as Arc<dyn flotilla_resources::feeder_records::FeederRecords>;
-    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), home, engine.process_facts.clone());
+    let reads = flotilla_provisioning::engine::reads::StoreReads::new(service.store());
+    let actuator = FeederActuator::new(Arc::clone(&provider), Arc::clone(&records), reads, home, engine.process_facts.clone());
     match Controller::start(
         Arc::clone(&engine.processes),
         Arc::new(actuator),
