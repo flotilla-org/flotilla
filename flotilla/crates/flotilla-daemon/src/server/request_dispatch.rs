@@ -322,12 +322,7 @@ impl<'a> RequestDispatcher<'a> {
                     }
                 }
             }
-            let view_url =
-                artifact.as_ref().and_then(|artifact| flotilla_config::artifact_view_url(&artifact.spec, &stores)).or_else(|| {
-                    crate::blobs::BlobDigest::parse(&reference)
-                        .ok()
-                        .and_then(|digest| flotilla_config::artifact_view_url_for_digest(digest.as_str(), &stores))
-                });
+            let view_url = service.view_url(artifact.as_ref(), &reference, &stores);
             let (runner, destination_path) = if let Some(caller) = self.caller.crew.as_ref() {
                 let session = service.caller_session(crews.as_ref(), caller)?;
                 let runner = self
@@ -338,6 +333,12 @@ impl<'a> RequestDispatcher<'a> {
                     .map_err(|error| format!("artifact environment {}: {error}", session.launch.environment))?;
                 (runner, absolute_crew_path(&destination_path, &session.launch.cwd))
             } else {
+                if self.caller.via.is_some() {
+                    return Err(DispatcherError::new(
+                        DispatcherErrorClass::Forbidden,
+                        "a path names a file on this home, not on the caller's machine; read the artifact's content instead",
+                    ));
+                }
                 if !self.authenticated_user {
                     self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {
                         DispatcherError::new(DispatcherErrorClass::Forbidden, "artifact get requires a connected operator principal")

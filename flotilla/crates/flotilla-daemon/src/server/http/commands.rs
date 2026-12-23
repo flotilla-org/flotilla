@@ -18,19 +18,23 @@ use axum::{
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_daemon_api::event_sink::CommandCompletions;
+use flotilla_protocol::ARTIFACT_VIEW_HEADER;
 use flotilla_protocol::{
-    CommandCaller, CommandValue, DaemonEvent, DispatcherErrorClass, Message, Request as RpcRequest, Response as RpcResponse, ResponseResult,
+    CommandCaller, CommandValue, DaemonEvent, DispatcherError, DispatcherErrorClass, Message, Request as RpcRequest,
+    Response as RpcResponse, ResponseResult,
 };
+use flotilla_resources::Artifact;
 use serde::{Serialize, Serializer};
 use serde_json::{json, Value};
 use tokio::sync::{
     broadcast::{self, error::RecvError},
     mpsc, watch, Mutex, OwnedSemaphorePermit, Semaphore,
 };
-use tokio::{task::JoinHandle, time::Instant};
+use tokio::{io::AsyncReadExt, task::JoinHandle, time::Instant};
 use uuid::Uuid;
 
 use super::{auth::command_caller, CallerAuth, RouterState};
+use crate::artifact::ArtifactService;
 use crate::server::{client_connection::QuerySubscriptions, remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
 const COMMAND_LIMIT: usize = 1024 * 1024;
@@ -216,6 +220,34 @@ fn refuse(encoding: Encoding, status: StatusCode, message: impl AsRef<str>) -> R
     encoding.error_code(status, "command_error", message)
 }
 
+/// The bytes `reference` names, with where a browser views them in [`ARTIFACT_VIEW_HEADER`].
+async fn artifact_content(
+    daemon: &InProcessDaemon,
+    router: &RemoteCommandRouter,
+    namespace: &str,
+    reference: &str,
+) -> Result<Response, DispatcherError> {
+    let blobs = router.blob_store()?;
+    let artifacts = daemon.resource_reads().listed::<Artifact>();
+    let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace };
+    let artifact = service.artifact_for_reference(reference).await?;
+    let view_url = service.view_url(artifact.as_ref(), reference, &daemon.config_store().load_daemon_config()?.blob_stores);
+    let held = tempfile::NamedTempFile::new().map_err(|error| error.to_string())?;
+    let size = service.get_to_file(reference, held.path()).await?;
+    let file = tokio::fs::File::open(held.path()).await.map_err(|error| error.to_string())?;
+    // The stream holds the file until its last byte is sent.
+    let chunks = futures::stream::try_unfold((file, held), |(mut file, held)| async move {
+        let mut chunk = bytes::BytesMut::with_capacity(64 * 1024);
+        let read = file.read_buf(&mut chunk).await?;
+        Ok::<_, std::io::Error>((read > 0).then(|| (chunk.freeze(), (file, held))))
+    });
+    let mut answer = Response::builder().header(header::CONTENT_TYPE, "application/octet-stream").header(header::CONTENT_LENGTH, size);
+    if let Some(url) = view_url {
+        answer = answer.header(ARTIFACT_VIEW_HEADER, url);
+    }
+    answer.body(axum::body::Body::from_stream(chunks)).map_err(|error| error.to_string().into())
+}
+
 // The route determines the request kind; callers cannot select a different operation
 // through a body tag. GET/DELETE control requests have a zero-byte body limit.
 fn route(method: &Method, path: &str) -> Option<(&'static str, usize)> {
@@ -315,6 +347,20 @@ pub(super) async fn handle(
             Err(refused) => return refuse(encoding, refused.status(), refused.message()),
         }
     };
+    // Without a path to write, the answer is the artifact itself: a caller on another machine has
+    // no path here.
+    if kind == "artifact_get" && !query.contains_key("destination_path") {
+        if let Some((status, message)) = authenticated.user_refusal() {
+            return refuse(encoding, status, message);
+        }
+        let Some(reference) = query.get("reference") else {
+            return refuse(encoding, StatusCode::BAD_REQUEST, "missing field `reference`");
+        };
+        return match artifact_content(daemon, &commands.router, &namespace, reference).await {
+            Ok(content) => content,
+            Err(error) => refuse(encoding, error_status(error.class), error.message),
+        };
+    }
     let params = if kind == "execute" { json!({"command": params}) } else { params };
     let envelope =
         if matches!(kind, "get_status" | "list_repos" | "shutdown") { json!({"kind":kind}) } else { json!({"kind":kind,"params":params}) };

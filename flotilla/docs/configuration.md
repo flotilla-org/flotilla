@@ -27,6 +27,43 @@ its ManifestRoot names both fleets as its source failure, which the host reports
 degraded conditions until a revision names this host's fleet. A charter whose designation names
 no homes is refused in the same way.
 
+## The daemon a client uses
+
+`flotilla`, its TUI, `flotilla table` and `flotilla mcp` all act on one daemon, the first of these
+that is named:
+
+1. `--daemon`, or `--socket` for a socket on this machine.
+2. `FLOTILLA_DAEMON`, then `FLOTILLA_DAEMON_SOCKET`.
+3. This machine's own flotillad.
+
+`--daemon` and `FLOTILLA_DAEMON` take the same names:
+
+```sh
+# A home of a fleet, by the front door it publishes, through this machine's Tender.
+export FLOTILLA_DAEMON="tender/<fingerprint>:flotilla/http/<fleet>/<home>"
+# Or a daemon on another machine, over ssh.
+export FLOTILLA_DAEMON="ssh://robert@kiwi"
+```
+
+A machine needs only Tender and `flotilla` to use a fleet: pair its Tender with the home's
+(`tender trust pair`), list its fingerprint under a person in the fleet's designation (below), and
+name the home as above; `tender bindings` lists the doors this machine is offered. What is done then
+is done as that person. When the door cannot be used, the command says which it is: no Tender here,
+no Binding yet, no route to the home, or this machine not listed in the fleet, with its fingerprint.
+
+No client starts a flotillad. Where the fleet's service is installed, a client that finds none
+running asks launchd or systemd to start it. Otherwise it says that none runs here. To run one, use
+`flotilla daemon`.
+
+Commands that manage this machine's daemon (`flotilla daemon …`, `flotilla daemon-bridge`,
+`fleet check`, `fleet status`, `fleet post-install` and `web login`) refuse another daemon.
+
+On a machine that uses another's daemon, paths mean different things by command:
+
+- `artifact get` writes the file on this machine.
+- `repo add`, `convoy … create --adopt-checkout` and other paths in a command name files on the home's machine.
+- `[convoy] auto_attach`, key bindings and open views are read from this machine's configuration.
+
 ## The fleet's homes and people
 
 The charter's `FleetDesignation` lists who reaches the fleet's front doors, by Tender instance
@@ -1668,8 +1705,8 @@ endpoint's fields as the `terminal_session` table describes them. A refusal prin
 and kind (`refusal`) with the structured `matches` (each `address`, `recipe` and, for one that
 has ended, `reason`), and exits 1.
 
-With `--daemon ssh://…` or `FLOTILLA_DAEMON`, the tables are read from that daemon through
-`ssh … flotilla daemon-bridge` and the Binding is still this host's Tender's, so the viewer is
+With [another daemon named](#the-daemon-a-client-uses), the tables are read from it, through this
+host's Tender or `ssh … flotilla daemon-bridge`, and the Binding is still this host's Tender's, so the viewer is
 the same on every platform.
 
 ### Windows viewers

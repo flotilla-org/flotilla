@@ -5,8 +5,9 @@ use std::{
 
 use clap::{CommandFactory, FromArgMatches, Parser};
 use color_eyre::Result;
-use flotilla_client::endpoint::{client_socket_path, remote_daemon_from, socket_path_from, DaemonEndpoint, SshEndpoint};
+use flotilla_client::endpoint::{client_socket_path, daemon_endpoint_from, socket_path_from, DaemonEndpoint};
 use flotilla_paths::path_policy::{daemon_socket_path, PathPolicy};
+use rigging_process::{EnvVars, ProcessEnvVars};
 
 /// Flotilla: development workspaces, fleet operations and vessel tools
 #[derive(Parser)]
@@ -20,11 +21,11 @@ pub struct Cli {
     #[arg(long, conflicts_with_all = ["config_dir", "state_dir"])]
     pub root: Option<PathBuf>,
 
-    /// Config directory (commands that may start a daemon also require --state-dir)
+    /// Config directory (goes with --state-dir: together they name one daemon)
     #[arg(long, conflicts_with = "root")]
     pub config_dir: Option<PathBuf>,
 
-    /// State directory (commands that may start a daemon also require --config-dir)
+    /// State directory (goes with --config-dir: together they name one daemon)
     #[arg(long, conflicts_with = "root")]
     pub state_dir: Option<PathBuf>,
 
@@ -32,9 +33,10 @@ pub struct Cli {
     #[arg(long)]
     pub socket: Option<PathBuf>,
 
-    /// Use a daemon on another host: ssh://[user@]host[:port][/path/to/flotilla]
-    /// (default: $FLOTILLA_DAEMON). Never spawns a local daemon; hooks and
-    /// daemon lifecycle commands still act on this host.
+    /// Use a fleet's daemon: a home's front door through this machine's Tender,
+    /// tender/<fingerprint>:flotilla/http/<fleet>/<home>, or a daemon on another
+    /// host, ssh://[user@]host[:port][/path/to/flotilla] (default: $FLOTILLA_DAEMON).
+    /// Hooks and daemon lifecycle commands still act on this host.
     #[arg(long, conflicts_with = "socket")]
     pub daemon: Option<String>,
 
@@ -899,27 +901,32 @@ impl Cli {
     }
 
     pub fn socket_path(&self) -> PathBuf {
-        // Socket-only commands never spawn, so they may select a socket through
-        // --config-dir without resolving the daemon's paired state directory.
-        let config_dir = self.root.as_deref().map(|root| root.join("config")).or_else(|| self.config_dir.clone());
-        client_socket_path(self.socket.as_deref(), config_dir.as_deref())
+        // Socket-only commands may select a socket through --config-dir without
+        // resolving the daemon's paired state directory.
+        client_socket_path(self.socket.as_deref(), self.explicit_config_dir().as_deref())
     }
 
-    /// The remote daemon selected by `--daemon` or `FLOTILLA_DAEMON`, if any.
-    pub fn remote_daemon(&self) -> Result<Option<SshEndpoint>, String> {
-        remote_daemon_from(self.daemon.as_deref(), std::env::var("FLOTILLA_DAEMON").ok().as_deref(), self.socket.is_some())
+    fn explicit_config_dir(&self) -> Option<PathBuf> {
+        self.root.as_deref().map(|root| root.join("config")).or_else(|| self.config_dir.clone())
     }
 
-    /// The daemon socket-only commands talk to: a remote endpoint, else this host's socket.
+    /// The daemon this command talks to: the one named to it, else this host's own.
     pub fn daemon_endpoint(&self) -> Result<DaemonEndpoint, String> {
-        Ok(self.remote_daemon()?.map(DaemonEndpoint::Ssh).unwrap_or_else(|| DaemonEndpoint::Local(self.socket_path())))
+        self.daemon_endpoint_in(&ProcessEnvVars)
     }
 
-    /// Refuse a remote endpoint for commands that manage this host's daemon.
+    /// [`Cli::daemon_endpoint`] in the environment `env`.
+    pub fn daemon_endpoint_in(&self, env: &dyn EnvVars) -> Result<DaemonEndpoint, String> {
+        let config_dir = self.explicit_config_dir().unwrap_or_else(|| PathPolicy::from_process_env().config_dir.into_path_buf());
+        daemon_endpoint_from(self.daemon.as_deref(), self.socket.as_deref(), &config_dir, env)
+    }
+
+    /// Refuse another daemon named to a command that manages this host's.
     pub fn require_local_daemon(&self, command: &str) -> Result<()> {
-        match self.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))? {
-            Some(remote) => Err(color_eyre::eyre::eyre!(
-                "`{command}` manages this host's daemon and cannot target {remote}; drop --daemon or unset FLOTILLA_DAEMON"
+        let environment = std::env::var("FLOTILLA_DAEMON").ok().filter(|_| self.socket.is_none());
+        match self.daemon.as_ref().or(environment.as_ref().filter(|named| !named.is_empty())) {
+            Some(named) => Err(color_eyre::eyre::eyre!(
+                "`{command}` manages this host's daemon and cannot target {named}; drop --daemon or unset FLOTILLA_DAEMON"
             )),
             None => Ok(()),
         }
@@ -962,8 +969,7 @@ fn daemon_dirs_from(
     match (explicit_config_dir, explicit_state_dir) {
         (Some(config_dir), Some(state_dir)) => Ok((config_dir.to_path_buf(), state_dir.to_path_buf())),
         (None, None) => Ok((default_config_dir.to_path_buf(), default_state_dir.to_path_buf())),
-        _ => Err("this command may start a daemon, so --config-dir and --state-dir must be supplied together; use --root to select both"
-            .to_string()),
+        _ => Err("--config-dir and --state-dir name one daemon, so they must be supplied together; use --root to select both".to_string()),
     }
 }
 
@@ -1428,15 +1434,15 @@ mod tests {
     }
 
     #[test]
-    fn daemon_starting_paths_require_config_and_state_overrides_together() {
+    fn config_and_state_overrides_go_together() {
         let config_only =
             Cli::try_parse_from(["flotilla", "--config-dir", "/work/a/config"]).expect("socket-only commands may parse a config override");
         let state_only =
             Cli::try_parse_from(["flotilla", "--state-dir", "/work/a/state"]).expect("socket-only commands may parse a state override");
-        let config_error = config_only.client_paths().expect_err("config-only startup identity must be rejected");
-        let state_error = state_only.client_paths().expect_err("state-only startup identity must be rejected");
-        assert!(config_error.contains("may start a daemon"), "unexpected error: {config_error}");
-        assert!(state_error.contains("may start a daemon"), "unexpected error: {state_error}");
+        let config_error = config_only.client_paths().expect_err("config-only identity must be rejected");
+        let state_error = state_only.client_paths().expect_err("state-only identity must be rejected");
+        assert!(config_error.contains("must be supplied together"), "unexpected error: {config_error}");
+        assert!(state_error.contains("must be supplied together"), "unexpected error: {state_error}");
         assert!(Cli::try_parse_from(["flotilla", "--config-dir", "/work/a/config", "--state-dir", "/work/a/state", "status",])
             .expect("paired overrides should parse")
             .client_paths()
