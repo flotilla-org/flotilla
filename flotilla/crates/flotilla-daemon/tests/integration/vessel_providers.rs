@@ -112,6 +112,9 @@ impl WaitingCrew {
         let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
         let stalled = |found: &ResourceObject<Convoy>| found.status.as_ref().is_some_and(|status| status.stalled.is_some());
         daemon.wait("a stalled crew", stalled).await;
+        // Its turn ends with its Stop hook, after the stall: a restart before then would cut that hook off.
+        let idle = |row: &Row| (text(row, "activity"), text(row, "activity_cause")) == ("Idle", "Stop");
+        daemon.wait_row("the crew's hooks report it idle", "agent_session", "", idle).await;
         let environment = realised(&daemon).await;
         let turns = daemon.counts().turns_received;
         Self { daemon, kind: kind.to_owned(), convoy, environment, turns }
