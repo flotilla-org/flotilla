@@ -14,7 +14,7 @@ pub mod validation;
 pub use validation::{Cidr, HostAddress, Port, Timestamp, is_normal_path};
 
 /// Increment when making an incompatible wire change. A mismatch is not ready.
-pub const PROTOCOL_VERSION: &str = "17";
+pub const PROTOCOL_VERSION: &str = "18";
 
 /// Secret wire string. Debug output is redacted; serialization deliberately exposes the value.
 /// PartialEq is for wire-value comparisons, NOT constant-time authentication.
@@ -129,7 +129,7 @@ pub struct Recipe {
     pub requires: Vec<String>,
 }
 /// An endpoint on a provider's machine that it can open streams to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Carried {
     /// An absolute Unix socket path.
@@ -182,6 +182,61 @@ fn is_default<T: Default + PartialEq>(value: &T) -> bool {
 /// The vendor-side tag naming the drydock instance that made a resource, on
 /// a shared account.
 pub const OWNER_TAG: &str = "drydock.provider";
+/// The vendor-side tag holding the [`Caller`] an environment was made for.
+pub const CALLER_TAG: &str = "drydock.caller";
+/// Who asked drydockd for an environment, as the connection said: never a
+/// field a client fills in. A string wherever it is kept or sent, of the
+/// characters every vendor's tags take.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum Caller {
+    /// A process of drydockd's own account and machine, on its local socket.
+    Local,
+    /// The Tender instance with this fingerprint, through a publication.
+    Tender(String),
+}
+const TENDER_CALLER: &str = "tender-";
+impl std::fmt::Display for Caller {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Local => f.write_str("local"),
+            Self::Tender(fingerprint) => write!(f, "{TENDER_CALLER}{fingerprint}"),
+        }
+    }
+}
+impl From<Caller> for String {
+    fn from(caller: Caller) -> Self {
+        caller.to_string()
+    }
+}
+impl TryFrom<String> for Caller {
+    type Error = &'static str;
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        text.parse()
+    }
+}
+impl std::str::FromStr for Caller {
+    type Err = &'static str;
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.strip_prefix(TENDER_CALLER) {
+            None if text == "local" => Ok(Self::Local),
+            Some(name) if !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric()) => Ok(Self::Tender(name.to_owned())),
+            _ => Err("a caller is `local`, or `tender-` and an instance's fingerprint"),
+        }
+    }
+}
+impl Caller {
+    /// The caller a vendor's tags name; none for tags that name none.
+    pub fn tagged(tags: Option<&BTreeMap<String, String>>) -> Option<Self> {
+        tags?.get(CALLER_TAG)?.parse().ok()
+    }
+    /// Whether what `recorded` made is `self`'s. What nobody is recorded for
+    /// was made before callers were, all of it through the local socket of
+    /// the machine's own account, so it is the local caller's.
+    pub fn owns(&self, recorded: Option<&Self>) -> bool {
+        recorded.unwrap_or(&Self::Local) == self
+    }
+}
 /// Who else uses the vendor account an instance works in.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -463,6 +518,11 @@ pub struct Capabilities {
     pub image_routes: Vec<ImageRoute>,
     pub usage: bool,
     pub quota: bool,
+    /// Its environments share the memory of a machine of the user's own,
+    /// which its quota states ([`Quota::machine_memory`]): drydockd grants no
+    /// more than the machine has.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub machine_memory: bool,
     /// Vessels run on the host's own filesystem, shared with the host and with
     /// one another: a guest path is a host path. A client lays each vessel out
     /// below paths it can write, never at fixed guest locations.
@@ -539,6 +599,7 @@ impl Default for Capabilities {
             image_routes: vec![],
             usage: false,
             quota: false,
+            machine_memory: false,
             host_filesystem: false,
             host_processes: false,
             exclusive_label: false,
@@ -1059,6 +1120,37 @@ pub struct ProvisionRequest {
     /// Storage to mount, each already made, in the module's terms.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub mounts: Vec<Mount>,
+    /// Who asks, as drydockd tells its hosts, for the module to record with
+    /// the environment. drydockd takes it from the connection and refuses a
+    /// client's request that states one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^(local|tender-[A-Za-z0-9]+)$")]
+    pub caller: Option<Caller>,
+}
+impl ProvisionRequest {
+    /// Whether `environment` is the one this request names: its label, made
+    /// for the same caller.
+    pub fn names(&self, environment: &Environment) -> bool {
+        environment.label.as_deref() == Some(self.label.as_str()) && self.owns(environment.caller.as_ref())
+    }
+    /// Whether what `recorded` made is this request's caller's.
+    pub fn owns(&self, recorded: Option<&Caller>) -> bool {
+        self.caller.as_ref().unwrap_or(&Caller::Local).owns(recorded)
+    }
+    /// What a name or an id made from the label is made from. Labels are each
+    /// caller's own, so another Tender instance's same label makes another
+    /// name; the local caller's is the label alone, as it was before callers
+    /// were recorded.
+    pub fn holder(&self) -> String {
+        holder(&self.label, self.caller.as_ref())
+    }
+}
+/// See [`ProvisionRequest::holder`]: the same, of an environment's label and caller.
+pub fn holder(label: &str, caller: Option<&Caller>) -> String {
+    match caller {
+        None | Some(Caller::Local) => label.to_owned(),
+        Some(caller) => format!("{label}\0{caller}"),
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct Environment {
@@ -1066,6 +1158,12 @@ pub struct Environment {
     /// Unlabelled resources are listable, inspectable and destroyable.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Who it was made for. Absent when that is not known: it was made before
+    /// drydock recorded callers, or not by drydock, or where the vendor keeps
+    /// no record of it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^(local|tender-[A-Za-z0-9]+)$")]
+    pub caller: Option<Caller>,
     pub provider: String,
     pub state: Observation,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1319,6 +1417,10 @@ pub struct Event {
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
+    /// Who the environment was made for, absent when that is not known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(value_type = Option<String>, pattern = "^(local|tender-[A-Za-z0-9]+)$")]
+    pub caller: Option<Caller>,
     /// RFC 3339 timestamp.
     #[schema(format = DateTime)]
     pub timestamp: Timestamp,
@@ -1576,6 +1678,42 @@ pub struct Quota {
     pub concurrency_in_use: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency_limit: Option<u64>,
+    /// The memory of the machine the environments run on, from an instance
+    /// that declares `machine_memory`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub machine_memory: Option<MachineMemory>,
+}
+/// What a machine of the user's own has for environments to share.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct MachineMemory {
+    /// The most memory every environment on the machine may hold together.
+    pub limit_bytes: u64,
+    /// An environment here gets the whole machine, whatever size it asks for.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+}
+impl Quota {
+    /// The CPU and memory rows of a machine with these environments on it:
+    /// the sizes granted to those drydock made, running or not, as in use. A
+    /// size nobody can read leaves its sum unstated rather than short.
+    pub fn granted<'a>(environments: impl IntoIterator<Item = &'a Environment>, cpus: Option<f64>, memory_bytes: Option<u64>) -> Self {
+        let made = environments.into_iter().filter(|e| e.label.is_some() && !matches!(e.state, Observation::Gone { .. }));
+        let sizes: Option<Vec<&Size>> = made.map(|e| e.granted_size.as_ref()).collect();
+        let row = |resource, unit: &str, in_use: Option<f64>, limit| ResourceQuota {
+            key: QuotaKey { region: None, class: None, resource },
+            unit: unit.into(),
+            in_use,
+            limit,
+        };
+        let sum = |of: fn(&Size) -> f64| sizes.as_ref().map(|sizes| sizes.iter().map(|s| of(s)).sum());
+        Self {
+            resources: vec![
+                row(ResourceKind::Cpu, "{vCPU}", sum(|s| s.cpus), cpus),
+                row(ResourceKind::Memory, "By", sum(|s| s.memory_bytes as f64), memory_bytes.map(|bytes| bytes as f64)),
+            ],
+            ..Self::default()
+        }
+    }
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
 pub struct ExecRequest {

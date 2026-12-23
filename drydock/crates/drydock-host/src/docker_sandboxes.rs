@@ -329,6 +329,7 @@ impl DockerSandboxes {
             id: v.uid.into(),
             provider: self.name.clone(),
             label: core.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),
+            caller: Caller::tagged(core.labels.as_ref()),
             state: kit::observe(STATES, &core.status),
             // Docker states CPUs and memory but no disk, and a size has all three.
             granted_size: None,
@@ -444,7 +445,9 @@ impl Provider for DockerSandboxes {
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
         check_prepared(DOCKER, &self.name, &r.prepared, &r.prepared.image_digest)?;
         check_egress(&r.egress)?;
+        let caller = r.caller.as_ref().map(Caller::to_string);
         let mut labels = BTreeMap::from([(LABEL_TAG, r.label.as_str())]);
+        labels.extend(caller.as_deref().map(|caller| (CALLER_TAG, caller)));
         if self.ownership == Ownership::SharedAccount {
             labels.insert(OWNER_TAG, &self.name);
         }

@@ -1,6 +1,10 @@
 #!/usr/bin/env python3
 """Exercise Wheelhouse's consumer against separate Jackstay reference processes.
 
+The consumer is the wh_js_* facade in libwheelhouse_ffi, from the build
+native/build.sh made (or WHEELHOUSE_FFI_DIR); the reference sources link
+Jackstay's own library, built here.
+
 The consumer and source find each other by Local Endpoint name on every
 platform. On macOS/Linux the input and recovery checks also run against an
 absolute socket path, the form existing path-bound publications use.
@@ -44,7 +48,7 @@ def build(work):
             ["cl", "/nologo", "/Z7", "/Od", "/DBUILD_DEBUG=1", "/Zc:preprocessor",
              "/I" + str(ROOT / "native/src"), "/I" + str(INCLUDE), str(SESSION_C),
              "/Fo" + str(work) + "\\", "/Fe" + str(consumer),
-             "/link", str(LIB / "jackstay.dll.lib")],
+             "/link", str(FFI / "wheelhouse_ffi.dll.lib")],
             check=True, cwd=work,
         )
         subprocess.run(
@@ -54,8 +58,10 @@ def build(work):
             check=True, cwd=work,
         )
         shutil.copy2(LIB / "jackstay.dll", work)
+        shutil.copy2(FFI / "wheelhouse_ffi.dll", work)
         return consumer, source
     link = ["-L" + str(LIB), "-ljackstay", "-Wl,-rpath," + str(LIB), "-lpthread", "-lm"]
+    consumer_link = ["-L" + str(FFI), "-lwheelhouse_ffi", "-Wl,-rpath," + str(FFI), "-lpthread", "-lm"]
     # The consumer includes RAD's base layer, built as Wheelhouse builds it.
     base = ["clang", "-g", "-DBUILD_DEBUG=1", "-D_GNU_SOURCE", "-Wall",
             "-Wno-unused-function", "-Wno-missing-braces", "-Wno-unused-variable",
@@ -65,10 +71,11 @@ def build(work):
             "-I" + str(ROOT / "native/src"), "-I" + str(INCLUDE)]
     if sys.platform == "darwin":
         base += ["-x", "objective-c"]
-        link += ["-framework", "Foundation", "-framework", "Metal"]
+        consumer_link += ["-framework", "Foundation", "-framework", "Metal"]
     else:
         link += ["-lrt", "-ldl"]
-    subprocess.run(base + [str(SESSION_C), "-x", "none"] + link + ["-o", str(consumer)],
+        consumer_link += ["-lrt", "-ldl"]
+    subprocess.run(base + [str(SESSION_C), "-x", "none"] + consumer_link + ["-o", str(consumer)],
                    check=True)
     subprocess.run(
         ["clang", "-Wall", "-Wextra", "-Werror", "-D_DARWIN_C_SOURCE",
@@ -292,8 +299,9 @@ def run_d3d11(consumer, source, mode, name):
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--ui-binary", type=Path, help="also verify mounted address submission (requires a display)")
 parser.add_argument("--macos-service", help="also test native media with an unavailable optional control link")
-# Built elsewhere (Buck: //wheelhouse:jackstay); otherwise built here, against
-# the Jackstay library native/build.sh built.
+# Built elsewhere (Buck: //wheelhouse:jackstay); otherwise built here: the
+# consumer against the libwheelhouse_ffi native/build.sh built, the sources
+# against Jackstay's own library.
 parser.add_argument("--consumer", type=Path, help="tools/test-jackstay-session.c, built")
 parser.add_argument("--source", type=Path, help="Jackstay's capture-viewer input_source.c, built")
 parser.add_argument("--navigation", type=Path, help="jackstay-producer's navigation example, built")
@@ -310,6 +318,19 @@ if args.d3d11_source and not WINDOWS:
 if not all(built):
     override = os.environ.get("WHEELHOUSE_JACKSTAY_TARGET_DIR")
     LIB = ((ROOT / override).resolve() if override else target_directory(MANIFEST, cwd=ROOT)) / "debug"
+    subprocess.run(["cargo", "build", "--manifest-path", str(MANIFEST), "-p", "jackstay", "--locked",
+                    "--target-dir", str(LIB.parent)], cwd=ROOT, check=True)
+    FFI = Path(os.environ["WHEELHOUSE_FFI_DIR"]).resolve() if os.environ.get("WHEELHOUSE_FFI_DIR") else None
+    if FFI is None:
+        host = next(line.split()[1] for line in subprocess.run(
+            ["rustc", "-vV"], capture_output=True, text=True, check=True).stdout.splitlines()
+            if line.startswith("host: "))
+        core = os.environ.get("CARGO_TARGET_DIR")
+        core = (ROOT / core).resolve() if core else target_directory(
+            ROOT / "crates/wheelhouse-ffi/Cargo.toml", cwd=ROOT)
+        FFI = core / host / "debug"
+    if not any((FFI / name).exists() for name in ("libwheelhouse_ffi.so", "libwheelhouse_ffi.dylib", "wheelhouse_ffi.dll")):
+        sys.exit(f"no libwheelhouse_ffi in {FFI}: run native/build.sh wheelhouse first, or set WHEELHOUSE_FFI_DIR")
 
 with tempfile.TemporaryDirectory(prefix="wh-js-", dir=None if WINDOWS else "/tmp") as temporary:
     work = Path(temporary)

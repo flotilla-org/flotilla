@@ -81,6 +81,7 @@ async fn prepared(p: &dyn Provider) -> Prepared {
 }
 async fn request(p: &dyn Provider, label: &str) -> ProvisionRequest {
     ProvisionRequest {
+        caller: None,
         label: label.into(),
         prepared: prepared(p).await,
         size: Size { cpus: 1., memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) },
@@ -629,6 +630,7 @@ async fn local_passes_conformance() {
         .unwrap();
     let options = Options {
         request: ProvisionRequest {
+            caller: None,
             label: "conformance".into(),
             prepared,
             size,

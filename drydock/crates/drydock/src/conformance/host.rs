@@ -493,6 +493,7 @@ pub async fn lifecycle_sequence(client: &Client, providers: [&str; 2], base: &st
             } else {
                 let label = resources[index].label(ProbeLabel::Auxiliary(format!("sequence-{label}")));
                 let request = ProvisionRequest {
+                    caller: None,
                     label,
                     prepared: prepared[index].clone(),
                     size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },

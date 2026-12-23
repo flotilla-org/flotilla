@@ -32,20 +32,27 @@ use sha2::{Digest, Sha256};
 #[cfg(unix)]
 use std::{
     ffi::OsString,
+    fmt,
     fs::{self, File, OpenOptions},
+    future::ready,
     io::Write,
+    marker::PhantomData,
     net::SocketAddr,
     os::{
         fd::AsRawFd,
         unix::fs::{FileTypeExt, MetadataExt, OpenOptionsExt, PermissionsExt},
     },
     path::{Path, PathBuf},
+    sync::Arc,
     time::Duration,
 };
 use std::{future::Future, io};
 use subtle::ConstantTimeEq;
 #[cfg(unix)]
-use tokio::net::{TcpListener, UnixListener, UnixStream};
+use tokio::{
+    net::{TcpListener, UnixListener, UnixStream},
+    sync::OnceCell,
+};
 
 /// Kernel credentials, never inferred from HTTP headers. PID is unavailable on
 /// platforms where the kernel exposes only getpeereid (including macOS).
@@ -194,6 +201,12 @@ impl UnixServer {
         listener.into_std()
     }
 
+    /// The path the listener is bound to.
+    pub fn path(&self) -> io::Result<PathBuf> {
+        let address = self.listener.local_addr()?;
+        address.as_pathname().map(Path::to_owned).ok_or_else(|| io::Error::other("the listener is bound to no path"))
+    }
+
     /// The next connection, for a server that is not an axum router.
     pub async fn accept(&self) -> io::Result<UnixStream> {
         self.listener.accept().await.map(|(stream, _)| stream)
@@ -206,16 +219,30 @@ impl UnixServer {
         M: Fn(PeerCredentials) -> Caller<C> + Clone + Send + Sync + 'static,
         F: Future<Output = ()> + Send + 'static,
     {
+        self.serve_naming(router, move |peer, _| ready(identity(peer)), shutdown).await
+    }
+
+    /// [`serve`](Self::serve), for a service that asks who a connection is from: `identity` is
+    /// also given the path of the socket the client bound for its own end, where it bound one,
+    /// and is asked once for each connection, at its first request.
+    pub async fn serve_naming<C, M, N, F>(self, router: Router, identity: M, shutdown: F) -> io::Result<()>
+    where
+        C: Clone + Send + Sync + 'static,
+        M: Fn(PeerCredentials, Option<PathBuf>) -> N + Clone + Send + Sync + 'static,
+        N: Future<Output = Caller<C>> + Send + 'static,
+        F: Future<Output = ()> + Send + 'static,
+    {
         let Self { listener, guard } = self;
-        let router =
-            router.layer(middleware::from_fn(move |ConnectInfo(peer): ConnectInfo<PeerCredentials>, mut request: Request, next: Next| {
-                let caller = identity(peer);
-                async move {
-                    request.extensions_mut().insert(caller);
-                    next.run(request).await
-                }
-            }));
-        let result = axum::serve(PeerListener(listener), router.into_make_service_with_connect_info::<PeerCredentials>())
+        let router = router.layer(middleware::from_fn(move |ConnectInfo(peer): ConnectInfo<Peer<C>>, mut request: Request, next: Next| {
+            let identity = identity.clone();
+            async move {
+                let Peer { credentials, socket, caller } = peer;
+                let caller = caller.get_or_init(|| identity(credentials, socket)).await.clone();
+                request.extensions_mut().insert(caller);
+                next.run(request).await
+            }
+        }));
+        let result = axum::serve(PeerListener::<C>(listener, PhantomData), router.into_make_service_with_connect_info::<Peer<C>>())
             .with_graceful_shutdown(shutdown)
             .await;
         drop(guard);
@@ -223,18 +250,37 @@ impl UnixServer {
     }
 }
 
+/// One connection's client, and who it is once that has been asked.
 #[cfg(unix)]
-struct PeerListener(UnixListener);
+#[derive(Clone)]
+struct Peer<C> {
+    credentials: PeerCredentials,
+    socket: Option<PathBuf>,
+    caller: Arc<OnceCell<Caller<C>>>,
+}
+
+// axum's server asks for it; written out so that no identity need have it.
 #[cfg(unix)]
-impl Listener for PeerListener {
+impl<C> fmt::Debug for Peer<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Peer").field("credentials", &self.credentials).field("socket", &self.socket).finish_non_exhaustive()
+    }
+}
+
+#[cfg(unix)]
+struct PeerListener<C>(UnixListener, PhantomData<fn() -> C>);
+#[cfg(unix)]
+impl<C: Clone + Send + Sync + 'static> Listener for PeerListener<C> {
     type Io = UnixStream;
-    type Addr = PeerCredentials;
+    type Addr = Peer<C>;
     async fn accept(&mut self) -> (Self::Io, Self::Addr) {
         loop {
-            if let Ok((stream, _)) = self.0.accept().await
+            if let Ok((stream, address)) = self.0.accept().await
                 && let Ok(cred) = stream.peer_cred()
             {
-                return (stream, PeerCredentials { uid: cred.uid(), gid: cred.gid(), pid: cred.pid() });
+                let credentials = PeerCredentials { uid: cred.uid(), gid: cred.gid(), pid: cred.pid() };
+                let socket = address.as_pathname().map(Path::to_owned);
+                return (stream, Peer { credentials, socket, caller: Arc::default() });
             }
             // Retry transient accept/credential failures, including EMFILE, with
             // backoff rather than failing the server or admitting an unknown peer.
@@ -248,9 +294,9 @@ impl Listener for PeerListener {
     }
 }
 #[cfg(unix)]
-impl Connected<IncomingStream<'_, PeerListener>> for PeerCredentials {
-    fn connect_info(stream: IncomingStream<'_, PeerListener>) -> Self {
-        *stream.remote_addr()
+impl<C: Clone + Send + Sync + 'static> Connected<IncomingStream<'_, PeerListener<C>>> for Peer<C> {
+    fn connect_info(stream: IncomingStream<'_, PeerListener<C>>) -> Self {
+        stream.remote_addr().clone()
     }
 }
 

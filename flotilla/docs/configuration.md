@@ -472,6 +472,12 @@ lab_reach = { hostname = "feta", port = 2222 }
 capture = { purser = "lab" }
 ```
 
+The publication is the one drydockd makes itself, to the audience its own
+`[publication]` table names (`drydock/README.md`, "Callers"); a `scope` other
+than its Tender instance's needs a grant there. flotillad reaches a drydockd on
+its own host through the socket, as its local caller, and sees and destroys that
+caller's environments alone.
+
 flotillad lists each drydockd's instances when it starts, and waits up to a
 minute for the answer. A drydockd that does not answer is a host condition,
 `Drydockd/Unreachable`, naming its socket; none of its instances are served, and

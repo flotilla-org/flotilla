@@ -107,8 +107,10 @@ policy, Cleat requirements, and interactive validation steps.
 
 **Open Jackstay Source** opens a video panel with optional keyboard and pointer
 input, on Windows, macOS and Linux. Sources are named by Local Endpoint (ADR 0011):
-a named pipe on Windows, a Unix socket elsewhere. Builds use the tree's `jackstay/` (`../jackstay`; `WHEELHOUSE_JACKSTAY_DIR` overrides it), and compile its C library with Cargo; `native/build.bat` copies
-`jackstay.dll` next to the executable. See [Jackstay views](docs/design/jackstay-view.md)
+a named pipe on Windows, a Unix socket elsewhere. The consumer session is Jackstay's,
+built into the core library behind Wheelhouse's `wh_js_*` facade; builds read
+Jackstay's C headers from the tree's `jackstay/` (`../jackstay`;
+`WHEELHOUSE_JACKSTAY_DIR` overrides it). See [Jackstay views](docs/design/jackstay-view.md)
 for endpoint configuration, focus behaviour and acceptance checks.
 
 ## Web views

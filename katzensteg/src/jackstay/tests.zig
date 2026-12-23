@@ -233,3 +233,59 @@ test "shared input preserves fractional scroll and clean rejection allows later 
     _ = try fixture.status();
     try fixture.finish();
 }
+
+// Behaviour (#5213): a publication's path appears only once it accepts connections. A consumer
+// that waited for the path and connected at once was refused, between the bind and the listen.
+test "a consumer that connects as soon as the path appears is never refused" {
+    if (!js.enabled) return;
+    const os = @import("platform");
+    const io = std.testing.io;
+    // Short, as a socket address holds little more than a hundred bytes.
+    var tag: [8]u8 = undefined;
+    io.random(&tag);
+    var buffer: [64]u8 = undefined;
+    const root = try std.fmt.bufPrintZ(&buffer, "/tmp/ks-endpoint-{x}", .{&tag});
+    try std.testing.expectEqual(0, std.c.mkdir(root, 0o700));
+    const Consumer = struct {
+        const count = 200;
+        folder: []const u8,
+        refused: usize = 0,
+        stop: std.atomic.Value(bool) = .init(false),
+
+        fn run(self: *@This()) void {
+            for (0..count) |index| {
+                var name: [96]u8 = undefined;
+                const path = std.fmt.bufPrintZ(&name, "{s}/{d}", .{ self.folder, index }) catch unreachable;
+                while (std.c.access(path, 0) != 0) {
+                    if (self.stop.load(.acquire)) return;
+                    std.atomic.spinLoopHint();
+                }
+                const fd = js.endpoint.connect(path) catch {
+                    self.refused += 1;
+                    continue;
+                };
+                os.posix.close(fd);
+            }
+        }
+    };
+    var consumer: Consumer = .{ .folder = root };
+    const thread = try std.Thread.spawn(.{}, Consumer.run, .{&consumer});
+    var listeners: [Consumer.count]js.endpoint.Listener = undefined;
+    {
+        errdefer {
+            consumer.stop.store(true, .release);
+            thread.join();
+        }
+        for (&listeners, 0..) |*listener, index| {
+            var name: [96]u8 = undefined;
+            listener.* = try .init(io, std.testing.allocator, try std.fmt.bufPrint(&name, "{s}/{d}", .{ root, index }));
+        }
+    }
+    thread.join();
+    // A path in use is never replaced.
+    try std.testing.expectError(error.AddressInUse, js.endpoint.Listener.init(io, std.testing.allocator, listeners[0].path));
+    for (&listeners) |*listener| listener.deinit();
+    try std.testing.expectEqual(0, consumer.refused);
+    // Only an empty directory goes: neither a path nor the name it listened under first is left.
+    try std.testing.expectEqual(0, std.c.rmdir(root));
+}
