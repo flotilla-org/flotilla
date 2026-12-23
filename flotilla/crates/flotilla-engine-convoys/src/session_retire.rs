@@ -272,8 +272,11 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
 fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Convoy> as Kind>::CODE {
-        let written = held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))).then(|| read.get::<Resource<Convoy>>(name, at));
-        let written = written.flatten();
+        // Who started one that does not read is not known: every held session is tried.
+        let written = match held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))) {
+            true => read.get::<Resource<Convoy>>(name, at).ok()?,
+            false => None,
+        };
         let seated = |seat: &Seat| match seat {
             Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
             Seat::Outside(address) => written.as_ref().is_some_and(|convoy| started_by(convoy, address)),
