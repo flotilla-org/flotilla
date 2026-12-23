@@ -3253,50 +3253,56 @@ mod tests {
         }
     }
 
-    // Behaviour: a Git credential helper delivered while other threads spawn processes runs at
-    // its preflight every time. A fork during the helper's write holds the write descriptor until
-    // it execs, so a helper exec'd by path fails with ETXTBSY; delivery runs it through sh. Its
-    // state path holds a space and a single quote, which the helper value quotes.
-    #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-    async fn delivered_git_helpers_run_while_other_threads_spawn() {
-        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let spawners = (0..6)
-            .map(|_| {
-                let stop = Arc::clone(&stop);
-                std::thread::spawn(move || {
-                    use std::os::unix::process::CommandExt;
-                    while !stop.load(Ordering::Relaxed) {
-                        let mut command = std::process::Command::new("true");
-                        // A child that runs code before exec, as the daemon's detaching spawns
-                        // do, holds the descriptors it forked with for that long.
-                        // SAFETY: the child only sleeps, which is async-signal-safe.
-                        unsafe {
-                            command.pre_exec(|| {
-                                std::thread::sleep(std::time::Duration::from_millis(20));
-                                Ok(())
-                            });
-                        }
-                        let _ = command.status();
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
+    /// The host's runner, keeping each executable it writes open for writing, as a child another
+    /// thread forked during the write does until it execs.
+    #[derive(Default)]
+    struct HeldWriteRunner {
+        held: StdMutex<Vec<std::fs::File>>,
+    }
+
+    #[async_trait]
+    impl CommandRunner for HeldWriteRunner {
+        async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+            ProcessCommandRunner.run(cmd, args, cwd, label).await
+        }
+
+        async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+            ProcessCommandRunner.run_output(cmd, args, cwd, label).await
+        }
+
+        async fn write_file_with_mode(&self, path: &Path, contents: &str, mode: u32) -> Result<(), String> {
+            ProcessCommandRunner.write_file_with_mode(path, contents, mode).await?;
+            if mode & 0o111 != 0 {
+                let file = std::fs::OpenOptions::new().append(true).open(path).map_err(|error| error.to_string())?;
+                self.held.lock().expect("held files lock").push(file);
+            }
+            Ok(())
+        }
+
+        async fn write_file(&self, path: &Path, contents: &str) -> Result<(), String> {
+            ProcessCommandRunner.write_file(path, contents).await
+        }
+
+        async fn exists(&self, cmd: &str, args: &[&str]) -> bool {
+            ProcessCommandRunner.exists(cmd, args).await
+        }
+    }
+
+    // Behaviour: a Git credential helper runs at its preflight while its write descriptor is still
+    // held, as by a fork another thread made during the write. A helper exec'd by path would fail
+    // with ETXTBSY; delivery runs it through sh. Its state path holds a space and a single quote,
+    // which the helper value quotes.
+    #[tokio::test]
+    async fn delivered_git_helper_runs_while_its_write_descriptor_is_held() {
         let base = tempfile::tempdir().expect("tempdir");
-        let mut failures = Vec::new();
         let engine = EngineReads::open("root-a");
         create_git_http_token_spec(&engine, "lab-forgejo", "forgejo.lab", "TEST_FORGEJO_TOKEN").await;
-        for round in 0..600 {
-            let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
-            let runner = Arc::new(ProcessCommandRunner);
-            let state = base.path().join(format!("crew's state {round}"));
-            let store = CredentialStore::new(reads(&engine), "flotilla", env, EnvironmentBag::new(), runner.clone(), state);
-            if let Err(error) = store.prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner).await {
-                failures.push(error);
-            }
-        }
-        stop.store(true, Ordering::Relaxed);
-        spawners.into_iter().for_each(|spawner| spawner.join().expect("spawner"));
-        assert_eq!(failures, Vec::<String>::new(), "every delivery's helper ran");
+        let env = Arc::new(TestEnv(BTreeMap::from([("TEST_FORGEJO_TOKEN".to_string(), "forgejo-test-token".to_string())])));
+        let runner = Arc::new(HeldWriteRunner::default());
+        let store =
+            CredentialStore::new(reads(&engine), "flotilla", env, EnvironmentBag::new(), runner.clone(), base.path().join("crew's state"));
+        store.prepare("env-a", &BTreeSet::from(["lab-forgejo".to_string()]), runner.clone()).await.expect("the helper ran");
+        assert_eq!(runner.held.lock().expect("held files lock").len(), 1, "the helper's descriptor was held");
     }
 
     #[derive(Default)]
