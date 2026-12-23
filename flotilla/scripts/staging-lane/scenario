@@ -11,7 +11,8 @@ followed by a watch from its cursor, and each has a deadline. Steps:
 2. the peer's Host is replicated here, and this Host there (replication both ways);
 3. the dummy fleet is seeded once, by the seed host: the dummy catalog without its standing
    governor; each host whose crews run on itself (with a shared forge, every host) applies the
-   catalog's plain FulfilmentKind as `dummy-crews-<host>`;
+   catalog's plain FulfilmentKind as `dummy-crews-<host>`; the FleetDesignation stored here
+   names the fleet this host's `daemon.toml` does;
 4. a `dummy-coder` convoy is dispatched on the Fleet project onto the crews' FulfilmentKind;
 5. its crew opens a change request on the forge and the convoy lands (phase Landed, disposition
    merged, its `pr` promise kept by an accepted change request), the Forge's home observes that
@@ -34,6 +35,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -48,7 +50,9 @@ CATALOG_KIND = "dummy-crews"
 ROLE_LABEL = "flotilla.work/role"
 ENV = {**os.environ, "FLOTILLA_CONTAINED_HOST_DAEMON": "1"}
 # drydockd's API socket, which drydockd.socket holds (fleet-install).
-DRYDOCK_SOCKET = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config") / "drydock/run/drydock.sock"
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+DRYDOCK_SOCKET = CONFIG / "drydock/run/drydock.sock"
+DAEMON_TOML = CONFIG / "flotilla/daemon.toml"
 DRYDOCK_ENGINE_MODULE = "docker_engine"
 
 
@@ -307,7 +311,13 @@ class Scenario:
         self.here.await_record("FulfilmentKind", named(self.kind), self.deadline, f"the {self.kind} FulfilmentKind")
         self.here.await_record("Project", named(FLEET_PROJECT), self.deadline, f"the {FLEET_PROJECT} Project")
         self.here.await_record("WorkflowTemplate", named(TEMPLATE), self.deadline, f"the {TEMPLATE} WorkflowTemplate")
-        return f"applied {', '.join(applied) or 'nothing (already seeded)'}"
+        # The daemon starts with a designation of another fleet in its store, and runs its fleet's
+        # roles under that name.
+        fleet = tomllib.loads(DAEMON_TOML.read_text()).get("fleet")
+        stored = self.here.await_record("FleetDesignation", named("fleet"), self.deadline, "the FleetDesignation")["spec"].get("fleet")
+        if stored != fleet:
+            raise StepFailed(f"the stored FleetDesignation names fleet {stored}, and {DAEMON_TOML} names {fleet}")
+        return f"applied {', '.join(applied) or 'nothing (already seeded)'}; fleet {fleet}"
 
     def catalog_emitter(self):
         # `publish` copies each generation's catalog emitter, built beside it, to ~/staging-lane/catalog.

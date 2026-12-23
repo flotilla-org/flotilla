@@ -134,6 +134,38 @@ class Drydockd(unittest.TestCase):
         self.assertEqual(server.vessels, set())
 
 
+class SeededDaemon:
+    """A daemon whose store holds the seeded catalog, with a designation naming `fleet`."""
+
+    def __init__(self, fleet):
+        self.records = {"FulfilmentKind": "dummy-crews-b3", "Project": "fleet", "WorkflowTemplate": "dummy-coder", "FleetDesignation": "fleet"}
+        self.fleet = fleet
+
+    def listed(self, kind):
+        return [{"metadata": {"name": self.records[kind]}, "spec": {"fleet": self.fleet} if kind == "FleetDesignation" else {}}], "cursor"
+
+    def await_record(self, kind, matches, deadline, what):
+        return next(item for item in self.listed(kind)[0] if matches(item))
+
+
+class Seed(unittest.TestCase):
+    # A store seeded under one fleet name and a daemon.toml naming another fails the lane (#5278):
+    # the daemon starts, and nothing else in the scenario notices.
+    def test_the_stored_fleet_name_is_daemon_tomls(self):
+        with tempfile.TemporaryDirectory() as home:
+            daemon_toml = Path(home, "daemon.toml")
+            daemon_toml.write_text('fleet = "staging"\n')
+            for stored in ("staging", "lab", None):
+                run = scenario.Scenario({"name": "b3", "peer": "b5", "seed": True, "crews": "b3"}, "g", 60)
+                run.here, run.host = SeededDaemon(stored), "b3"
+                with self.subTest(stored), patch.object(scenario, "DAEMON_TOML", daemon_toml):
+                    if stored == "staging":
+                        self.assertIn("fleet staging", run.seed())
+                    else:
+                        with self.assertRaisesRegex(scenario.StepFailed, f"names fleet {stored}, and .* names staging"):
+                            run.seed()
+
+
 class FailedRun(unittest.TestCase):
     def run_failing(self):
         here = FakeDaemon()

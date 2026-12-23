@@ -26,6 +26,12 @@ file_sha256() {
   python3 "$repo_root/ci/fleet-candidates/generation_validation.py" sha256 -- "$1"
 }
 
+# A host's configuration as setup-fleet-host leaves it, where the installer reads it: its fleet.
+name_fleet() {
+  mkdir -p "$1/.config/flotilla"
+  printf 'fleet = "fixtures"\n' >"$1/.config/flotilla/daemon.toml"
+}
+
 file_mode() {
   python3 "$repo_root/ci/fleet-candidates/generation_validation.py" mode -- "$1"
 }
@@ -60,6 +66,7 @@ fake_bin="$test_root/fake-bin"
 mkdir -p "$test_root/home/.config/flotilla" "$fixture_root" "$fake_bin"
 printf 'test-token\n' >"$test_root/home/.config/flotilla/fleet-reader-token"
 chmod 0600 "$test_root/home/.config/flotilla/fleet-reader-token"
+name_fleet "$test_root/home"
 
 # Process boundary double: the fixture CLI stands in for the incoming binary's
 # post-install subcommand; Rust tests cover cleat inventory and drain behavior.
@@ -603,6 +610,7 @@ fresh_home() {
   local home="$test_root/$1"
   mkdir -p "$home/.config/flotilla"
   cp "$test_root/home/.config/flotilla/fleet-reader-token" "$home/.config/flotilla/fleet-reader-token"
+  name_fleet "$home"
   run_in_home "$home" "$generation_one" >"$home.install-one.out" 2>&1 || { cat "$home.install-one.out" >&2; fail "$1: first install failed"; }
   : >"$home.systemctl.log"
   printf '%s\n' "$home"

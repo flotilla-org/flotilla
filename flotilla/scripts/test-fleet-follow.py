@@ -142,6 +142,7 @@ class FollowTests(unittest.TestCase):
                             ("fleet-ntfy-token", NTFY_TOKEN)):
             (config / name).write_text(token + "\n")
             (config / name).chmod(0o600)
+        (config / "daemon.toml").write_text('fleet = "fixtures"\n')
         (config / "fleet-follow.json").write_text(json.dumps({"ntfy_url": self.stand_in.url}))
         self.fleet_root = self.home / ".local/opt/flotilla-fleet"
         self.systemctl_log = Path(f"{self.home}.systemctl.log")

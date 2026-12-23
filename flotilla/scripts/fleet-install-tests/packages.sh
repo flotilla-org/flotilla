@@ -47,6 +47,7 @@ shadow_home="$test_root/shadow-home"
 shadow_bin="$test_root/shadow-bin"
 mkdir -p "$shadow_home/.config/flotilla" "$shadow_bin"
 cp "$test_root/home/.config/flotilla/fleet-reader-token" "$shadow_home/.config/flotilla/fleet-reader-token"
+name_fleet "$shadow_home"
 printf '#!/bin/sh\nexit 0\n' >"$shadow_bin/cleat"
 chmod 0755 "$shadow_bin/cleat"
 if HOME="$shadow_home" PATH="$shadow_bin:$shadow_home/.local/bin:$fake_bin:$PATH" FIXTURE_ROOT="$fixture_root" \
@@ -74,6 +75,7 @@ grep -Fq '/current/bin/flotilla|' "$prune_log" || fail 'prune did not use active
 pushed_home="$test_root/pushed-home"
 pushed_bin="$test_root/pushed-bin"
 mkdir -p "$pushed_home/.config" "$pushed_bin"
+name_fleet "$pushed_home"
 cat >"$pushed_bin/curl" <<SH
 #!/usr/bin/env bash
 printf 'curl %s\n' "\$*" >>"$test_root/pushed-curl.log"
@@ -130,6 +132,8 @@ test "$(link_generation "$pushed_home/.local/opt/flotilla-fleet/current")" = "$g
 push_bin="$test_root/push-bin"
 push_hosts="$test_root/push-hosts"
 mkdir -p "$push_bin" "$push_hosts/box-a/.config" "$push_hosts/box-b/.config"
+name_fleet "$push_hosts/box-a"
+name_fleet "$push_hosts/box-b"
 cat >"$push_bin/curl" <<SH
 #!/usr/bin/env bash
 output='' url='' header=''

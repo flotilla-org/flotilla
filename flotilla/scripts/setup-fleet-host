@@ -676,6 +676,18 @@ def systemctl(*arguments):
         subprocess.run(["systemctl", "--user", *arguments], check=False)
 
 
+def reload_drydockd():
+    """A running drydockd reads its configuration again, when that is the file written here: with
+    another XDG_CONFIG_HOME, the user's one drydockd reads its own. One that is not running reads
+    it when it starts."""
+    if not shutil.which("systemctl"):
+        return
+    # fleet-install's unit names the file: `argv[]=.../drydockd --config=FILE --socket=...`.
+    shown = subprocess.run(["systemctl", "--user", "show", "-p", "ExecStart", "drydockd.service"], capture_output=True, text=True)
+    if f" --config={DRYDOCK} " in shown.stdout:
+        systemctl("try-reload-or-restart", "drydockd.service")
+
+
 def setup(description, drydockd_only):
     fleet, drydockd = description.fleet, description.drydockd
     # Everything that can refuse comes first; then nothing is left half written.
@@ -706,8 +718,7 @@ def setup(description, drydockd_only):
         for part in ("packages", "channels"):
             Path(description.follow["source_dir"], part).mkdir(parents=True, exist_ok=True)
     if drydock:
-        # A running drydockd reads it again; one that is not running reads it when it starts.
-        systemctl("try-reload-or-restart", "drydockd.service")
+        reload_drydockd()
     print(f"setup-fleet-host: fleet {fleet}: " + (f"wrote {', '.join(map(str, changed))}" if changed else "nothing to change"))
 
 

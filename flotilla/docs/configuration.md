@@ -9,8 +9,9 @@ fleet = "changedirection"
 ```
 
 `flotillad` refuses to start without it, and `flotillad --check-config` says the key is
-missing. A fleet's name is letters, digits, `.`, `_` and `-`. `fleet-install` writes
-`fleet = "lab"` (or `FLEET_INSTALL_FLEET`) into a `daemon.toml` that names none.
+missing. A fleet's name is letters, digits, `.`, `_` and `-`. `setup-fleet-host` writes it on a
+Linux host ([Setting up a fleet's host](host-setup.md)); on macOS, write the line yourself before
+the first install. `fleet-install` refuses a host whose `daemon.toml` names none.
 
 The host's front door is published through Tender as `flotilla/http/<fleet>/<home>`, and the
 host follows and calls only its own fleet's doors. One Tender may trust hosts of several
