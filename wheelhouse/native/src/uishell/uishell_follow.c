@@ -289,14 +289,6 @@ uishell_follow_open(UIShell_FollowSlot *slot, WheelhouseFollowed *followed, RD_V
   scratch_end(scratch);
 }
 
-internal F32
-uishell_panel_menu_clear(RD_ViewAddress view, UI_Box *page)
-{
-  UI_Box *menu = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(rd_panel_from_view(view)), "button"));
-  B32 over = !ui_box_is_nil(menu) && menu->rect.y1 > page->rect.y0;
-  return over ? menu->rect.x0 - page->rect.x0 : dim_2f32(page->rect).x;
-}
-
 // The title, "‹ List" where the list isn't beside it, and Open. Returns its
 // height.
 internal F32
@@ -306,7 +298,6 @@ uishell_follow_header(UIShell_FollowFrame *f, UIShell_Look *l, UIShell_FollowSlo
   CFG_Node *list = rd_cfg_from_view(uishell_store_slot_view(slot->owner, uishell_sidebar_string(followed->of), RD_ViewInstance_Current));
   B32 alone = uishell_store_setting(list, str8_lit("fills_room")).size != 0, back = 0, open = 0;
   if(f->empty && !alone) { return 0; }
-  x1 = Min(x1, uishell_panel_menu_clear(view, f->page) - l->space_xs);
   UI_Parent(f->page)
   {
     if(alone)

@@ -35,7 +35,7 @@ uishell_glass_set_user(String8 key, String8 value)
   }
 }
 
-// A panel with a ⋯ built, to open its menu.
+// A panel that is built, to open its menu.
 internal RD_PanelAddress
 uishell_glass_menu_panel(RD_WindowState *ws)
 {
@@ -46,8 +46,7 @@ uishell_glass_menu_panel(RD_WindowState *ws)
   RD_PanelTree tree = uishell_workspace_mount_from_window(scratch.arena, cfg_node_from_id(ws->cfg_id)).panel_tree;
   for(RD_PanelNode *p = tree.root; p != &rd_nil_panel_node && !rd_panel_exists(panel); p = rd_panel_node_rec__depth_first_pre(tree.root, p).next)
   {
-    UI_Box *more = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(p->address), "button"));
-    if(!ui_box_is_nil(more)) { panel = p->address; }
+    if(!ui_box_is_nil(ui_box_from_key(ui_key_from_stringf(rd_panel_ui_key(p->address), "panel_box")))) { panel = p->address; }
   }
   scratch_end(scratch);
   ui_select_state(saved_ui);
@@ -125,7 +124,7 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
   uishell_glass_set_user(str8_lit("popup_windows"), str8_lit("0"));
   uishell_glass_frames(10);
   RD_PanelAddress panel = uishell_glass_menu_panel(ws);
-  if(!rd_panel_exists(panel)) { fprintf(stderr, "glass: FAIL no panel ⋯ is built\n"); scratch_end(scratch); return 0; }
+  if(!rd_panel_exists(panel)) { fprintf(stderr, "glass: FAIL no panel is built\n"); scratch_end(scratch); return 0; }
   UIShell_RegsScope(.window = ws->cfg_id, .panel = panel) { uishell_dispatch_panel_command(str8_lit("panel_menu")); }
   struct
   {
