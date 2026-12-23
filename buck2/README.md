@@ -316,7 +316,8 @@ A job's expected time is its tests' plus the building they need, which its tests
 cores, so tests over one expensive library stay together. It takes the fewest jobs that each end
 within 15 minutes of building and testing (`GOAL`), at most 6 (`MAX_SHARDS`), so a small change
 runs in one. A pull request, a push to main and a manual run all split the same way. The select
-job's summary shows the split.
+job's summary shows the split. With the `ci:full` label a pull request runs every Linux test,
+which a change to the split itself wants: it alters no target, so it selects none.
 
 - **A new test** needs no listing. Until a run has timed it, it counts as 20 seconds.
 - **A slow test** finds its place by itself: each run records the time of every test that passed

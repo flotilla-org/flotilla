@@ -31,7 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      pull-requests: read  # the ci:macos label, read live
+      pull-requests: read  # the ci:macos and ci:full labels, read live
       actions: read  # the test times earlier runs recorded
     outputs:
       windows: ${{ steps.buck.outputs.windows }}
@@ -127,17 +127,26 @@ jobs:
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       # The Linux tests and targets the change can affect, split into the test
       # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
+      # With the ci:full label, a pull request's are all of them.
       - name: Select the Linux tests and split them into jobs
         id: shards
         env:
+          EVENT: ${{ github.event_name }}
+          PR: ${{ github.event.pull_request.number }}
           BASE: ${{ steps.base.outputs.base }}
           GH_TOKEN: ${{ github.token }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           plan="$RUNNER_TEMP/linux-test-plan"
           mkdir -p "$plan"
-          buck2/affected_tests.py --build "$BASE" HEAD > "$plan/targets.txt"
-          buck2/affected_tests.py "$BASE" HEAD > "$plan/tests.txt"
+          change=("$BASE" HEAD)
+          if [ "$EVENT" = pull_request ]; then
+            labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name') || labels=''
+            if grep -qx 'ci:full' <<< "$labels"; then change=(--all); fi
+          fi
+          buck2/affected_tests.py --build "${change[@]}" > "$plan/targets.txt" & targets=$!
+          buck2/affected_tests.py "${change[@]}" > "$plan/tests.txt"
+          wait "$targets"
           echo "Linux: $(wc -l < "$plan/tests.txt") test targets and $(wc -l < "$plan/targets.txt") targets to build against $BASE" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 buck2/test_shards.py times --out "$plan/times.json"
           python3 buck2/test_shards.py plan --tests "$plan/tests.txt" --targets "$plan/targets.txt" \
