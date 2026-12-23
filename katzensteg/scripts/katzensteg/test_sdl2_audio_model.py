@@ -81,33 +81,19 @@ class Sdl2AudioModelTests(unittest.TestCase):
         breaks = [index for index, time in enumerate(times) if time & DISCONTINUITY]
         return data, tone.guess_format(data), [time & ~DISCONTINUITY for time in times], breaks
 
-    def segment(self, sequence):
-        """What the probe says of the segment that stream `sequence` played:
-        its device's frames per block, and how often its queue had run dry."""
+    def block_frames(self, sequence):
+        """The frames per block the probe says stream `sequence`'s device has."""
         opened = re.search(rf"^seg{sequence - 1} .*\b(?:samples|frames)=(\d+)", self.probe_log, re.MULTILINE)
-        done = re.search(rf"^seg{sequence - 1} done starved=(\d+)", self.probe_log, re.MULTILINE)
-        self.assertTrue(opened and done, f"{self.probe_log}\n{self.context}")
-        return int(opened.group(1)), int(done.group(1))
+        self.assertIsNotNone(opened, f"{self.probe_log}\n{self.context}")
+        return int(opened.group(1))
 
     def assert_whole_tone(self, *taps):
         """The taps, one per stream in order, hold every sample the app
-        produced, once and in order, however late the threads ran. A callback
-        app always has samples; one that queues them may leave the device
-        silence, at most once per time its queue ran dry and once at the end."""
-        frame = 0
-        for sequence, (data, fmt) in enumerate(taps, 1):
-            channels = tone.decode_raw(data, fmt)
-            self.assertEqual(channels[0], channels[1], f"tap {sequence}: channels differ\n{self.context}")
-            start = frame
-            frame, silences, mismatch = tone.follow_tone(channels[0], start)
-            summary = f"tap {sequence}: tone frames {start} to {frame}, silences {silences}\n{self.context}"
-            self.assertIsNone(mismatch, f"sample {mismatch} is not the tone's next\n{summary}")
-            starved = self.segment(sequence)[1]
-            self.assertLessEqual(len(silences), starved + 1 if starved else 0, f"starved {starved} times\n{summary}")
-        produced = re.search(r"\btone_frames=(\d+)", self.probe_log)
-        self.assertIsNotNone(produced, self.context)
-        self.assertEqual(frame, int(produced.group(1)), f"the taps do not hold all the app produced\n{self.context}")
-        self.assertGreaterEqual(frame, probes.PROBE_SECONDS * tone.RATE, self.context)
+        produced. A callback app always has samples; one that queues them may
+        leave the device silence, at most once per time its queue ran dry and
+        once at the end."""
+        probes.assert_whole_tone(self, [(f"tap {sequence}", *tap) for sequence, tap in enumerate(taps, 1)], self.probe_log, self.context,
+                                 lambda silences, frames, starved: len(silences) <= (starved + 1 if starved else 0))
 
     def assert_silent(self, path):
         data = path.read_bytes()
@@ -116,7 +102,7 @@ class Sdl2AudioModelTests(unittest.TestCase):
 
     def assert_blocks(self, sequence, data, fmt, times):
         """Each block is one buffer of the device the app opened. Returns its frames."""
-        samples, _ = self.segment(sequence)
+        samples = self.block_frames(sequence)
         self.assertEqual(len(data), len(times) * samples * tone.CHANNELS * (4 if fmt == tone.AUDIO_F32 else 2), f"tap {sequence}\n{self.context}")
         return samples
 
