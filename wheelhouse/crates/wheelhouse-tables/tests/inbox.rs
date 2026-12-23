@@ -303,8 +303,7 @@ fn a_summary_is_a_live_count_and_the_first_lines() {
     let lines: Vec<_> = host.table.lines(2).iter().map(|line| (line.address.clone(), line.text.clone())).collect();
     assert_eq!(lines, [("letter:b".to_owned(), "b in brief".to_owned()), ("letter:c".to_owned(), "c in brief".to_owned())]);
     fake.push(Step::Delete { table: "letters".into(), key: vec![text("b")] });
-    host.until("one fewer", |h| h.table.total() == 2);
-    assert_eq!(host.table.lines(5).len(), 2);
+    host.until("one fewer, counted and listed", |h| h.table.total() == 2 && h.table.lines(5).len() == 2);
 }
 
 #[test]

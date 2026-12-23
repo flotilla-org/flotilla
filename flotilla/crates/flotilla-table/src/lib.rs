@@ -356,6 +356,7 @@ fn listing_source(listing: &Json) -> Result<DescribedSource> {
                 foreign_keys: Vec::new(),
                 subject: None,
                 facets: Vec::new(),
+                about: Vec::new(),
             },
             incarnation: None,
             table: Some("tables".into()),
