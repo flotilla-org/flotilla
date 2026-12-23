@@ -219,6 +219,22 @@ uishell_rt_diag_block_with(UIShell_RichTextState *s, String8 prefix)
   return 0;
 }
 
+// Frames until a code Block in view is built from its lexed text, which is
+// lexed off the main thread: before that it has no lines to click or scroll.
+internal UIShell_RichTextState *
+uishell_rt_diag_code_built(UIShell_RtDiag *d, UIShell_RtCode *c)
+{
+  // Set by the frame that builds it, so an earlier build doesn't count.
+  c->lines_built = r1s64(0, 0);
+  UIShell_RichTextState *s = uishell_rt_diag_frame(d, 0);
+  for(U32 i = 0; i < 1000 && c->lines_built.max == c->lines_built.min; i += 1)
+  {
+    sleep_ms(5);
+    s = uishell_rt_diag_frame(d, 0);
+  }
+  return s;
+}
+
 // A point in a Block's text, at `byte`, on screen.
 internal Vec2F32
 uishell_rt_diag_point(UIShell_RtDiag *d, UIShell_RichTextState *s, U64 key, U32 byte)
@@ -1298,14 +1314,8 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     RichCheck(rust && plain && longc && before && after, "the code fixture opens");
     if(rust && plain && longc && before && after)
     {
-      // Lexed off the main thread: a few frames, as the View waits.
-      for(U32 i = 0; i < 400; i += 1)
-      {
-        s = uishell_rt_diag_frame(d, 0);
-        UIShell_RtCode *c = uishell_rt_code_of(s, rust->key);
-        if(c && c->lines_built.max > c->lines_built.min) { break; }
-        sleep_ms(5);
-      }
+      UIShell_RtCode *rust_code = uishell_rt_code_of(s, rust->key);
+      if(rust_code) { s = uishell_rt_diag_code_built(d, rust_code); }
       UIShell_RtCode *rc = uishell_rt_code_of(s, rust->key), *pc = uishell_rt_code_of(s, plain->key);
       UIShell_RtDiagBox rb = uishell_rt_diag_box(scratch.arena, rust->key);
       UI_Box *view = &ui_nil_box;
@@ -1340,6 +1350,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       // move. Its top lines, in view whatever the font's size.
       wheelhouse_rich_text_reveal(s->doc, s->sub, longc->key, 0, &error);
       s = uishell_rt_diag_frames(d, 3);
+      if(lc) { s = uishell_rt_diag_code_built(d, lc); }
       lb = uishell_rt_diag_box(scratch.arena, longc->key);
       lr = ui_box_is_nil(lb.box) ? r2f32p(0, 0, 0, 0) : uishell_rt_diag_code_rect(s, longc, lb.box->rect);
       d->mouse = v2f32((lr.x0 + lr.x1)/2, lr.y0 + row*1.5f);
@@ -1352,6 +1363,17 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       fprintf(stderr, "RICH_TEXT_CODE sideways scroll=%.1f content=%.1f width=%.1f top=%.1f->%.1f\n", lc->scroll.x, lc->content_dim.x, dim_2f32(lr).x, top_before, before_wheel.top);
       RichCheck(lc->scroll.x > 0 && before_wheel.top == top_before && lc->content_dim.x > dim_2f32(lr).x,
                 "a line wider than the Block scrolls sideways, without wrapping");
+      // The same scroll before the Block's first build, its width not known
+      // yet, holds once it is built. A lexer new to its text makes it so.
+      lc->scroll.x = 0;
+      lc->content_dim = v2f32(0, 0);
+      uishell_rt_code_set_lang(s, longc->key, TXT_LangKind_Zig);
+      s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Scroll, .pos = d->mouse, .delta_2f32 = v2f32(1, 0)});
+      s = uishell_rt_diag_code_built(d, lc);
+      fprintf(stderr, "RICH_TEXT_CODE unbuilt sideways scroll=%.1f content=%.1f\n", lc->scroll.x, lc->content_dim.x);
+      RichCheck(lc->scroll.x > 0 && lc->content_dim.x > dim_2f32(lr).x, "a sideways scroll before a Block's text is lexed isn't lost");
+      lc->has_override = 0;
+      s = uishell_rt_diag_code_built(d, lc);
       lc->scroll.x = 0;
       s = uishell_rt_diag_frames(d, 2);
       UI_Box *expand = uishell_rt_diag_box_named(str8_lit("###rt_expand"));

@@ -1637,7 +1637,6 @@ struct UIShell_RtCode
   Rng1S64 lines_built;
   B32 line_numbers;
   Vec2F32 content_dim;
-  F32 text_x;
 };
 
 // A Block's retained draw bucket, in the Block's own coordinates.
@@ -6694,6 +6693,10 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
         if(info.lines_count == 0) { rd_request_frame(); }
         else
         {
+          // This frame's: before the first build, last frame's is empty, and
+          // clamping to it would lose a scroll made while the lexer ran.
+          UIShell_TextEmbedExtent extent = uishell_text_embed_extent(&info, c->line_numbers);
+          c->content_dim = extent.content_dim;
           // Expanded, it scrolls with the document: only the part in the
           // viewport is built.
           if(c->expanded) { c->scroll.y = 0; }
@@ -6707,7 +6710,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
               if(y + row > c->scroll.y + code_height) { c->scroll.y = y + row - code_height; }
             }
             F32 advance = fnt_column_size_from_tag_size(rd_font_from_slot(RD_FontSlot_Code), rd_font_size());
-            F32 x = c->text_x + (c->tv.cursor.column-1)*advance;
+            F32 x = extent.text_x + (c->tv.cursor.column-1)*advance;
             if(x < c->scroll.x) { c->scroll.x = Max(0, x - advance*4); }
             if(x > c->scroll.x + dim_2f32(cr).x - advance*2) { c->scroll.x = x - dim_2f32(cr).x + advance*4; }
           }
@@ -6725,8 +6728,6 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
           UIShell_TextEmbedSignal sig = {0};
           UI_Parent(box) { sig = uishell_text_embed(&params, &c->tv, str8_lit("###rt_code")); }
           c->lines_built = sig.lines_built;
-          c->content_dim = sig.content_dim;
-          c->text_x = sig.text_x;
           if(ui_dragging(sig.base)) { rd_request_frame(); }
         }
         if(p->frame.label_above)
