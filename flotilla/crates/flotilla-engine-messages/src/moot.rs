@@ -26,10 +26,18 @@ pub struct Tells {
 
 /// The latest message seen that says one thing.
 #[derive(Debug)]
-pub struct Said {
+struct Said {
     name: String,
     admitted: u64,
     replaced: bool,
+}
+
+/// The latest open message seen that says each thing.
+#[derive(Debug, Default)]
+pub struct Told {
+    said: BTreeMap<(Address, Address), Said>,
+    /// What each of those messages says.
+    says: BTreeMap<String, (Address, Address)>,
 }
 
 impl Tells {
@@ -57,20 +65,31 @@ impl Tells {
         let same = subject.filter(|_| role == Some(STALL_JUDGE.name)).cloned().zip(convoy.clone());
         runs.then_some(Self { while_running: convoy, same, replaced: false })
     }
+}
 
-    /// Notes message `name`, admitted as `admitted`, among those `told` this sweep: the one of two
-    /// that say the same which the later replaces, and on whose authority.
-    pub fn spent(&self, name: &str, admitted: u64, told: &mut BTreeMap<(Address, Address), Said>) -> Option<(String, Address)> {
-        let same = self.same.clone()?;
-        let mut later = Said { name: name.to_owned(), admitted, replaced: self.replaced };
-        let earlier = told.remove(&same).map(|mut held| {
+impl Told {
+    /// Notes message `name`, admitted as `admitted`, which `tells`: the one of two that say the
+    /// same which the later replaces, and on whose authority.
+    pub fn note(&mut self, tells: &Tells, name: &str, admitted: u64) -> Option<(String, Address)> {
+        let same = tells.same.clone()?;
+        let mut later = Said { name: name.to_owned(), admitted, replaced: tells.replaced };
+        let earlier = self.said.remove(&same).filter(|held| held.name != name).map(|mut held| {
             if held.admitted > later.admitted {
                 std::mem::swap(&mut held, &mut later);
             }
+            self.says.remove(&held.name);
             held
         });
         let authority = same.0.clone();
-        told.insert(same, later);
+        self.says.insert(later.name.clone(), same.clone());
+        self.said.insert(same, later);
         earlier.filter(|earlier| earlier.replaced).map(|earlier| (earlier.name, authority))
+    }
+
+    /// Message `name` ended: it says nothing now.
+    pub fn forget(&mut self, name: &str) {
+        if let Some(same) = self.says.remove(name) {
+            self.said.remove(&same);
+        }
     }
 }

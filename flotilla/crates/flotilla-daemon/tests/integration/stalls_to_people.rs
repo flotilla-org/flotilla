@@ -1,7 +1,7 @@
 //! What a person's inbox holds about a crew that stopped, from a ladder ending at a named person:
 //! one message while the crew waits, and none once it works again or its convoy ends. Every test
 //! drives a real daemon as an operator, on virtual time.
-use std::time::Duration;
+use std::{future::Future, time::Duration};
 
 use flotilla_daemon_testkit::{
     daemon::{TestDaemon, NAMESPACE},
@@ -320,4 +320,80 @@ async fn what_an_ended_convoy_could_not_release_still_waits() {
     tokio::time::sleep(Duration::from_secs(600)).await;
     let left = inbox_holds(&fleet, 1).await;
     assert_eq!(left[0].message, "unreleased", "{left:#?}");
+}
+
+/// Admits `count` messages to the person, each about its own seat of `convoy`, a few at a time.
+async fn seats_wait(fleet: &TestDaemon, convoy: &str, count: usize) {
+    use futures::StreamExt;
+    let sent = (0..count).map(|seat| async move {
+        earlier_builds_message(fleet, &format!("seat-{seat}"), convoy, &format!("seat-{seat}"), "Escalated: a stop").await;
+    });
+    futures::stream::iter(sent).buffer_unordered(16).collect::<Vec<_>>().await;
+}
+
+/// What delivery reads for `change`, once everything it sets off is done.
+async fn delivery_reads(fleet: &TestDaemon, change: impl Future<Output = ()>) -> u64 {
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let before = fleet.loop_reads("Message");
+    change.await;
+    tokio::time::sleep(Duration::from_secs(60)).await;
+    let made = flotilla_schema::reads::counts_since(&fleet.loop_reads("Message"), &before);
+    made.values().map(|kind| kind.keyed + kind.index + kind.whole_kind + kind.rows).sum()
+}
+
+// Behaviour: what delivery reads for one change does not grow with the messages already waiting,
+// whether a message arrives or the convoy they are all about is written: with 2,000 waiting it
+// reads what it reads with ten.
+#[tokio::test(start_paused = true)]
+async fn one_change_costs_delivery_the_same_however_many_messages_wait() {
+    let mut costs = Vec::new();
+    for waiting in [10, 2_000] {
+        let resync = Duration::from_secs(7 * 24 * 60 * 60);
+        let fleet = TestDaemon::builder().agent("turn_delay_ms = 86400000").resync(resync).start().await;
+        let convoy = fleet.dispatch(catalog::CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
+        seats_wait(&fleet, &convoy, waiting).await;
+        let arrives = delivery_reads(&fleet, earlier_builds_message(&fleet, "one-more", &convoy, "one-more", "Escalated: a stop")).await;
+        let written = delivery_reads(&fleet, async {
+            let (namespace, name) = (Some(NAMESPACE.to_owned()), convoy.clone());
+            let renamed = fleet.execute(CommandAction::ConvoyRename { namespace, name, title: "Still running".into() }).await;
+            assert!(!matches!(renamed, CommandValue::Error { .. }), "{renamed:?}");
+        })
+        .await;
+        inbox_holds(&fleet, waiting + 1).await;
+        costs.push((arrives, written));
+    }
+    let [few, many] = costs[..] else { unreachable!("two fleets") };
+    assert!(few.0 > 0, "the arrival is read: {costs:?}");
+    assert!(many.0 <= few.0 + 20 && many.1 <= few.1 + 20, "the reads grow with what waits: {costs:?}");
+}
+
+// Behaviour: a convoy abandoned while the person answers its crew's question ends the question
+// once, whichever comes first, and nothing is logged as failed.
+#[tokio::test(start_paused = true)]
+async fn abandoning_a_crew_while_its_question_is_answered_ends_the_question_once() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let fleet = fleet().await;
+    let sockets = tempfile::Builder::new().prefix("sp-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let convoy = start(&fleet, "answered", "reporter ask=Which-way?").await;
+    let item = told(&fleet, "Which way?").await;
+    let address = format!("{}/message:{}", item.inbox, item.message);
+    let answer = invoke_verb(&socket, "message.answer", &address, json!({ "text": "Left." }));
+    let ((), (_, answered)) = tokio::join!(end(&fleet, &convoy, End::Abandoned), answer);
+    assert_ne!(answered["code"], json!("unauthorized"), "{answered}");
+    inbox_holds(&fleet, 0).await;
+    tokio::time::sleep(Duration::from_secs(600)).await;
+    let log = fleet.rows("message.log", "").await;
+    let text = |row: &flotilla_protocol::table::Row, field: &str| row.get(field).and_then(|value| value.as_str()).map(str::to_owned);
+    let ends: Vec<_> = log
+        .iter()
+        .filter(|entry| text(entry, "name").as_deref() == Some(&address))
+        .filter_map(|entry| text(entry, "to"))
+        .filter(|to| to == "Settled" || to == "Dropped")
+        .collect();
+    assert_eq!(ends.len(), 1, "{log:#?}");
+    let failed: Vec<_> = logs.lines().into_iter().filter(|line| line.contains("Refused") || line.contains("could not")).collect();
+    assert!(failed.is_empty(), "{failed:#?}");
 }
