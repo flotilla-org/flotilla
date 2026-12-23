@@ -1214,7 +1214,7 @@ async fn a_long_table_reads_through_mcp_in_bounded_pages() {
         tables::ANSWER_LIMIT,
         tools::Context,
     };
-    let (dir, daemon) = super::super::tests::empty_daemon().await;
+    let (_dir, daemon) = super::super::tests::empty_daemon().await;
     let create = async |name: &str, bytes: usize| {
         let meta = flotilla_resources::InputMeta::builder().name(name.into()).build();
         let spec = serde_json::from_value(json!({"display_name": "x".repeat(bytes)})).expect("a project spec");
@@ -1226,7 +1226,7 @@ async fn a_long_table_reads_through_mcp_in_bounded_pages() {
     }
     let sockets = flotilla_test_support::TestSocketDir::new();
     let socket = sockets.socket_path("tables.sock");
-    let listening = serve_main_socket(routed(&daemon, dir.path()), &socket);
+    let listening = serve_main_socket(routed(&daemon), &socket);
     let server = Server::new(SocketVerbs::new(socket, BTreeMap::new()), Context::default(), Caller::User);
     let read = async |arguments: Value| {
         let params = json!({"name": "table_read", "arguments": arguments});
