@@ -1,0 +1,83 @@
+# Prism overview adapter
+
+This crate joins the portable Wheelhouse overview to the shared Prism
+crates. It does not switch the ordinary Wheelhouse build to Prism. It lives
+in Wheelhouse because it reads Wheelhouse's overview, which Prism must not
+depend on, and in `crates/` because the C bridge (`wheelhouse-ffi`, feature
+`prism`) links it into the native client. The scripts that drive that client are in
+[tools/prism-overview](../../tools/prism-overview/README.md).
+
+* Wheelhouse owns the profile book, Binnacle membership and the
+  identities of occurrences. SpatialInputs projects those identities,
+  summary counts, child layout, activity and scatter axes once per
+  content revision and depth selection.
+* src/world.rs turns that projection and a per-window camera into geometry
+  and a hit map. src/cast.rs positions the children. A displayed generation
+  ties picking to the frame that reached the host.
+* src/tiles.rs keeps flat atlas rectangles and label extents out of
+  the spatial records. The two inputs share a worker and bounded
+  storage. src/targets.rs handles target reuse.
+* src/layer.rs is one window's worker and the image on screen. src/picks.rs
+  answers what is under a point of that image.
+
+## The seam
+
+Everything here builds and is tested on Linux, macOS and Windows, except
+src/metal.rs. A platform supplies a [`Host`](src/host.rs):
+
+| It supplies | Through | On the Mac |
+|---|---|---|
+| A device and queue | `open` | wgpu's Metal device |
+| A target to draw into | `target`, `view` | a wgpu texture |
+| When a target may be sampled | `finish` | after waiting for the GPU |
+| When a frame was shown | `show`, on the window's thread | the client is handed the `id<MTLTexture>` |
+| When the GPU has finished reading | dropping a `Lease` | the command buffer's completion handler |
+| A way to wake the window | the callback given to `Layer::open` | an application event |
+
+A Vulkan or DX12 host can allocate an image its own API can import, wrap it
+as a wgpu texture in `target`, and return from `finish` as soon as it has a
+fence or semaphore for the window to wait on. Picks and labels follow the
+image on screen. They move to a new image only when `show` says it was
+shown. A refused image is drawn again at the next submission.
+
+src/metal.rs also holds the C ABI of the native client (`wh_prism_*`,
+`wh_world_*`). Another client's bindings would call the same `Layer` methods.
+
+## Checks
+
+From the monorepo root run
+
+```sh
+cargo test --locked -p prism-overview
+cargo test --locked -p wheelhouse-core --lib overview
+cargo test --locked -p wheelhouse-core --test allocations
+cargo test --locked -p wheelhouse-ffi --features prism --lib overview
+cargo test --locked -p wheelhouse-ffi --features prism --test overview_allocations
+# On a Mac with Metal
+cargo test --locked -p prism-overview --lib -- --ignored --test-threads=1
+```
+
+The tests of the worker, its pool and its leases run on wgpu's noop device,
+which needs no graphics card. On a Mac the ignored tests repeat them on
+Metal. Only the comparison of rendered pixels needs a card everywhere.
+[check-prism.sh](../../ci/check-prism.sh) is what CI runs on a Mac. It also
+builds the client with Prism.
+
+The native window wiring, ordinary-host fallback, curved pages and
+interrupted camera transitions have separate acceptance checks in the
+[overview plan](../../docs/design/overview-rust.md).
+
+## Sleeping windows and renderer loss
+
+The layer calls the process-wide window wakeup after publishing a
+reply and after closing the reply channels. It never retains a pointer to
+a native window. Under pool pressure the last reader drops its texture
+reference before signalling the waiting observer. A disconnected worker
+leaves the native overview usable for the rest of that window's lifetime.
+A worker that stays alive without delivering anything cannot signal loss.
+
+The sleeping-host test waits for each notification, including pool
+exhaustion, final read completion and idle disconnect. The previous signed worker-loss replay used an intentionally
+terminating worker. Its driver and matching renderer are preserved at
+`58fd4fa` for comparison. The current adapter has no worker-exit switch.
+The automated disconnect check stops at the layer. It does not start the client.

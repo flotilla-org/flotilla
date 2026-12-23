@@ -30,6 +30,6 @@ the generation returned by requested_motion. A late result cannot
 replace a newer generation. Worker notifications cover delivery,
 disconnection and release of a busy target.
 
-The five-camera comparison in [observers.rs](src/native/world/observers.rs)
+The five-camera comparison in [observers.rs](src/world/observers.rs)
 uses one posed hierarchy. That fixture exercises shared geometry.
 Two open native windows currently use independent workers and target pools.

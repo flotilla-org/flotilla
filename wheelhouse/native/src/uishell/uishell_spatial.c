@@ -1,4 +1,4 @@
-// Native projective overview. See tools/prism-overview/README.md.
+// Native projective overview. See crates/prism-overview/README.md.
 typedef struct
 {
   Rng2F32 rect, label;
