@@ -9,3 +9,6 @@ platform(
     ],
     visibility = ["PUBLIC"],
 )
+
+# The linker for that target (toolchains//:cxx).
+export_file(name = "wasm-ld", visibility = ["PUBLIC"])

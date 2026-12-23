@@ -21,7 +21,7 @@ which defaults to the target's package (the project directory, as the
 project's workflows ran it).
 
 `srcs` are the files the command reads from the tree: a change to one of them
-selects the test (buck2/affected_tests.py's owner() query) and reruns it. The
+selects the test (buck2/affected_tests.py) and reruns it. The
 command reads them in place, in the checkout, so the test runs locally; making
 these tests' inputs a sandbox for remote execution is later work (#5004's
 remote-execution PR).
