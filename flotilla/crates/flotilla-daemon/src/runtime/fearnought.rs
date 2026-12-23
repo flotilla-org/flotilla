@@ -512,7 +512,10 @@ impl FearnoughtServers {
         let mut brief = self.brief(&record.brief).await?;
         self.tell(&mut brief, record, vessel, role).await;
         let id = format!("{}-brief", record.name);
-        self.state.feeder_runs.give(&thread, &id, Arc::default());
+        // With no session its thread is never watched, so nothing would read the run's end.
+        if record.agent_session.is_some() {
+            self.state.feeder_runs.give(&thread, &id, Arc::default());
+        }
         run(local, &thread, &id, &brief).await.inspect_err(|_| self.state.feeder_runs.gone(&thread))?;
         if let Some(session) = &record.agent_session {
             let sessions = Arc::clone(self.state.daemon.message_primitives().sessions());
@@ -606,6 +609,19 @@ impl FearnoughtServers {
         }
     }
 
+    /// Lets go of the runs of a feeder that ended, perhaps before its thread was ever watched.
+    fn forget_runs(&self, record: &FeederRecord) {
+        let Some(session) = &record.agent_session else { return };
+        match self.state.daemon.message_primitives().sessions().get(session) {
+            Ok(session) => {
+                if let Some((_, thread)) = session.as_ref().and_then(|session| session.state().identity()) {
+                    self.state.feeder_runs.gone(thread);
+                }
+            }
+            Err(error) => warn!(feeder = %record.name, %error, "an ended feeder's session could not be read for its runs"),
+        }
+    }
+
     /// Stops the vessel's server once it runs no feeder.
     async fn stop_if_idle(&self, record: &FeederRecord) -> Result<(), String> {
         let lock = self.lock(&record.vessel).await;
@@ -661,6 +677,7 @@ impl FeederProvider for FearnoughtServers {
     }
 
     async fn ended(&self, record: &FeederRecord) {
+        self.forget_runs(record);
         if let Err(error) = self.stop_if_idle(record).await {
             warn!(feeder = %record.name, %error, "the vessel's Fearnought server could not be stopped after its feeder ended");
         }
@@ -674,6 +691,7 @@ impl FeederProvider for FearnoughtServers {
             Err(error) if !place.running().await => warn!(feeder = %record.name, %error, "its server was already gone"),
             Err(error) => return Err(error),
         }
+        self.forget_runs(record);
         self.stop_if_idle(record).await
     }
 }
