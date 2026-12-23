@@ -1,6 +1,8 @@
 //! What a Described Table's rows are read within, and the request a source
 //! raises for its host to open the watch.
 
+use crate::percent::encoded;
+
 /// What a Described Table's rows are read within: a namespace, which every
 /// request needs (a request without one silently gets no rows), fixed
 /// `where` clauses and the values of the variables they name. There is no
@@ -105,7 +107,7 @@ pub struct VerbRequest {
 impl VerbRequest {
     /// `/verbs/{name}`, the name percent-encoded.
     pub fn path(&self) -> String {
-        format!("/verbs/{}", encode(&self.name))
+        format!("/verbs/{}", encoded(&self.name))
     }
 
     /// The invocation as JSON.
@@ -129,7 +131,7 @@ pub struct CommandRequest {
 impl CommandRequest {
     /// `/v1/commands/{command}`, the id percent-encoded.
     pub fn path(&self) -> String {
-        format!("/v1/commands/{}", encode(&self.command))
+        format!("/v1/commands/{}", encoded(&self.command))
     }
 }
 
@@ -150,7 +152,7 @@ pub struct WatchRequest {
 impl WatchRequest {
     /// `/tables/{table}/rows`, the table's name percent-encoded.
     pub fn path(&self) -> String {
-        format!("/tables/{}/rows", encode(&self.table))
+        format!("/tables/{}/rows", encoded(&self.table))
     }
 
     /// `watch&limit=10000&namespace=…&count=exact`, then a `values=…` for
@@ -163,18 +165,18 @@ impl WatchRequest {
         let mut query = format!(
             "watch&limit={}&namespace={}&count=exact",
             self.limit,
-            encode(self.scope.namespace())
+            encoded(self.scope.namespace())
         );
         let params = (self.values.iter().map(|v| ("values", v)))
             .chain(self.scope.wheres().iter().map(|c| ("scope", c)));
         for (name, value) in params {
-            query.push_str(&format!("&{name}={}", encode(value)));
+            query.push_str(&format!("&{name}={}", encoded(value)));
         }
         for (variable, value) in self.scope.bindings() {
-            query.push_str(&format!("&bind.{}={}", encode(variable), encode(value)));
+            query.push_str(&format!("&bind.{}={}", encoded(variable), encoded(value)));
         }
         for clause in &self.wheres {
-            query.push_str(&format!("&where={}", encode(clause)));
+            query.push_str(&format!("&where={}", encoded(clause)));
         }
         query
     }
@@ -183,18 +185,4 @@ impl WatchRequest {
     pub fn target(&self) -> String {
         format!("{}?{}", self.path(), self.query())
     }
-}
-
-/// `text` percent-encoded but for RFC 3986's unreserved characters.
-fn encode(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    for b in text.bytes() {
-        match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                out.push(b as char)
-            }
-            _ => out.push_str(&format!("%{b:02X}")),
-        }
-    }
-    out
 }

@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value as Json};
 
 use crate::message::Field;
+use crate::percent::decoded;
 
 /// Another subject each row is about, from the description's `about`: the
 /// address kind of what `field` holds. A row offers that kind's verbs as
@@ -83,21 +84,4 @@ impl Fill {
             .find(|(kind, _)| *kind == self.segment)
             .and_then(|(_, value)| decoded(value))
     }
-}
-
-/// A segment's value with its percent-encoding undone; `None` where that is
-/// not text.
-fn decoded(value: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut rest = value.bytes();
-    while let Some(byte) = rest.next() {
-        bytes.push(match byte {
-            b'%' => {
-                let mut digit = || char::from(rest.next()?).to_digit(16);
-                (digit()? * 16 + digit()?) as u8
-            }
-            other => other,
-        });
-    }
-    String::from_utf8(bytes).ok()
 }

@@ -31,11 +31,9 @@ pub struct FollowedView {
     pub state: u32,
     /// The followed slot's key.
     pub of: Text,
-    /// Empty when nothing is shown, as are title and draft.
+    /// Empty when nothing is shown, as is title.
     pub item: Text,
     pub title: Text,
-    /// What was typed for the item and not sent.
-    pub draft: Text,
     /// What is shown of what the item is about; without it, the item's own
     /// text shows.
     pub has_opens: u32,
@@ -117,7 +115,6 @@ pub unsafe extern "C" fn wheelhouse_followed(h: *mut WheelhouseCore, workspace: 
             of: Text::borrowed(of),
             item: Text::borrowed(selected.map_or("", |selected| &selected.item)),
             title: Text::borrowed(selected.map_or("", |selected| &selected.title)),
-            draft: Text::borrowed(selected.map_or("", |selected| h.sidebar.draft(&selected.item))),
             has_opens: opens.is_some() as u32,
             opens: opens.map_or_else(EntityView::empty, EntityView::of),
         }))

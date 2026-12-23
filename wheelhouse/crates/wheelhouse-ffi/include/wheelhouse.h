@@ -2218,11 +2218,9 @@ typedef struct {
   uint32_t state;
   // The followed slot's key.
   WheelhouseText of;
-  // Empty when nothing is shown, as are title and draft.
+  // Empty when nothing is shown, as is title.
   WheelhouseText item;
   WheelhouseText title;
-  // What was typed for the item and not sent.
-  WheelhouseText draft;
   // What is shown of what the item is about; without it, the item's own
   // text shows.
   uint32_t has_opens;

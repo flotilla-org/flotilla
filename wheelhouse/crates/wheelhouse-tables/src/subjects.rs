@@ -12,7 +12,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use binnacle_core::Key;
-use binnacle_described::{deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
+use binnacle_described::{decoded, deterministic_cbor, DescribedSource, HostRequest, Listing, Message, Related, Scope, Wire};
 use binnacle_format::Value;
 use wheelhouse_core::presentation::{KEY_CONVOY_HOME, KEY_CONVOY_NAME, KEY_CONVOY_PROJECT_REF, KEY_SUBJECT_NUMBER, KEY_SUBJECT_REPOSITORY};
 use wheelhouse_core::suggested_layout::default_primary_role;
@@ -538,7 +538,7 @@ impl<'a> Launch<'a> {
 /// The repository an address names, as its `repo:` segment has it
 /// (`forge:github/repo:org%2Fcleat/cr:5` is in `org/cleat`).
 fn repository(address: &str) -> Option<String> {
-    address.split('/').find_map(|segment| segment.strip_prefix("repo:")).and_then(decoded)
+    address.split('/').find_map(|segment| segment.strip_prefix("repo:")).and_then(decoded).filter(|repository| !repository.is_empty())
 }
 
 /// A change request's or issue's number, from its address's last segment
@@ -549,25 +549,6 @@ fn number(subject: &Subject) -> Option<&str> {
     }
     let (kind, number) = subject.address.rsplit('/').next()?.split_once(':')?;
     (kind == subject.kind && !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit())).then_some(number)
-}
-
-/// An address segment's value with its `%XX` escapes decoded, or `None`
-/// if an escape is malformed or decodes to other than UTF-8.
-fn decoded(value: &str) -> Option<String> {
-    let mut bytes = Vec::with_capacity(value.len());
-    let mut rest = value.bytes();
-    while let Some(byte) = rest.next() {
-        if byte != b'%' {
-            bytes.push(byte);
-            continue;
-        }
-        let hex = [rest.next()?, rest.next()?];
-        if !hex.iter().all(u8::is_ascii_hexdigit) {
-            return None;
-        }
-        bytes.push(u8::from_str_radix(std::str::from_utf8(&hex).ok()?, 16).ok()?);
-    }
-    String::from_utf8(bytes).ok().filter(|repository| !repository.is_empty())
 }
 
 /// Takes `row` from `key`'s entry of `index`, and the entry once it has
@@ -621,18 +602,4 @@ fn update(value: MetadataValue) -> MetadataValueUpdate {
 
 fn patch(subject: &Subject, set: BTreeMap<String, MetadataValueUpdate>, unset: Vec<String>) -> MetadataPatch {
     MetadataPatch { target: MetadataTarget::Entity(subject.entity()), source_id: SOURCE.into(), set, unset }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::decoded;
-
-    #[test]
-    fn escapes_decode_only_from_two_hex_digits() {
-        assert_eq!(decoded("flotilla-org%2Fcleat").as_deref(), Some("flotilla-org/cleat"));
-        assert_eq!(decoded("%e2%9c%93").as_deref(), Some("\u{2713}"));
-        for bad in ["a%+1", "a%2", "a%zz", "%ff", ""] {
-            assert_eq!(decoded(bad), None, "{bad}");
-        }
-    }
 }

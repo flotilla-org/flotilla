@@ -2048,7 +2048,8 @@ fn a_following_slot_reaches_c() {
         assert_eq!(wheelhouse_followed(h, id.into(), text("u:1"), followed.as_mut_ptr()), 1);
         let shown = followed.assume_init_ref();
         assert_eq!((shown.state, shown.has_opens), (WHEELHOUSE_FOLLOW_SHOWING, 0));
-        assert_eq!([shown.of, shown.item, shown.title, shown.draft].map(|t| t.read().unwrap()), ["u:0", "m:1", "Which file?", "that one"]);
+        assert_eq!([shown.of, shown.item, shown.title].map(|t| t.read().unwrap()), ["u:0", "m:1", "Which file?"]);
+        assert_eq!(wheelhouse_draft(h, text("m:1")).read().unwrap(), "that one");
         let plan = wheelhouse_slot_plan(h, id.into(), text("u:1"), text(""), &mut error);
         assert_eq!(((*plan).state, (*plan).recipe.content), (WHEELHOUSE_CONTENT_UPDATING, WHEELHOUSE_SLOT_TEXT));
         assert_eq!((*plan).recipe.text.read().unwrap(), "# Which file?");

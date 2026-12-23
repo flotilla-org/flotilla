@@ -1,8 +1,7 @@
 //! The link of an inbox: a list over Flotilla's `inbox` table
 //! (docs/core/sidebar-design/inbox.md).
-use binnacle_described::address_kind;
+use binnacle_described::{address_kind, encoded};
 
-use crate::described::encode;
 use crate::subjects::seat;
 
 const NAMESPACE: &str = "flotilla";
@@ -15,12 +14,12 @@ const VIEWS: [(&str, &str); 3] = [("Waiting", "waiting"), ("Set aside", "set asi
 pub fn link(address: &str) -> String {
     let mut link = format!("flotilla:/tables/inbox?namespace={NAMESPACE}&rows=list&sort=-state,-at");
     match address {
-        "" => link.push_str(&format!("&reader=to&empty={}", encode("Nothing is waiting on you."))),
-        _ => link.push_str(&format!("&where={}", encode(&format!("to == {}", serde_json::json!(address))))),
+        "" => link.push_str(&format!("&reader=to&empty={}", encoded("Nothing is waiting on you."))),
+        _ => link.push_str(&format!("&where={}", encoded(&format!("to == {}", serde_json::json!(address))))),
     }
     for (at, (label, value)) in VIEWS.iter().enumerate() {
         let label = if at == 0 && address.is_empty() { "Waiting on you" } else { label };
-        link.push_str(&format!("&tab={}", encode(&format!("state:{label}:{value}"))));
+        link.push_str(&format!("&tab={}", encoded(&format!("state:{label}:{value}"))));
     }
     link
 }
@@ -33,5 +32,5 @@ pub fn has_one(kind: &str, address: &str) -> bool {
 
 /// The link of what waits on the person reading it, for a summary of it.
 pub fn waiting() -> String {
-    format!("flotilla:/tables/inbox?namespace={NAMESPACE}&rows=list&sort=-at&reader=to&where={}", encode("state == \"waiting\""))
+    format!("flotilla:/tables/inbox?namespace={NAMESPACE}&rows=list&sort=-at&reader=to&where={}", encoded("state == \"waiting\""))
 }

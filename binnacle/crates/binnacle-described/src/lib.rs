@@ -19,6 +19,7 @@ mod keys;
 mod layout;
 mod listing;
 mod message;
+mod percent;
 mod scope;
 mod source;
 mod verbs;
@@ -32,6 +33,7 @@ pub use message::{
     Message, Row, RowsMessage, Schema, Subject, TableMessage, address_kind, decode_cbor_item,
     decode_json_line, encode_cbor_item, encode_json_line,
 };
+pub use percent::{decoded, encoded};
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
     Column, DescribedSource, Opening, PresentationRoutes, Received, ReceivedAll, Reference,
