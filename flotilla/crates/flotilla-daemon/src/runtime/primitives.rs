@@ -47,7 +47,11 @@ use flotilla_engine_messages::{
 use flotilla_inbox::{InboxBackend, Rules};
 use flotilla_messaging::TurnHeader;
 use flotilla_protocol::LifecycleReading;
-use flotilla_resources::lifecycle_reads::ChangeCursor;
+use flotilla_resources::{
+    attentions::{Attention, Attentions, Fact, Sender, Subject},
+    lifecycle_reads::ChangeCursor,
+    DeliveryRefusals, TerminalSessionSource,
+};
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
@@ -98,6 +102,8 @@ struct Deferral {
     until: Option<tokio::time::Instant>,
     /// The launch whose observation shows the refusals (#4795), once one was refused untyped.
     refused: Option<String>,
+    /// The convoy role a person was told refuses its turns (#5167), once one was.
+    told: Option<Subject>,
 }
 
 /// What collecting finished turns found.
@@ -148,6 +154,9 @@ pub(super) struct MessageDelivery {
     inflight: BTreeMap<String, InFlight>,
     /// The sessions, by delivery key, whose turns were refused untyped or failed, backing off.
     deferred: BTreeMap<String, Deferral>,
+    /// The convoy roles a person has been told refuse their turns, an earlier run of this daemon's
+    /// among them; none until the open attentions are first read.
+    refusing: Option<BTreeSet<Subject>>,
     /// Messages typed without confirmation, held so a pass never retypes them
     /// before the delivery hold runs out.
     held: TurnHolds,
@@ -332,6 +341,7 @@ impl MessageDelivery {
             sessions_seen: None,
             inflight: BTreeMap::new(),
             deferred: BTreeMap::new(),
+            refusing: None,
             held: TurnHolds::default(),
             held_turns: Vec::new(),
             written: flotilla_schema::reads::Written::new(),
@@ -498,7 +508,7 @@ impl MessageDelivery {
 
     /// Defers session `key`'s next turn: its turn was refused untyped, or failed.
     fn defer(&mut self, key: &str, why: &str) {
-        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None, refused: None });
+        let deferral = self.deferred.entry(key.to_owned()).or_insert(Deferral { attempts: 0, until: None, refused: None, told: None });
         deferral.attempts = deferral.attempts.saturating_add(1);
         let wait = REFUSED.delay(deferral.attempts);
         deferral.until = Some(tokio::time::Instant::now() + wait);
@@ -507,8 +517,9 @@ impl MessageDelivery {
 
     /// Session `key`'s turn was refused untyped (#4795): deferred as any refusal is, and shown on
     /// launch `launch`'s observation, so explain, the resume's answer and the crew's attention say
-    /// why its messages wait. A row of refusals long enough to need a person is logged once.
-    fn refuse(&mut self, key: &str, launch: &str, why: &str) {
+    /// why its messages wait. A row of refusals long enough to need a person is logged once, and told
+    /// to one (#5167).
+    async fn refuse(&mut self, key: &str, launch: &str, why: &str) {
         self.defer(key, why);
         if let Some(deferral) = self.deferred.get_mut(key) {
             deferral.refused = Some(launch.to_owned());
@@ -524,16 +535,69 @@ impl MessageDelivery {
         let now = self.state.daemon.clock().now();
         let mut refusals = None;
         terminals.observations().update(launch, |observation| {
-            let next = flotilla_resources::DeliveryRefusals::after(observation.delivery_refusals.as_ref(), now, why);
+            let next = DeliveryRefusals::after(observation.delivery_refusals.as_ref(), now, why);
             refusals = Some(next.clone());
             observation.delivery_refusals = Some(next);
         });
-        if let Some(refusals) = refusals.filter(|refusals| refusals.attempts == flotilla_resources::DeliveryRefusals::ATTENTION_AFTER) {
+        let Some(refusals) = refusals.filter(DeliveryRefusals::need_attention) else { return };
+        if refusals.attempts == DeliveryRefusals::ATTENTION_AFTER {
             warn!(
                 session = %key, %launch, attempts = refusals.attempts, since = %refusals.since, reason = %refusals.reason,
                 "every turn offered this session is refused untyped; its crew needs a person to clear the screen"
             );
         }
+        if let Err(error) = self.tell_refusals(key, &refusals).await {
+            warn!(session = %key, %error, "a person could not be told that a terminal refuses its turns; the next refusal tries again");
+        }
+    }
+
+    /// Tells a person, once for a row of refusals, that session `key`'s crew cannot be reached and why.
+    async fn tell_refusals(&mut self, key: &str, refusals: &DeliveryRefusals) -> Result<(), String> {
+        let Some((session, seat)) = self.seat(key) else { return Ok(()) };
+        if !self.refusing().await?.contains(&seat) {
+            let Subject::ConvoyRole { convoy, role } = seat.clone() else { return Ok(()) };
+            let fact = Fact::DeliveryHeld { session, convoy, role };
+            self.primitives.raise(&self.namespace, &Attention::new(fact, refusals.describe(key), refusals.since)).await?;
+            self.refusing.get_or_insert_default().insert(seat.clone());
+        }
+        if let Some(deferral) = self.deferred.get_mut(key) {
+            deferral.told = Some(seat);
+        }
+        Ok(())
+    }
+
+    /// The crew at `seat` took a turn, or its session is gone: what a person was told no longer holds.
+    async fn untell_refusals(&mut self, seat: Subject) {
+        let cleared = match self.refusing().await {
+            Ok(refusing) if !refusing.contains(&seat) => return,
+            Ok(_) => self.primitives.clear(&self.namespace, Sender::TurnRules, &seat).await,
+            Err(error) => Err(error),
+        };
+        match cleared {
+            Ok(()) => {
+                self.refusing.get_or_insert_default().remove(&seat);
+            }
+            Err(error) => warn!(?seat, %error, "the attention of a terminal that takes turns again could not be cleared"),
+        }
+    }
+
+    /// The seats a person has been told refuse their turns, read once from the open attentions.
+    async fn refusing(&mut self) -> Result<&BTreeSet<Subject>, String> {
+        if self.refusing.is_none() {
+            let open = self.primitives.open(&self.namespace, Some(Sender::TurnRules), None).await?;
+            self.refusing = Some(open.into_iter().map(|open| open.subject).collect());
+        }
+        Ok(self.refusing.get_or_insert_default())
+    }
+
+    /// The crew session typed into under delivery key `key`, and the convoy role it holds.
+    fn seat(&self, key: &str) -> Option<(String, Subject)> {
+        self.holders.values().filter(|holder| holder.launch.delivery_key() == key).find_map(|holder| {
+            let HeldLaunch::Terminal { terminal, .. } = &holder.launch else { return None };
+            let TerminalSessionSource::Agent { context, .. } = &terminal.spec.source else { return None };
+            let seat = Subject::ConvoyRole { convoy: context.convoy.clone(), role: terminal.spec.role.clone() };
+            Some((terminal.metadata.name.clone(), seat))
+        })
     }
 
     /// Launch `launch` took a turn, or no longer holds one to take: its refusals are no longer shown.
@@ -856,11 +920,16 @@ impl MessageDelivery {
             };
             collected.unheld |= !self.holders.values().any(|holder| holder.consumer.id == turn.consumer.id);
             match &outcome {
-                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why),
+                Ok(TerminalDeliveryOutcome::Deferred(why)) => self.refuse(&session, &turn.consumer.id, why).await,
                 Err(error) => self.defer(&session, error),
                 Ok(_) => {
-                    if let Some(launch) = self.deferred.remove(&session).and_then(|deferral| deferral.refused) {
-                        self.clear_refusals(&launch);
+                    let deferral = self.deferred.remove(&session);
+                    if let Some(launch) = deferral.as_ref().and_then(|deferral| deferral.refused.as_deref()) {
+                        self.clear_refusals(launch);
+                    }
+                    let told = deferral.and_then(|deferral| deferral.told);
+                    if let Some(seat) = told.or_else(|| self.seat(&session).map(|(_, seat)| seat)) {
+                        self.untell_refusals(seat).await;
                     }
                     collected.settled = true;
                 }
@@ -976,15 +1045,19 @@ impl MessageDelivery {
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
         // A session no longer held has no turn to retry.
         let held: BTreeSet<&str> = self.holders.values().map(|holder| holder.launch.delivery_key()).collect();
-        let mut released = Vec::new();
+        let (mut released, mut untold) = (Vec::new(), Vec::new());
         self.deferred.retain(|key, deferral| {
             let keep = held.contains(key.as_str());
             if !keep {
                 released.extend(deferral.refused.take());
+                untold.extend(deferral.told.take());
             }
             keep
         });
         released.iter().for_each(|launch| self.clear_refusals(launch));
+        for seat in untold {
+            self.untell_refusals(seat).await;
+        }
         async {
             let due: BTreeSet<&String> = self.open.pending_inboxes().filter_map(|inbox| self.inbox_holders.get(inbox)).flatten().collect();
             let due: Vec<&Holder> = due

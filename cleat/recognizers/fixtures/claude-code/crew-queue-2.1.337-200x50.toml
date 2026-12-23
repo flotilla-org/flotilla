@@ -1,0 +1,97 @@
+# Executable expectations for every recorded marker.
+# Recorded harness: Claude Code 2.1.337 (Opus 5.5) under flotilla crew settings at 200x50, with a
+# five-second Stop hook, for flotilla-org/flotilla#5167. `Press up to edit queued messages` is
+# the faint placeholder of an empty box whose messages wait in Claude Code's own queue: a
+# guarded send goes through and joins the queue. The same words typed are a draft.
+
+[[marker]]
+name = "empty"
+state = "idle"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "queued"
+state = "working"
+guards = ["composer[value='']"]
+contains = ["Queued · ctrl+enter to send now"]
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "queue"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "queued-two"
+state = "working"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "queue"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "queued-stop-hook"
+state = "working"
+guards = ["composer[value='']"]
+contains = ["running Stop hook"]
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "queue"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "queued-stop-hook-two"
+state = "working"
+guards = ["composer[value='']"]
+contains = ["running Stop hook"]
+[[marker.role]]
+role = "composer"
+value = ""
+[[marker.role]]
+role = "queue"
+value = ""
+[[marker.role]]
+role = "status"
+value = ""
+
+[[marker]]
+name = "drained"
+state = "done"
+guards = ["composer[value='']"]
+[[marker.role]]
+role = "composer"
+value = ""
+
+[[marker]]
+name = "placeholder-typed"
+state = "idle"
+guards = ["composer[value='Press up to edit queued messages']"]
+[[marker.role]]
+role = "composer"
+value = "Press up to edit queued messages"
+
+[[marker]]
+name = "delivered-over-typed"
+state = "done"
+guards = ["composer[value='']"]
+contains = ["● Epsilon"]
+[[marker.role]]
+role = "composer"
+value = ""
