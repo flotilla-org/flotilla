@@ -440,6 +440,21 @@ impl Drop for ProcessGroupGuard {
     }
 }
 
+/// Refuses, by name, a working directory no process can start in.
+pub fn check_working_directory(cwd: &Path) -> Result<(), String> {
+    // As `chdir` does, `<cwd>/.` resolves only through a directory this process may search.
+    match std::fs::metadata(cwd.join(".")) {
+        Ok(metadata) if metadata.is_dir() => Ok(()),
+        Ok(_) => Err(format!("cannot enter working directory {}: it is not a directory", cwd.display())),
+        Err(error) => Err(format!("cannot enter working directory {}: {error}", cwd.display())),
+    }
+}
+
+/// A failed spawn reads the same whether its program or its working directory is missing.
+pub(crate) fn spawn_error(error: std::io::Error, cwd: &Path) -> String {
+    check_working_directory(cwd).err().unwrap_or_else(|| error.to_string())
+}
+
 impl<G: CommandGuard> ProcessRunner<G> {
     async fn checked_command(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<tokio::process::Command, String> {
         self.guard.check(cmd, args, cwd).await?;
@@ -461,7 +476,7 @@ impl<G: CommandGuard> ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| spawn_error(e, cwd))?;
         #[cfg(unix)]
         let mut guard = ProcessGroupGuard::for_child(&child)?;
         let output = child.wait_with_output().await.map_err(|e| e.to_string())?;
@@ -609,7 +624,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| spawn_error(error, cwd))?;
         #[cfg(unix)]
         let mut guard = ProcessGroupGuard::for_child(&child)?;
         async fn drain(mut pipe: impl tokio::io::AsyncRead + Unpin) -> std::io::Result<Vec<u8>> {
@@ -720,7 +735,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| spawn_error(e, cwd))?;
         // The pipes are drained by their own tasks, which outlive a dropped
         // caller: a command cancelling after SIGTERM still writes its
         // diagnostics, and a closed pipe would kill it with SIGPIPE first.
@@ -756,12 +771,12 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stderr(std::process::Stdio::null());
         #[cfg(target_os = "linux")]
         dies_with_parent(&mut command);
-        let child = command.spawn().map_err(|error| error.to_string())?;
+        let child = command.spawn().map_err(|error| spawn_error(error, cwd))?;
         Ok(Box::new(TokioCommandProcess { child }))
     }
 
     async fn stream_lines(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<Box<dyn CommandLines>, String> {
-        Ok(Box::new(lines::ChildLines::spawn(self.checked_command(cmd, args, cwd).await?)?))
+        Ok(Box::new(lines::ChildLines::spawn(self.checked_command(cmd, args, cwd).await?, cwd)?))
     }
 
     async fn run_with_input(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel, input: &[u8]) -> Result<String, String> {
@@ -775,7 +790,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| spawn_error(e, cwd))?;
         #[cfg(unix)]
         let mut guard = ProcessGroupGuard::for_child(&child)?;
         // Stdin was requested as piped at spawn and has not been taken.
@@ -806,7 +821,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| spawn_error(error, cwd))?;
         let mut output = tokio::fs::File::create(destination).await.map_err(|error| error.to_string())?;
         tokio::io::copy(&mut child.stdout.take().expect("piped stdout"), &mut output).await.map_err(|error| error.to_string())?;
         let status = child.wait().await.map_err(|error| error.to_string())?;
@@ -823,7 +838,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .spawn()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| spawn_error(error, cwd))?;
         let mut input = tokio::fs::File::open(source).await.map_err(|error| error.to_string())?;
         // Stdin was requested as piped at spawn and has not been taken.
         let mut stdin = child.stdin.take().expect("piped stdin");
@@ -999,6 +1014,37 @@ mod tests {
         assert!(ProcessCommandRunner.same_filesystem(root.path(), &destination).await.expect("same device"));
         assert!(ProcessCommandRunner.same_filesystem(&root.path().join("missing"), &destination).await.is_err());
         assert!(ProcessCommandRunner.same_filesystem(root.path(), &root.path().join("missing")).await.is_err());
+    }
+
+    // Behaviour: a command that cannot start because of its working directory names that directory,
+    // however it is run; one whose program is missing does not blame the directory.
+    #[tokio::test]
+    async fn a_command_that_cannot_enter_its_working_directory_names_it() {
+        let root = tempfile::tempdir().expect("root");
+        let missing = root.path().join("never-made");
+        let file = root.path().join("file");
+        std::fs::write(&file, "").expect("file");
+        for cwd in [&missing, &file] {
+            let label = ChannelLabel::Default;
+            let runner = ProcessCommandRunner;
+            let refusals = [
+                runner.run("cargo", &[], cwd, &label).await.err(),
+                runner.run_with_timeout("cargo", &[], cwd, &label, Duration::from_secs(5)).await.err(),
+                runner.run_output_with_grace("cargo", &[], cwd, &label, Duration::from_secs(5)).await.err(),
+                runner.run_with_input("cargo", &[], cwd, &label, b"").await.err(),
+                runner.run_to_file("cargo", &[], cwd, &root.path().join("out")).await.err(),
+                runner.run_from_file("cargo", &[], cwd, &file).await.err(),
+                runner.spawn_long_lived("cargo", &[], cwd, &label).await.err(),
+                runner.stream_lines("cargo", &[], cwd, &label).await.err(),
+            ];
+            for refusal in refusals {
+                let refusal = refusal.expect("the command cannot start");
+                assert!(refusal.contains(&cwd.display().to_string()), "{refusal}");
+            }
+        }
+        let absent = ProcessCommandRunner.run("rigging-no-such-program", &[], root.path(), &ChannelLabel::Default).await;
+        let absent = absent.expect_err("the program is missing");
+        assert!(!absent.contains(&root.path().display().to_string()), "{absent}");
     }
 
     struct PanicLabeler;

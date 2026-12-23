@@ -42,14 +42,14 @@ pub(crate) struct ChildLines {
 
 impl ChildLines {
     /// Takes over `command`, configured by the runner, and starts it.
-    pub(crate) fn spawn(mut command: tokio::process::Command) -> Result<Self, String> {
+    pub(crate) fn spawn(mut command: tokio::process::Command, cwd: &std::path::Path) -> Result<Self, String> {
         let mut child = command
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::piped())
             .spawn()
-            .map_err(|error| error.to_string())?;
+            .map_err(|error| crate::spawn_error(error, cwd))?;
         #[cfg(unix)]
         let group = crate::ProcessGroupGuard::for_child(&child)?;
         // Spawn above requested both pipes; neither has been taken.

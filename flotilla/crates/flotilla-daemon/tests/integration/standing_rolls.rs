@@ -4,7 +4,7 @@
 
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix};
-use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
+use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction, StandingRoleHold, StandingRoleRow};
 use flotilla_resources::{
     Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoyPhase, Project, ProjectRepositorySpec, RepositoryKey, RepositorySpec, ResourceObject,
     WorkflowTemplate,
@@ -55,6 +55,11 @@ impl Standing {
     /// Declares the role on `repositories`, its coder chosen as `choice`, as project operations
     /// materialise it.
     pub(crate) async fn declare(&self, repositories: Vec<RepositoryKey>, choice: &str) {
+        self.declare_as(repositories, choice, None).await;
+    }
+
+    /// [`Self::declare`], presented as `presents_as`: a change to it drifts from what was admitted.
+    async fn declare_as(&self, repositories: Vec<RepositoryKey>, choice: &str, presents_as: Option<&str>) {
         let mut project = self.fleet.get::<Project>("fleet").await.expect("project").spec;
         project.repositories = repositories.iter().map(|key| ProjectRepositorySpec::builder().repo(key.clone()).build()).collect();
         self.fleet.apply::<Project>("fleet", project).await;
@@ -65,6 +70,7 @@ impl Standing {
             .placement_policy(self.kind.clone())
             .repositories(repositories)
             .agent_overrides(vec![choice.parse().expect("the dummy harness declares it")])
+            .maybe_presents_as(presents_as.map(str::to_owned))
             .build();
         let source = self.repository.key().to_string();
         let annotations: serde_json::Map<_, _> = [
@@ -153,6 +159,68 @@ impl Standing {
         message
     }
 
+    /// Where a crew with no repository starts on the role's host.
+    fn checkout_root(&self) -> std::path::PathBuf {
+        self.fleet.config_dir().parent().expect("the host's home").join("dev/flotilla-repos")
+    }
+
+    /// Puts a file where the crew's working directory is, keeping the directory aside.
+    fn block_checkout_root(&self) {
+        let root = self.checkout_root();
+        std::fs::rename(&root, root.with_extension("aside")).expect("set the directory aside");
+        std::fs::write(&root, "").expect("a file in its place");
+    }
+
+    fn restore_checkout_root(&self) {
+        let root = self.checkout_root();
+        std::fs::remove_file(&root).expect("remove the file");
+        std::fs::rename(root.with_extension("aside"), &root).expect("put the directory back");
+    }
+
+    /// The role's row, once `done`.
+    async fn role(&self, done: impl Fn(&StandingRoleRow) -> bool) -> StandingRoleRow {
+        let found = |set: &flotilla_protocol::ResultSet| {
+            set.rows.as_standing_roles().into_iter().flatten().find(|row| row.resource.name == ENSURE && done(row)).cloned()
+        };
+        let set = self.fleet.wait_query(flotilla_protocol::QueryId::StandingRoles { scope: None }, |set| found(set).is_some()).await;
+        found(&set).expect("the role's row")
+    }
+
+    /// The crew launches started in `convoy`, one entry for each start.
+    async fn launches(&self, convoy: &str) -> Vec<Vec<String>> {
+        let explain = CommandAction::QueryExplainConvoy { namespace: Some(NAMESPACE.into()), name: convoy.into() };
+        let CommandValue::ConvoyExplanation(explained) = self.fleet.execute(explain).await else { panic!("an explanation") };
+        explained.launches.into_iter().map(|launch| launch.launches).collect()
+    }
+
+    /// What the role's hold tells its person, if one waits.
+    async fn told(&self) -> Option<String> {
+        let CommandValue::PersonInbox(inbox) = self.fleet.execute(CommandAction::PersonInbox { namespace: Some(NAMESPACE.into()) }).await
+        else {
+            panic!("a person inbox")
+        };
+        inbox.items.into_iter().map(|item| item.body).find(|body| body.contains("3 consecutive launches failed"))
+    }
+
+    /// Rolls the role, whose crew chosen as `choice` runs in `convoy`, while its working directory
+    /// cannot be entered, until its failed launches stop it; then the directory is put back.
+    async fn stopped_by_failed_launches(&self, convoy: &str, choice: &str) {
+        self.block_checkout_root();
+        self.declare_as(Vec::new(), choice, Some("project")).await;
+        self.roll().await;
+        let stopped = self.role(|row| row.hold == Some(StandingRoleHold::RestartLimit)).await;
+        assert_eq!((stopped.strikes, stopped.convoy_ref.as_deref()), (3, Some(convoy)));
+        self.restore_checkout_root();
+    }
+
+    /// Asserts the role runs in `convoy` with no failed launch counted and nothing waiting.
+    async fn started_again(&self, convoy: &str) {
+        let running = self.role(|row| row.hold.is_none() && row.strikes == 0).await;
+        assert_eq!((running.last_failure, running.next_attempt), (None, None));
+        assert_eq!(self.told().await, None, "the hold no longer waits for a person");
+        self.one_open_convoy(convoy).await;
+    }
+
     /// Asserts the role is still the one convoy `convoy`, open.
     async fn one_open_convoy(&self, convoy: &str) {
         let convoys = self.convoys().await;
@@ -207,6 +275,77 @@ async fn a_roll_of_a_finished_crew_launches_it_again_in_its_convoy() {
     };
     standing.fleet.wait_row("the crew launched again", "agent_session", "", relaunched).await;
     standing.one_open_convoy(&convoy).await;
+}
+
+// Behaviour: a crew with no repository starts on a host that never held a checkout.
+#[tokio::test(start_paused = true)]
+async fn a_crew_with_no_repository_starts_on_a_host_that_never_held_a_checkout() {
+    let standing = Standing::start().await;
+    standing.declare(Vec::new(), FEEDER).await;
+    standing.active_convoy().await;
+    standing.identified_launch(&[]).await;
+}
+
+// Behaviour: a role whose launches failed three times stays stopped, whatever time passes. The
+// person is told what failed, by the directory that could not be entered, and the command that
+// starts it again, which a refused resume names too. That roll, with no change to apply, starts
+// the crew in the same convoy on its own thread, with no failure counted.
+#[tokio::test(start_paused = true)]
+async fn a_roll_starts_a_role_stopped_by_failed_launches_again_on_its_thread() {
+    let standing = Standing::start().await;
+    standing.declare(Vec::new(), FEEDER).await;
+    let convoy = standing.active_convoy().await;
+    let (first, thread) = standing.identified_launch(&[]).await;
+    standing.stopped_by_failed_launches(&convoy, FEEDER).await;
+
+    let command = format!("flotilla ensure roll {ENSURE}");
+    let told = standing.told().await.expect("the hold waits for a person");
+    let root = standing.checkout_root().display().to_string();
+    assert!(told.contains(&root) && told.contains(&command), "{told}");
+    let resume = CommandAction::ConvoyResume {
+        invocation: None,
+        namespace: Some(NAMESPACE.into()),
+        name: convoy.clone(),
+        prompt: "Carry on.".into(),
+        vessel: None,
+        role: None,
+        reopen: false,
+    };
+    let resumed = standing.fleet.execute(resume).await;
+    let CommandValue::Error { message: refused } = resumed else { panic!("a stopped crew takes no message: {resumed:?}") };
+    assert!(refused.contains(&command), "{refused}");
+
+    let launches = standing.launches(&convoy).await;
+    tokio::time::sleep(std::time::Duration::from_secs(60 * 60)).await;
+    assert_eq!(standing.launches(&convoy).await, launches, "nothing starts it but a person");
+
+    let rolled = standing.roll().await;
+    assert!(rolled.contains(&format!("relaunched convoy {convoy} in place as launch coder#5")), "{rolled}");
+    let (_, continued) = standing.identified_launch(&[first]).await;
+    assert_eq!(continued, thread, "the crew continues its thread");
+    standing.started_again(&convoy).await;
+}
+
+// Behaviour: a roll that also applies a changed declaration starts a stopped role again likewise.
+// Its crew runs in a terminal, whose failed launch names the directory as a feeder's does.
+#[tokio::test(start_paused = true)]
+async fn a_roll_onto_a_change_starts_a_role_stopped_by_failed_launches_again() {
+    let standing = Standing::start().await;
+    standing.declare(Vec::new(), TERMINAL).await;
+    let convoy = standing.active_convoy().await;
+    standing.stopped_by_failed_launches(&convoy, TERMINAL).await;
+    let told = standing.told().await.expect("the hold waits for a person");
+    assert!(told.contains(&standing.checkout_root().display().to_string()), "{told}");
+
+    standing.declare_as(Vec::new(), TERMINAL, Some("role")).await;
+    let rolled = standing.roll().await;
+    assert!(rolled.contains("presentation: ") && rolled.contains("coder#5"), "{rolled}");
+    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
+        vessel.spec.convoy_ref == convoy
+            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
+    };
+    standing.fleet.wait("the crew started again", ready).await;
+    standing.started_again(&convoy).await;
 }
 
 // Behaviour (#4957): a roll that changes a standing role's harness choice relaunches its crew in

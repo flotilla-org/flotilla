@@ -22,9 +22,9 @@ use flotilla_resources::convoy::engine::{launch_of, standing_name, RelaunchCause
 use flotilla_resources::relaunches::{CrewLaunch, CrewLaunchState};
 use flotilla_resources::standing_roles::{RunningValues, StandingRoles};
 use flotilla_resources::{
-    generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure, ConvoyEnsureSpec,
-    ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, ReadResourceObject, Repository, ResourceError, ResourceObject,
-    ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
+    ensure_roll_command, generation_changes, Clock, ControllerRetry, ControllerRetryDisposition, Convoy as ResourceConvoy, ConvoyEnsure,
+    ConvoyEnsureSpec, ConvoyPhase, FulfilmentKind, Host as ResourceHost, Project, ReadResourceObject, Repository, ResourceError,
+    ResourceObject, ResourceProvenance, WorkflowTemplate, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindQueried},
@@ -57,10 +57,21 @@ impl EnsureAdmissionRetry {
 /// What a role past the refusal limit needs before it is admitted again.
 const ADMISSION_REFUSED_NEEDS: &str = "a changed declaration or dependency, an acknowledgement, or reconcile-now";
 
-/// The reason a standing role's restart-limit hold gives its person: `failures` consecutive
-/// launches of its crew failed.
-pub fn restart_limit_reason(failures: u32) -> String {
-    format!("ensured convoy's crew failed; {failures} consecutive launches failed")
+/// The reason standing role `ensure`'s restart-limit hold gives its person: how many launches of
+/// its crew failed in a row, what failed last, and the command that starts it again, `restart`.
+fn restart_limit_reason(failures: u32, last_failure: Option<&str>, restart: &str) -> String {
+    let last = last_failure.map(|failure| format!("; the last: {}", failure.trim_end())).unwrap_or_default();
+    format!("ensured convoy's crew failed; {failures} consecutive launches failed{last}; once its cause is fixed, start it again with `{restart}`")
+}
+
+/// What a person runs to start held role `ensure` again: a roll relaunches the crew in its `open`
+/// convoy, and with none open the role is admitted a new one.
+fn restart_command(ensure: &str, open: bool) -> String {
+    if open {
+        ensure_roll_command(ensure)
+    } else {
+        format!("flotilla resource reconcile-now ConvoyEnsure {ensure}")
+    }
 }
 
 fn record_ensure_admission_retry(
@@ -395,7 +406,12 @@ impl EnsureReconciler {
             .await?
             .map(|refused| format!("DeclarationRefused: {refused}"))
             .or(drift)
-            .or_else(|| matches!(hold, Some(StandingHold::RestartLimit)).then(|| restart_limit_reason(reading.strikes)))
+            .or_else(|| {
+                matches!(hold, Some(StandingHold::RestartLimit)).then(|| {
+                    let restart = restart_command(&ensure.metadata.name, open.is_some());
+                    restart_limit_reason(reading.strikes, values.last_failure.as_deref(), &restart)
+                })
+            })
             .or(backing)
             .or_else(|| matches!(decision, Decision::BackOff { .. }).then(|| TERMINAL_FAILURE.to_owned()))
             .or_else(|| note.map(|note| note.failure));
@@ -615,6 +631,8 @@ impl EnsurePass<'_> {
     /// Applies a drifted declaration to the role's convoy in place (#4957): admission is prepared
     /// from the declaration now, written under the convoy's own name, and its crew relaunched under
     /// it. A declaration admission refuses leaves the convoy and its crew as they were.
+    /// A crew whose launch failed is relaunched whether or not the declaration drifted, waiting out
+    /// no backoff or hold, and its strikes start again from none: the operator decided to.
     pub async fn roll_convoy_ensure(&self, namespace: &str, name: &str) -> Result<String, String> {
         let _reconciliation = self.ensure_reconciliation.lock().await;
         self.reads.reached.at_least(&self.written.tokens()).await;
@@ -637,11 +655,14 @@ impl EnsurePass<'_> {
                 ensure.spec.project_ref
             ));
         }
-        if generation_changes(&ensure.spec, &convoy).is_empty() {
+        let launches = self.admission.crew_launches(&convoy).await?;
+        let failed = failed_launches(&convoy, &launches)?;
+        if failed.is_empty() && generation_changes(&ensure.spec, &convoy).is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
         let (ensure, admission) = self.admission.prepare(namespace, &ensure).await?;
-        let changes = generation_changes(&ensure.spec, &convoy);
+        let mut changes = generation_changes(&ensure.spec, &convoy);
+        changes.extend(failed.last().map(|end| format!("start again after {}", end.reason.as_deref().unwrap_or(TERMINAL_FAILURE))));
         if changes.is_empty() {
             return Ok(format!("ConvoyEnsure/{name} has no configuration drift"));
         }
@@ -652,6 +673,13 @@ impl EnsurePass<'_> {
             .collecting(self.admission.roll(namespace, &ensure, &convoy.metadata.name, admission, annotations, &changes))
             .await?;
         self.ensure_admission_retries.lock().await.remove(&(namespace.to_string(), name.to_string()));
+        if !failed.is_empty() {
+            // Folded first, so no later pass counts these ends into the new run.
+            let stored = self.standing_roles.get(name).await?.unwrap_or_default();
+            let values = failed.iter().fold(stored, |values, end| standing::fold(&values, end));
+            self.standing_roles.put(name, &standing::acknowledge(&values)).await?;
+            self.clear_ensure_attention(namespace, &ensure).await?;
+        }
         self.reads.reached.at_least(&self.written.tokens()).await;
         let rolled = self.reads.convoys.get(namespace, &convoy.metadata.name).await.map_err(|error| error.to_string())?;
         self.observe_ensure_config_drift(namespace, &ensure, &rolled).await?;
@@ -828,7 +856,7 @@ impl EnsurePass<'_> {
             }
             return self.restart_absent_ensured_convoy(namespace, ensure, now).await;
         };
-        let (reading, attention, _) = self.standing_reading(namespace, ensure, Some(&held_on), false, values, now, force_now).await?;
+        let (reading, attention, values) = self.standing_reading(namespace, ensure, Some(&held_on), false, values, now, force_now).await?;
         match reading.decision {
             Decision::Running => return Ok(None),
             Decision::Held { raise } => {
@@ -836,7 +864,9 @@ impl EnsurePass<'_> {
                     return Ok(None);
                 }
                 // Raised once, as the hold begins; one on its backing earlier is another episode.
-                self.raise_ensure_attention(ensure, &held_on, &restart_limit_reason(reading.strikes), now).await?;
+                let restart = restart_command(&ensure.metadata.name, false);
+                let reason = restart_limit_reason(reading.strikes, values.last_failure.as_deref(), &restart);
+                self.raise_ensure_attention(ensure, &held_on, &reason, now).await?;
                 return Ok(Some(format!("ConvoyEnsure/{} exhausted restart budget", ensure.metadata.name)));
             }
             Decision::BackOff { .. } | Decision::Admit => {}
@@ -909,7 +939,9 @@ impl EnsurePass<'_> {
                     return Ok(None);
                 }
                 let began = failed.last().map_or(now, |end| end.finished_at);
-                self.raise_ensure_attention(ensure, held_on, &restart_limit_reason(reading.strikes), began).await?;
+                let restart = restart_command(&ensure.metadata.name, true);
+                let reason = restart_limit_reason(reading.strikes, values.last_failure.as_deref(), &restart);
+                self.raise_ensure_attention(ensure, held_on, &reason, began).await?;
                 return Ok(Some(format!("ConvoyEnsure/{} exhausted restart budget", ensure.metadata.name)));
             }
             Decision::BackOff { until } => {
@@ -1100,7 +1132,7 @@ impl EnsurePass<'_> {
             role: ensure.spec.role.clone(),
             convoy: convoy.metadata.name.clone(),
         };
-        let reason = format!("ConfigDrift: {}; run flotilla ensure roll {}", changes.join("; "), ensure.metadata.name);
+        let reason = format!("ConfigDrift: {}; run {}", changes.join("; "), ensure_roll_command(&ensure.metadata.name));
         // A convoy's drift is one episode from its admission: a person who acknowledged it
         // answered every change to its declaration since.
         self.attentions.raise(namespace, &Attention::new(fact, reason, convoy.metadata.creation_timestamp)).await
