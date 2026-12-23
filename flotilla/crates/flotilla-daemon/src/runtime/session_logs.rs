@@ -179,6 +179,10 @@ impl CrewLaunch {
         let (home, log) = ran(record.facts.as_ref().and_then(|facts| facts.agent.as_ref()))?;
         Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
     }
+
+    pub(super) fn log(&self) -> &'static dyn SessionLog {
+        self.log
+    }
 }
 
 /// The home and the session log of the harness `agent` recorded a launch ran.
@@ -442,10 +446,10 @@ struct Crew {
 
 /// Where a crew's transcript and memory files are read from.
 #[derive(Clone)]
-struct Source {
-    files: Arc<dyn VesselFiles>,
-    home: PathBuf,
-    log: &'static dyn SessionLog,
+pub(super) struct Source {
+    pub(super) files: Arc<dyn VesselFiles>,
+    pub(super) home: PathBuf,
+    pub(super) log: &'static dyn SessionLog,
 }
 
 /// The running crews' logs this daemon ships, and the table they are read in.
@@ -698,7 +702,7 @@ impl Shippers {
 
 /// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
 /// cannot follow a file.
-async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+pub(super) async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
     let access = match state.ssh_host.get(&launch.environment) {
         Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
         None => None,
@@ -916,7 +920,7 @@ impl SessionLogReader {
     }
 }
 
-fn stream_key(harness: &str, thread: &str) -> Result<StreamKey, String> {
+pub(super) fn stream_key(harness: &str, thread: &str) -> Result<StreamKey, String> {
     StreamKey::new(harness, ThreadId::new(thread)?)
 }
 

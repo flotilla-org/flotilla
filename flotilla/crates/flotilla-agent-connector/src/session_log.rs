@@ -4,7 +4,12 @@
 //! A log is shipped as one stream per thread, keyed by the harness and the thread's id alone, so a
 //! later session resuming the thread keeps appending to the same stream.
 
-use std::{collections::BTreeSet, fmt};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt,
+};
+
+use chrono::{DateTime, Utc};
 
 use crate::memory::MemoryTree;
 
@@ -245,6 +250,61 @@ pub fn push_turn(turns: &mut Vec<Turn>, speaker: Speaker, text: &str, at: Option
     }
 }
 
+/// What became of a prompt typed into the harness.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PromptFate {
+    /// It waits behind the turn under way.
+    Queued,
+    /// It is in the conversation: a turn of its own, or part of the one under way.
+    TakenUp {
+        /// It waited in the queue first.
+        queued: bool,
+    },
+    /// It left the queue without being taken up.
+    Withdrawn,
+}
+
+/// One prompt's fate, as one line of a transcript records it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptRecord {
+    pub fate: PromptFate,
+    pub text: String,
+    /// When the harness wrote it, where it did.
+    pub at: Option<DateTime<Utc>>,
+}
+
+impl PromptRecord {
+    /// Whether this is the prompt `typed`: the same text but for whitespace and control
+    /// characters, which a composer rewrites.
+    pub fn is(&self, typed: &str) -> bool {
+        self.joins(&[typed]).is_some()
+    }
+
+    /// The indexes of those of `texts` that, joined in order, are this prompt; none where no
+    /// joining of them is.
+    pub fn joins(&self, texts: &[impl AsRef<str>]) -> Option<Vec<usize>> {
+        let prompt = kept(&self.text);
+        let texts: Vec<String> = texts.iter().map(|text| kept(text.as_ref())).collect();
+        // Where a joining may have reached: how much of the prompt, by which text.
+        let mut reached = BTreeMap::from([(0, Vec::new())]);
+        for (index, text) in texts.iter().enumerate().filter(|(_, text)| !text.is_empty()) {
+            let joined: Vec<_> = reached
+                .iter()
+                .filter(|(at, _)| prompt[**at..].starts_with(text.as_str()))
+                .map(|(at, by): (&usize, &Vec<usize>)| (at + text.len(), by.iter().copied().chain([index]).collect()))
+                .collect();
+            for (at, by) in joined {
+                reached.entry(at).or_insert(by);
+            }
+        }
+        reached.remove(&prompt.len()).filter(|by| !by.is_empty())
+    }
+}
+
+fn kept(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace() && !c.is_control()).collect()
+}
+
 /// One harness version's session log.
 pub trait SessionLog: Send + Sync {
     fn files(&self) -> &'static [LogFilePattern];
@@ -253,6 +313,11 @@ pub trait SessionLog: Send + Sync {
     /// or its finished lines from any line start), in order. A line this version's format does not
     /// read as a turn is passed over.
     fn turns(&self, transcript: &[u8]) -> Vec<Turn>;
+    /// What one finished `line` of the transcript says became of a prompt, for a harness that
+    /// [records them](SessionLogs::records_prompts).
+    fn prompt(&self, _line: &[u8]) -> Option<PromptRecord> {
+        None
+    }
     /// The files a resume of `thread` needs back under the harness home, by their names there.
     fn restore_set(&self, thread: &ThreadId, home: &dyn HomeFiles) -> BTreeSet<String> {
         log_set(self.files(), thread, &home.paths())
@@ -303,4 +368,9 @@ pub trait SessionLogs: Send + Sync {
     /// The log of the newest version recorded: what a log whose version is no longer known, such
     /// as a shipped one whose launch is gone, is read as.
     fn latest(&self) -> &'static dyn SessionLog;
+    /// Whether the transcript is what tells that this harness took up a prompt typed into its
+    /// terminal, rather than its hooks and screen.
+    fn records_prompts(&self) -> bool {
+        false
+    }
 }

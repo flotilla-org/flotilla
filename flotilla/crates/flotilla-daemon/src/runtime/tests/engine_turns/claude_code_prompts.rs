@@ -1,0 +1,346 @@
+//! Turns typed into Claude Code, against what the real harness recorded as prompts were typed into
+//! it: its hooks reach the daemon through request dispatch, and its transcript's lines land in the
+//! crew's home, each at its recorded pace on virtual time.
+
+use std::{collections::VecDeque, io::Write as _};
+
+use chrono::{DateTime, TimeDelta};
+use serde_json::Value;
+
+use super::*;
+
+const HOLD: Duration = Duration::from_secs(5 * 60);
+
+struct Event {
+    at: DateTime<Utc>,
+    /// A hook's event, a queue operation, or a line's type and, for a prompt, its source.
+    what: String,
+    hook: Option<Value>,
+    line: Option<Value>,
+}
+
+/// A crew whose Claude Code plays back one recorded scenario.
+struct Playback {
+    crew: EngineCrew,
+    pool: Arc<KeyedPool>,
+    home: TempDir,
+    agent: flotilla_resources::terminal_records::AgentLaunch,
+    events: VecDeque<Event>,
+    /// How far virtual time is from the recording's.
+    shift: TimeDelta,
+    hooks: flotilla_agent::SharedAgentStateStore,
+    delivery: tokio::task::JoinHandle<()>,
+}
+
+impl Playback {
+    async fn of(scenario: &str) -> Self {
+        let fixture: Value =
+            serde_json::from_str(include_str!("../../../../../flotilla-connector-claude-code/tests/fixtures/prompts-2.1.354.json"))
+                .expect("the recording");
+        let events: VecDeque<Event> = fixture["scenarios"][scenario]
+            .as_array()
+            .expect("a recorded scenario")
+            .iter()
+            .map(|event| {
+                let (hook, line) = (event.get("hook").cloned(), event.get("line").cloned());
+                let what = match (&hook, &line) {
+                    (Some(hook), _) => hook["hook_event_name"].as_str().expect("a hook event").to_owned(),
+                    (_, Some(line)) => {
+                        let source = line["operation"].as_str().or(line["promptSource"].as_str());
+                        source.or(line["type"].as_str()).expect("a line's type").to_owned()
+                    }
+                    _ => panic!("neither a hook nor a line: {event}"),
+                };
+                Event { at: event["at"].as_str().expect("a time").parse().expect("a time"), what, hook, line }
+            })
+            .collect();
+        // The screen looks busy throughout, which is evidence of nothing.
+        let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
+        pool.inner
+            .add_sessions(vec![ProviderTerminalSession::builder()
+                .session_name("agent".into())
+                .status(TerminalStatus::Running)
+                .screen_activity(ScreenActivity::Active)
+                .build()])
+            .await;
+        let home = TempDir::new().expect("a harness home");
+        let agent = flotilla_resources::terminal_records::AgentLaunch {
+            home: Some(home.path().to_string_lossy().into_owned()),
+            version: fixture["version"].as_str().map(str::to_owned),
+            ..agent_launch("claude-code")
+        };
+        let crew = engine_crew_running(&agent, pool.clone()).await;
+        let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
+        let shift = crew.now() - events[0].at;
+        Self { crew, pool, home, agent, events, shift, hooks: flotilla_agent::shared_in_memory_agent_state_store(), delivery }
+    }
+
+    /// Plays on through the next event that is `what`.
+    async fn play_through(&mut self, what: &str) {
+        loop {
+            let event = self.events.pop_front().unwrap_or_else(|| panic!("no {what} is left in the recording"));
+            match (event.at + self.shift - self.crew.now()).to_std() {
+                Ok(wait) => tokio::time::sleep(wait).await,
+                Err(_) => self.shift = self.crew.now() - event.at,
+            }
+            if let Some(hook) = &event.hook {
+                self.hook(hook).await;
+            }
+            if let Some(line) = &event.line {
+                self.write(line);
+            }
+            if event.what == what {
+                break;
+            }
+        }
+        self.settle().await;
+    }
+
+    async fn hook(&self, payload: &Value) {
+        let native = payload["hook_event_name"].as_str().expect("a hook event");
+        let event: String =
+            native.chars().flat_map(|c| c.is_uppercase().then_some('-').into_iter().chain(c.to_lowercase())).skip(1).collect();
+        send_hook(&self.crew.daemon, &self.hooks, "claude-code", &event, payload).await;
+    }
+
+    /// Appends `line` to its session's transcript, its times moved to virtual time.
+    fn write(&self, line: &Value) {
+        let mut line = line.clone();
+        for time in ["/timestamp", "/attachment/timestamp"] {
+            if let Some(at) = line.pointer_mut(time) {
+                let recorded: DateTime<Utc> = at.as_str().expect("a time").parse().expect("a time");
+                *at = (recorded + self.shift).to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
+            }
+        }
+        let project = self.home.path().join("projects/-workspace");
+        fs::create_dir_all(&project).expect("the project directory");
+        let transcript = project.join(format!("{}.jsonl", line["sessionId"].as_str().expect("a session")));
+        let mut transcript = fs::File::options().create(true).append(true).open(transcript).expect("the transcript");
+        writeln!(transcript, "{line}").expect("a transcript line");
+    }
+
+    /// Lets what was just played reach delivery.
+    async fn settle(&self) {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
+
+    async fn typed(&self) -> Vec<String> {
+        self.pool.inner.delivered.lock().await.iter().map(|(_, text, _)| text.clone()).collect()
+    }
+
+    /// The operator sends message `name`, and flotilla types it.
+    async fn send(&self, name: &str, body: &str) {
+        let before = self.typed().await.len();
+        self.crew.send(name, "principal:operator", MessageRelation::Supervisor, body).await;
+        self.settle().await;
+        assert_eq!(self.typed().await[before..], [format!("[from the operator (supervisor)]\n\n{body}")], "{name} is typed once");
+    }
+
+    async fn stop_daemon(&mut self) {
+        assert!(self.crew.state.delivery_stop.settle(Duration::from_secs(10)).await, "delivery answers the stop");
+        (&mut self.delivery).await.expect("delivery ends at the stop");
+    }
+
+    async fn start_daemon(&mut self) {
+        self.delivery = tokio::spawn(self.crew.restarted_delivery().run(Arc::default()));
+        self.settle().await;
+    }
+
+    /// The crew's next launch, on the same host over the same home, in a pool session of its own.
+    fn relaunch(&self) -> String {
+        self.pool.accepted.lock().expect("keys").clear();
+        let next = request_crew_session(&self.crew.daemon, &self.crew.profile, "claude-code", &self.crew.convoy, "agent");
+        run_crew_session(&self.crew.daemon, &self.agent, &next, "agent");
+        next
+    }
+
+    async fn received_by(&self, name: &str) -> Option<String> {
+        let message = self.crew.primitives.view_to(NAMESPACE, &self.crew.receiver(), name).await.expect("message view")?;
+        message.object.status?.resolved_receiver.map(|receiver| receiver.crew_id)
+    }
+}
+
+impl Drop for Playback {
+    fn drop(&mut self) {
+        self.delivery.abort();
+    }
+}
+
+// The first prompt creates the transcript; the second finds one that holds its text already.
+#[tokio::test(start_paused = true)]
+async fn a_message_to_an_idle_crew_is_received_at_once_by_its_own_prompt() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    for name in ["first", "same-text-again"] {
+        crew.send(name, "Idle message 1.").await;
+        assert!(!crew.crew.delivered(name).await, "{name}: nothing is recorded of it yet");
+        assert_eq!(crew.crew.session_status().delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
+        crew.play_through("UserPromptSubmit").await;
+        assert!(crew.crew.delivered(name).await, "{name} is received");
+        crew.play_through("Stop").await;
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_queued_behind_a_tool_call_is_received_only_as_it_enters_the_turn() {
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("first", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.send("second", "Waiting message 2.").await;
+    crew.play_through("enqueue").await;
+    crew.play_through("PostToolUse").await;
+    for name in ["first", "second"] {
+        assert!(!crew.crew.delivered(name).await, "{name}: its prompt submit, the turn's tool call and a busy screen prove nothing");
+    }
+    crew.play_through("attachment").await;
+    assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("second").await), (true, false));
+    crew.play_through("attachment").await;
+    assert!(crew.crew.delivered("second").await);
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+// A turn that calls no tool ends before it takes a message up. A long one outlives the hold, which
+// bounds only a message the transcript does not show queued.
+#[tokio::test(start_paused = true)]
+async fn a_message_queued_until_the_turn_ends_is_received_as_it_gets_a_turn() {
+    let mut crew = Playback::of("taken_up_at_turn_end").await;
+    crew.play_through("UserPromptSubmit").await;
+    crew.send("waiting", "Waiting message 3.").await;
+    crew.play_through("enqueue").await;
+    tokio::time::sleep(2 * HOLD).await;
+    crew.play_through("Stop").await;
+    assert!(!crew.crew.delivered("waiting").await, "the end of the turn it waits behind proves nothing");
+    crew.play_through("queued").await;
+    assert!(crew.crew.delivered("waiting").await);
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
+// The launch ends with the message queued: killed with its daemon running, or in a roll that first
+// stops the daemon.
+#[tokio::test(start_paused = true)]
+async fn a_message_never_taken_up_goes_to_the_next_launch() {
+    for roll in [false, true] {
+        let mut crew = Playback::of("killed_while_queued_then_resumed").await;
+        crew.play_through("PreToolUse").await;
+        crew.send("lost", "Waiting message 8.").await;
+        crew.play_through("enqueue").await;
+        if roll {
+            crew.stop_daemon().await;
+        }
+        engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
+        if roll {
+            crew.start_daemon().await;
+        }
+        crew.settle().await;
+        assert_eq!(crew.crew.phase("lost").await, Some(MessagePhase::Deliverable), "roll {roll}: it waits for a launch");
+        assert_eq!(agent_session_live(&crew.crew.daemon, &crew.crew.launch), Some(false), "roll {roll}: the launch's session ends");
+        let next = crew.relaunch();
+        crew.play_through("SessionStart").await;
+        assert_eq!(crew.typed().await.len(), 2, "roll {roll}: typed once more, to the next launch");
+        assert!(!crew.crew.delivered("lost").await, "roll {roll}: the resumed transcript still shows only that it was queued");
+        crew.play_through("typed").await;
+        assert_eq!(crew.received_by("lost").await, Some(next), "roll {roll}");
+        assert_eq!(crew.typed().await.len(), 2, "roll {roll}");
+    }
+}
+
+// Each was typed as a turn of its own, which the next daemon must not take for one turn unseen.
+#[tokio::test(start_paused = true)]
+async fn messages_still_queued_across_a_daemon_restart_are_typed_once() {
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("first", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.send("second", "Waiting message 2.").await;
+    crew.play_through("enqueue").await;
+    crew.stop_daemon().await;
+    assert!(!crew.crew.delivered("first").await, "a stop is no evidence");
+    tokio::time::sleep(2 * HOLD).await;
+    crew.crew.send("new", "principal:operator", MessageRelation::Supervisor, "A message no daemon typed yet.").await;
+    crew.start_daemon().await;
+    crew.play_through("PostToolUse").await;
+    assert!(!crew.crew.delivered("first").await && !crew.crew.delivered("second").await);
+    crew.play_through("Stop").await;
+    assert!(crew.crew.delivered("first").await && crew.crew.delivered("second").await);
+    assert!(!crew.crew.delivered("new").await);
+    let typed = crew.typed().await;
+    assert_eq!(typed.len(), 3, "{typed:?}");
+    assert!(typed[2].ends_with("A message no daemon typed yet.") && !typed[2].contains("Waiting"), "{typed:?}");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_while_no_daemon_ran_is_received_by_the_next() {
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("waiting", "Waiting message 1.").await;
+    crew.stop_daemon().await;
+    crew.play_through("attachment").await;
+    assert!(!crew.crew.delivered("waiting").await);
+    crew.start_daemon().await;
+    assert!(crew.crew.delivered("waiting").await);
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
+// Delivery learns of the launch's end only once its vessel, and the transcript in it, are gone.
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log() {
+    use flotilla_session_log_shipper::{spawn, Follow, Settings, Stream};
+
+    let mut crew = Playback::of("absorbed_mid_turn").await;
+    let store: Arc<dyn object_store::ObjectStore> = Arc::new(object_store::memory::InMemory::new());
+    let _ = crew.crew.state.session_log_stores.set(vec![("memory".into(), Arc::clone(&store))]);
+    crew.play_through("PreToolUse").await;
+    crew.send("waiting", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.delivery.abort();
+    crew.play_through("attachment").await;
+
+    let thread = crew.crew.primitives.sessions().get(&crew.crew.launch).expect("read").expect("its session");
+    let thread = flotilla_agent_connector::ThreadId::new(thread.state().identity().expect("identified").1).expect("a thread");
+    let log = flotilla_protocol::agent_choice::session_log("claude-code", "2.1.354").expect("its log");
+    let files = Arc::new(crate::runtime::session_logs::AgentFiles(Arc::new(
+        flotilla_environment::environment::host_direct::HostVesselAgent::new(Arc::new(ProcessCommandRunner)),
+    )));
+    let follow = Follow::new(files, crew.home.path(), log.files(), thread.clone());
+    let key = flotilla_agent_connector::StreamKey::new("claude-code", thread).expect("a stream key");
+    let stream = Stream::open(store, key, &crew.crew.launch, 1 << 16).await.expect("open the stream");
+    spawn(stream, Arc::new(follow), Settings::default()).close().await.expect("ship the log");
+    fs::remove_dir_all(crew.home.path().join("projects")).expect("the vessel goes");
+
+    let mut delivery = crew.crew.delivery();
+    passes(&mut delivery, 10).await;
+    engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "its vessel went");
+    passes(&mut delivery, 20).await;
+    assert_eq!(crew.received_by("waiting").await, Some(crew.crew.launch.clone()));
+    assert_eq!(crew.typed().await.len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_out() {
+    let mut crew = Playback::of("taken_back").await;
+    crew.play_through("PreToolUse").await;
+    crew.send("taken-back", "Taken back 1.").await;
+    crew.play_through("popAll").await;
+    crew.play_through("Stop").await;
+    tokio::time::sleep(HOLD / 2).await;
+    assert!(!crew.crew.delivered("taken-back").await);
+    assert_eq!(crew.typed().await.len(), 1, "held first");
+    tokio::time::sleep(HOLD).await;
+    assert_eq!(crew.typed().await.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_message_whose_transcript_cannot_be_read_is_neither_received_nor_typed_again() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    crew.send("unknown", "Idle message 1.").await;
+    fs::write(crew.home.path().join("projects"), "not a directory").expect("an unreadable home");
+    for event in std::mem::take(&mut crew.events).iter().filter_map(|event| event.hook.as_ref()) {
+        crew.hook(event).await;
+    }
+    tokio::time::sleep(3 * HOLD).await;
+    assert!(!crew.crew.delivered("unknown").await);
+    assert_eq!(crew.typed().await.len(), 1);
+    assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "its hold is shown");
+}
