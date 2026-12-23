@@ -12,16 +12,12 @@
 #define RichCheck(condition, label) do { if(!(condition)) { fprintf(stderr, "FAIL rich text: %s (line %d)\n", label, __LINE__); d->failures++; } \
                                          else { fprintf(stderr, "PASS rich text: %s\n", label); } } while(0)
 
-// Layout's share of a 60 Hz frame (16.7 ms) at the 95th percentile: a
-// quarter in an optimized build. CI's builds are unoptimized, Rust's parley
-// included, and about twelve times slower there: a frame.
-#if BUILD_DEBUG
-# define UISHELL_RT_DIAG_LAYOUT_BUDGET_US 16700
-# define UISHELL_RT_DIAG_LAYOUT_MAX_US max_U64
-#else
-# define UISHELL_RT_DIAG_LAYOUT_BUDGET_US 4175
-# define UISHELL_RT_DIAG_LAYOUT_MAX_US 16700
-#endif
+// Layout's budget counts the work, Blocks laid out, not the time it takes:
+// a busy runner's wall clock failed unrelated pull requests (#5156). A frame
+// that scrolls three lines lays out the Blocks that come into view, and the
+// whole scroll lays out each Block at most once. The times are printed, not
+// checked: a slower layout of each Block is not caught here.
+#define UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95 4
 
 internal int
 uishell_rt_diag_u64_compare(const void *a, const void *b)
@@ -2575,6 +2571,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       U64 frames = 0, cap = 20000, layouts = 0;
       U64 *layout_us = push_array(arena, U64, cap);
       U64 *frame_us = push_array(arena, U64, cap);
+      U64 *frame_blocks = push_array(arena, U64, cap);
       Rng2F32 content = uishell_rt_diag_content(d);
       d->mouse = center_2f32(content);
       WheelhouseRichWindow w = {0};
@@ -2585,21 +2582,26 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         s = uishell_rt_diag_event(d, (UI_Event){.kind = UI_EventKind_Scroll, .pos = d->mouse, .delta_2f32 = v2f32(0, 1)});
         frame_us[frames] = now_time_us() - begin;
         layout_us[frames] = s->stats.frame_layout_us;
+        frame_blocks[frames] = s->stats.frame_layouts;
         layouts += s->stats.frame_layouts;
         wheelhouse_rich_text_window(s->doc, s->sub, &w, &error);
         if(w.at_end) { frames += 1; break; }
       }
       qsort(layout_us, frames, sizeof(U64), uishell_rt_diag_u64_compare);
       qsort(frame_us, frames, sizeof(U64), uishell_rt_diag_u64_compare);
+      qsort(frame_blocks, frames, sizeof(U64), uishell_rt_diag_u64_compare);
       U64 layout_p50 = layout_us[frames/2], layout_p95 = layout_us[frames*95/100], layout_max = layout_us[frames-1];
       U64 frame_p50 = frame_us[frames/2], frame_p95 = frame_us[frames*95/100], frame_max = frame_us[frames-1];
-      printf("RICH_TEXT_BENCH document_bytes=%llu blocks=%llu frames=%llu blocks_laid_out=%llu layout_us_p50=%llu layout_us_p95=%llu layout_us_max=%llu frame_us_p50=%llu frame_us_p95=%llu frame_us_max=%llu\n",
+      U64 blocks_p50 = frame_blocks[frames/2], blocks_p95 = frame_blocks[frames*95/100], blocks_max = frame_blocks[frames-1];
+      printf("RICH_TEXT_BENCH document_bytes=%llu blocks=%llu frames=%llu blocks_laid_out=%llu layout_us_p50=%llu layout_us_p95=%llu layout_us_max=%llu frame_us_p50=%llu frame_us_p95=%llu frame_us_max=%llu frame_blocks_p50=%llu frame_blocks_p95=%llu frame_blocks_max=%llu\n",
              (unsigned long long)properties_from_file_path(large).size, (unsigned long long)s->model.block_count, (unsigned long long)frames,
              (unsigned long long)layouts, (unsigned long long)layout_p50, (unsigned long long)layout_p95, (unsigned long long)layout_max,
-             (unsigned long long)frame_p50, (unsigned long long)frame_p95, (unsigned long long)frame_max);
+             (unsigned long long)frame_p50, (unsigned long long)frame_p95, (unsigned long long)frame_max,
+             (unsigned long long)blocks_p50, (unsigned long long)blocks_p95, (unsigned long long)blocks_max);
       RichCheck(w.at_end, "the scroll reaches the document's end");
-      printf("RICH_TEXT_BUDGET build=%s layout_us_p95_budget=%llu\n", BUILD_DEBUG ? "debug" : "release", (unsigned long long)UISHELL_RT_DIAG_LAYOUT_BUDGET_US);
-      RichCheck(layout_p95 <= UISHELL_RT_DIAG_LAYOUT_BUDGET_US && layout_max <= UISHELL_RT_DIAG_LAYOUT_MAX_US, "layout cost per frame is inside its budget");
+      printf("RICH_TEXT_BUDGET blocks_laid_out_budget=%llu frame_blocks_p95_budget=%llu\n", (unsigned long long)s->model.block_count, (unsigned long long)UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95);
+      RichCheck(layouts <= s->model.block_count, "the scroll lays out each Block at most once");
+      RichCheck(blocks_p95 <= UISHELL_RT_DIAG_LAYOUT_BLOCKS_P95, "the Blocks a frame lays out are inside their budget");
     }
   }
 
