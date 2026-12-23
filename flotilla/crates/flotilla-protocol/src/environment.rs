@@ -466,6 +466,17 @@ pub struct EnvironmentRuntimeObservation {
     pub memory_observed_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub termination: Option<EnvironmentTermination>,
+    /// Its memory limit where its provider states no swap limit beside it; `memory_limits` states
+    /// both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+    /// Whether a process in it was killed for memory since it last started, where its provider
+    /// says. It may run on: a build can be killed without the environment ending.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_memory: Option<bool>,
+    /// Its main process's exit code, where its provider states one and no fuller `termination`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder)]
@@ -528,8 +539,9 @@ impl EnvironmentRuntimeObservation {
         if observation.configured_limits.is_some() {
             self.configured_limits.clone_from(&observation.configured_limits);
         }
-        if observation.memory_limits.is_some() {
+        if observation.memory_limits.is_some() || observation.memory_limit_bytes.is_some() {
             self.memory_limits.clone_from(&observation.memory_limits);
+            self.memory_limit_bytes = observation.memory_limit_bytes;
         }
         if observation.memory_usage_bytes.is_some() {
             self.memory_usage_bytes = observation.memory_usage_bytes;
@@ -538,6 +550,22 @@ impl EnvironmentRuntimeObservation {
         if observation.termination.is_some() {
             self.termination.clone_from(&observation.termination);
         }
+        self.out_of_memory = observation.out_of_memory.or(self.out_of_memory);
+        // Memory in use shows it running again, whatever its main process last exited with.
+        let exited = self.exit_code.filter(|_| observation.memory_usage_bytes.is_none());
+        self.exit_code = observation.exit_code.or(exited);
+    }
+
+    /// What is known of how it ended, for a loss's reason: its termination, or what its provider
+    /// states of memory kills and its exit code. It names no cause the provider did not.
+    pub fn ending(&self) -> Option<String> {
+        if let Some(termination) = &self.termination {
+            return Some(termination.to_string());
+        }
+        let killed = (self.out_of_memory == Some(true)).then(|| "a process in it was killed for memory since it last started".to_owned());
+        let exited = self.exit_code.map(|code| format!("exit code {code}"));
+        let known = killed.into_iter().chain(exited).collect::<Vec<_>>();
+        (!known.is_empty()).then(|| known.join("; "))
     }
 }
 

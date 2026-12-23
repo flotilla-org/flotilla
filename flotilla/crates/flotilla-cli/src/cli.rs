@@ -885,6 +885,9 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
         if let Some(limits) = &observation.memory_limits {
             println!("  Memory limit: {} bytes; swap limit: {} bytes", limits.memory_bytes, limits.swap_bytes);
         }
+        if let Some(limit) = observation.memory_limit_bytes {
+            println!("  Memory limit: {limit} bytes; swap limit: not stated");
+        }
         if let Some(usage) = observation.memory_usage_bytes {
             println!("  Last memory usage: {usage} bytes (observed {})", observation.memory_observed_at.as_deref().unwrap_or("unknown"));
         }
@@ -893,6 +896,8 @@ pub(crate) fn format_convoy_explanation_human(explanation: &flotilla_protocol::C
             if let Some(evidence) = &termination.evidence {
                 println!("  Evidence: {evidence}");
             }
+        } else if let Some(ending) = observation.ending() {
+            println!("  {ending}");
         }
     }
     if explanation.vessel_placements.is_empty() {

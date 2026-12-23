@@ -337,6 +337,30 @@ pub struct Environment {
     /// declares none; absent where drydock's module does not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_user: Option<String>,
+    /// What the engine reports of its resources, on an inspect; absent where it reports none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
+}
+/// What an engine reports of one environment's resources, each absent when it does not state it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resources {
+    /// Memory in use now, its page cache included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+    /// Swap it may use beside its memory limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_limit_bytes: Option<u64>,
+    /// Its CPU weight, as Docker's CPU shares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_shares: Option<u64>,
+    /// Whether a process of it was killed for memory since it last started; it may run on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_memory: Option<bool>,
+    /// Its main process's exit code, once it has exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 /// A mount as the engine reports it, as far as this adapter reads it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

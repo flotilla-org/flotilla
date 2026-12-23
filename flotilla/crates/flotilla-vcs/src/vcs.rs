@@ -194,12 +194,13 @@ impl std::fmt::Debug for RemovalContext<'_> {
 }
 
 /// A clone that outlives the checkouts removed from an environment and keeps their saved work:
-/// the daemon host's clone behind an environment's read-only reference mount.
+/// the daemon host's clone behind an environment's read-only reference mount, or its own clone of
+/// the repository where an environment has none.
 #[derive(Clone, Copy)]
 pub struct SavedWorkKeeper<'a> {
     /// Runs Git where the keeping clone is, and receives files copied out of the environment.
     pub runner: &'a dyn CommandRunner,
-    /// The keeping clone's Git directory.
+    /// The keeping clone: its root, or its Git directory.
     pub clone: &'a Path,
 }
 
@@ -1577,7 +1578,7 @@ impl Vcs for FlotillaVcs {
                     }
                     None => {
                         return Err(format!(
-                            "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
+                            "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work (its host names no managed clone of the repository); it stays"
                         ))
                     }
                 }
@@ -4680,8 +4681,11 @@ mod tests {
 
         // Both are removed at once, into the one host clone that keeps both.
         let host = flotilla_provider_runtime::ProcessCommandRunner;
-        let keeper = Some(SavedWorkKeeper { runner: &host, clone: &reference_dir });
-        let contexts = crews.each_ref().map(|(crew, _, _)| RemovalContext { checkout: crew, keeper, ..TEARDOWN });
+        // It is named by its Git directory, as a reference mount's host path is, or by its root, as a
+        // managed clone is (#5106).
+        let keepers = [&reference_dir, &source].map(|clone| SavedWorkKeeper { runner: &host, clone });
+        let context = |index: usize| RemovalContext { checkout: crews[index].0, keeper: Some(keepers[index]), ..TEARDOWN };
+        let contexts = [context(0), context(1)];
         let (first, second) = tokio::join!(
             vcs.remove_materialised_checkout(&crews[0].1, &crews[0].2, &contexts[0]),
             vcs.remove_materialised_checkout(&crews[1].1, &crews[1].2, &contexts[1]),

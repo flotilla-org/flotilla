@@ -12,9 +12,8 @@ use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::run_provisioned_host_detectors;
 use flotilla_discovery_api::EnvironmentBag;
 use flotilla_environment::environment::{
-    contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvisionError, EnvironmentTool, EnvironmentToolAsset,
-    EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, VesselAgent, CONTAINED_DAEMON_FORWARD_SOCKET,
-    CONTAINED_DAEMON_FORWARD_TCP, DAEMON_SOCKET_ENV,
+    contained_daemon_socket_path, CreateOpts, EnvironmentHandle, EnvironmentProvider, EnvironmentProvisionError, EnvironmentTool,
+    EnvironmentToolAsset, EnvironmentToolAssetAccess, EnvironmentToolAssetKind, EnvironmentVariableUpdate, DAEMON_SOCKET_ENV,
 };
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
@@ -28,52 +27,6 @@ use super::credentials::stage_agent_environment;
 use super::session_logs;
 use super::state::ControllerRuntimeState;
 use crate::environment_tools::{EnvironmentToolContext, DOCKER_PROVIDER_KIND};
-
-/// Serve flotillad inside a Docker vessel through its agent: a guest socket and loopback
-/// TCP, for clients that cannot dial the mounted socket. The host end is the vessel's own
-/// forwarded environment socket. Every step is idempotent.
-pub(super) async fn forward_daemon_endpoint(
-    state: &ControllerRuntimeState,
-    id: &EnvironmentId,
-    agent: &dyn VesselAgent,
-) -> Result<(), String> {
-    let sockets =
-        state.environment_sockets.as_ref().ok_or("EnvironmentSocketUnavailable: a daemon forward requires a crew socket server")?;
-    let host = sockets.prepare_agent_forward(id.clone()).await?;
-    agent
-        .forward_controller_socket(Path::new(CONTAINED_DAEMON_FORWARD_SOCKET), Some(CONTAINED_DAEMON_FORWARD_TCP), host.as_path())
-        .await
-        .map_err(|error| format!("forward flotillad into {id}: {error}"))
-}
-
-/// The Claude Code hook launch for a session in a Docker vessel, posting to flotillad
-/// through the vessel agent's forward; `None` keeps command hooks.
-pub(super) async fn docker_vessel_hooks(
-    state: &ControllerRuntimeState,
-    env_ref: &str,
-    namespace: &str,
-    session_name: &str,
-) -> Option<crate::server::HookLaunch> {
-    let endpoint = state.hook_endpoint.as_ref()?;
-    let sessions = state.daemon.resource_reads().keyed::<flotilla_resources::TerminalSession>();
-    match state.environment(env_ref).await {
-        Ok(Some(environment)) if environment.spec.docker.is_some() => {}
-        Ok(_) => return None,
-        Err(error) => {
-            warn!(environment = %env_ref, %error, "cannot read the vessel's environment; Claude Code keeps command hooks");
-            return None;
-        }
-    }
-    let forwarded = match state.vessel_agent(env_ref, None).await {
-        Ok(agent) => forward_daemon_endpoint(state, &EnvironmentId::new(env_ref), agent.as_ref()).await,
-        Err(error) => Err(error),
-    };
-    if let Err(error) = forwarded {
-        warn!(environment = %env_ref, session = %session_name, %error, "no daemon forward in the vessel; Claude Code keeps command hooks");
-        return None;
-    }
-    endpoint.vessel_claude_code_launch(&format!("http://{CONTAINED_DAEMON_FORWARD_TCP}"), &*sessions, namespace, session_name).await
-}
 
 pub(super) struct DockerControllerRuntime {
     pub(super) state: Arc<ControllerRuntimeState>,
@@ -95,10 +48,66 @@ impl DockerControllerRuntime {
         result
     }
 
-    pub(super) async fn provider_for_environment(
+    /// Tears down `environment_ref`'s backing `container_id` and this host's state for it, through
+    /// `holder` where the caller knows which provider holds it, else the one its record names.
+    async fn destroy_backing(
         &self,
-        name: &str,
-    ) -> Result<Arc<dyn flotilla_environment::environment::EnvironmentProvider>, String> {
+        environment_ref: &str,
+        container_id: &str,
+        holder: Option<&dyn EnvironmentProvider>,
+    ) -> Result<(), String> {
+        // A feeder's last lines are read through the vessel's agent, which goes with the vessel.
+        if let Some(logs) = self.state.session_logs.get() {
+            if tokio::time::timeout(session_logs::CLOSE_BOUND, logs.close_environment(environment_ref)).await.is_err() {
+                warn!(environment = environment_ref, "session logs did not close in time; continuing environment teardown");
+            }
+        }
+        let active = {
+            let environments = self.state.provisioned_environments.lock().await;
+            environments
+                .get(container_id)
+                .or_else(|| environments.values().find(|active| active.handle.id().as_str() == environment_ref))
+                .map(|active| active.handle.clone())
+        };
+        match active {
+            Some(handle) => {
+                if let Some(registry) = self
+                    .state
+                    .agent_material
+                    .as_ref()
+                    .filter(|registry| !registry.codex_home_is_shared(environment_ref, &handle.provisioned_mounts()))
+                {
+                    let runner = handle.runner();
+                    let capture = tokio::time::timeout(
+                        std::time::Duration::from_secs(30),
+                        registry.capture_environment_home(environment_ref, runner.as_ref()),
+                    )
+                    .await;
+                    match capture {
+                        Ok(Ok(())) => {}
+                        Ok(Err(error)) => {
+                            warn!(environment = environment_ref, %error, "session capture failed; continuing environment teardown")
+                        }
+                        Err(_) => warn!(environment = environment_ref, "session capture timed out; continuing environment teardown"),
+                    }
+                }
+                handle.destroy().await?
+            }
+            None => match holder {
+                Some(holder) => holder.destroy(container_id).await?,
+                None => self.provider_for_environment(environment_ref).await?.destroy(container_id).await?,
+            },
+        }
+        // Recovery addresses Docker by full immutable ID, while adopted handles
+        // may still be indexed by container name. Retire all cached handles for
+        // the Environment after destruction succeeds. Capture is best effort: a
+        // stopped or unreachable agent must never prevent deletion.
+        self.state.provisioned_environments.lock().await.retain(|_, active| active.handle.id().as_str() != environment_ref);
+        let _ = self.state.daemon.remove_provisioned_environment(&EnvironmentId::new(environment_ref));
+        self.cleanup(environment_ref).await
+    }
+
+    pub(super) async fn provider_for_environment(&self, name: &str) -> Result<Arc<dyn EnvironmentProvider>, String> {
         self.state.provider_for_environment(name).await
     }
 }
@@ -538,6 +547,32 @@ impl DockerControllerRuntime {
     }
 }
 
+/// The runtime a sweep of `provider`'s inventory reclaims through: a backing it lists is that
+/// provider's, whether or not a record still names one.
+pub(super) struct SweptProvider {
+    pub(super) runtime: DockerControllerRuntime,
+    pub(super) provider: Arc<dyn EnvironmentProvider>,
+}
+
+#[async_trait]
+impl EnvironmentRuntime for SweptProvider {
+    async fn provision_environment(
+        &self,
+        name: &str,
+        spec: &EnvironmentSpec,
+    ) -> Result<flotilla_provisioning::reconcilers::EnvironmentProvisioning, EnvironmentProvisionError> {
+        self.runtime.provision_environment(name, spec).await
+    }
+
+    async fn destroy(&self, environment_ref: &str, backing_id: &str) -> Result<(), String> {
+        self.runtime.destroy_backing(environment_ref, backing_id, Some(&*self.provider)).await
+    }
+
+    async fn cleanup(&self, environment_ref: &str) -> Result<(), String> {
+        self.runtime.cleanup(environment_ref).await
+    }
+}
+
 #[async_trait]
 impl EnvironmentRuntime for DockerControllerRuntime {
     async fn provision_environment(
@@ -554,55 +589,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
     }
 
     async fn destroy(&self, environment_ref: &str, container_id: &str) -> Result<(), String> {
-        // A feeder's last lines are read through the vessel's agent, which goes with the vessel.
-        if let Some(logs) = self.state.session_logs.get() {
-            if tokio::time::timeout(session_logs::CLOSE_BOUND, logs.close_environment(environment_ref)).await.is_err() {
-                warn!(environment = environment_ref, "session logs did not close in time; continuing environment teardown");
-            }
-        }
-        let active = {
-            let environments = self.state.provisioned_environments.lock().await;
-            environments
-                .get(container_id)
-                .or_else(|| environments.values().find(|active| active.handle.id().as_str() == environment_ref))
-                .map(|active| active.handle.clone())
-        };
-        match active {
-            Some(handle) => {
-                if let Some(registry) = self
-                    .state
-                    .agent_material
-                    .as_ref()
-                    .filter(|registry| !registry.codex_home_is_shared(environment_ref, &handle.provisioned_mounts()))
-                {
-                    let runner = handle.runner();
-                    let capture = tokio::time::timeout(
-                        std::time::Duration::from_secs(30),
-                        registry.capture_environment_home(environment_ref, runner.as_ref()),
-                    )
-                    .await;
-                    match capture {
-                        Ok(Ok(())) => {}
-                        Ok(Err(error)) => {
-                            warn!(environment = environment_ref, %error, "session capture failed; continuing environment teardown")
-                        }
-                        Err(_) => warn!(environment = environment_ref, "session capture timed out; continuing environment teardown"),
-                    }
-                }
-                handle.destroy().await?
-            }
-            None => {
-                let provider = self.provider_for_environment(environment_ref).await?;
-                provider.destroy(container_id).await?;
-            }
-        }
-        // Recovery addresses Docker by full immutable ID, while adopted handles
-        // may still be indexed by container name. Retire all cached handles for
-        // the Environment after destruction succeeds. Capture is best effort: a
-        // stopped or unreachable agent must never prevent deletion.
-        self.state.provisioned_environments.lock().await.retain(|_, active| active.handle.id().as_str() != environment_ref);
-        let _ = self.state.daemon.remove_provisioned_environment(&EnvironmentId::new(environment_ref));
-        self.cleanup(environment_ref).await
+        self.destroy_backing(environment_ref, container_id, None).await
     }
 
     async fn destroy_unrecorded(&self, environment_ref: &str) -> Result<(), String> {

@@ -173,7 +173,7 @@ operator acceptance runs it at `--until attached` or further, and provider-modul
 work runs it against the real provider. The script's own tests are
 `python3 -m unittest scripts.tests.test_trial_fleet`.
 
-## Docker environment recovery
+## Environment recovery
 
 Run one authoritative Flotilla daemon per Docker endpoint. Environment container
 labels identify the Environment, not the daemon or config directory. Separate
@@ -186,6 +186,13 @@ an owner label. A container absent from the local authoritative Environment stor
 for 10 minutes of successful observations is reclaimed by immutable container
 ID. Failed inventory or store reads reset the grace period. Existing records,
 including quarantined records, prevent reclamation.
+
+Each environment provider is swept on its own: one that cannot list its
+environments stops no other's sweep. A drydockd also lists sandboxes the
+account's other clients made (a person's own `drydock` launches), under labels
+of their choosing, so on a drydock provider only an environment this home still
+records, ended, is reclaimed; any other label is left alone. Ended records stay
+for seven days.
 
 Inventory failures appear every retry in the canonical structured log with
 `orphan environment sweep failed; will retry`, the host identity, and the error.

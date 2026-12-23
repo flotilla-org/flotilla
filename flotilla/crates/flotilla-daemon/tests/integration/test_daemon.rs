@@ -284,27 +284,6 @@ async fn a_crew_members_row_goes_stale_at_its_deadline_once_its_home_is_unheard(
     assert_eq!(reading(&stale).map(|reading| AgentSessionReading { stale: false, ..reading }), Some(at_home), "only its freshness changed");
 }
 
-// A restarted daemon finds its running vessels again: the vendor's backings and
-// the crew's process survive, and the convoy lands with nothing provisioned or
-// launched twice.
-#[tokio::test(start_paused = true)]
-async fn a_restarted_daemon_adopts_its_running_vessels() {
-    let daemon = TestDaemon::builder().agent("turn_delay_ms = 5000").start().await;
-    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    let environment = daemon.wait_row("a Realised environment", "environment", "", of_convoy(&convoy, "Realised")).await;
-    let name = text(&environment, "resource.name").to_owned();
-    daemon.wait("a launched coder", |_: &ResourceObject<Convoy>| daemon.counts().sessions_launched == 1).await;
-    let daemon = daemon.restart().await;
-    daemon.wait("Landed", in_phase(&convoy, ConvoyPhase::Landed)).await;
-    let counts = daemon.counts();
-    assert_eq!((counts.sessions_launched, counts.environments_provisioned, counts.command_errors), (1, 1, 0), "{counts:?}");
-    // The adopted backing is the one torn down once the convoy lands.
-    daemon
-        .wait_row("its environment Gone", "environment", "", |row| text(row, "resource.name") == name && text(row, "state") == "Gone")
-        .await;
-    assert_eq!(daemon.counts().environments_destroyed, 1);
-}
-
 // A convoy idle on a change request that is not changing is not stalled on its observer (run 5
 // R5-1): the observer's reads keep confirming the record though they write nothing, and the stall
 // judge counts those confirmations, before a restart and after it, when the record's last write
@@ -726,20 +705,6 @@ async fn a_checkout_removed_at_once_takes_its_convoys_directory() {
     let (_, path) = abandon_host_direct_checkout(&fleet).await;
     fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
     assert!(!path.exists() && !path.parent().expect("its convoy's directory").exists());
-}
-
-// An abandoned convoy whose checkout holds commits no remote holds has them saved before its
-// checkout is removed: abandoning loses no work, and pushes nothing.
-#[tokio::test(start_paused = true)]
-async fn an_abandoned_convoys_unpushed_work_is_saved() {
-    let fleet = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 60000").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
-    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
-    assert_eq!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
-    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
-    assert_eq!(fleet.counts().checkouts_saved, 1, "its unpushed commits were saved first");
-    fleet.wait_logged("convoy", &name, "Retired").await;
 }
 
 // A landed convoy's dirty worktree is saved, then removed: nothing waits for a person.

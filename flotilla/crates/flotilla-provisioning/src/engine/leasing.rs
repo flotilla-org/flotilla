@@ -4,7 +4,7 @@
 //! Every lease on a host is placed at the host's home, which also writes that host's
 //! observation. So both are read in the create's transaction: the free-space judgement from the
 //! observation this home last made of the host, and the live leases from this home's vessels
-//! through `live_by_host_realisation`. No other lease can be placed in between, and a lease
+//! through `live_by_host_realisation`, one walk for each realisation the cap counts. No other lease can be placed in between, and a lease
 //! ending frees its slot. There is no counter.
 
 use std::{ops::ControlFlow, sync::Arc};
@@ -74,17 +74,22 @@ impl Decide<Vessel> for Leasing {
             return Err(LogError::new(Refused(format!("placement refused on host `{name}`: {why}"))));
         }
         let Some(cap) = self.cap else { return Ok(()) };
-        let query = VesselSpec::live_on(host, cap.of.map(realisation));
+        let counted = match cap.of {
+            Some(realisations) => realisations.iter().map(|of| Some(realisation(*of))).collect(),
+            None => vec![None],
+        };
         let mut live = 0;
-        walk(write, home, &query, |vessel: Resource<Vessel>| {
-            live += u32::from(vessel.state().live());
-            if live >= cap.limit {
-                ControlFlow::Break(())
-            } else {
-                ControlFlow::Continue(())
-            }
-        })
-        .map_err(LogError::new)?;
+        for of in counted {
+            walk(write, home, &VesselSpec::live_on(host, of), |vessel: Resource<Vessel>| {
+                live += u32::from(vessel.state().live());
+                if live >= cap.limit {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                }
+            })
+            .map_err(LogError::new)?;
+        }
         if live >= cap.limit {
             return Err(LogError::new(Refused(format!("host {}'s {} vessel slots are all leased", host.0, cap.limit))));
         }

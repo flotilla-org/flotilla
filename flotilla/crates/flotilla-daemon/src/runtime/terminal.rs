@@ -554,14 +554,14 @@ impl TerminalControllerRuntime {
                     Err(error) => warn!(session = %name, %error, "failed to read the promises this crew's role has kept"),
                 }
                 // Claude Code delivers hooks over HTTP: host-direct while flotillad listens on
-                // loopback TCP, and in a Docker vessel through its agent's forward. SSH host
-                // and cloud vessels keep command hooks. The token binds the hooks to this terminal.
+                // loopback TCP, and in a vessel with an environment of its own where its agent
+                // serves flotillad. SSH host vessels keep command hooks. The token binds the hooks to this terminal.
                 if adapter.posts_claude_code_hooks() {
                     declare_claude_shell(&*launch_runner()?, &mut credential_env, name).await;
                     let hooks = if spec.env_ref == self.state.host_direct_environment_name {
                         self.host_direct_hooks(&context.namespace, name).await
                     } else if vessel.is_none() {
-                        super::docker::docker_vessel_hooks(&self.state, &spec.env_ref, &context.namespace, name).await
+                        super::daemon_http::vessel_hooks(&self.state, &spec.env_ref, &context.namespace, name).await
                     } else {
                         None
                     };

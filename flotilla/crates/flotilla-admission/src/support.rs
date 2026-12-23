@@ -118,32 +118,13 @@ pub fn provider_instance(kind: &ResourceObject<FulfilmentKind>) -> Option<&str> 
     }
 }
 
-fn advertisements(host: &ResourceObject<ResourceHost>) -> Vec<flotilla_protocol::provider::ProviderAdvertisement> {
-    host.status
-        .as_ref()
-        .and_then(|s| s.capabilities.get(flotilla_resources::ENVIRONMENT_PROVIDERS_CAPABILITY))
-        .and_then(|v| serde_json::from_value(v.clone()).ok())
-        .unwrap_or_default()
-}
-
-/// The one host whose flotillad drives `drydock`, by its advertisements; unmet when none or
-/// several do.
+/// The host driving `drydock`, among `hosts`.
 pub fn drydock_driver<'a>(
     hosts: impl IntoIterator<Item = &'a ResourceObject<ResourceHost>>,
     drydock: &flotilla_protocol::provider::PublicationId,
 ) -> Result<String, String> {
-    let mut drivers = hosts
-        .into_iter()
-        .filter(|host| advertisements(host).iter().any(|provider| provider.drydock.as_ref() == Some(drydock)))
-        .map(|host| host.metadata.name.clone())
-        .collect::<Vec<_>>();
-    drivers.sort();
-    drivers.dedup();
-    match drivers.as_slice() {
-        [driver] => Ok(driver.clone()),
-        [] => Err(format!("drydockd `{drydock}` is driven by no flotillad")),
-        _ => Err(format!("drydockd `{drydock}` is advertised by several hosts: {}", drivers.join(", "))),
-    }
+    let statuses = hosts.into_iter().filter_map(|host| Some((host.metadata.name.as_str(), host.status.as_ref()?)));
+    flotilla_resources::drydock_driver(statuses, drydock)
 }
 
 pub async fn placement_target_host(

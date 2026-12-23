@@ -27,6 +27,7 @@ use flotilla_provider_runtime::{
 use flotilla_provisioning::reconcilers::{CloudProvisioning, EnvironmentProvisioning, LocalProvisioning};
 use flotilla_resources::EnvironmentSpec;
 use sha2::Digest;
+use tracing::warn;
 
 use super::docker::{composed_image_pull_auth, discard_failed_environment, probe_provisioned_environment};
 use super::state::ControllerRuntimeState;
@@ -90,6 +91,13 @@ pub(super) async fn provision(
         let delivered = async {
             if provider.receives_host_tools() {
                 deliver_vessel_layer(state, &id, spec, &handle).await?;
+            }
+            // Adoption after a restart comes through here too, so the running crews' HTTP hooks
+            // reach the new flotillad. A vessel without it keeps its crew socket.
+            if spec.cloud_sandbox.is_some() && state.environment_sockets.is_some() {
+                if let Err(error) = super::daemon_http::serve_daemon_http(state, &id, handle.agent().as_ref()).await {
+                    warn!(environment = %id, %error, "daemon forward unavailable; HTTP hooks wait for the next launch");
+                }
             }
             let (bag, registry) = probe_provisioned_environment(state, &id, &handle).await?;
             if let Some(cloud) = &spec.cloud_sandbox {

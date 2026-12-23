@@ -15,6 +15,7 @@ use flotilla_credentials::CredentialStore;
 use flotilla_discovery::registry::ProviderRegistry;
 use flotilla_discovery::DiscoveryRuntime;
 use flotilla_environment::environment::EnvironmentInput;
+use flotilla_environment::environment::EnvironmentProvider;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::EnvironmentId;
@@ -620,6 +621,14 @@ impl FulfilmentReads {
     }
 }
 
+/// The provider instance `realisation` places through, where it is a drydock kind's and its drydockd
+/// serves that instance here.
+fn drydock_provider<'a>(providers: &'a ProviderRegistry, realisation: &FulfilmentRealisation) -> Option<&'a Arc<dyn EnvironmentProvider>> {
+    let FulfilmentRealisation::Drydock { drydock, provider: instance, .. } = realisation else { return None };
+    let (_, provider) = providers.environment_providers.select(instance)?;
+    (provider.drydock().as_ref() == Some(drydock)).then_some(provider)
+}
+
 pub(super) async fn observe_fulfilment_facts(
     reads: &FulfilmentReads,
     namespace: &str,
@@ -638,7 +647,12 @@ pub(super) async fn observe_fulfilment_facts(
         if kind.metadata.deletion_timestamp.is_some() || is_prepared_snapshot(&kind.metadata.labels, PLACEMENT_SNAPSHOT_KIND) {
             continue;
         }
-        if kind_belongs_to_host(&hosts, kind, host_ref, "fact observation") {
+        let here = match &kind.spec.realisation {
+            // It names no host: it is realised by the host whose provider its drydockd serves.
+            FulfilmentRealisation::Drydock { .. } => drydock_provider(probe.providers, &kind.spec.realisation).is_some(),
+            _ => kind_belongs_to_host(&hosts, kind, host_ref, "fact observation"),
+        };
+        if here {
             kinds.push(kind);
         }
     }
@@ -663,12 +677,13 @@ pub(super) async fn observe_fulfilment_facts(
         kinds.rotate_left(offset);
     }
     for kind in kinds {
-        let provider_kind = match kind.spec.realisation {
-            FulfilmentRealisation::HostDirect => EnvironmentInput::HostDirect,
-            FulfilmentRealisation::DockerPerVessel { .. } => EnvironmentInput::Docker,
-            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => continue,
+        let provider_of = |input| probe.providers.environment_providers.for_legacy_input(input).map(|(_, provider)| provider);
+        let provider = match kind.spec.realisation {
+            FulfilmentRealisation::HostDirect => provider_of(EnvironmentInput::HostDirect),
+            FulfilmentRealisation::DockerPerVessel { .. } => provider_of(EnvironmentInput::Docker),
+            FulfilmentRealisation::Drydock { .. } => drydock_provider(probe.providers, &kind.spec.realisation),
+            FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
-        let provider = probe.providers.environment_providers.for_legacy_input(provider_kind).map(|(_, provider)| provider);
         let pool_available = crew_pool_available(
             available_pools.contains(&kind.spec.pool),
             provider.and_then(|provider| provider.capabilities()).is_some_and(|capabilities| capabilities.per_vessel),
@@ -690,8 +705,9 @@ pub(super) async fn observe_fulfilment_facts(
             },
             // A composed kind has no image until admission resolves each
             // vessel's layers; resolution, not a probe, covers its image needs
-            // (ADR 0062). Publish its capacity facts only.
-            FulfilmentRealisation::DockerPerVessel { image: None } => {
+            // (ADR 0062). A drydock's vessel is probed in the vessel itself, before its crew
+            // launches. Publish their capacity facts only.
+            FulfilmentRealisation::DockerPerVessel { image: None } | FulfilmentRealisation::Drydock { .. } => {
                 facts.insert(
                     kind.metadata.name.clone(),
                     FulfilmentFacts {
@@ -704,7 +720,7 @@ pub(super) async fn observe_fulfilment_facts(
                 continue;
             }
             FulfilmentRealisation::HostDirect => None,
-            FulfilmentRealisation::Drydock { .. } | FulfilmentRealisation::RetiredCloudSandbox => continue,
+            FulfilmentRealisation::RetiredCloudSandbox => continue,
         };
         // What a kind publishes when nothing could be observed of it. Unknown is not an observation,
         // so the kind's grants stay as they are.
@@ -716,7 +732,7 @@ pub(super) async fn observe_fulfilment_facts(
             ..Default::default()
         };
         let Some(provider) = provider else {
-            debug!(kind = %kind.metadata.name, ?provider_kind, "cannot observe fulfilment facts without an unambiguous environment provider");
+            debug!(kind = %kind.metadata.name, "cannot observe fulfilment facts without an unambiguous environment provider");
             // Absence or ambiguity cannot attest a runtime endpoint. Replace
             // stale affirmative evidence with a fresh unknown observation.
             // Unknown is not an observation, so the kind's grants stay as

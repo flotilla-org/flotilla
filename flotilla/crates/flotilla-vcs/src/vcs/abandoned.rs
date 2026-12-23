@@ -398,6 +398,16 @@ async fn with_index(runner: &dyn CommandRunner, worktree: &Path, index: &str, ar
     runner.run("env", &command, Path::new("/"), &command_channel_label("env", &command)).await
 }
 
+/// The Git directory of `keeper`'s clone, which it names by that directory or by its root, never an
+/// enclosing repository's.
+async fn keeper_git_dir(keeper: &SavedWorkKeeper<'_>) -> Result<String, String> {
+    let dot_git = keeper.clone.join(".git");
+    let named = if keeper.runner.path_exists(&dot_git).await? { dot_git } else { keeper.clone.to_path_buf() };
+    let named = named.to_str().ok_or_else(|| "keeping clone path is not valid UTF-8".to_string())?;
+    let args = ["--git-dir", named, "rev-parse", "--absolute-git-dir"];
+    Ok(keeper.runner.run("git", &args, Path::new("/"), &command_channel_label("git", &args)).await?.trim().to_owned())
+}
+
 /// Carries `reference`, at `commit`, from the clone at `from` (reached through `runner`) into
 /// `keeper`'s clone, which outlives it, with a reflog entry dating the save there: as a bundle of
 /// the commits the keeper lacks, written in `from`, copied out through `runner` and fetched by the
@@ -409,7 +419,8 @@ pub(super) async fn carry_saved(
     reference: &str,
     commit: &str,
 ) -> Result<(), String> {
-    let into = keeper.clone.to_str().ok_or_else(|| "keeping clone path is not valid UTF-8".to_string())?;
+    let into = keeper_git_dir(keeper).await?;
+    let into = into.as_str();
     let kept = |args: &[&str]| {
         let mut command = vec!["--git-dir".to_owned(), into.to_owned()];
         command.extend(args.iter().map(|arg| (*arg).to_owned()));

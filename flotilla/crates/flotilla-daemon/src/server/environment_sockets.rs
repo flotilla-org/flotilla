@@ -284,8 +284,8 @@ impl EnvironmentSocketService {
         self.prepare_reached(SocketKey { environment: id, scope: SocketScope::Environment }, SocketReach::Mounted).await
     }
 
-    /// The socket a Docker vessel's agent forwards its guest listeners to, beside
-    /// the mounted one. Its kernel peer is flotillad's own agent client.
+    /// The socket a vessel's agent forwards flotillad's HTTP to, beside its crew
+    /// socket. Its kernel peer is flotillad's own agent client.
     pub(crate) async fn prepare_agent_forward(&self, id: EnvironmentId) -> Result<DaemonHostPath, String> {
         self.prepare_reached(SocketKey { environment: id, scope: SocketScope::AgentForward }, SocketReach::Forwarded).await
     }
