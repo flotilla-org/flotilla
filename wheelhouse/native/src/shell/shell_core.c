@@ -7185,7 +7185,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
             B32 view_here = 0;
             for(RD_ViewAddressNode *n = panel->tabs.first; n != 0; n = n->next) { view_here |= rd_view_address_match(n->v, menu_view); }
             if(!view_here) { menu_view = panel->selected_tab; }
-            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+            UI_CtxMenu(panel_menu_key) UI_TagF("implicit") UI_PrefWidth(ui_em(28.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
             { rd_panel_menu_items(panel, panel_count, menu_view, !bare, ui_box_is_nil(actions_box) ? ui_key_zero() : actions_box->key); }
           }
           

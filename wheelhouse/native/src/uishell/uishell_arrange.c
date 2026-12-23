@@ -114,7 +114,13 @@ uishell_arrange_strip_length(UIShell_ArrangeBar *bar, F32 strip_length)
   F32 all = bar->ask.handle + bar->pad*2;
   for(U64 i = 0; i < WHEELHOUSE_ARRANGE_CONTROLS; i += 1) { all += bar->ask.controls[i]; }
   F32 least = bar->ask.grip + bar->ask.controls[WHEELHOUSE_ARRANGE_CLOSE] + bar->pad*2;
-  return Min(strip_length, Min(all, Max(least, floor_f32(strip_length*0.5f))));
+  F32 length = Min(strip_length, Min(all, Max(least, floor_f32(strip_length*0.5f))));
+  if(length >= all) { return length; }
+  // The room of a control that went into ⋯ is the tabs'.
+  WheelhouseArrangeRoom room = bar->ask;
+  room.length = length - bar->pad*2;
+  WheelhouseArrangeBar laid = wheelhouse_arrange_bar(room);
+  return length - Max(0.f, laid.handle - bar->ask.handle);
 }
 
 // Builds `bar` at `rect`. Returns its ⋯, nil where it has none, for the panel
@@ -133,7 +139,7 @@ uishell_arrange_bar_ui(UIShell_Look *l, UIShell_ArrangeBar *bar, Rng2F32 rect, R
   F32 x = rect.x0 + pad_x;
   UIShell_RegsScope(.panel = panel->address, .view = panel->selected_tab, .tab = panel->selected_tab)
   {
-    B32 name_fits = laid.handle >= room.handle;
+    B32 name_fits = laid.handle >= room.grip*2;
     UI_Signal handle = uishell_handle(l, r2f32p(x, y, x + laid.handle, y + h), name_fits ? bar->name : str8_zero(), ui_key_from_stringf(seed, "arrange_handle"));
     if(ui_pressed(handle)) { uishell_cmd("focus_panel"); }
     // Only a View can be shown at the pointer, so an empty panel stays put.

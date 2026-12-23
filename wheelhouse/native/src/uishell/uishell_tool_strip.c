@@ -96,7 +96,7 @@ uishell_tool_strip_item(Rng2F32 rect, String8 text, B32 icon_font, B32 marked, B
 internal void
 uishell_tool_strip_tooltip(UI_Signal sig, String8 text)
 {
-  if(ui_hovering(sig) && !rd_drag_is_active()) UI_Tooltip RD_Font(RD_FontSlot_Main)
+  if(ui_hovering(sig) && !rd_drag_is_active() && !ui_any_ctx_menu_is_open()) UI_Tooltip RD_Font(RD_FontSlot_Main)
   {
     ui_state->tooltip_anchor_key = sig.box->key;
     ui_label(text);
@@ -442,7 +442,7 @@ uishell_tool_strip_ui(RD_WindowState *ws, Rng2F32 rect, UIShell_ControlledSplit 
             {
               UI_Key menu = ui_key_from_stringf(key, "menu");
               if(ui_right_clicked(sig)) { ui_ctx_menu_open(menu, sig.box->key, v2f32(dim_2f32(r).x, 0)); }
-              UI_CtxMenu(menu) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(22.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
+              UI_CtxMenu(menu) RD_Font(RD_FontSlot_Main) UI_TagF("implicit") UI_PrefWidth(ui_em(28.f, 1)) UI_PrefHeight(ui_em(2.25f, 1))
               {
                 RD_PanelAddress in = rd_panel_from_view(address);
                 UIShell_WorkspaceMount mount = uishell_workspace_mount_from_panel_owner(scratch.arena, in.owner);

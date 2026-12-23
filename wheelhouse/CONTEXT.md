@@ -460,6 +460,10 @@ _Avoid_: Suggested Layout (the provider's baseline), arrangement, preset
 The thin strip at an edge of the **Workspace Region** that shows a **Workspace Subject**, its **Workspace Layouts**, its views, related workspaces and linked items.
 _Avoid_: Toolbar, workspace controls, tab strip
 
+**Arrange Mode**:
+A state of one window in which every **Panel** shows a temporary bar with its name and controls, and its **View** is drawn smaller below it without being resized. It is never saved.
+_Avoid_: Edit mode, layout mode
+
 **Detached Slot**:
 A **Slot** whose content the user has overridden in a **Workspace Overlay**, so it no longer follows the provider's **Suggested Layout**. Reattaching drops the override. Being detached is independent of whether the Slot's content is currently resolved.
 _Avoid_: Detached workspace, orphaned view
