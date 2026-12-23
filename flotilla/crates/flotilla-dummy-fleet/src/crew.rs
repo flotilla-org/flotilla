@@ -356,6 +356,9 @@ pub(crate) struct Crew {
     replayed: bool,
     /// Where the crew's session runs, as its hooks report it.
     cwd: String,
+    /// Whether its hooks last reported it working. The screen cannot tell: it shows working from
+    /// the moment the pool accepts a turn, before the crew takes it up.
+    reported_working: bool,
     /// Turns worked on since the crew started, keying each turn's hook-count draw.
     turns_taken: u64,
     /// The key of the command the crew is sending until it succeeds, which its retries carry
@@ -390,6 +393,7 @@ impl Crew {
             replay,
             replayed,
             cwd,
+            reported_working: false,
             turns_taken: 0,
             request_key: None,
         }
@@ -470,7 +474,6 @@ impl Crew {
         if !self.resuming() {
             tokio::time::sleep(Duration::from_millis(self.fleet.config.agent.session_start_delay_ms)).await;
             self.hook("session-start").await;
-            self.hook("user-prompt-submit").await;
         }
         self.mark(true).await;
         self.think().await;
@@ -973,18 +976,18 @@ impl Crew {
         }
     }
 
-    /// Show working or idle on the screen. A change is what Claude Code's hooks report: a
-    /// prompt submitted, or the turn stopped. While resuming, the screen follows the script and
-    /// only where it ends up is reported.
-    async fn mark(&self, working: bool) {
-        let was = self.session.working();
+    /// Show working or idle on the screen. A change from what was last reported is what Claude
+    /// Code's hooks report: a prompt submitted, or the turn stopped. While resuming, the screen
+    /// follows the script and only where it ends up is reported.
+    async fn mark(&mut self, working: bool) {
         self.session.set_working(working);
-        if was != working && !self.resuming() {
+        if self.reported_working != working && !self.resuming() {
             self.report(working).await;
         }
     }
 
-    async fn report(&self, working: bool) {
+    async fn report(&mut self, working: bool) {
+        self.reported_working = working;
         self.hook(if working { "user-prompt-submit" } else { "stop" }).await;
     }
 
@@ -1056,6 +1059,8 @@ impl Crew {
                 tracing::debug!(crew = %self.identity.subject(), %error, "dummy crew hook failed");
             }
         }
+        // Its `StopFailure` reported the turn's end.
+        self.reported_working = false;
         self.session.stop_at_limit();
         Ending::Stopped
     }
