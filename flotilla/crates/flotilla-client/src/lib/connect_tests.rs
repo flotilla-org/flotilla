@@ -141,7 +141,10 @@ async fn a_daemon_without_a_socket_is_not_taken_for_an_absent_one() {
     assert!(error.contains("daemon process is alive"), "{error}");
     let error = shutdown_existing_or_absent(&machine.socket, &machine.state).await.expect_err("startup must not report stopped");
     assert!(error.contains("daemon is starting or unreachable; retry shutdown"), "{error}");
-    drop(lock);
+    // Unlocked, not only closed: a child another test forks holds a copy of the descriptor until it
+    // execs.
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_UN) }, 0);
     assert!(machine.refusal(&no_service).await.contains("no flotillad runs"));
     assert_eq!(shutdown_existing_or_absent(&machine.socket, &machine.state).await, Ok(ShutdownOutcome::NotRunning));
 }

@@ -5,7 +5,7 @@
 use std::{
     collections::BTreeSet,
     os::unix::fs::PermissionsExt,
-    path::{Path, PathBuf},
+    path::Path,
     process::{Command, Output},
     time::Duration,
 };
@@ -14,7 +14,10 @@ use flotilla_daemon_testkit::{
     daemon::{TestDaemon, NAMESPACE},
     tender::TestTender,
 };
-use flotilla_dummy_fleet::{catalog, DUMMY_AGENT_ADAPTER, SCRIPT_LINE_PREFIX};
+use flotilla_dummy_fleet::{
+    catalog::{self, DUMMY_FULFILMENT_KIND},
+    DUMMY_AGENT_ADAPTER, SCRIPT_LINE_PREFIX,
+};
 use flotilla_protocol::{result_set::front_door_publication_name, PrincipalRef};
 use flotilla_resources::{
     Convoy, ConvoyPhase, FleetDesignation, FleetDesignationSpec, FleetPerson, FulfilmentKind, FulfilmentRealisation, ResourceObject,
@@ -63,6 +66,19 @@ impl Machine {
         let answer = String::from_utf8_lossy(&output.stdout);
         assert!(output.status.success(), "{args:?}: {answer}{}", String::from_utf8_lossy(&output.stderr));
         serde_json::from_str(&answer).unwrap_or_else(|error| panic!("{args:?}: {error}: {answer}"))
+    }
+
+    /// What `found` finds in the answer to `args`, asked again as the daemon's time passes.
+    async fn once<T>(&self, args: &[&str], found: impl Fn(&Value) -> Option<T>) -> T {
+        let mut answer = Value::Null;
+        for _ in 0..600 {
+            answer = self.json(args).await;
+            if let Some(found) = found(&answer) {
+                return found;
+            }
+            tokio::time::sleep(Duration::from_secs(1)).await;
+        }
+        panic!("{args:?} never answered it: {answer}");
     }
 
     /// How `args` are refused.
@@ -127,70 +143,48 @@ async fn refused_with(machine: &Machine, args: &[&str], text: &str) -> String {
     panic!("never refused with {text:?}: {refusal}");
 }
 
-// Behaviour: with nothing here but Tender, and `flotilla`, a person the fleet lists
-// starts a convoy as themselves, lists it, opens its terminal, answers its question and reads its
-// result, the artifact written on this machine. Nothing of a daemon appears here.
-#[tokio::test(start_paused = true)]
-async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
+/// A machine with Tender and nothing else, whose person `daemon`'s fleet lists as james, using
+/// that daemon.
+async fn james_at(daemon: &TestDaemon) -> Machine {
     let mut machine = Machine::with_tender();
-    let sessions = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").expect("sessions directory");
-    std::fs::create_dir_all(sessions.path().join("default")).expect("session daemon's directory");
-    let _sessions = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
-    let daemon = TestDaemon::builder()
-        .host_direct(true)
-        .tender(true)
-        .terminal(&format!("runtime_root = \"{}\"", sessions.path().display()))
-        .start()
-        .await;
     let (home, person) = (daemon.account_tender().identity().await, machine.tender().identity().await);
-    list_members(&daemon, &home, &[("james", &person)]).await;
+    list_members(daemon, &home, &[("james", &person)]).await;
     daemon.account_tender().trust(&person, "studio").await;
     machine.tender().trust(&home, "lab").await;
     machine.tender().bound_to_front_door_of(&home).await;
-    machine.daemon = Some(door(&home, &daemon));
-    // A cleat client that records what it was asked to open.
-    let bin = machine.home.path().join("bin");
-    std::fs::create_dir(&bin).expect("bin");
-    std::fs::write(bin.join("cleat"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/opened\"\n").expect("cleat");
-    std::fs::set_permissions(bin.join("cleat"), std::fs::Permissions::from_mode(0o755)).expect("executable");
+    machine.daemon = Some(door(&home, daemon));
+    machine
+}
 
-    let kinds = daemon.list::<FulfilmentKind>().await;
-    let kind = kinds.iter().find(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect).expect("the host-direct kind");
-    let instruction = format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} reporter ask=Which-file?");
-    let start = ["convoy", "start", "--project", catalog::FLEET_PROJECT, "--name", "asking", "--workflow", TASK_WORKFLOW, "--no-attach"];
-    let how = ["--agent", DUMMY_AGENT_ADAPTER, "--fulfilment", &kind.metadata.name, "--instruction", &instruction];
+/// Starts task `name` on `kind` from `machine`, its worker running `script`: its record at `daemon`.
+async fn start(machine: &Machine, daemon: &TestDaemon, name: &str, kind: &str, script: &str) -> ResourceObject<Convoy> {
+    let instruction = format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}");
+    let start = ["convoy", "start", "--project", catalog::FLEET_PROJECT, "--name", name, "--workflow", TASK_WORKFLOW, "--no-attach"];
+    let how = ["--agent", DUMMY_AGENT_ADAPTER, "--fulfilment", kind, "--instruction", &instruction];
     machine.json(&[&start[..], &how[..]].concat()).await;
-    let convoy = daemon.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "asking").await;
+    daemon.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await
+}
+
+// Behaviour: with nothing here but Tender and `flotilla`, a person the fleet lists starts a convoy
+// as themselves, lists it, answers its question and reads its result, the artifact written on this
+// machine. Nothing of a daemon appears here.
+#[tokio::test(start_paused = true)]
+async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
+    let daemon = TestDaemon::builder().tender(true).start().await;
+    let machine = james_at(&daemon).await;
+    let convoy = start(&machine, &daemon, "asking", DUMMY_FULFILMENT_KIND, "reporter ask=Which-file?").await;
     assert_eq!(convoy.spec.dispatching_principal_ref, PrincipalRef { namespace: NAMESPACE.into(), name: "james".into() });
     let name = convoy.metadata.name;
-    let listed = machine.json(&["convoy", "list"]).await.to_string();
-    assert!(listed.contains(&name), "{name} is listed: {listed}");
+    machine.once(&["convoy", "list"], |listed| listed.to_string().contains(&name).then_some(())).await;
 
-    let openable = |row: &flotilla_protocol::table::Row| row.get("openable").and_then(|value| value.as_str()) == Some("Realised");
-    daemon.wait_row("the crew's terminal", "terminal_session", "", openable).await;
-    daemon.wait_row("its agent session", "agent_session", "", |_| true).await;
-    // This machine's Tender binds the session's publication in real time; the viewer waits for it.
-    let attached = machine.run(&["attach", &name]).await;
-    assert!(attached.status.success(), "attach: {}", String::from_utf8_lossy(&attached.stderr));
-    let opened = std::fs::read_to_string(machine.home.path().join("opened")).expect("the client ran");
-    let socket = opened.lines().nth(2).expect("the socket it opened");
-    assert!(Path::new(socket).starts_with(&machine.tender().runtime), "{socket} is this machine's own Binding");
-
-    let mut message = None;
-    for _ in 0..600 {
-        let inbox = machine.json(&["message", "inbox"]).await;
-        message = inbox["items"].as_array().and_then(|items| items.first()?["message"].as_str().map(str::to_owned));
-        if message.is_some() {
-            break;
-        }
-        tokio::time::sleep(Duration::from_secs(1)).await;
-    }
-    machine.json(&["message", "answer", &message.expect("the crew's question"), "Look in main.rs."]).await;
+    let waiting = |inbox: &Value| Some(inbox["items"].as_array()?.first()?["message"].as_str()?.to_owned());
+    let message = machine.once(&["message", "inbox"], waiting).await;
+    machine.json(&["message", "answer", &message, "Look in main.rs."]).await;
     let landed = |convoy: &ResourceObject<Convoy>| {
         convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Landed)
     };
     daemon.wait("the convoy landed", landed).await;
-    let subject = format!("project:{}/convoy:{name}", catalog::FLEET_PROJECT);
+    let subject = format!("project:{}/convoy:{}", catalog::FLEET_PROJECT, name.replace('#', "%23"));
     let waited = machine.json(&["verb", "run", "convoy.wait", "--subject", &subject, "--timeout", "0"]).await;
     let report = &waited["outcomes"][0]["result"]["convoys"][0]["report"];
     let text = report["text"].as_str().unwrap_or_else(|| panic!("the report's text: {waited}"));
@@ -198,8 +192,37 @@ async fn a_listed_person_works_through_a_home_and_runs_no_daemon() {
     let artifact = report["artifact"].as_str().expect("the report's artifact");
     machine.json(&["artifact", "get", artifact, "--output", "report.md"]).await;
     assert_eq!(std::fs::read_to_string(machine.home.path().join("report.md")).expect("the report, here"), text);
+    assert_eq!(machine.files(), files(["report.md"]));
+}
 
-    assert_eq!(machine.files(), files(["bin/cleat", "opened", "report.md"]));
+// Behaviour: on the same machine, `flotilla attach` opens a convoy's session on this machine's own
+// Tender Binding of it.
+#[tokio::test(start_paused = true)]
+async fn a_listed_person_opens_a_terminal_through_a_home() {
+    let sessions = tempfile::Builder::new().prefix("fs").tempdir_in("/tmp").expect("sessions directory");
+    std::fs::create_dir_all(sessions.path().join("default")).expect("session daemon's directory");
+    let _sessions = tokio::net::UnixListener::bind(sessions.path().join("default/socket")).expect("session daemon's socket");
+    let root = format!("runtime_root = \"{}\"", sessions.path().display());
+    let daemon = TestDaemon::builder().host_direct(true).tender(true).terminal(&root).start().await;
+    let machine = james_at(&daemon).await;
+    // A cleat client that records what it was asked to open.
+    let bin = machine.home.path().join("bin");
+    std::fs::create_dir(&bin).expect("bin");
+    std::fs::write(bin.join("cleat"), "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$HOME/opened\"\n").expect("cleat");
+    std::fs::set_permissions(bin.join("cleat"), std::fs::Permissions::from_mode(0o755)).expect("executable");
+    let kinds = daemon.list::<FulfilmentKind>().await;
+    let kind = kinds.iter().find(|kind| kind.spec.realisation == FulfilmentRealisation::HostDirect).expect("the host-direct kind");
+    let name = start(&machine, &daemon, "shown", &kind.metadata.name, "reporter ask=Shown?").await.metadata.name;
+    let openable = |row: &flotilla_protocol::table::Row| row.get("openable").and_then(|value| value.as_str()) == Some("Realised");
+    daemon.wait_row("the crew's terminal", "terminal_session", "", openable).await;
+    daemon.wait_row("its agent session", "agent_session", "", |_| true).await;
+
+    let attached = machine.run(&["attach", &name]).await;
+    assert!(attached.status.success(), "attach: {}", String::from_utf8_lossy(&attached.stderr));
+    let opened = std::fs::read_to_string(machine.home.path().join("opened")).expect("the client ran");
+    let socket = opened.lines().nth(2).expect("the socket it opened");
+    assert!(Path::new(socket).starts_with(&machine.tender().runtime), "{socket} is this machine's own Binding");
+    assert_eq!(machine.files(), files(["bin/cleat", "opened"]));
 }
 
 // Behaviour: no Tender here, no Binding yet, no route to the home and not being listed are told
