@@ -7,18 +7,6 @@ export_file(
     mode = "reference",
 )
 
-export_file(
-    name = "prism-core.Cargo.toml",
-    src = "crates/core/Cargo.toml",
-    mode = "reference",
-)
-
-export_file(
-    name = "prism-core.Cargo.toml",
-    src = "crates/core/Cargo.toml",
-    mode = "reference",
-)
-
 rust_library(
     name = "prism-core",
     srcs = glob(["crates/core/**"], exclude = ["crates/core/target/**", "crates/core/**/node_modules/**", "crates/core/tests/**", "crates/core/benches/**"]),
