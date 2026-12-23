@@ -35,6 +35,7 @@ prism-overview = { path = "../prism-overview", optional = true }
 
 [dev-dependencies]
 wheelhouse-testkit.workspace = true
+tempfile.workspace = true
 hegeltest = {workspace = true}
 fearnought.workspace = true
 tokio = {workspace = true, features = ["rt", "macros", "sync"]}

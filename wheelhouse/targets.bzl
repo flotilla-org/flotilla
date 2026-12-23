@@ -3,7 +3,8 @@
     //wheelhouse:wheelhouse          the native app (Linux, macOS, Windows)
     //wheelhouse:wheelhouse-release  the same, its C optimised as native/build.sh's `release`
                                      (with -c flotilla.release=true, its Rust too)
-    //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned
+    //wheelhouse:Wheelhouse.app      the macOS bundle, unsigned and without Tender
+                                     (native/package-mac.sh finishes it)
     //wheelhouse:wheelhouse-windows  wheelhouse.exe with the bundled ConPTY beside it
     //wheelhouse:metagen-out         metagen's generated sources
     //wheelhouse:shaders             tools/generate-shaders.py's outputs
@@ -105,10 +106,25 @@ RELEASE_FLAGS = select({
     "prelude//os:windows": ["/O2", "/DBUILD_DEBUG=0"],
 })
 
+# What Wheelhouse.app runs, beside each other as `flotilla` looks for its
+# siblings; wheelhouse-suite's PROGRAMS are the ones beside wheelhouse.
+MAC_PROGRAMS = {
+    "wheelhouse": ":wheelhouse-release",
+    "flotilla": "//flotilla:flotilla-bin-flotilla",
+    "flotilla-table": "//flotilla:flotilla-table-bin-flotilla-table",
+    "flotilla-tui": "//flotilla:flotilla-tui-bin-flotilla-tui",
+    "flotilla-mcp": "//flotilla:flotilla-mcp-bin-flotilla-mcp",
+    "cleat": "//cleat:cleat-bin-cleat",
+}
+
+# The oldest macOS the app opens on, as Tender.app's LSMinimumSystemVersion:
+# unset, clang takes the building Mac's own.
+MACOS_MINIMUM = "-mmacosx-version-min=13.0"
+
 C_FLAGS = select({
     "DEFAULT": GCC_FLAGS + _hash_flags("-"),
     # native/build.sh compiles everything as Objective-C on macOS.
-    "prelude//os:macos": CLANG_FLAGS + _hash_flags("-") + ["-x", "objective-c"],
+    "prelude//os:macos": CLANG_FLAGS + _hash_flags("-") + ["-x", "objective-c", MACOS_MINIMUM],
     "prelude//os:windows": MSVC_FLAGS + _hash_flags("/"),
 })
 
@@ -120,6 +136,7 @@ LINUX_LIBS = ["-lpthread", "-lm", "-lrt", "-ldl"]
 
 # native/build.sh's macOS link line.
 MACOS_LINK_FLAGS = [
+    MACOS_MINIMUM,
     "-lpthread",
     "-lm",
     "-framework",
@@ -438,10 +455,8 @@ def targets():
         )
 
     # --- macOS: the bundle and the Swift driver --------------------------------
-    # native/build.sh's `bundle`. Signing stays a local step, as build.sh's
-    # sign_app_debug does it:
-    #   codesign --force --sign - --entitlements native/src/mac/uishell_debug.entitlements \
-    #     Wheelhouse.app/Contents/MacOS/wheelhouse && codesign --force --sign - Wheelhouse.app
+    # All of Wheelhouse.app but Tender, which goes in signed: native/package-mac.sh
+    # adds it and signs the whole. docs/mac-app.md says what each part is for.
     native.genrule(
         name = "Wheelhouse.app",
         srcs = ["native/src/mac/uishell_Info.plist", "native/src/mac/uishell.icns"],
@@ -450,8 +465,8 @@ def targets():
             "mkdir -p $OUT/Contents/MacOS $OUT/Contents/Resources",
             "cp $SRCDIR/native/src/mac/uishell_Info.plist $OUT/Contents/Info.plist",
             "cp $SRCDIR/native/src/mac/uishell.icns $OUT/Contents/Resources/wheelhouse.icns",
-            "cp $(location :wheelhouse) $OUT/Contents/MacOS/wheelhouse",
-            "chmod +x $OUT/Contents/MacOS/wheelhouse",
+        ] + ["cp $(location %s) $OUT/Contents/MacOS/%s" % (target, name) for name, target in MAC_PROGRAMS.items()] + [
+            "chmod +x $OUT/Contents/MacOS/*",
         ]),
         target_compatible_with = ["prelude//os:macos"],
         visibility = ["PUBLIC"],

@@ -61,16 +61,16 @@ uishell_connect_advice(U32 standing, B32 connected)
 {
   switch(standing)
   {
-    default: { return connected ? str8_lit("Connected. The fleet's work is in the sidebar.") : str8_lit("Reading the fleet…"); }
+    default: { return connected ? str8_lit("Connected. The fleet's work is in the sidebar.") : str8_lit("Reached the fleet. Reading its work…"); }
     case WHEELHOUSE_STANDING_WAITING: { return str8_lit("Waiting for the fleet."); }
     case WHEELHOUSE_STANDING_NO_ROUTE:
     {
-      return str8_lit("No route yet: this Mac's Tender can't reach the fleet's. If they aren't paired, run `tender trust pair <ssh destination>` in a "
+      return str8_lit("No route yet: this machine's Tender can't reach the fleet's. If they aren't paired, run `tender trust pair <ssh destination>` in a "
                       "terminal, with the address the fleet's owner gives you.");
     }
     case WHEELHOUSE_STANDING_NOT_ADMITTED:
     {
-      return str8_lit("No permission yet: the fleet is there, and hasn't let this Mac in. Send its owner the identity above. If they have added it, "
+      return str8_lit("No permission yet: the fleet is there, and hasn't let this machine in. Send its owner the identity above. If they have added it, "
                       "check the publication with them.");
     }
   }
@@ -115,11 +115,11 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
     if(link.size && uishell_link(l, root, end, x0, x1, &y, link, str8_lit("connect_tender"))) { asked.act = UIShell_ConnectAct_TryAgain; }
   }
 
-  //- Who this Mac is.
+  //- Who this machine is.
   if(fingerprint.size)
   {
     y += l->space_l;
-    y += uishell_text(l, root, v2f32(x0, y), w, str8_lit("This Mac's Tender identity. The fleet's owner needs it to let you in."), l->muted, str8_lit("connect_identity"), 0) + l->space_s;
+    y += uishell_text(l, root, v2f32(x0, y), w, str8_lit("This machine's Tender identity. The fleet's owner needs it to let you in."), l->muted, str8_lit("connect_identity"), 0) + l->space_s;
     String8 copy = v->copied ? str8_lit("Copied") : str8_lit("Copy");
     F32 inner = w - 2*l->space_m, card_y = l->space_m;
     UI_Box *card = uishell_card(l, root, r2f32p(x0, y, x1, y), l->surface, str8_lit("connect_identity"), 0);
@@ -151,7 +151,9 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
     { card_y += l->space_xs + uishell_text(l, card, v2f32(l->space_m, card_y + l->space_xs), inner, fleet->status, l->muted, push_str8f(arena, "%S_status", id), 0); }
     card_y += l->space_s;
     F32 remove_w = uishell_button_width(l, str8_lit("Remove"));
-    UI_Parent(card) if(uishell_button_quiet(l, r2f32p(l->space_m, card_y, l->space_m + remove_w, card_y + l->control_h), str8_lit("Remove"), push_str8f(arena, "%S_remove", id)))
+    // Its text under the text above, its wash around it.
+    F32 remove_x = l->space_m - floor_f32(l->px*0.9f);
+    UI_Parent(card) if(uishell_button_quiet(l, r2f32p(remove_x, card_y, remove_x + remove_w, card_y + l->control_h), str8_lit("Remove"), push_str8f(arena, "%S_remove", id)))
     { asked = (UIShell_ConnectAsked){UIShell_ConnectAct_Remove, fleet->id}; }
     card_y += l->control_h + l->space_s;
     card->fixed_size.y = card_y;
@@ -172,6 +174,8 @@ uishell_connect_page(UIShell_ConnectViewState *v, UIShell_ConnectShown *shown, V
     .placeholder = uishell_connect_example,
     .page = &v->focus,
   };
+  // A zeroed state's cursor is nowhere: a text's starts at line and column 1.
+  if(v->publication.cursor.line == 0) { uishell_text_box_clear(&v->publication); }
   U64 before = v->publication.size;
   UIShell_TextBoxFrame field = uishell_text_box_keys(l, &v->publication, &params, arena);
   if(v->publication.size != before) { v->refusal = str8_zero(); }
