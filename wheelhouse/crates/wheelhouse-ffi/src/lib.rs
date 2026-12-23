@@ -44,6 +44,7 @@ pub mod image;
 /// cbindgen:ignore
 pub mod jackstay;
 pub mod lifecycle;
+pub mod lists;
 pub mod locals;
 pub mod overview;
 pub mod picker;
@@ -67,6 +68,7 @@ pub use dock::*;
 pub use documents::*;
 pub use image::*;
 pub use lifecycle::*;
+pub use lists::*;
 pub use overview::*;
 pub use rich_text::*;
 pub use settings::*;

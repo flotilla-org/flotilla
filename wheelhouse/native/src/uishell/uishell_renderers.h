@@ -104,9 +104,6 @@ enum
   X(bitmap, bitmap, WH_NO_STATE, WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
     0, WorkspaceRegion, WH_EXPAND(bitmap), WH_NO_PLACEHOLDER) \
-  X(color, color, WH_STATE(UIShell_ColorViewState), WH_Content_Page, \
-    RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
-    0, WorkspaceRegion, WH_EXPAND(color), WH_NO_PLACEHOLDER) \
   X(geo3d, geo3d, WH_STATE(UIShell_Geo3DViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_LegacyEval, \
     0, WorkspaceRegion, WH_EXPAND(geo3d), WH_NO_PLACEHOLDER) \
@@ -122,7 +119,7 @@ enum
   X(picker, picker, WH_STATE(UIShell_PickerViewState), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
-  X(watch, watch, WH_STATE(UIShell_WatchViewState), WH_Content_Page, \
+  X(watch, watch, WH_STATE(UIShell_List), WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_QueryFocus, \
     0, WorkspaceRegion, WH_NO_EXPAND, WH_NO_PLACEHOLDER) \
   X(sidebar_section, sidebar_section, WH_NO_STATE, WH_Content_Dashboard, \

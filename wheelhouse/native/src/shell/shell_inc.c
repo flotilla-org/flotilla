@@ -5,5 +5,4 @@
 #include "shell_glass.c"
 #include "shell_core.c"
 #include "shell_commands.c"
-#include "shell_eval.c"
 #include "shell_widgets.c"

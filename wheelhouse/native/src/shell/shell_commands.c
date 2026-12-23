@@ -622,7 +622,7 @@ uishell_dispatch_command_palette_command(String8 name)
     }
     UISHELL_APP_PUSH_PALETTE_QUERY_ROOTS(scratch.arena, &exprs);
     String8 expr = str8_list_join(scratch.arena, &exprs, &(StringJoin){.sep = str8_lit(", ")});
-    UIShell_RegsScope(.expr = expr, .do_implicit_root = 1, .do_lister = 1, .do_big_rows = 1, .view = tab, .tab = tab)
+    UIShell_RegsScope(.expr = expr, .do_lister = 1, .do_big_rows = 1, .view = tab, .tab = tab)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }
@@ -676,7 +676,7 @@ uishell_dispatch_command_palette_command(String8 name)
     }
     else
     {
-      UIShell_RegsScope(.do_implicit_root = 1, .do_lister = info.query_expr.size != 0)
+      UIShell_RegsScope(.do_lister = info.query_expr.size != 0)
       {
         uishell_push_cmd_current(str8_lit("push_query"));
       }
@@ -944,7 +944,7 @@ uishell_dispatch_tab_command(String8 name)
   else if(str8_match(name, str8_lit("tab_settings"), 0))
   {
     String8 expr = push_str8f(rd_frame_arena(), "query:config.$%I64x", rd_cfg_from_view(uishell_regs()->tab)->id);
-    UIShell_RegsScope(.expr = expr, .do_implicit_root = 1, .do_big_rows = 1, .do_lister = 1)
+    UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }
@@ -1499,7 +1499,7 @@ uishell_dispatch_window_command(String8 name)
     if(split.inventory.selected != 0)
     {
       String8 expr = push_str8f(rd_frame_arena(), "query:config.$%I64x", split.inventory.selected->id);
-      UIShell_RegsScope(.expr = expr, .do_implicit_root = 1, .do_big_rows = 1, .do_lister = 1)
+      UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
       { uishell_push_cmd_current(str8_lit("push_query")); }
     }
     scratch_end(scratch);
@@ -1507,7 +1507,7 @@ uishell_dispatch_window_command(String8 name)
   else if(str8_match(name, str8_lit("window_settings"), 0))
   {
     String8 expr = push_str8f(rd_frame_arena(), "query:config.$%I64x", uishell_regs()->window);
-    UIShell_RegsScope(.expr = expr, .do_implicit_root = 1, .do_big_rows = 1, .do_lister = 1)
+    UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }
@@ -1684,14 +1684,6 @@ uishell_dispatch_query_command(String8 name)
       CFG_Node *input = cfg_node_child_from_string_or_alloc(rd_state->cfg, query, str8_lit("input"));
       if(is_floating)
       {
-        if(uishell_regs()->do_implicit_root)
-        {
-          cfg_node_release(rd_state->cfg, cfg_node_child_from_string(view, str8_lit("explicit_root")));
-        }
-        else
-        {
-          cfg_node_child_from_string_or_alloc(rd_state->cfg, view, str8_lit("explicit_root"));
-        }
         if(!uishell_regs()->do_lister)
         {
           cfg_node_release(rd_state->cfg, cfg_node_child_from_string(view, str8_lit("lister")));

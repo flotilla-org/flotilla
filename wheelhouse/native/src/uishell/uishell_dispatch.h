@@ -65,7 +65,7 @@ uishell_dispatch_config_command(String8 name)
      str8_match(name, str8_lit("project_settings"), 0))
   {
     String8 expr = str8_match(name, str8_lit("user_settings"), 0) ? str8_lit("query:user_settings") : str8_lit("query:project_settings");
-    UIShell_RegsScope(.expr = expr, .do_implicit_root = 1, .do_big_rows = 1, .do_lister = 1)
+    UIShell_RegsScope(.expr = expr, .do_big_rows = 1, .do_lister = 1)
     {
       uishell_push_cmd_current(str8_lit("push_query"));
     }

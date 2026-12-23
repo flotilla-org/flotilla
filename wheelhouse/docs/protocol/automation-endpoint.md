@@ -109,7 +109,7 @@ app runs.
 | Sidebar row | `window/<uuid>/section/<region-key>/row/<node-key>`, the Core's row key | yes, while the Core keys the row so |
 | Detached Card | `window/<uuid>/card/<card-key>`, the key of the row it came from | only when pinned |
 | Overlay | `window/<uuid>/overlay/<name>`; the query is named by its command | no |
-| Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `expr/<expression>` for anything else | no |
+| Overlay item | `<overlay>/item/<item-key>`, under its overlay's ID. The key is what the row stands for, never what it shows: `command/<name>` for a command, which is that command's own ID; `file/<path>` for a file or folder; `setting/<whose>/<name>` for a setting; `project/<path>`, `theme/<name>` and `view/<name>` for a recent project, theme and View | no |
 | Overview tile | `window/<uuid>/overview/tile/<workspace-uuid>` | no |
 
 The Placement Tree (below) carries every kind; the Semantic Tree carries
@@ -192,7 +192,7 @@ the tree changed.
 While a stream is open and nothing changes, a frame reads the stamp and
 builds nothing: no allocation in Rust, and about 0.2 µs over 20 workspaces,
 against about 120 µs when every frame built and serialised the Semantic
-Tree. An open command palette, hover evaluation or autocomplete list doesn't
+Tree. An open command palette or completion list doesn't
 make frames change. A changed frame builds and compares it. The Placement
 Tree costs a walk of the window's annotated boxes, copied into a reused
 buffer and compared as bytes; nodes and Automation IDs are made only when it

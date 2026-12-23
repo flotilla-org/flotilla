@@ -412,7 +412,6 @@ internal String8List wrapped_lines_from_string(Arena *arena, String8 string, U64
 ////////////////////////////////
 //~ rjf: String <-> Color
 
-internal String8 hex_string_from_rgba_4f32(Arena *arena, Vec4F32 rgba);
 internal Vec4F32 rgba_from_hex_string_4f32(String8 hex_string);
 
 ////////////////////////////////

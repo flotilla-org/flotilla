@@ -2672,13 +2672,6 @@ wrapped_lines_from_string(Arena *arena, String8 string, U64 first_line_max_width
 ////////////////////////////////
 //~ rjf: String <-> Color
 
-internal String8
-hex_string_from_rgba_4f32(Arena *arena, Vec4F32 rgba)
-{
-  String8 hex_string = str8f(arena, "%02x%02x%02x%02x", (U8)(rgba.x*255.f), (U8)(rgba.y*255.f), (U8)(rgba.z*255.f), (U8)(rgba.w*255.f));
-  return hex_string;
-}
-
 internal Vec4F32
 rgba_from_hex_string_4f32(String8 hex_string)
 {

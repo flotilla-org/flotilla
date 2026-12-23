@@ -11598,6 +11598,7 @@ dependencies = [
  "kdl",
  "serde",
  "serde_json",
+ "smallvec",
  "unicode-width 0.2.3",
  "wheelhouse-stream",
 ]

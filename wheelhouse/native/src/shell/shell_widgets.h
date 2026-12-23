@@ -10,78 +10,24 @@
 typedef U32 RD_CellFlags;
 enum
 {
-  //- rjf: expander
-  RD_CellFlag_Expander            = (1<<0),
-  RD_CellFlag_ExpanderSpace       = (1<<1),
-  RD_CellFlag_ExpanderPlaceholder = (1<<2),
-
-  //- rjf: toggle switch extension
-  RD_CellFlag_ToggleSwitch        = (1<<3),
-
-  //- rjf: slider extension
-  RD_CellFlag_Slider              = (1<<4),
-
-  //- rjf: bindings extension
-  RD_CellFlag_Bindings            = (1<<5),
-
-  //- rjf: extra button extensions
-  RD_CellFlag_EmptyEditButton     = (1<<6),
-  RD_CellFlag_RevertButton        = (1<<7),
-  RD_CellFlag_WriteCodeDefaultButton = (1<<15),
-
-  //- rjf: behavior
-  RD_CellFlag_DisableEdit         = (1<<8),
-  RD_CellFlag_KeyboardClickable   = (1<<9),
-  RD_CellFlag_SingleClickActivate = (1<<10),
-
-  //- rjf: contents description
-  RD_CellFlag_CodeContents        = (1<<11),
-
-  //- rjf: appearance
-  RD_CellFlag_Border              = (1<<12),
-  RD_CellFlag_NoBackground        = (1<<13),
-  RD_CellFlag_Button              = (1<<14),
+  RD_CellFlag_CodeContents = (1<<0),
+  RD_CellFlag_Border       = (1<<1),
+  // Its row is drawn as selected, so it is not filled again.
+  RD_CellFlag_InRow        = (1<<2),
 };
 
 typedef struct RD_CellParams RD_CellParams;
 struct RD_CellParams
 {
-  //- rjf: catchall parameters
   RD_CellFlags flags;
-  S32 depth;
   String8 pre_edit_value;
-  DR_FStrList meta_fstrs;
+  // Shown instead of the value while it isn't being edited.
   DR_FStrList value_fstrs;
-  DR_FStrList note_fstrs;
-  UI_Size note_width;
-  String8 search_needle;
-  String8 description;
-
-  //- rjf: expander r/w info
-  B32 *expanded_out;
-
-  //- rjf: toggle-switch r/w info
-  B32 *toggled_out;
-
-  //- rjf: slider info r/w info
-  F32 *slider_value_out;
-
-  //- rjf: bindings name w info
-  String8 bindings_name;
-
-  //- rjf: revert out
-  B32 *revert_out;
-
-  //- rjf: write-as-code-default out
-  B32 *write_code_default_out;
-
-  //- rjf: text editing r/w info
   TxtPt *cursor;
   TxtPt *mark;
   U8 *edit_buffer;
   U64 edit_buffer_size;
   U64 *edit_string_size_out;
-  UI_Key *line_edit_key_out;
 };
 
 ////////////////////////////////
@@ -92,11 +38,12 @@ struct RD_CellParams
 ////////////////////////////////
 //~ rjf: UI Widgets: Fancy Title Strings
 
+// Where what `query` finds is in `text`.
+internal FuzzyMatchRangeList rd_match_ranges_from_string(Arena *arena, String8 query, String8 text);
 internal DR_FStrList rd_title_fstrs_from_cfg(Arena *arena, CFG_Node *cfg, B32 include_extras);
 internal DR_FStrList rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 include_icon);
 internal RD_IconKind rd_icon_kind_from_cfg(CFG_Node *cfg);
 internal DR_FStrList rd_title_fstrs_from_code_name(Arena *arena, String8 code_name);
-internal DR_FStrList rd_title_fstrs_from_file_path(Arena *arena, String8 file_path, B32 include_folder);
 
 ////////////////////////////////
 //~ rjf: UI Widgets: Loading Overlay
@@ -126,7 +73,6 @@ internal UI_Signal rd_label(String8 string);
 internal UI_Signal rd_error_label(String8 string);
 internal B32 rd_help_label(String8 string);
 internal DR_FStrList rd_fstrs_from_code_string(Arena *arena, F32 alpha, B32 indirection_size_change, Vec4F32 base_color, String8 string);
-internal UI_Box *rd_code_label(F32 alpha, B32 indirection_size_change, Vec4F32 base_color, String8 string);
 
 ////////////////////////////////
 //~ rjf: UI Widgets: Line Edit
