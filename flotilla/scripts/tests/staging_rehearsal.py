@@ -135,9 +135,6 @@ elif found := re.search(r"/actions/runs/(\d+)/artifacts\?", path):
 elif found := re.search(r"/commits/(\w+)/check-runs\?check_name=(Test|Buck2%3A%20select)&filter=latest", path):
     name, key = ("Test", "conclusion") if found[2] == "Test" else ("Buck2: select", "selected")
     answer = {"check_runs": [{"id": r["id"], "name": name, "conclusion": r.get(key)} for r in runs if r["head_sha"] == found[1]]}
-elif found := re.search(r"/check-runs/(\d+)/annotations\?per_page=100$", " ".join(args)[:-len(" --jq .[].title")]):
-    print("\n".join(r["notice"] for r in runs if r["id"] == int(found[1]) and r["notice"]))
-    sys.exit()
 else:
     stand_in()
 print(json.dumps([answer] if "--slurp" in args else answer))
@@ -204,7 +201,7 @@ class Actions(threading.Thread):
                     self.seen = tip
                     self.start_run(STAGING, tip)
                 elif self.queue:
-                    self.start_run(MAIN, self.queue[0])
+                    self.start_run(MAIN, self.queue[0], cancelled=len(self.queue) > 1)
                     self.queue.pop(0)
                 for request in self.state.glob("rerun-*"):
                     request.unlink()
@@ -215,8 +212,12 @@ class Actions(threading.Thread):
             self.failure = error
             raise
 
-    def start_run(self, ref, sha):
+    def start_run(self, ref, sha, cancelled=False):
         self.runs += 1
+        if cancelled:  # a push of the same batch, seconds later, cancels its select job (buck2.yml's concurrency)
+            self.write({"id": self.runs, "head_sha": sha, "ref": ref, "run_attempt": 1, "status": "completed", "conclusion": "skipped", "selected": "cancelled"})
+            self.rehearsal.say(f"actions: main {sha[:12]}: cancelled by the next push, nothing runs")
+            return
         self.attempt({"id": self.runs, "head_sha": sha, "ref": ref, "run_attempt": 1, "status": "in_progress", "conclusion": None,
                       "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{self.runs}"})
 
@@ -228,7 +229,7 @@ class Actions(threading.Thread):
         with tempfile.TemporaryDirectory(dir=self.rehearsal.root) as directory:
             clone, temp = Path(directory, "clone"), Path(directory, "temp")
             temp.mkdir()
-            environment = {**self.rehearsal.environment, "EVENT": "push", "REF": run["ref"], "PR": "", "BASE_REF": "", "WAIT": "4", "GITHUB_REPOSITORY": REPOSITORY,
+            environment = {**self.rehearsal.environment, "EVENT": "push", "REF": run["ref"], "PR": "", "BASE_REF": "", "GITHUB_REPOSITORY": REPOSITORY,
                            "RUNNER_TEMP": str(temp), "GITHUB_ENV": str(temp / "env"), "GITHUB_STEP_SUMMARY": str(temp / "summary"), "CI": "true",
                            "GITHUB_RUN_ATTEMPT": str(run["run_attempt"])}
             subprocess.run(["git", "clone", "-q", self.rehearsal.origin_path, clone], check=True, env=environment)
@@ -252,8 +253,7 @@ class Actions(threading.Thread):
                     shutil.copytree(temp / "linux-test-plan", plan)
                 if not ok:
                     raise AssertionError(f"the select job failed: {(self.rehearsal.root / f'run-{name}.log').read_text()}")
-                run |= {"selected": "success", "others": selected["others"] == "true",
-                        "notice": "Main moved on" if "title=Main moved on" in (self.rehearsal.root / f"run-{name}.log").read_text() else ""}
+                run["selected"] = "success"
                 self.write(run)
                 self.plans[run["id"]] = selected, {shard["id"]: False for shard in json.loads(selected.get("shards", "[]"))}
             selected, passed = self.plans[run["id"]]
@@ -288,7 +288,7 @@ class Actions(threading.Thread):
                 tested = f" (against {selected['base'][:12]}, " + ("; ".join(f"job {shard}: {' '.join(tests) or 'no test'}" for shard, tests in jobs.items()) or "no job") + ")"
                 run["tested"] = {**run.get("tested", {}), str(run["run_attempt"]): sorted(test for tests in jobs.values() for test in tests)}
                 run["jobs"] = {**run.get("jobs", {}), str(run["run_attempt"]): list(jobs)}
-            others = f"; the other jobs {'run' if run['others'] else 'do not'}, against {selected['base'][:12]}" if run["ref"] == MAIN else ""
+            others = f"; the other jobs run, against {selected['base'][:12]}" if run["ref"] == MAIN else ""
             self.rehearsal.say(f"actions: Test on {where}: {run['conclusion']}{tested}{others}")
             if (clone / "buck-out").exists():
                 subprocess.run(["buck2", "kill"], cwd=clone, env=environment, capture_output=True, check=True)
@@ -489,11 +489,12 @@ class Rehearsal:
         if self.github:  # it merged for itself
             pushed, self.github = len(self.github.state["pushes"]), GitHub(self.root)
             self.actions.queue += [sha for _, sha in self.github.state["pushes"][pushed:]]
+        landed = []
         for promotion in (r for r in new if r["kind"] == "promotion" and self.forge):
             for pull in promotion["pulls"]:
                 if pull["merged"]:
-                    time.sleep(1.5 if self.actions.queue else 0)  # a merge's run may start before the next merge
-                    self.squash(pull["number"], pull["head"])
+                    landed.append(self.squash(pull["number"], pull["head"]))
+        self.actions.queue += landed
         while self.actions.queue:
             if self.actions.failure:
                 raise AssertionError(repr(self.actions.failure))
@@ -507,7 +508,7 @@ class Rehearsal:
         self.git("commit", "-q", "-m", f"squashed #{number}")
         self.git("push", "-q", "origin", "HEAD:main")
         self.merged.add(number)
-        self.actions.queue.append(self.git("rev-parse", "HEAD"))
+        return self.git("rev-parse", "HEAD")
 
     def records(self):
         path = self.root / "state" / "batches.jsonl"
@@ -567,7 +568,7 @@ def main_broken(lane):
 
 def lands_in_part(lane):
     """A batch whose last pull request gets a new head while it is tested: only the first lands, so
-    main has a tree nobody tested, and its run covers it after waiting for a merge that never comes."""
+    main has a tree nobody tested, and no later push cancels its run, which covers it."""
     lane.open_pull("alpha two", {"alpha/value": "good two\n"})
     beta = lane.open_pull("beta two", {"beta/value": "good two\n"})
     lane.lane(meanwhile=lambda: lane.open_pull("beta three", {"beta/value": "good three\n"}, beta))

@@ -169,7 +169,7 @@ passes when all of those have. When the tests are skipped, those jobs and `Test`
 | --- | --- |
 | a pull request | skipped, unless it is labelled `ci:full` (read when the run starts: after labelling, push again or re-run all jobs). Its other jobs run as before, and its crew runs the tests of the packages it changed |
 | a push to `staging` | builds and tests what the batch changes. It compares with the `main` commit in the batch's own `Staging-Batch:` trailer, not with the previous push, which may be a batch that failed. No other job runs there |
-| a push to `main` | skipped when the tree is identical to a batch whose `Test` passed, or when `main` has moved on; otherwise runs, against the last commit of `main` whose jobs ran |
+| a push to `main` | skipped when the tree is identical to a batch whose `Test` passed, or when the next push cancels its select job; otherwise runs, against the last commit of `main` whose select job finished |
 
 `buck2/linux_test.py` makes these decisions in the workflow's select job, and runs
 `Test` whenever it cannot answer. GitHub counts a skipped job as a passing required
@@ -181,13 +181,13 @@ started.
 
 **Main runs once per batch, on its last commit.** GitHub squashes a batch's pull requests onto
 `main` one push at a time (the layers of a stack together in one push), and only the last push
-has the batch's tree. A push that `main` has moved on from leaves everything to the newest:
-the Linux tests, Clippy, the macOS and Windows jobs and the action cache (Format and the
-generated-files check are short and always run). The newest compares with the last commit
-whose jobs ran, so it covers what the ones before it left. A push whose tree is a step on the
-way to a passed batch waits up to five minutes for the next push. If none comes, because the
-forge refused a merge, that commit is `main`'s newest and has a tree nobody tested, so it runs
-everything.
+has the batch's tree. They land seconds apart, and each push cancels the select job of the one
+before it, so the Linux tests, Clippy, the macOS and Windows jobs and the action cache run for the
+last alone (Format and the generated-files check are short and always run). A run that is past
+its select job goes on: batches land more often than the macOS jobs finish. The last commit
+compares with the newest one whose select job finished, so it covers the cancelled ones. If the
+forge refuses a batch's last merge, the merge before it is `main`'s newest commit and has a tree
+nobody tested. Nothing cancels its run, and it runs everything.
 
 The driver merges, so merge nothing by hand past it: a hand merge gives `main` a tree
 no batch has, which then runs the tests and makes the batch in flight miss.

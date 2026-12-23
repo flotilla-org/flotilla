@@ -42,7 +42,7 @@ class FourBatches(Rehearsed):
         staging_rehearsal.passes(self.lane)
         self.assertEqual(self.lane.merged, {1, 2})
         self.assertTrue(self.lane.overlapped(self.lane.records()[0]["commit"]))
-        self.assertEqual([(run["conclusion"], run["others"]) for run in self.lane.actions.all_runs(MAIN)], [("skipped", False), ("skipped", True)])
+        self.assertEqual([(run["conclusion"], run["selected"]) for run in self.lane.actions.all_runs(MAIN)], [("skipped", "cancelled"), ("skipped", "success")])
         self.assertIn(f"the other jobs run, against {before[:12]}", self.lane.transcript[-1])
 
     # One of its pull requests got a new head, so the batch lands in part. Main's newest commit then
@@ -51,7 +51,7 @@ class FourBatches(Rehearsed):
         staging_rehearsal.lands_in_part(self.lane)
         self.assertEqual(self.lane.merged, {1})
         [run] = self.lane.actions.all_runs(MAIN)
-        self.assertEqual((run["conclusion"], run["tested"], run["others"]), ("success", {"1": ["root//alpha:check"]}, True))
+        self.assertEqual((run["conclusion"], run["tested"]), ("success", {"1": ["root//alpha:check"]}))
 
     # A real failure fails twice, holds the one pull request that can cause it, and the rest merge in
     # the next batch, whose Test still covers what the failed batch carried.
@@ -118,7 +118,7 @@ class WithAStack(unittest.TestCase):
         self.assertEqual([[p["number"] for p in r["pulls"]] for r in lane.records() if r["kind"] == "batch"], [[1, 2, 3, 4], [1, 2, 4]])
         self.assertEqual([lane.github.pull(n)["state"] for n in (1, 2, 3, 4)], ["merged", "merged", "open", "merged"])
         self.assertEqual([c["number"] for c in lane.github.state["comments"]], [3])
-        self.assertEqual([(r["conclusion"], r["others"]) for r in lane.actions.all_runs(MAIN)], [("skipped", False), ("skipped", True)])
+        self.assertEqual([(r["conclusion"], r["selected"]) for r in lane.actions.all_runs(MAIN)], [("skipped", "cancelled"), ("skipped", "success")])
 
 
 class HoldingAndResuming(Rehearsed):

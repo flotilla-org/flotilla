@@ -8,7 +8,6 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
-from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -23,7 +22,7 @@ class Decide(unittest.TestCase):
             return gh
         with patch.object(linux_test, "git", lambda *args: (git or {}).get(args[0], "commit")), \
                 patch.object(linux_test, "gh", answer_gh), patch.object(linux_test, "trailer", lambda _commit: contents), \
-                patch.object(linux_test, "last_run", lambda *_args: "base"), patch.object(linux_test, "moved_on", lambda _seconds: False), \
+                patch.object(linux_test, "last_run", lambda _repository: "base"), \
                 patch.object(linux_test.subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], 0)):
             return linux_test.decide(event, ref, "o/r", "5")
 
@@ -40,46 +39,23 @@ class Decide(unittest.TestCase):
         for contents, runs in (({"base": "main-then", "pulls": [pull]}, True), ({"base": "main-then", "pulls": []}, False),
                                ({"base": "main-then", "pulls": [], "targets": ["root//a:b"]}, True)):
             with self.subTest(contents=contents):
-                base, skipped, others = self.decide("push", linux_test.STAGING, contents=contents)
-                self.assertEqual((base, skipped is None, others), ("main-then", runs, False))
+                base, skipped = self.decide("push", linux_test.STAGING, contents=contents)
+                self.assertEqual((base, skipped is None), ("main-then", runs))
 
-    # Main is measured from its newest commit whose jobs ran. One that left them to a later push, one
-    # whose select job failed or has not answered, and one with no run (inside a stack's push) are
-    # covered by this run too; so is everything recent when GitHub does not answer.
+    # Main is measured from its newest commit whose select job finished. One whose job was cancelled,
+    # failed or has not finished, and one with no run (inside a stack's push), are covered by this run
+    # too; so is everything recent when GitHub does not answer.
     def test_main_is_measured_from_the_last_commit_that_ran(self):
-        ran, left, failed, running, none = ("success", []), ("success", ["Main moved on"]), ("failure", []), (None, []), None
-        for history, base in (([ran, ran], 0), ([left, ran, ran], 1), ([none, none, ran], 2), ([failed, running, left, ran], 3),
-                              ([left, left], 1), (["down", ran, ran], 2)):
-            def gh(*args):
-                kind, found = ("commits", re.search(r"/commits/c(\d)/", args[1])) if "/commits/" in args[1] else ("notices", re.search(r"/check-runs/(\d)/", args[1]))
-                state = history[int(found[1])]
-                if state == "down":
+        for history, base in ((["success", "success"], 0), (["cancelled", "success", "success"], 1), (["no run", "no run", "success"], 2),
+                              (["failure", None, "cancelled", "success"], 3), (["cancelled", "cancelled"], 1), (["down", "success", "success"], 2)):
+            def gh(_api, path):
+                conclusion = history[int(re.search(r"/commits/c(\d)/", path)[1])]
+                if conclusion == "down":
                     raise subprocess.CalledProcessError(1, "gh")
-                if kind == "notices":
-                    return "\n".join(state[1])
-                return json.dumps({"check_runs": [{"id": int(found[1]), "name": "Buck2: select", "conclusion": state[0]}] if state else []})
+                return json.dumps({"check_runs": [{"id": 1, "name": "Buck2: select", "conclusion": conclusion}] if conclusion != "no run" else []})
             with self.subTest(history=history), patch.object(linux_test, "gh", gh), \
                     patch.object(linux_test, "git", lambda *_args: "\n".join(f"c{n}" for n in range(len(history)))):
                 self.assertEqual(linux_test.last_run("o/r"), f"c{base}")
-
-    # A push main has moved on from leaves everything to the newest. A step of a batch waits for the
-    # next push; anything else does not. The newest runs, whatever it is, and so does one that cannot tell.
-    def test_only_mains_newest_commit_runs(self):
-        for batch, step, moves_after, runs in ((None, None, None, (True, True)), (None, None, 0, (False, False)), (None, None, 100, (True, True)),
-                                               (None, "b", 100, (False, False)), (None, "b", 900, (True, True)), (None, "b", None, (True, True)),
-                                               ("b", None, None, (False, True)), ("b", "b", 0, (False, False)), ("b", "b", 100, (False, True)),
-                                               (None, None, "error", (True, True))):
-            clock = [0.0]
-            def git(*args):
-                if args[0] == "fetch" and moves_after == "error":
-                    raise subprocess.CalledProcessError(1, "git")
-                return "newer" if args[-1] == "FETCH_HEAD" and moves_after is not None and clock[0] >= moves_after else "this"
-            with self.subTest(batch=batch, step=step, moves_after=moves_after), patch.object(linux_test, "git", git), \
-                    patch.object(linux_test, "last_run", lambda *_args: "base"), patch.object(linux_test, "passed_batch", lambda *_args: batch), \
-                    patch.object(linux_test, "step_of_batch", lambda *_args: step), patch.object(linux_test, "time", SimpleNamespace(
-                        monotonic=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds))):
-                base, skipped, others = linux_test.decide("push", linux_test.MAIN, "o/r", wait=300)
-                self.assertEqual((base, (skipped is None, others)), ("base", runs))
 
     # Main skips them only for the tree of a batch whose newest Test passed, never for main tested
     # alone (some targets or none), and runs them when it cannot tell.
