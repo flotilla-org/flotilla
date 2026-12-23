@@ -542,7 +542,7 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let caller = Caller::Crew { role: "coder".into(), convoy: launch.clone() };
     let context = resolve_context(&verbs, &caller, None).await.expect("the crew's context");
     assert_eq!(context.address, Some(crew_context(Some("flotilla"), &launch, "coder").unwrap()), "its own crew list names its project");
-    let mut server = Server::new(verbs, context, caller);
+    let server = Server::new(verbs, context, caller);
     let mut id = 0;
     let mut request = async |method: &str, params: serde_json::Value| {
         id += 1;
@@ -593,6 +593,12 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert!(text.contains("(403 unauthorized)") && text.contains("not started by this crew"), "{text}");
     let convoy = fixture.daemon.resource_reads().keyed::<Convoy>().get("flotilla", &sibling).await.expect("sibling convoy");
     assert!(convoy.metadata.deletion_timestamp.is_none(), "the refused abandon did not run");
+
+    // The table routes take no crew in a vessel, and the tool answers with their refusal.
+    let refused = request("tools/call", serde_json::json!({"name": "table_read", "arguments": {"table": "message"}})).await;
+    assert_eq!(refused["result"]["isError"], true, "{refused}");
+    let text = refused["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(text.contains("(403 unauthorized)") && text.contains("not available to an environment"), "{text}");
     fixture.stop().await;
 }
 

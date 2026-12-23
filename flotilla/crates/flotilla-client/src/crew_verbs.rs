@@ -334,16 +334,41 @@ pub async fn verbs<S: AsyncRead + AsyncWrite + Unpin>(stream: S, claims: &BTreeM
     request(stream, "GET", "/verbs", None, claims, "verb list").await
 }
 
-/// Sends `method path` with `body` over `stream`, stating `claims`, and reads its JSON answer. A
-/// refusal is an error naming `what` was asked for, its status and the daemon's message.
+/// The JSON values the daemon over `stream` answers `GET path` with, to the caller `claims` name:
+/// a document is one, a table's row messages one each. A refusal names `what` was asked for.
+pub async fn read<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    path: &str,
+    claims: &BTreeMap<String, String>,
+    what: &str,
+) -> Result<Vec<Value>, String> {
+    let body = exchange(stream, "GET", path, None, claims, what).await?;
+    serde_json::Deserializer::from_slice(&body).into_iter().collect::<Result<_, _>>().map_err(|error| format!("{what} answer: {error}"))
+}
+
+/// [`exchange`], its answer one JSON value.
 async fn request<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: S,
+    stream: S,
     method: &str,
     path: &str,
     body: Option<Vec<u8>>,
     claims: &BTreeMap<String, String>,
     what: &str,
 ) -> Result<Value, String> {
+    let body = exchange(stream, method, path, body, claims, what).await?;
+    serde_json::from_slice(&body).map_err(|error| format!("{what} answer: {error}"))
+}
+
+/// Sends `method path` with `body` over `stream`, stating `claims`, and reads its answer's body.
+/// A refusal is an error naming `what` was asked for, its status and the daemon's message.
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    method: &str,
+    path: &str,
+    body: Option<Vec<u8>>,
+    claims: &BTreeMap<String, String>,
+    what: &str,
+) -> Result<Vec<u8>, String> {
     let claims = serde_json::to_string(claims).map_err(|error| format!("crew claims: {error}"))?;
     let body = body.unwrap_or_default();
     let content_type = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
@@ -371,7 +396,7 @@ async fn request<S: AsyncRead + AsyncWrite + Unpin>(
             .unwrap_or_else(|| String::from_utf8_lossy(&body).trim().to_owned());
         return Err(format!("daemon refused {what} ({status}{code}): {message}"));
     }
-    serde_json::from_slice(&body).map_err(|error| format!("{what} answer: {error}"))
+    Ok(body)
 }
 
 /// The status and body of an HTTP/1.1 response read whole, its body de-chunked when chunked.

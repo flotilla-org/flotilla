@@ -1,13 +1,26 @@
 //! The MCP server over a byte stream (stdio, for a harness): newline-delimited JSON-RPC 2.0, as
 //! MCP's stdio transport frames it. It answers `initialize`, `ping`, `tools/list` and
-//! `tools/call`, and ignores notifications. The verb-derived tools are one part of it: a later
-//! tool family (hook tools, #3581) joins the listing beside them.
+//! `tools/call`, each as a task of its own, so a call that waits holds up no other. A
+//! `notifications/cancelled`, or the input's end, drops the request's task and with it the
+//! connection its daemon call runs on, which ends the call there. The verb-derived tools are one
+//! part of it: a later tool family (hook tools, #3581) joins the listing beside them.
+use std::{
+    collections::HashMap,
+    sync::{Arc, Mutex},
+};
+
 use async_trait::async_trait;
 use flotilla_protocol::verbs::{Invocation, Invoked};
 use serde_json::{json, Map, Value};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::{
+    io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt},
+    task::{AbortHandle, JoinSet},
+};
 
-use crate::tools::{self, CallError, Context, Tools};
+use crate::{
+    tables,
+    tools::{self, CallError, Context, Tools},
+};
 
 /// The MCP revisions this server speaks, newest first. A client asking for another is answered
 /// with the newest, which it may refuse.
@@ -20,7 +33,8 @@ const METHOD_NOT_FOUND: i64 = -32601;
 const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
-/// A service that serves verbs: the verb list and `POST /verbs/{name}`, called as the agent.
+/// A service that serves verbs, and tables beside them: the verb list, `POST /verbs/{name}` and
+/// the `/tables` routes, called as the agent.
 #[async_trait]
 pub trait Verbs: Send + Sync {
     /// The verbs listed to this caller: `{"verbs": [...]}`, as `GET /verbs` answers.
@@ -29,6 +43,10 @@ pub trait Verbs: Send + Sync {
     /// Invokes `verb`; an error is the route's refusal of the whole call, or an unreachable
     /// service.
     async fn invoke(&self, verb: &str, invocation: &Invocation) -> Result<Invoked, String>;
+
+    /// The JSON values `GET path` answers with, `path` under `/tables`: a document, or a rows
+    /// read's messages. An error is the route's refusal, or an unreachable service.
+    async fn read(&self, path: &str) -> Result<Vec<Value>, String>;
 }
 
 /// Who calls, as the listing and the server's instructions say it.
@@ -46,61 +64,130 @@ pub struct Server<V> {
     context: Context,
     caller: Caller,
     /// The tools of the latest listing.
-    tools: Tools,
+    tools: Mutex<Arc<Tools>>,
 }
 
-impl<V: Verbs> Server<V> {
+/// One line of input, as the session acts on it.
+enum Incoming {
+    Request(Request),
+    /// The client gave up on the request of this id.
+    Cancelled(Value),
+    /// A line that is no request, and its error.
+    Invalid(Value),
+    /// Another notification, or a stray response: nothing answers it.
+    Ignored,
+}
+
+struct Request {
+    id: Value,
+    method: String,
+    params: Map<String, Value>,
+}
+
+impl Incoming {
+    fn read(line: &str) -> Self {
+        let message: Value = match serde_json::from_str(line) {
+            Ok(message) => message,
+            Err(error) => return Self::Invalid(failure(Value::Null, PARSE_ERROR, format!("not JSON: {error}"))),
+        };
+        let Value::Object(mut message) = message else {
+            return Self::Invalid(failure(Value::Null, INVALID_REQUEST, "a message is one JSON-RPC object".into()));
+        };
+        let method = message.get("method").and_then(Value::as_str).map(str::to_owned);
+        let mut params = match message.remove("params") {
+            Some(Value::Object(params)) => params,
+            _ => Map::new(),
+        };
+        match (message.remove("id"), method) {
+            (Some(id), Some(method)) => Self::Request(Request { id, method, params }),
+            (Some(id), None) => Self::Invalid(failure(id, INVALID_REQUEST, "a request names its method".into())),
+            (None, Some(method)) if method == "notifications/cancelled" => {
+                params.remove("requestId").map_or(Self::Ignored, Self::Cancelled)
+            }
+            (None, _) => Self::Ignored,
+        }
+    }
+}
+
+impl<V: Verbs + 'static> Server<V> {
     pub fn new(verbs: V, context: Context, caller: Caller) -> Self {
-        Self { verbs, context, caller, tools: Tools::default() }
+        Self { verbs, context, caller, tools: Mutex::default() }
     }
 
-    /// Serves requests read from `input` until it ends, writing each answer to `output`.
-    pub async fn serve(&mut self, input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite + Unpin) -> std::io::Result<()> {
+    /// Serves requests read from `input` until it ends, writing each answer to `output` as its
+    /// request finishes. Requests unfinished when it ends are dropped, unanswered.
+    pub async fn serve(self: Arc<Self>, input: impl AsyncBufRead + Unpin, mut output: impl AsyncWrite + Unpin) -> std::io::Result<()> {
         let mut lines = input.lines();
-        while let Some(line) = lines.next_line().await? {
-            if line.trim().is_empty() {
-                continue;
-            }
-            if let Some(answer) = self.answer(&line).await {
-                let mut text = answer.to_string();
-                text.push('\n');
-                output.write_all(text.as_bytes()).await?;
-                output.flush().await?;
+        let mut tasks = JoinSet::new();
+        // The unanswered requests, by id as JSON text: `1` and `"1"` are two ids.
+        let mut unanswered: HashMap<String, AbortHandle> = HashMap::new();
+        loop {
+            tokio::select! {
+                line = lines.next_line() => {
+                    let Some(line) = line? else { break };
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    match Incoming::read(&line) {
+                        Incoming::Request(request) => {
+                            let id = request.id.to_string();
+                            let server = Arc::clone(&self);
+                            let task = tasks.spawn(async move { (request.id.to_string(), server.respond(request).await) });
+                            unanswered.insert(id, task);
+                        }
+                        Incoming::Cancelled(id) => {
+                            if let Some(task) = unanswered.remove(&id.to_string()) {
+                                task.abort();
+                            }
+                        }
+                        Incoming::Invalid(answer) => write_line(&mut output, &answer).await?,
+                        Incoming::Ignored => {}
+                    }
+                }
+                Some(finished) = tasks.join_next() => match finished {
+                    // A request cancelled as it finished is no longer among the unanswered.
+                    Ok((id, answer)) => {
+                        if unanswered.remove(&id).is_some() {
+                            write_line(&mut output, &answer).await?;
+                        }
+                    }
+                    Err(error) => {
+                        if let Ok(panic) = error.try_into_panic() {
+                            std::panic::resume_unwind(panic);
+                        }
+                    }
+                },
             }
         }
+        tasks.shutdown().await;
         Ok(())
     }
 
     /// The answer to one message: a response to a request, nothing for a notification.
-    pub async fn answer(&mut self, line: &str) -> Option<Value> {
-        let message: Value = match serde_json::from_str(line) {
-            Ok(message) => message,
-            Err(error) => return Some(failure(Value::Null, PARSE_ERROR, format!("not JSON: {error}"))),
-        };
-        let Value::Object(message) = message else {
-            return Some(failure(Value::Null, INVALID_REQUEST, "a message is one JSON-RPC object".into()));
-        };
-        let method = message.get("method").and_then(Value::as_str);
-        let Some(id) = message.get("id").cloned() else {
-            // A notification (`notifications/initialized`, `notifications/cancelled`) or a stray
-            // response: nothing answers it.
-            return None;
-        };
-        let Some(method) = method else {
-            return Some(failure(id, INVALID_REQUEST, "a request names its method".into()));
-        };
-        let params = message.get("params").and_then(Value::as_object).cloned().unwrap_or_default();
-        let answer = match method {
+    pub async fn answer(&self, line: &str) -> Option<Value> {
+        match Incoming::read(line) {
+            Incoming::Request(request) => Some(self.respond(request).await),
+            Incoming::Invalid(answer) => Some(answer),
+            Incoming::Cancelled(_) | Incoming::Ignored => None,
+        }
+    }
+
+    async fn respond(&self, Request { id, method, params }: Request) -> Value {
+        let answer = match method.as_str() {
             "initialize" => Ok(self.initialize(&params)),
             "ping" => Ok(json!({})),
-            "tools/list" => self.list().await.map(|tools| json!({ "tools": tools })),
+            "tools/list" => self.list().await.map(|tools| {
+                let mut listed = tools.list();
+                listed.push(tables::tool());
+                json!({ "tools": listed })
+            }),
             "tools/call" => self.call(&params).await,
             other => Err((METHOD_NOT_FOUND, format!("no method `{other}`"))),
         };
-        Some(match answer {
+        match answer {
             Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
             Err((code, message)) => failure(id, code, message),
-        })
+        }
     }
 
     fn initialize(&self, params: &Map<String, Value>) -> Value {
@@ -117,9 +204,11 @@ impl<V: Verbs> Server<V> {
     /// What the agent should know: whom its calls run as, and its context.
     fn instructions(&self) -> String {
         let caller = match &self.caller {
-            Caller::User => "Each tool is a flotilla verb; a call runs it as the user on this host's daemon.".to_owned(),
+            Caller::User => {
+                format!("Each tool but `{}` is a flotilla verb; a call runs it as the user on this host's daemon.", tables::TOOL)
+            }
             Caller::Crew { role, convoy } => {
-                format!("Each tool is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.")
+                format!("Each tool but `{}` is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.", tables::TOOL)
             }
         };
         let context = match &self.context.address {
@@ -130,17 +219,18 @@ impl<V: Verbs> Server<V> {
     }
 
     /// Lists the verbs again and keeps their tools.
-    async fn list(&mut self) -> Result<Vec<Value>, (i64, String)> {
+    async fn list(&self) -> Result<Arc<Tools>, (i64, String)> {
         let listing = self.verbs.listing().await.map_err(|error| (INTERNAL_ERROR, format!("the verb list: {error}")))?;
         let (tools, skipped) = Tools::new(&listing, &self.context, matches!(self.caller, Caller::Crew { .. }));
         for skipped in skipped {
             eprintln!("flotilla-mcp: {skipped}");
         }
-        self.tools = tools;
-        Ok(self.tools.list())
+        let tools = Arc::new(tools);
+        *self.tools.lock().expect("the tools' lock is held across no panic") = Arc::clone(&tools);
+        Ok(tools)
     }
 
-    async fn call(&mut self, params: &Map<String, Value>) -> Result<Value, (i64, String)> {
+    async fn call(&self, params: &Map<String, Value>) -> Result<Value, (i64, String)> {
         let Some(tool) = params.get("name").and_then(Value::as_str) else {
             return Err((INVALID_PARAMS, "tools/call names its tool".into()));
         };
@@ -149,14 +239,25 @@ impl<V: Verbs> Server<V> {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err((INVALID_PARAMS, "tools/call's arguments are an object".into())),
         };
-        // A client that calls before listing, or after the daemon gained a verb, lists again.
-        if !self.tools.has(tool) {
-            self.list().await?;
+        if tool == tables::TOOL {
+            return Ok(match tables::read(&self.verbs, &arguments).await {
+                Ok(answer) => json!({
+                    "content": [{"type": "text", "text": answer.to_string()}],
+                    "structuredContent": answer,
+                    "isError": false,
+                }),
+                Err(CallError(message)) => tools::error_result(&message),
+            });
         }
-        if !self.tools.has(tool) {
+        // A client that calls before listing, or after the daemon gained a verb, lists again.
+        let mut tools = Arc::clone(&self.tools.lock().expect("the tools' lock is held across no panic"));
+        if !tools.has(tool) {
+            tools = self.list().await?;
+        }
+        if !tools.has(tool) {
             return Err((INVALID_PARAMS, format!("Unknown tool: {tool}")));
         }
-        let (verb, invocation) = match self.tools.invocation(tool, &arguments, &self.context) {
+        let (verb, invocation) = match tools.invocation(tool, &arguments, &self.context) {
             Ok(called) => called,
             Err(CallError(message)) => return Ok(tools::error_result(&message)),
         };
@@ -165,6 +266,11 @@ impl<V: Verbs> Server<V> {
             Err(message) => tools::error_result(&message),
         })
     }
+}
+
+async fn write_line(output: &mut (impl AsyncWrite + Unpin), answer: &Value) -> std::io::Result<()> {
+    output.write_all(format!("{answer}\n").as_bytes()).await?;
+    output.flush().await
 }
 
 fn failure(id: Value, code: i64, message: String) -> Value {
