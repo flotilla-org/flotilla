@@ -15,6 +15,7 @@ pub mod attentions;
 pub mod awaiting;
 pub mod framing;
 pub mod held_roles;
+pub mod inbox_view;
 pub mod keyed_reads;
 mod moot;
 mod phase_changes;
@@ -1535,12 +1536,6 @@ impl MessagePrimitives {
             message.parent().filter(|_| message.kind() == AddressKind::Message).ok_or_else(|| format!("`{message}` is not a message"))?;
         let located = self.locate_in(&inbox, message.name())?;
         self.answer_receiver_at(namespace, message.as_str(), located).await
-    }
-
-    /// [`Self::answer_receiver`] of the message a person names by its old record name.
-    pub async fn person_answer_receiver(&self, namespace: &str, record: &str) -> Result<Address, String> {
-        let located = self.locate_for_person(namespace, record).await?;
-        self.answer_receiver_at(namespace, record, located).await
     }
 
     async fn answer_receiver_at(&self, namespace: &str, named: &str, located: Option<(String, String)>) -> Result<Address, String> {
