@@ -171,7 +171,10 @@ fn camera_reuse_and_facing_are_independent_of_water() {
 #[ignore = "requires Metal timestamps"]
 fn dry_wet_dry_on_one_renderer() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{block_on, camera, timing::Timing, Sun};
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = block_on(adapter.request_device(&DeviceDescriptor {
         required_features: Features::TIMESTAMP_QUERY,
         ..Default::default()

@@ -291,7 +291,10 @@ impl Controls {
 #[ignore = "requires Metal"]
 fn controls_follow_palette_without_accumulating_motion() -> Result<(), Box<dyn std::error::Error>> {
     use crate::{block_on, Vertex};
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (device, q) = block_on(adapter.request_device(&Default::default()))?;
     let mesh = Articulation {
         vertices: [11.25, 12., 14., 13., 10.]
@@ -373,7 +376,10 @@ fn independent_renderer_can_use_a_model_already_resident_elsewhere(
     use crate::{block_on, PartSource, RendererOptions, Vertex};
     use bytemuck::Zeroable;
     let make_device = || -> Result<_, Box<dyn std::error::Error>> {
-        let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+        let adapter = block_on(
+            Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+                .request_adapter(&Default::default()),
+        )?;
         Ok(block_on(adapter.request_device(&Default::default()))?)
     };
     let (a, _qa) = make_device()?;

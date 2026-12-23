@@ -31,7 +31,10 @@ fn compare_transitions(
     discs: bool,
     depth: depth::Policy,
 ) -> Result<Vec<Vec<u8>>, Box<dyn std::error::Error>> {
-    let adapter = block_on(Instance::default().request_adapter(&Default::default()))?;
+    let adapter = block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )?;
     let (d, q) = block_on(adapter.request_device(&Default::default()))?;
     let format = TextureFormat::Rgba8UnormSrgb;
     let mut renderer = Renderer::with_options(
@@ -105,6 +108,7 @@ fn compare_transitions(
             format,
             usage: TextureUsages::COPY_SRC | TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let target = tex.create_view(&Default::default());
         let stride = (w * 4).next_multiple_of(256);

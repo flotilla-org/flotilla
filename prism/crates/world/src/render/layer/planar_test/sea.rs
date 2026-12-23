@@ -45,8 +45,11 @@ impl Layer for Flock {
 #[test]
 #[ignore = "requires GPU"]
 fn moving_flock_in_open_sea() {
-    let adapter =
-        crate::block_on(Instance::default().request_adapter(&Default::default())).unwrap();
+    let adapter = crate::block_on(
+        Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env())
+            .request_adapter(&Default::default()),
+    )
+    .unwrap();
     #[cfg(target_vendor = "apple")]
     assert_eq!(adapter.get_info().backend, Backend::Metal);
     #[cfg(target_os = "linux")]
