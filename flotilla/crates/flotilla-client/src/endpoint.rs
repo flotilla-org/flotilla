@@ -1,11 +1,13 @@
 //! Where a client reaches its daemon.
 //!
-//! A local endpoint is this host's daemon socket. An SSH endpoint reaches a
-//! daemon on another host by running `flotilla daemon-bridge` there, which
-//! copies the session's bytes to and from that host's daemon socket. The
-//! session is the same byte stream a Tender connection would yield, so a
-//! Tender-backed endpoint can replace the bridge without touching callers.
-//! Reaching a remote daemon never spawns a local one.
+//! A local endpoint is this host's daemon socket. A Tender endpoint is a home's
+//! front door, reached at this machine's Binding of its publication, which
+//! speaks what the home's own socket does. An SSH endpoint reaches a daemon on
+//! another host by running `flotilla daemon-bridge` there, which copies the
+//! session's bytes to and from that host's daemon socket. Reaching a daemon
+//! never starts one.
+
+pub use crate::tender::TenderEndpoint;
 
 use std::{
     ffi::{OsStr, OsString},
@@ -20,6 +22,8 @@ use std::{
 use flotilla_paths::path_policy::{daemon_socket_path, PathPolicy};
 use flotilla_protocol::arg::shell_quote;
 use flotilla_transport::message::{stream_message_session, MessageSession};
+use rigging_process::{EnvVars, ProcessEnvVars};
+use rigging_stream::{local, ByteStream};
 use tokio::{
     io::{AsyncRead, AsyncReadExt, ReadBuf},
     process::{Child, ChildStderr, ChildStdout, Command},
@@ -32,8 +36,10 @@ const STDERR_TAIL_BYTES: usize = 4096;
 /// Where a client reaches its daemon.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DaemonEndpoint {
-    /// This host's daemon socket. Callers decide whether a missing daemon may be spawned.
+    /// This host's daemon socket.
     Local(PathBuf),
+    /// A home's front door, at this machine's Binding of it.
+    Tender(TenderEndpoint),
     /// A daemon on another host reached over SSH.
     Ssh(SshEndpoint),
 }
@@ -42,7 +48,44 @@ impl fmt::Display for DaemonEndpoint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             DaemonEndpoint::Local(path) => write!(f, "{}", path.display()),
+            DaemonEndpoint::Tender(endpoint) => write!(f, "{endpoint}"),
             DaemonEndpoint::Ssh(endpoint) => write!(f, "{endpoint}"),
+        }
+    }
+}
+
+impl DaemonEndpoint {
+    /// Parse the daemon `--daemon` or `FLOTILLA_DAEMON` names: a home's
+    /// publication, reached through the Tender `env` finds, or an `ssh://` destination.
+    pub fn parse(spec: &str, env: &dyn EnvVars) -> Result<Self, String> {
+        if spec.starts_with("tender/") {
+            let runtime = tender_types::paths::runtime_dir(env).map_err(|error| format!("this machine's Tender: {error}"))?;
+            return TenderEndpoint::parse(spec, &runtime).map(Self::Tender);
+        }
+        if spec.starts_with("ssh://") {
+            return SshEndpoint::parse(spec).map(Self::Ssh);
+        }
+        Err(format!(
+            "unsupported daemon endpoint {spec:?}: expected tender/<fingerprint>:flotilla/http/<fleet>/<home> or ssh://[user@]host"
+        ))
+    }
+
+    /// The endpoint on this machine that speaks the daemon's protocols: its socket, or the
+    /// Binding of its front door. None over ssh, which has only a byte stream.
+    pub fn local_endpoint(&self) -> Option<&Path> {
+        match self {
+            Self::Local(socket) => Some(socket),
+            Self::Tender(endpoint) => Some(endpoint.local_endpoint()),
+            Self::Ssh(_) => None,
+        }
+    }
+
+    /// A byte stream to the daemon, or why it cannot be reached and what to do about it.
+    pub async fn open(&self) -> Result<ByteStream, String> {
+        match self {
+            Self::Local(socket) => local::connect(socket).await.map_err(|_| crate::no_daemon_error(socket)),
+            Self::Tender(endpoint) => endpoint.open().await,
+            Self::Ssh(endpoint) => Ok(Box::new(endpoint.bridge()?)),
         }
     }
 }
@@ -250,18 +293,32 @@ impl StderrTail {
     }
 }
 
-pub fn remote_daemon_from(flag: Option<&str>, environment: Option<&str>, explicit_socket: bool) -> Result<Option<SshEndpoint>, String> {
-    // Explicit local selection overrides a remote endpoint inherited from the
-    // environment. Clap rejects an explicit --daemon/--socket conflict.
-    if explicit_socket && flag.is_none() {
-        return Ok(None);
+/// The daemon a client reaches, of those named to it, the most explicit first: `flag`
+/// (`--daemon`), `socket` (`--socket`), `FLOTILLA_DAEMON`, `FLOTILLA_DAEMON_SOCKET`. With none, or
+/// an empty `FLOTILLA_DAEMON`, this host's own.
+pub fn daemon_endpoint_from(
+    flag: Option<&str>,
+    socket: Option<&Path>,
+    config_dir: &Path,
+    env: &dyn EnvVars,
+) -> Result<DaemonEndpoint, String> {
+    let variable = env.get("FLOTILLA_DAEMON").filter(|named| !named.is_empty() && socket.is_none());
+    match flag.or(variable.as_deref()) {
+        Some(spec) => DaemonEndpoint::parse(spec, env),
+        None => Ok(DaemonEndpoint::Local(socket_path_from(socket, config_dir, env.get_os("FLOTILLA_DAEMON_SOCKET").as_deref()))),
     }
-    flag.or(environment.filter(|value| !value.is_empty())).map(SshEndpoint::parse).transpose()
+}
+
+/// [`daemon_endpoint_from`] this process's environment, `config_dir` the default one when `None`.
+/// `flotilla` and its sibling binaries resolve their daemon the same way.
+pub fn daemon_endpoint(flag: Option<&str>, socket: Option<&Path>, config_dir: Option<&Path>) -> Result<DaemonEndpoint, String> {
+    let config_dir = config_dir.map(Path::to_path_buf).unwrap_or_else(|| PathPolicy::from_process_env().config_dir.into_path_buf());
+    daemon_endpoint_from(flag, socket, &config_dir, &ProcessEnvVars)
 }
 
 /// This host's daemon socket for a client: `FLOTILLA_DAEMON_SOCKET`, else `explicit` (`--socket`),
-/// else the one under `config_dir` (the default config directory when `None`). `flotilla` and its
-/// sibling binaries resolve it the same way.
+/// else the one under `config_dir` (the default config directory when `None`). The commands
+/// that manage this host's daemon use it whatever other daemon is named.
 pub fn client_socket_path(explicit: Option<&Path>, config_dir: Option<&Path>) -> PathBuf {
     let config_dir = config_dir.map(Path::to_path_buf).unwrap_or_else(|| PathPolicy::from_process_env().config_dir.into_path_buf());
     socket_path_from(explicit, &config_dir, std::env::var_os("FLOTILLA_DAEMON_SOCKET").as_deref())
@@ -367,17 +424,58 @@ exit 255
         assert!(error.contains("cannot reach daemon via ssh://udder"), "{error}");
         assert!(error.contains("Permission denied (publickey)"), "{error}");
     }
-    // `--daemon` wins over FLOTILLA_DAEMON; an empty variable selects this host.
+
+    struct Env(Vec<(&'static str, String)>);
+
+    impl EnvVars for Env {
+        fn get(&self, key: &str) -> Option<String> {
+            self.0.iter().find(|(name, _)| *name == key).map(|(_, value)| value.clone())
+        }
+    }
+
+    const DOOR: &str = "tender/ab12:flotilla/http/lab/home-1";
+
+    // Each way of naming a daemon wins over those after it, in every combination of them, and an
+    // empty FLOTILLA_DAEMON names none.
     #[test]
-    fn remote_daemon_prefers_flag_and_ignores_empty_environment() {
-        let flag = remote_daemon_from(Some("ssh://udder"), Some("ssh://kiwi"), false).expect("valid").expect("remote");
-        assert_eq!(flag.to_string(), "ssh://udder");
-        let environment = remote_daemon_from(None, Some("ssh://kiwi"), false).expect("valid").expect("remote");
-        assert_eq!(environment.to_string(), "ssh://kiwi");
-        assert_eq!(remote_daemon_from(None, Some(""), false).expect("valid"), None);
-        assert_eq!(remote_daemon_from(None, None, false).expect("valid"), None);
-        assert_eq!(remote_daemon_from(None, Some("ssh://kiwi"), true).expect("explicit socket"), None);
-        assert_eq!(remote_daemon_from(None, Some("invalid environment"), true).expect("explicit socket"), None);
-        assert!(remote_daemon_from(Some("udder"), None, false).is_err(), "a bare host is not an endpoint");
+    fn the_most_explicit_name_selects_the_daemon() {
+        for named in 0..16_u32 {
+            let has = |bit: u32| named & (1 << bit) != 0;
+            let variable = if has(2) { "ssh://environment" } else { "" };
+            let mut env = Env(vec![("TENDER_ROOT", "/t".into()), ("FLOTILLA_DAEMON", variable.into())]);
+            if has(3) {
+                env.0.push(("FLOTILLA_DAEMON_SOCKET", "/environment.sock".into()));
+            }
+            let socket = has(1).then(|| Path::new("/flag.sock"));
+            let selected = daemon_endpoint_from(has(0).then_some(DOOR), socket, Path::new("/c"), &env).expect("a daemon");
+            let expected = match (has(0), has(1), has(2), has(3)) {
+                (true, ..) => DOOR,
+                (_, false, true, _) => "ssh://environment",
+                (_, _, _, true) => "/environment.sock",
+                (_, true, ..) => "/flag.sock",
+                _ => "/c/run/flotilla.sock",
+            };
+            assert_eq!(selected.to_string(), expected, "{named:04b}");
+        }
+    }
+
+    // A front door is reached at the Binding under the runtime directory of this machine's Tender.
+    #[test]
+    fn a_front_door_is_reached_at_this_machines_binding() {
+        let door = DaemonEndpoint::parse(DOOR, &Env(vec![("TENDER_ROOT", "/t".into())])).expect("a front door");
+        assert!(door.local_endpoint().is_some_and(|path| path.starts_with("/t")), "{door:?}");
+    }
+
+    // Only a home's front door is a daemon: another publication of the same instance, or a bare
+    // host, is not taken for one.
+    #[test]
+    fn only_front_doors_and_ssh_destinations_name_a_daemon() {
+        let env = Env(vec![("TENDER_ROOT", "/t".into())]);
+        for spec in
+            ["udder", "", "tender/ab12", "tender/ab12:cleat/default", "tender/ab12:flotilla/http/lab", "tender/:flotilla/http/lab/h"]
+        {
+            let error = DaemonEndpoint::parse(spec, &env).expect_err(spec);
+            assert!(error.contains("tender/<fingerprint>:flotilla/http/<fleet>/<home>"), "{spec}: {error}");
+        }
     }
 }

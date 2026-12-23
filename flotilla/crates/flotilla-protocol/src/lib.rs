@@ -552,6 +552,10 @@ pub const CREW_CLAIMS_HEADER: &str = "flotilla-crew-claims";
 /// the stream is open.
 pub const SESSION_STREAM_PATH: &str = "/v1/session";
 
+/// The HTTP header in which an artifact's content answers where a browser views it, when it has
+/// such a place.
+pub const ARTIFACT_VIEW_HEADER: &str = "flotilla-artifact-view-url";
+
 /// The HTTP header in which a call on another connection names the caller's own session: a
 /// [`SessionCall`], as JSON.
 pub const SESSION_HEADER: &str = "flotilla-session";

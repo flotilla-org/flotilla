@@ -46,7 +46,7 @@ socket=$root/config/run/flotilla.sock
 [[ -S $socket ]] || die "no daemon socket at $socket; start flotillad for this root first"
 
 # The CLI talks only to this root's daemon: no inherited socket, remote daemon
-# or root, and the marker that makes it refuse to start a daemon of its own.
+# or root, and the marker that keeps it from asking this host's service for one.
 cli() {
   env -u FLOTILLA_DAEMON_SOCKET -u FLOTILLA_DAEMON -u FLOTILLA_ROOT FLOTILLA_CONTAINED_HOST_DAEMON=1 \
     "$flotilla" --root "$root" --json "$@" </dev/null

@@ -22,7 +22,7 @@ use std::time::Duration;
 use binnacle_described::Listing;
 use binnacle_described_http::{Endpoint, Event, Options};
 use tender_types::api::{self, Event as TenderEvent};
-use tender_types::{paths, BindingState, PublicationId, UnavailableReason};
+use tender_types::{BindingState, PublicationId, UnavailableReason};
 use wheelhouse_core::MetadataPatch;
 
 use crate::subjects::{Subjects, TableId};
@@ -118,12 +118,9 @@ impl Binding {
     /// bindings` prints it (`tender/<fingerprint>:flotilla/http`), under
     /// Tender's runtime directory `runtime`.
     pub fn new(publication: &str, runtime: &Path) -> Result<Binding, String> {
-        let publication = match publication.split_once(':') {
-            Some((scope, name)) if !scope.is_empty() && !name.is_empty() => PublicationId::new(scope, name),
-            _ => return Err(format!("failed: {publication:?} isn't a Tender publication, <scope>:<name>")),
-        };
-        let endpoint = local(paths::binding_path(runtime, &publication));
-        Ok(Binding { publication, endpoint, control: local(paths::control_socket(runtime)) })
+        let publication = publication.parse().map_err(|error| format!("failed: {error}"))?;
+        let bound = tender_types::Binding::new(publication, runtime);
+        Ok(Binding { endpoint: local(bound.endpoint.clone()), control: local(bound.control()), publication: bound.publication })
     }
 }
 
@@ -453,7 +450,7 @@ mod tests {
         let route = route("", "tender/ab12:flotilla/http", env(&home), runtime).unwrap();
         let Route::Binding(binding) = route else { panic!("{route:?}") };
         assert_eq!(binding.publication, id);
-        assert_eq!(binding.endpoint, local(paths::binding_path(Path::new("/run/user/1000/tender"), &id)));
+        assert_eq!(binding.endpoint, local(tender_types::paths::binding_path(Path::new("/run/user/1000/tender"), &id)));
         assert_eq!(binding.control, local("/run/user/1000/tender/control".into()));
         assert_eq!(super::route("ssh://feta", "", env(&home), unused), Err(OVER_SSH.to_owned()));
         let both = super::route("ssh://feta", "tender/ab12:flotilla/http", env(&home), runtime);

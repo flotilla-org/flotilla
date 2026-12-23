@@ -3,7 +3,13 @@
 //! an identity into its Binding's Local Endpoint. Consumers call the control
 //! API with their own HTTP client.
 
-use std::{collections::BTreeSet, fmt, str::from_utf8};
+use std::{
+    collections::BTreeSet,
+    error::Error,
+    fmt,
+    path::{Path, PathBuf},
+    str::{FromStr, from_utf8},
+};
 
 use serde::{Deserialize, Serialize};
 
@@ -84,6 +90,52 @@ impl fmt::Display for PublicationId {
     }
 }
 
+/// Text that is not a publication, written `<scope>:<name>`.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct NotAPublication(pub String);
+
+impl fmt::Display for NotAPublication {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{:?} isn't a Tender publication, <scope>:<name>", self.0)
+    }
+}
+
+impl Error for NotAPublication {}
+
+/// `<scope>:<name>`, as [`PublicationId`] displays and `tender bindings` prints it. A scope has no
+/// `:`; a name may.
+impl FromStr for PublicationId {
+    type Err = NotAPublication;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        match text.split_once(':') {
+            Some((scope, name)) if !scope.is_empty() && !name.is_empty() => Ok(Self::new(scope, name)),
+            _ => Err(NotAPublication(text.to_owned())),
+        }
+    }
+}
+
+/// Where this machine reaches a publication, whether or not Tender has a Binding of it now.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Binding {
+    pub publication: PublicationId,
+    /// The Binding's Local Endpoint.
+    pub endpoint: PathBuf,
+    /// The runtime directory of the Tender that holds the Binding.
+    pub runtime: PathBuf,
+}
+
+impl Binding {
+    pub fn new(publication: PublicationId, runtime: &Path) -> Self {
+        Self { endpoint: paths::binding_path(runtime, &publication), publication, runtime: runtime.to_owned() }
+    }
+
+    /// The Local Endpoint of the control API that says how the Binding stands.
+    pub fn control(&self) -> PathBuf {
+        paths::control_socket(&self.runtime)
+    }
+}
+
 /// The protocol a publication claims to speak (`cleat`, `agent-view`, `http`,
 /// …). Tender never checks it; the application's own handshake does.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, Eq, PartialEq, Ord, PartialOrd, Hash)]
@@ -142,6 +194,8 @@ pub enum BindingState {
 
 #[cfg(test)]
 mod tests {
+    use hegel::{TestCase, generators as gs};
+
     use super::*;
 
     // Only `tender/<fingerprint>` names an instance.
@@ -153,5 +207,17 @@ mod tests {
             assert_eq!(Scope(other.into()).owner(), None, "{other}");
         }
         assert!(Scope("vessel/7".into()).is_vessel() && !Scope("vessels/7".into()).is_vessel());
+    }
+
+    // A publication reads back as it is written, a `:` in its name included; text missing either
+    // part names none.
+    #[hegel::test]
+    fn publications_read_as_written(tc: TestCase) {
+        let scope = tc.draw(gs::text().min_size(1).max_size(20)).replace(':', "_");
+        let id = PublicationId::new(scope, tc.draw(gs::text().min_size(1).max_size(20)));
+        assert_eq!(id.to_string().parse(), Ok(id));
+        for text in ["", "tender/ab12", ":flotilla/http", "tender/ab12:"] {
+            assert_eq!(text.parse::<PublicationId>(), Err(NotAPublication(text.to_owned())));
+        }
     }
 }

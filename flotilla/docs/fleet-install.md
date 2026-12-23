@@ -611,8 +611,7 @@ credential. The scratch checkout has a private local bare repository as a
 `file://` remote, so convoy admission has a clonable transport; the host
 worktree checkout mode keeps that path outside the container. The generation
 no longer packages a crew-image baseline. The canary probes with the image
-flotilla's own crews run: through the installed host client (with auto-spawn
-forbidden) it reads this host's vessels of the `flotilla` project's convoys and
+flotilla's own crews run: through the installed host client it reads this host's vessels of the `flotilla` project's convoys and
 takes the newest one's image, its pinned registry reference when it has one (a
 drydock vessel's), else its local image ID. It then freezes that concrete image
 in a no-layer composition for the isolated daemon. Another project's vessels

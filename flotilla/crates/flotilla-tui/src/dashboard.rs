@@ -9,9 +9,9 @@ use std::{
 use color_eyre::Result;
 use flotilla_cli::{
     cli::args::Cli,
-    frontend::connection::{connect_cli_socket, host_daemon_socket_required},
+    frontend::{connection::connect_endpoint, table::endpoint_args},
 };
-use flotilla_client::SshEndpoint;
+use flotilla_client::DaemonEndpoint;
 use flotilla_config::ConfigStore;
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_paths::path_context::{DaemonHostPath, ExecutionEnvironmentPath};
@@ -77,36 +77,21 @@ fn default_project_landing(
 pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::ViewAddress>) -> Result<()> {
     let paths = cli.client_paths().map_err(|error| color_eyre::eyre::eyre!(error))?;
     let resolved_state_dir = DaemonHostPath::new(paths.state_dir);
-    event_log::init_with_dir(resolved_state_dir.as_path());
     let startup = std::time::Instant::now();
     let resolved_config_dir = paths.config_dir;
     let config = Arc::new(ConfigStore::new(DaemonHostPath::new(&resolved_config_dir), resolved_state_dir.clone()));
 
     let startup_repo_roots = startup_repo_roots(&cli.repo_root).await;
     let cli_theme = cli.theme.clone();
-    let socket_path = paths.socket_path;
-    let require_host_daemon = host_daemon_socket_required(std::env::var_os("FLOTILLA_CONTAINED_HOST_DAEMON").as_deref());
 
     // Connect to the daemon concurrently with terminal initialization.
-    let daemon_log_path =
-        resolved_state_dir.as_path().join(flotilla_config::log_file::DAEMON_LOG_DIRECTORY).join(flotilla_config::log_file::DAEMON_LOG_FILE);
-    let daemon_panic_log_path = resolved_config_dir.join("daemon-panic.log");
-    let remote = cli.remote_daemon().map_err(|error| color_eyre::eyre::eyre!(error))?;
-    let viewer_args = viewer_args(&resolved_config_dir, resolved_state_dir.as_path(), &socket_path, remote.as_ref());
-    let initial_remote = remote.clone();
-    let initial_socket_path = socket_path.clone();
+    let endpoint = cli.daemon_endpoint().map_err(|error| color_eyre::eyre::eyre!(error))?;
+    let viewer_args = viewer_args(&resolved_config_dir, resolved_state_dir.as_path(), &endpoint);
+    let initial_endpoint = endpoint.clone();
     let initial_config_dir = resolved_config_dir.clone();
     let initial_state_dir = resolved_state_dir.clone();
     let daemon_task = tokio::spawn(async move {
-        connect_cli_socket(
-            initial_remote.as_ref(),
-            &initial_socket_path,
-            &initial_config_dir,
-            initial_state_dir.as_path(),
-            require_host_daemon,
-        )
-        .await
-        .map(|d| d as Arc<dyn DaemonHandle>)
+        connect_endpoint(&initial_endpoint, &initial_config_dir, initial_state_dir.as_path()).await.map(|d| d as Arc<dyn DaemonHandle>)
     });
 
     let mut terminal = ratatui::init();
@@ -115,13 +100,13 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
     flotilla_tui::terminal::install_sigterm_handler();
     let daemon = match daemon_task.await {
         Ok(Ok(daemon)) => {
+            // Only a session that reached a daemon writes anything to this machine.
+            event_log::init_with_dir(resolved_state_dir.as_path());
             info!(elapsed = ?startup.elapsed(), "daemon ready");
             daemon
         }
         Ok(Err(e)) => {
             flotilla_tui::terminal::restore_terminal();
-            eprintln!("  Check daemon log at {}", daemon_log_path.display());
-            eprintln!("  Check panic log at {}", daemon_panic_log_path.display());
             return Err(color_eyre::eyre::eyre!(e));
         }
         Err(e) => {
@@ -176,7 +161,7 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
 
         terminal = ratatui::init();
         let connected = match flotilla_client::reconnect::connect_with_retry(
-            || connect_cli_socket(remote.as_ref(), &socket_path, &resolved_config_dir, resolved_state_dir.as_path(), require_host_daemon),
+            || connect_endpoint(&endpoint, &resolved_config_dir, resolved_state_dir.as_path()),
             |notice| {
                 let (attempt, detail) = match notice {
                     flotilla_client::reconnect::ReconnectNotice::Attempt { attempt } => (attempt, None),
@@ -208,14 +193,10 @@ pub(crate) async fn run_tui(cli: Cli, scoped_view: Option<flotilla_protocol::Vie
 
 const TUI_HANDOFF_ENV: &str = "FLOTILLA_TUI_HANDOFF";
 
-/// The `flotilla` options a viewer this TUI runs reaches its daemon with: `remote`'s endpoint when
-/// the daemon is another host's, else this host's socket.
-fn viewer_args(config_dir: &Path, state_dir: &Path, socket: &Path, remote: Option<&SshEndpoint>) -> Vec<OsString> {
+/// The `flotilla` options a viewer this TUI runs reaches the TUI's own daemon with.
+fn viewer_args(config_dir: &Path, state_dir: &Path, endpoint: &DaemonEndpoint) -> Vec<OsString> {
     let mut args: Vec<OsString> = vec!["--config-dir".into(), config_dir.into(), "--state-dir".into(), state_dir.into()];
-    match remote {
-        Some(remote) => args.extend(["--daemon".into(), remote.to_string().into()]),
-        None => args.extend(["--socket".into(), socket.into()]),
-    }
+    args.extend(endpoint_args(endpoint));
     args
 }
 
@@ -246,18 +227,19 @@ fn restore_tui_handoff(app: &mut app::App) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flotilla_client::SshEndpoint;
     use flotilla_protocol::{ProjectListEntry, ProjectListRepository, RepoLabels, RepositoryKey};
 
     #[test]
     fn a_viewer_reaches_a_remote_daemon_through_its_endpoint() {
-        let (config, state, socket) = (Path::new("/c"), Path::new("/s"), Path::new("/c/flotilla.sock"));
+        let (config, state) = (Path::new("/c"), Path::new("/s"));
         let remote = SshEndpoint::parse("ssh://kiwi/opt/bin/flotilla").expect("endpoint");
         assert_eq!(
-            viewer_args(config, state, socket, Some(&remote)),
+            viewer_args(config, state, &DaemonEndpoint::Ssh(remote)),
             ["--config-dir", "/c", "--state-dir", "/s", "--daemon", "ssh://kiwi/opt/bin/flotilla"].map(OsString::from)
         );
         assert_eq!(
-            viewer_args(config, state, socket, None),
+            viewer_args(config, state, &DaemonEndpoint::Local("/c/flotilla.sock".into())),
             ["--config-dir", "/c", "--state-dir", "/s", "--socket", "/c/flotilla.sock"].map(OsString::from)
         );
     }

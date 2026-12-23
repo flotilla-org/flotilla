@@ -3,6 +3,7 @@
 //! as an operator through the verb route, on virtual time.
 use std::time::Duration;
 
+use flotilla_client::DaemonEndpoint;
 use flotilla_daemon_testkit::{
     daemon::TestDaemon,
     front_door::{invoke_verb, invoke_verb_on},
@@ -454,7 +455,8 @@ async fn an_outside_harness_lists_its_messages_and_answers_one_through_mcp() {
     };
     let fleet = fleet().await;
     let asking = fleet.start("asking", "reporter ask=Which-file?").await;
-    let server = Server::new(SocketVerbs::new(fleet.socket.clone(), Default::default()), Context::default(), Caller::User);
+    let server =
+        Server::new(SocketVerbs::new(DaemonEndpoint::Local(fleet.socket.clone()), Default::default()), Context::default(), Caller::User);
     let call = async |tool: &str, arguments: Value| {
         let params = json!({"name": tool, "arguments": arguments});
         let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string();

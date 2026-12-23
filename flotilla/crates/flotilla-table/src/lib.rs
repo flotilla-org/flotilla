@@ -1,6 +1,6 @@
 //! `flotilla-table`: a described table rendered through binnacle (#4106), the first sibling binary
 //! (#4249); `flotilla table` hands off to it. The rows come from the daemon's `/tables/<name>/rows`
-//! over this host's socket, presented with the table's built-in view file when it has one
+//! over this host's socket or this machine's Binding of a home's front door, presented with the table's built-in view file when it has one
 //! (`views/<kind>.<name>.json`) and binnacle's default view otherwise. Piped, the table prints as
 //! aligned text, TSV or JSON; in a terminal it opens inline, live. With no name, the daemon's
 //! described tables are listed the same way.
@@ -24,11 +24,11 @@ use binnacle_layout::{IdMap, JsonId, Layout};
 use binnacle_ratatui::cli::{run_inline, InlineOptions, Live};
 use color_eyre::{eyre::eyre, Result};
 use flotilla_cli::frontend::daemon_http::refusal_message;
-use flotilla_client::endpoint::{client_socket_path, remote_daemon_from};
+use flotilla_client::{endpoint::daemon_endpoint, DaemonEndpoint};
 use serde_json::Value as Json;
 
-/// `flotilla-table`'s arguments. `flotilla table` passes the global flags it resolved (`--socket`,
-/// `--config-dir`, `--daemon`, `--json`) ahead of the user's own.
+/// `flotilla-table`'s arguments. `flotilla table` passes the daemon it resolved (`--socket` or
+/// `--daemon`) and `--json` ahead of the user's own.
 #[derive(clap::Parser, Debug)]
 // The version names the build id, as `flotilla --version` does, so a release can check its siblings.
 #[command(
@@ -55,7 +55,8 @@ pub struct Args {
     /// Config directory, whose daemon socket is read
     #[arg(long)]
     pub config_dir: Option<PathBuf>,
-    /// A daemon on another host, which this can't read yet (#4241)
+    /// A home's front door through this machine's Tender, tender/<fingerprint>:flotilla/http/<fleet>/<home>
+    /// (an ssh:// daemon can't be read yet, #4241)
     #[arg(long, conflicts_with = "socket")]
     pub daemon: Option<String>,
 }
@@ -110,18 +111,19 @@ fn flags(args: &Args) -> Result<Flags> {
 /// Shows the table `args` names, or the listing; returns how the inline table ended (`Left` for
 /// a print), whose [`Exit::status`] the process exits with.
 pub async fn run(args: Args) -> Result<Exit> {
-    let remote = remote_daemon_from(args.daemon.as_deref(), std::env::var("FLOTILLA_DAEMON").ok().as_deref(), args.socket.is_some())
-        .map_err(|error| eyre!(error))?;
-    if let Some(remote) = remote {
-        return Err(eyre!(
-            "flotilla-table reads this host's daemon and cannot read {remote} yet (#4241); drop --daemon or unset FLOTILLA_DAEMON"
-        ));
+    let daemon =
+        daemon_endpoint(args.daemon.as_deref(), args.socket.as_deref(), args.config_dir.as_deref()).map_err(|error| eyre!(error))?;
+    if let DaemonEndpoint::Ssh(remote) = &daemon {
+        return Err(eyre!("flotilla-table cannot read {remote} over ssh yet (#4241); drop --daemon or unset FLOTILLA_DAEMON"));
     }
     let flags = flags(&args)?;
     if cfg!(not(unix)) {
         return Err(eyre!(NO_UNIX_SOCKET));
     }
-    let socket = client_socket_path(args.socket.as_deref(), args.config_dir.as_deref());
+    // Asked here once, the daemon's endpoint says why it cannot be reached; the reads after it
+    // would only say that nothing answers.
+    drop(daemon.open().await.map_err(|error| eyre!(error))?);
+    let socket = daemon.local_endpoint().ok_or_else(|| eyre!("{daemon} has no endpoint on this machine"))?.to_path_buf();
     let interactive = flags.interactive.now();
     match args.name {
         None => {

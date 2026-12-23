@@ -169,6 +169,10 @@ async fn the_front_door_admits_the_fleets_homes_and_people_and_refuses_anyone_el
             )
             .await
             .expect("the person starts a convoy");
+        // A path the person names is one on their machine: the home writes nothing at it on its own.
+        let theirs = dir.path().join("report.md");
+        let refused = client.artifact_get("artifact/any".into(), theirs.clone()).await.expect_err("a path on another machine");
+        assert!(refused.contains("not on the caller's machine") && !theirs.exists(), "{refused}");
         client
     };
     let started = first.wait("james's convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.role == "for-james").await;
