@@ -75,15 +75,16 @@ var postmix_mutex: system_io.Mutex = .{};
 
 /// Audio thread, under SDL's device lock.
 fn postmix(userdata: ?*anyopaque, spec: ?*const sdl.SDL_AudioSpec, buffer: ?[*]f32, buflen: c_int) callconv(.c) void {
-    finishBlock(@ptrCast(@alignCast(userdata.?)), spec, buffer, buflen, false);
+    finishBlock(@ptrCast(@alignCast(userdata.?)), spec, buffer, buflen, false, null);
 }
 
-/// Runs the app's postmix, then hands the block to the model.
-fn finishBlock(device: *Device, spec: ?*const sdl.SDL_AudioSpec, buffer: ?[*]f32, buflen: c_int, discontinuity: bool) void {
+/// Runs the app's postmix, then hands the block to the model, stamped with the
+/// virtual device's deadline or, from SDL's own device, the time now.
+fn finishBlock(device: *Device, spec: ?*const sdl.SDL_AudioSpec, buffer: ?[*]f32, buflen: c_int, discontinuity: bool, deadline_ns: ?u64) void {
     const app = device.app[device.app_index.load(.acquire)];
     if (app.callback) |callback| callback(app.userdata, spec, buffer, buflen);
     const samples = buffer orelse return;
-    if (buflen > 0) device.model.processBlock(device.stream.id, @as([*]u8, @ptrCast(samples))[0..@intCast(buflen)], discontinuity);
+    if (buflen > 0) device.model.processBlockAt(device.stream.id, @as([*]u8, @ptrCast(samples))[0..@intCast(buflen)], discontinuity, deadline_ns orelse device.model.clock.now());
 }
 
 /// The virtual device's thread, under its lock: mixes the bound streams as
@@ -100,7 +101,7 @@ fn render(context: *anyopaque, buffer: []u8, discontinuity: bool) void {
         };
     }
     const spec: sdl.SDL_AudioSpec = .{ .format = sdl.SDL_AUDIO_F32, .channels = @intCast(device.stream.spec.frame_bytes / 4), .freq = @intCast(device.stream.spec.rate) };
-    finishBlock(device, &spec, mix.ptr, @intCast(buffer.len), discontinuity);
+    finishBlock(device, &spec, mix.ptr, @intCast(buffer.len), discontinuity, device.virtual.?.deadline_ns);
 }
 
 fn findLocked(id: sdl.SDL_AudioDeviceID) ?*Device {
@@ -519,7 +520,9 @@ test "the virtual device mixes its bound SDL streams on its own deadlines" {
     try testing.expectEqualSlices(f32, &.{ 0.75, 0.5, 0.375, 0.3125 }, &tap.samples);
     try testing.expectEqual(@as(u64, 5_000), tap.time_ns);
     try testing.expect(tap.discontinuity);
-    // The second stream has run dry; the block still runs on its deadline.
+    // The second stream has run dry, and the thread wakes a period late: the
+    // block is still stamped with its deadline.
+    clock.now_ns = 5_000 + 4 * std.time.ns_per_s / 48000;
     while (tap.blocks < 2) virtual.step();
     try testing.expectEqualSlices(f32, &.{ 0.5, 0.5, 0.5, 0.5 }, &tap.samples);
     try testing.expectEqual(@as(u64, 5_000 + 2 * std.time.ns_per_s / 48000), tap.time_ns);

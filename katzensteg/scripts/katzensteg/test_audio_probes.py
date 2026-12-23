@@ -111,6 +111,21 @@ class ToneAnalysisTests(unittest.TestCase):
         channels[1] = [0.0] * len(channels[1])
         self.assertFalse(tone.tone_stats(channels)["ch_match"])
 
+    def test_follow_tone_allows_silence_but_no_lost_or_repeated_sample(self):
+        x = synth()[0]
+        for tiny in (0.0, 1e-12):  # the tone's zeros at 0 and 24000, as S16 and F32 hold them
+            x[0] = x[24000] = tiny
+            for start in (0, 24000):  # an open, and a reopen, where the tone is at zero
+                played = x[start:start + 5000]
+                self.assertEqual(tone.follow_tone(played, start), (start + 5000, [], None))
+                for at in (0, 1, 600, 601, 5000):  # beside the tone's zeros and away from them
+                    starved = played[:at] + [0.0] * 512 + played[at:]
+                    frame, silences, mismatch = tone.follow_tone(starved, start)
+                    self.assertEqual((frame, [end - first for first, end in silences], mismatch), (start + 5000, [512], None), at)
+                for at in (100, 1300):
+                    self.assertIsNotNone(tone.follow_tone(played[:at] + played[at + 1:], start)[2])
+                    self.assertIsNotNone(tone.follow_tone(played[:at] + played[at - 1:], start)[2])
+
     def test_decode_and_guess_formats(self):
         import array
         s16 = array.array("h", [0, 0, 16384, 16384, -16384, -16384, 32767, 32767])

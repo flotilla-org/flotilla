@@ -12,6 +12,10 @@
  *                 $SDL_AUDIO_DISK_OUTPUT_FILE.seg2, because reopening truncates
  *                 the first file.
  *   --app-postmix the app installs its own postmix callback after open
+ *   --secs        seconds of audio to play, however long the device takes
+ * Each segment ends with a `segN done starved=K` line: K is how many times the
+ * stream had run dry when the probe refilled it (always 0 with a callback), so
+ * the device can have played at most that many silences before the tone ended.
  * Default app format F32, --s16 for S16.
  *
  * The tone constants live in examples/probes/common/audio_tone.h. */
@@ -25,6 +29,8 @@
 static tone_state tone;
 static int use_s16;
 static SDL_AtomicInt cb_calls;
+static SDL_AtomicInt cb_frames; /* tone.frames, for the main thread */
+static int starved;
 static SDL_AtomicInt app_postmix_calls;
 
 static void SDLCALL get_callback(void *ud, SDL_AudioStream *stream, int additional, int total)
@@ -42,6 +48,7 @@ static void SDLCALL get_callback(void *ud, SDL_AudioStream *stream, int addition
         SDL_PutAudioStreamData(stream, buf, n);
         additional -= n;
     }
+    SDL_SetAtomicInt(&cb_frames, (int)tone.frames);
 }
 
 static void SDLCALL app_postmix(void *ud, const SDL_AudioSpec *spec, float *buffer, int buflen)
@@ -69,6 +76,8 @@ static bool feed(SDL_AudioStream *s, double secs)
                 fprintf(stderr, "SDL_PutAudioStreamData: %s\n", SDL_GetError());
                 return false;
             }
+            /* No more than this push left: the stream had run dry before it. */
+            if (SDL_GetAudioStreamQueued(s) <= n * frame_bytes) starved++;
             queued += (Uint64)n;
         } else {
             SDL_Delay(1);
@@ -152,15 +161,20 @@ int main(int argc, char **argv)
         if (want_postmix && !SDL_SetAudioPostmixCallback(dev, app_postmix, NULL)) {
             fprintf(stderr, "SDL_SetAudioPostmixCallback: %s\n", SDL_GetError());
         }
+        const int first = SDL_GetAtomicInt(&cb_frames);
+        starved = 0;
         if (strcmp(mode, "bound") != 0) {
             SDL_ResumeAudioStreamDevice(s);
         }
         bool ok = true;
         if (!strcmp(mode, "devstream-cb")) {
-            SDL_Delay((Uint32)(secs / segments * 1000));
+            while (SDL_GetAtomicInt(&cb_frames) - first < (int)(secs / segments * TONE_RATE)) {
+                SDL_Delay(1);
+            }
         } else {
             ok = feed(s, secs / segments);
         }
+        printf("seg%d done starved=%d\n", seg, starved);
         if (!strcmp(mode, "bound")) {
             SDL_CloseAudioDevice(dev);
             SDL_DestroyAudioStream(s);
