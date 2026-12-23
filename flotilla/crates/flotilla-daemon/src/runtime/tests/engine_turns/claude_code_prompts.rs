@@ -161,6 +161,14 @@ impl Playback {
     }
 }
 
+/// Passes that each let the file reads they start end.
+async fn settled_passes(crew: &Playback, delivery: &mut MessageDelivery) {
+    for _ in 0..10 {
+        passes(delivery, 1).await;
+        crew.settle().await;
+    }
+}
+
 impl Drop for Playback {
     fn drop(&mut self) {
         self.delivery.abort();
@@ -340,7 +348,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
     let mut delivery = crew.crew.delivery();
     for name in ["one", "another"] {
         crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
-        passes(&mut delivery, 10).await;
+        settled_passes(&crew, &mut delivery).await;
     }
     assert_eq!(crew.typed().await.len(), 2);
     let projects = crew.home.path().join("projects");
@@ -350,7 +358,7 @@ async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed
         crew.hook(event).await;
     }
     tokio::time::sleep(2 * HOLD).await;
-    passes(&mut delivery, 20).await;
+    settled_passes(&crew, &mut delivery).await;
     assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
     assert_eq!(crew.typed().await.len(), 2);
     assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
