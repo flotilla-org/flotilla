@@ -2939,7 +2939,15 @@ entry_point(CmdLine *cmdline)
     write_data_to_file_path(blocker, str8_lit("x"));
     now += 10000;
     uishell_sidebar_records_save(state, now, 0);
+    // The next try, too, is a poll and not a frame.
+    frames = rd_state->num_frames_requested, poll_due_us = rd_state->idle_poll_due_us;
+    rd_state->num_frames_requested = rd_state->idle_poll_due_us = 0;
+    written_by_us = now_time_us() + 1000*1000;
     uishell_sidebar_records_save(state, now+1000, 0);
+    StateCheck(rd_state->num_frames_requested == 0);
+    StateCheck(rd_state->idle_poll_due_us >= written_by_us && rd_state->idle_poll_due_us <= now_time_us() + 1000*1000);
+    rd_state->num_frames_requested = frames;
+    rd_state->idle_poll_due_us = poll_due_us;
     StateCheck(folder_path_exists(path));
     delete_file_at_path(blocker);
     rmdir((char *)path.str);
