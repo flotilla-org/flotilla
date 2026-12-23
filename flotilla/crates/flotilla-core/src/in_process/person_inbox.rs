@@ -99,7 +99,8 @@ impl InProcessDaemon {
 
     /// `message.send` (#5002): `send`'s text to the crew member of its convoy in `namespace` that
     /// its vessel and role select, from `caller`: a crew from its own seat, an agent flotilla did
-    /// not start from its session, anyone else from the role they hold in the convoy's project. Named from its invocation. The message's address.
+    /// not start from its session, anyone else from the role they hold in the convoy's project. Named from
+    /// its invocation. The message's address.
     pub async fn message_send(&self, caller: &CommandCaller, namespace: &str, send: &MessageSend) -> Result<Address, String> {
         let sender = match &caller.crew {
             Some(crew) => {

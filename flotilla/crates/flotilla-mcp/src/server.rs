@@ -85,8 +85,10 @@ pub struct Server<V> {
     verbs: V,
     context: Context,
     caller: Caller,
-    /// The agent's conversation, once known: from its environment, or its first call to name one.
-    /// A harness's subagents share the connection, so the first stands for all of them.
+    /// The conversation the agent's environment names, if any.
+    environment: Option<Conversation>,
+    /// The agent's conversation, once known: its first call's, else its environment's, which it
+    /// may have inherited. A harness's subagents share the connection, so the first stands for all.
     conversation: OnceLock<Conversation>,
     /// The tools of the latest listing.
     tools: Mutex<Arc<Tools>>,
@@ -136,12 +138,12 @@ impl Incoming {
 
 impl<V: Verbs + 'static> Server<V> {
     pub fn new(verbs: V, context: Context, caller: Caller) -> Self {
-        Self { verbs, context, caller, conversation: OnceLock::new(), tools: Mutex::default() }
+        Self { verbs, context, caller, environment: None, conversation: OnceLock::new(), tools: Mutex::default() }
     }
 
     /// This server for an agent whose environment names its conversation.
     pub fn in_conversation(mut self, conversation: Option<Conversation>) -> Self {
-        self.conversation = conversation.map(OnceLock::from).unwrap_or_default();
+        self.environment = conversation;
         self
     }
 
@@ -236,7 +238,8 @@ impl<V: Verbs + 'static> Server<V> {
     fn instructions(&self) -> String {
         let caller = match &self.caller {
             Caller::User => {
-                format!("Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, recorded as your own session when your harness names your conversation, else as the user.", tables::TOOL)
+                format!("Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, \
+                     recorded as your own session when your harness names your conversation, else as the user.", tables::TOOL)
             }
             Caller::Crew { role, convoy } => {
                 format!("Each tool but `{}` is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.", tables::TOOL)
@@ -272,7 +275,7 @@ impl<V: Verbs + 'static> Server<V> {
         };
         // A crew has its session already, and an agent that names no conversation has none.
         if self.caller == Caller::User {
-            if let Some(named) = Conversation::of_call(params) {
+            if let Some(named) = Conversation::of_call(params).or_else(|| self.environment.clone()) {
                 self.conversation.get_or_init(|| named);
             }
             if let Some(conversation) = self.conversation.get() {

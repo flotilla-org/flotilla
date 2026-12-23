@@ -282,6 +282,9 @@ async fn an_agent_that_names_no_conversation_calls_as_the_user() {
     claude.read(None).await;
     let session = fleet.session().await;
     assert_eq!((text(&session, "harness"), text(&session, "thread_id")), ("claude-code".to_owned(), "claude-1".to_owned()));
+    // The first call's conversation is the connection's: a later call naming another makes none.
+    claude.read(Some("thread-9")).await;
+    assert_eq!(fleet.session().await["address"], session["address"]);
 }
 
 // Behaviour (#5323): a question from a convoy such a session started reaches the person, as one
