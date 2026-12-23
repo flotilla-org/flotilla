@@ -22,8 +22,9 @@ store: fills a pnpm store with `pnpm fetch` from the pinned tarballs alone.
 
 install: `pnpm install --offline --frozen-lockfile` ("use only packages
   already available in the store", https://pnpm.io/cli/install) against a
-  copy of the store whose directories are new and whose files are hard links:
-  pnpm records each project in the store, and Buck's output stays untouched.
+  copy of the store whose directories are new and whose files are hard links
+  (copies on another file system): pnpm records each project in the store,
+  and Buck's output stays untouched.
   OUT holds the `node_modules` of every importer, laid out as the lockfile's
   directory.
 
@@ -36,6 +37,7 @@ run: copies TREE (a Buck symlinked_dir of tree files) into a fresh directory,
   --out copies SUB (relative to the working directory) to PATH afterwards.
 """
 import argparse
+import errno
 import http.server
 import json
 import os
@@ -129,22 +131,32 @@ def store(args):
 
 
 def link_tree(src, dst):
-    """A copy of `src` with new, writable directories and hard-linked files."""
+    """A copy of `src` with new, writable directories and hard-linked files,
+    or copied ones where `dst` is on another file system."""
+    place = os.link
     for dirpath, _, files in os.walk(src):
         target = os.path.join(dst, os.path.relpath(dirpath, src))
         os.makedirs(target, exist_ok=True)
         for name in files:
-            os.link(os.path.join(dirpath, name), os.path.join(target, name))
+            source, copy = os.path.join(dirpath, name), os.path.join(target, name)
+            try:
+                place(source, copy)
+            except OSError as error:
+                if error.errno != errno.EXDEV:
+                    raise
+                place = shutil.copy2
+                place(source, copy)
 
 
 def install(args):
-    # The store beside it (hard links need the same file system); the
-    # project installed outside buck-out (see WORKSPACE_LINKS), then copied in.
-    with tempfile.TemporaryDirectory() as temp, tempfile.TemporaryDirectory(prefix="node-install-", dir=OUTSIDE) as project:
-        env = environment(args, temp)
-        writable_store = os.path.join(temp, "store")
+    # Outside buck-out, then copied in: the project holds a loop (see OUTSIDE),
+    # and pnpm links to the project from the store (`v10/projects`), so Buck's
+    # file watcher would reach the loop through a store in buck-out.
+    with tempfile.TemporaryDirectory(prefix="node-install-", dir=OUTSIDE) as work:
+        env = environment(args, work)
+        writable_store = os.path.join(work, "store")
         link_tree(os.path.abspath(args.store), writable_store)
-        out = os.path.join(project, "project")
+        out = os.path.join(work, "project")
         copy_lockfile_dir(args.lockfile, out)
         pnpm(env, out, "install", "--offline", "--frozen-lockfile", "--store-dir", writable_store)
         keep_node_modules(out)
