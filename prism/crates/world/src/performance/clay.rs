@@ -7,42 +7,9 @@ fn smooth(x: f32) -> f32 {
     u * u * (3. - 2. * u)
 }
 
-/// A sweep between normalized shaft positions, with pressure in 0..=1.
-#[derive(Clone, Copy)]
-pub struct Cut {
-    pub start: f32,
-    pub end: f32,
-    pub pressure: f32,
-}
-
-#[derive(Clone, Copy)]
-pub struct PressDrive<'a> {
-    pub glow: f32,
-    pub cuts: &'a [Cut],
-}
-
-impl PressDrive<'_> {
-    pub fn press(self, mesh: &mut Mesh) {
-        sweep(mesh, self.glow, self.cuts.iter().copied());
-    }
-}
-
-/// Compatibility adapter for the packed host frame and cut history.
+/// Each cut gives two normalized shaft positions and pressure.
 pub fn press(mesh: &mut Mesh, state: [f32; 8], cuts: &[[f32; 3]]) {
-    sweep(
-        mesh,
-        state[5],
-        cuts.iter().map(|&[start, end, pressure]| Cut {
-            start,
-            end,
-            pressure,
-        }),
-    );
-}
-
-// Sweep the cap over every crossed row. Store excavation and displaced clay
-// separately so a later crossing cuts down the end ridge of an earlier stroke.
-fn sweep(mesh: &mut Mesh, glow: f32, cuts: impl Iterator<Item = Cut> + Clone) {
+    let glow = state[5];
     const N: usize = 112;
     const STRIDE: usize = N + 1;
     let start = mesh.vertices.len();
@@ -53,12 +20,9 @@ fn sweep(mesh: &mut Mesh, glow: f32, cuts: impl Iterator<Item = Cut> + Clone) {
         // Shaft travel is one-dimensional. Only the nearest end matters
         // for a full-pressure sweep. Preserve reduced strength at release.
         let mut closest = None::<(f32, f32)>;
-        for Cut {
-            start: a,
-            end: b,
-            pressure: w,
-        } in cuts.clone()
-        {
+        // Keep excavation separate from displacement so a later crossing
+        // cuts down the end ridge of an earlier stroke.
+        for &[a, b, w] in cuts {
             let lo = 2. * a.min(b) - 1.;
             let hi = 2. * a.max(b) - 1.;
             let dz = (lo - z).max(z - hi);
@@ -180,7 +144,7 @@ pub fn study(mesh: &mut Mesh, state: [f32; 8], lattice: bool) {
 /// A common pose for the camera, proxy geometry and material shader.
 /// Beat is continuous. Swell, glow and tension are unit magnitudes.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct StudyDrive {
+struct StudyDrive {
     pub beat: f32,
     pub swell: f32,
     pub glow: f32,
@@ -435,45 +399,13 @@ mod tests {
     }
 
     #[test]
-    fn packed_and_typed_inputs_match() {
+    fn study_controls_preserve_tempo_and_limit_levels() {
         let state = [3.75, 9., -2., -0.625, 1.25, 0.375, 4., 5.];
-        let pose = StudyDrive {
-            beat: 8.875,
-            swell: 1.,
-            glow: 0.375,
-            tension: 0.625,
-        };
-        assert_eq!(StudyDrive::from(state), pose);
         for lattice in [false, true] {
-            assert_eq!(camera(state, lattice), pose.camera(lattice));
-            let mut packed = Mesh::default();
-            let mut typed = Mesh::default();
-            study(&mut packed, state, lattice);
-            pose.study(&mut typed, lattice);
-            assert_eq!(typed.study.unwrap().controls, [8.875, 1., 0.375, 0.625]);
-            assert_eq!(packed, typed);
+            let mut mesh = Mesh::default();
+            study(&mut mesh, state, lattice);
+            assert_eq!(mesh.study.unwrap().controls, [8.875, 1., 0.375, 0.625]);
         }
-
-        let mut packed = Mesh::default();
-        let mut typed = Mesh::default();
-        press(&mut packed, state, &[[0.9, 0.6, 0.25], [0.2, 0.7, 1.]]);
-        PressDrive {
-            glow: 0.375,
-            cuts: &[
-                Cut {
-                    start: 0.9,
-                    end: 0.6,
-                    pressure: 0.25,
-                },
-                Cut {
-                    start: 0.2,
-                    end: 0.7,
-                    pressure: 1.,
-                },
-            ],
-        }
-        .press(&mut typed);
-        assert_eq!(packed, typed);
     }
 
     #[test]

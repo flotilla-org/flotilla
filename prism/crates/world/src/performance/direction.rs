@@ -65,7 +65,7 @@ pub fn fleet(pool: &Pool, mesh: &mut Mesh, state: [f32; 8]) -> [VehiclePose; 2] 
 
 #[cfg(feature = "bells")]
 pub(super) fn chimes(input: &Input, out: &mut Output) {
-    BellDrive {
+    bells::BellDrive {
         seconds: input.state[0],
         accent: input.state[5],
         levels: std::array::from_fn(|j| input.ground.wave[60 + j * 7]),

@@ -52,8 +52,7 @@ pub struct Fluid {
 
 #[cfg(feature = "bells")]
 mod bells;
-#[cfg(feature = "bells")]
-pub use bells::BellDrive;
+
 #[cfg(feature = "racing")]
 pub(crate) mod dynamics;
 #[cfg(feature = "racing")]

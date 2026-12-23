@@ -360,47 +360,6 @@ mod tests {
     }
 
     #[test]
-    fn packed_course_matches_typed_contacts_jets_and_poses() {
-        let drive = BoatDrive {
-            seconds: 1.375,
-            lead: -0.25,
-        };
-        let input = Input {
-            ground: Ground::sea(&[0.; 256], &[[0.3, 0., 0.]; 256]),
-            state: [drive.seconds, 1., 2., drive.lead, 4., 5., 15., 7.],
-            fingers: [None; 2],
-        };
-        let mut typed = Output::default();
-        let mut packed = Output::default();
-        drive.advance(&input.ground, &mut typed);
-        HULLS.produce.unwrap()(&input, &mut packed);
-        let probes = |out: &Output| {
-            out.contacts
-                .iter()
-                .map(|p| (p.sole, p.velocity, p.age))
-                .collect::<Vec<_>>()
-        };
-        assert!(!typed.contacts.is_empty());
-        assert_eq!(probes(&typed), probes(&packed));
-        let jets = |out: &Output| {
-            out.annotations
-                .get::<crate::performance::sheets::Jets>()
-                .unwrap()
-                .0
-        };
-        assert_eq!(jets(&typed), jets(&packed));
-
-        let mut world = World::default();
-        world.extract(&COURSE, &input);
-        let pool = world.pool.as_ref().unwrap();
-        let pose = |boat: crate::VehiclePose| (boat.cabin, boat.axes);
-        assert_eq!(
-            drive.fleet(pool, &mut typed.mesh).map(pose),
-            fleet(pool, &mut packed.mesh, input.state).map(pose)
-        );
-    }
-
-    #[test]
     fn removing_leader_changes_the_trailing_hull_on_silent_water() {
         fn solo(i: &Input, o: &mut Output) {
             hull_contacts(boat_drive(i.state), &i.ground, o, 1);

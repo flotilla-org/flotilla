@@ -23,7 +23,7 @@ fn rod(m: &mut Mesh, a: Vec3, b: Vec3, r: f32, s: f32, c: Vec3, glow: f32) {
 }
 /// One observation of the instrument, independent of camera and signal source.
 #[derive(Clone, Copy)]
-pub struct BellDrive {
+pub(super) struct BellDrive {
     pub seconds: f32,
     /// Common downward bias, saturated to 0..1.
     pub accent: f32,
@@ -198,8 +198,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn direct_levels_match_deck_contacts_and_draw_without_resampling() {
-        let levels = std::array::from_fn(|j| j as f32 / 12.);
+    fn hammer_contacts_and_geometry_use_the_published_levels() {
+        let levels: [f32; 12] = std::array::from_fn(|j| j as f32 / 12.);
         let mut wave = [0.; 256];
         for (j, level) in levels.into_iter().enumerate() {
             wave[60 + j * 7] = level;
@@ -211,21 +211,17 @@ mod tests {
         };
         let mut deck = Output::default();
         CHIMES.produce.unwrap()(&input, &mut deck);
-        let mut direct = Output::default();
-        BellDrive {
-            seconds: 0.5,
-            accent: 1.,
-            levels,
-        }
-        .advance(&mut direct);
-        assert_eq!(direct.contacts.len(), 12);
         assert_eq!(deck.contacts.len(), 12);
-        for (a, b) in direct.contacts.iter().zip(&deck.contacts) {
-            assert_eq!(a.sole, b.sole);
-            assert_eq!(a.velocity, b.velocity);
+        let poses = &deck.published.get::<Hammers>().unwrap().0;
+        for (j, hammer) in poses.iter().enumerate() {
+            assert_eq!(hammer.level, levels[j]);
+            assert_eq!(hammer.foot, deck.contacts[j].sole);
         }
+        // Hammer zero has no level input and the accent saturates at one.
+        let height = 0.94 * (1. + 2.4_f32.sin()) - 0.24 - 0.2;
+        assert!((deck.contacts[0].sole.y - height).abs() < 1e-5);
         assert!(deck.mesh.vertices.is_empty());
-        assert!(direct.mesh.vertices.is_empty());
+        let mut replay = Mesh::default();
         let draw = CHIMES.geometry.unwrap();
         draw(&input, &deck.published, &mut deck.mesh);
         let other = Input {
@@ -233,8 +229,8 @@ mod tests {
             state: [0.; 8],
             fingers: [None; 2],
         };
-        draw(&other, &direct.published, &mut direct.mesh);
-        assert!(!direct.mesh.vertices.is_empty());
-        assert!(direct.mesh == deck.mesh);
+        draw(&other, &deck.published, &mut replay);
+        assert!(!replay.vertices.is_empty());
+        assert!(replay == deck.mesh);
     }
 }
