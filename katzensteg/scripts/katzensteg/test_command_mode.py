@@ -49,8 +49,9 @@ class CommandMode(unittest.TestCase):
                    KATZENSTEG_REAL_WINDOW='hide', KATZENSTEG_OUTPUT_PROFILE='direct_apc', KATZENSTEG_COMMAND_KEY=command_key, KATZENSTEG_INTERCEPT_MODE=intercept_mode)
         env.pop('KATZENSTEG_TARGET', None)
         if ignore: env['KS_IGNORE_QUIT'] = '1'
-        # Keep the controlling session alive after launcher exit, including on macOS.
-        supervisor_code = 'import subprocess,sys,signal; from pathlib import Path; r=Path(sys.argv[1]); signal.signal(signal.SIGHUP,signal.SIG_IGN); p=subprocess.Popen(sys.argv[2:]); (r/"pid").write_text(str(p.pid)); c=p.wait(); (r/"exit").write_text(str(c)); signal.pause()'
+        # Keep the controlling session alive after launcher exit, including on macOS. `exit`
+        # is renamed into place, so once it exists it holds the whole status.
+        supervisor_code = 'import subprocess,sys,signal; from pathlib import Path; r=Path(sys.argv[1]); signal.signal(signal.SIGHUP,signal.SIG_IGN); p=subprocess.Popen(sys.argv[2:]); (r/"pid").write_text(str(p.pid)); c=p.wait(); (r/"exiting").write_text(str(c)); (r/"exiting").rename(r/"exit"); signal.pause()'
         def ctty():
             os.setsid()
             fcntl.ioctl(0, termios.TIOCSCTTY, 0)
