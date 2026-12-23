@@ -303,6 +303,8 @@ async fn older_tools_pin_is_upgraded_during_connect() {
 // If the candidate is rejected and the old binary rolls back, the bounded
 // handshake must explain which fingerprint kept answering hello, not merely
 // report that the deadline expired. This uses the real loader/rollback process.
+// Its restart takes as long as the machine needs: the clock stands still until
+// the rolled-back agent has answered hello, and only then runs to the deadline.
 #[tokio::test]
 async fn upgrade_timeout_reports_the_last_hello_fingerprint() {
     let dir = tempfile::tempdir().unwrap();
@@ -311,11 +313,26 @@ async fn upgrade_timeout_reports_the_last_hello_fingerprint() {
     let executable = install(&dir.path().join("drydock-agent"), &old);
     let socket = dir.path().join("agent.sock");
     let mut child = start_agent(&executable, &socket);
-    drop(connect(&socket, &fingerprint).await);
+    let first = connect(&socket, &fingerprint).await.hello().boot_id.clone();
+    // The paused clock moves only while no blocking task runs. This one waits,
+    // on a runtime and a clock of its own, for the agent's next process.
+    let rolled_back = tokio::task::spawn_blocking({
+        let (socket, fingerprint) = (socket.clone(), fingerprint.clone());
+        move || {
+            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+            runtime.block_on(async {
+                while connect(&socket, &fingerprint).await.hello().boot_id == first {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            });
+        }
+    });
+    tokio::time::pause();
     let error = Client::connect_current(|| dial(&socket), &Platform::current(), b"not an executable", Duration::from_secs(3))
         .await
         .err()
         .expect("a rejected candidate cannot become the current agent");
+    rolled_back.await.unwrap();
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     assert!(error.to_string().contains(&format!("last hello fingerprint {fingerprint}")), "{error}");
     assert_eq!(std::fs::read(&executable).unwrap(), old);
@@ -325,7 +342,7 @@ async fn upgrade_timeout_reports_the_last_hello_fingerprint() {
 }
 
 // Provider transport failures during reconnect must survive in the timeout
-// diagnostic. Only the provider connection boundary fails here: the agent runs
+// diagnostic, and must not hide the build that last answered. Only the provider connection boundary fails here: the agent runs
 // in process on a paused clock, so hello, the upload and the activation take
 // no time on it (its file work is spawn_blocking, which holds the clock) and
 // the deadline can pass only in the reconnect loop, however slow the machine.
@@ -357,6 +374,8 @@ async fn upgrade_timeout_reports_the_last_transport_error() {
     .err()
     .expect("an unavailable provider reconnect must time out");
     assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    // Beside the build that last answered, which says what is still installed.
+    assert!(error.to_string().contains(&format!("last hello fingerprint {}", sha256(old))), "{error}");
     assert!(error.to_string().contains("last transport error: provider reconnect unavailable"), "{error}");
     assert!(calls.load(Ordering::Relaxed) > 1);
     let candidate = agent.await.unwrap().unwrap();

@@ -305,6 +305,7 @@ uishell_unseen_frame_diagnostics(void)
 global U64 uishell_idle_frame_builds;
 global U64 uishell_idle_frame_presented;
 global U64 uishell_idle_frame_most_requested;
+global U64 uishell_idle_frame_unseen;
 global U64 uishell_idle_frame_until_us;
 
 internal void
@@ -315,6 +316,17 @@ uishell_idle_frame_prepare(RD_WindowState *ws)
   if(now_time_us() < uishell_idle_frame_until_us)
   {
     uishell_idle_frame_builds += 1;
+    // What asked, and whether the build was seen: a request that no window
+    // can present is built again until one can (wheelhouse#971), which many
+    // unseen builds after one request show.
+    if(rd_state->frame_requester_file != 0)
+    {
+      fprintf(stderr, "idle frames: build %llu, %llu ms before the run ends: %s:%u asked (last command \"%s\")\n",
+              (unsigned long long)uishell_idle_frame_builds, (unsigned long long)(uishell_idle_frame_until_us-now_time_us())/1000,
+              rd_state->frame_requester_file, rd_state->frame_requester_line, (char *)rd_state->frame_command);
+      rd_state->frame_requester_file = 0;
+    }
+    uishell_idle_frame_unseen += !ws->render_ready;
     uishell_idle_frame_most_requested = Max(uishell_idle_frame_most_requested, rd_state->num_frames_requested);
   }
 }
@@ -335,6 +347,9 @@ uishell_idle_frame_run(U64 duration_us)
   }
   uishell_idle_frame_presented = 0;
   uishell_idle_frame_most_requested = 0;
+  uishell_idle_frame_unseen = 0;
+  rd_state->frame_requester_file = 0;
+  rd_state->frame_command[0] = 0;
   U64 before = uishell_idle_frame_builds;
   uishell_idle_frame_until_us = now_time_us()+duration_us;
   // The run ends once its own timed request is used up, not merely once its
@@ -372,8 +387,9 @@ uishell_idle_frame_diagnostics(void)
   {
     U64 builds = uishell_idle_frame_run(3000000);
     B32 idle = builds <= 2;
-    fprintf(stderr, "idle frames: %llu frames built in 3 s of idling, at most 2 allowed: %s\n",
-            (unsigned long long)builds, idle ? "passed" : "FAILED");
+    fprintf(stderr, "idle frames: %llu frames built in 3 s of idling (%llu unseen, at most %llu requested), at most 2 allowed: %s\n",
+            (unsigned long long)builds, (unsigned long long)uishell_idle_frame_unseen,
+            (unsigned long long)uishell_idle_frame_most_requested, idle ? "passed" : "FAILED");
     ok = ok && idle;
   }
   // A wake from another thread with nothing behind it builds the frame it

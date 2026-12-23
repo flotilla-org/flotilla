@@ -2639,7 +2639,6 @@ pub unsafe extern "C" fn cleat_session_snapshot(session: *mut CleatSession, out:
         SessionBackend::Daemon(_) => return false,
     };
     snapshot.geometry = session.geometry;
-    snapshot.scrollbar = session_scrollbar_state(session);
     let owned = OwnedSnapshot::from_snapshot(snapshot);
     *out = owned.snapshot;
     session.last_snapshot = Some(owned);
@@ -2680,7 +2679,6 @@ pub unsafe extern "C" fn cleat_session_render_update(session: *mut CleatSession,
         },
     };
     update.geometry = session.geometry;
-    update.scrollbar = session_scrollbar_state(session);
     let owned = OwnedRenderUpdate::from_update(update);
     *out = owned.update;
     session.last_render_update = Some(owned);
@@ -3508,6 +3506,32 @@ mod tests {
     unsafe extern "C" fn count_wake(user_data: *mut c_void) {
         let counter = unsafe { &*(user_data as *const AtomicUsize) };
         counter.fetch_add(1, Ordering::SeqCst);
+    }
+
+    #[cfg(all(unix, feature = "ghostty-vt"))]
+    unsafe extern "C" fn send_wake(user_data: *mut c_void) {
+        let wakes = unsafe { &*(user_data as *const std::sync::mpsc::Sender<()>) };
+        let _ = wakes.send(());
+    }
+
+    /// The first snapshot `wanted` accepts, taking one after each wake. Observing the others asks
+    /// for the next wake, which comes at once if more was written since.
+    #[cfg(all(unix, feature = "ghostty-vt"))]
+    unsafe fn snapshot_when(
+        session: *mut CleatSession,
+        wakes: &std::sync::mpsc::Receiver<()>,
+        mut wanted: impl FnMut(&CleatSnapshot) -> bool,
+    ) -> CleatSnapshot {
+        loop {
+            let mut snapshot = CleatSnapshot::default();
+            assert!(cleat_session_snapshot(session, &mut snapshot));
+            if wanted(&snapshot) {
+                return snapshot;
+            }
+            assert!(cleat_session_mark_observed(session, snapshot.render_generation));
+            cleat_session_release_snapshot(session, &mut snapshot);
+            wakes.recv().expect("the wake callback outlives the session");
+        }
     }
 
     // Additive ABI-11 accessors borrow one immutable declaration set per
@@ -4545,15 +4569,20 @@ mod tests {
         assert_eq!(bytes, b"\x1bOB\x1bOB");
     }
 
+    // A snapshot is one instant of the session (#5109): its scrollbar counts exactly the rows its
+    // cells come from, however fast output arrives. The top row of a three-row screen is always a
+    // finished line, so the number on it says how many rows there are.
     #[cfg(all(unix, feature = "ghostty-vt"))]
     #[test]
-    fn in_process_viewport_move_advances_generation_and_reports_scrollback() {
+    fn in_process_snapshot_scrollbar_belongs_to_its_cells() {
+        // Few enough that the engine keeps every row.
+        const LINES: u64 = 1000;
         let temp = tempfile::tempdir().expect("tempdir");
         let root = temp.path().to_string_lossy();
-        let command = b"cat";
+        let command = format!("i=0; while [ $i -lt {LINES} ]; do echo $i; i=$((i+1)); done; exec cat");
 
         unsafe {
-            let wake_count = AtomicUsize::new(0);
+            let (wake, wakes) = std::sync::mpsc::channel::<()>();
             let provider = cleat_provider_open(&CleatProviderDesc {
                 abi_version: CLEAT_PROVIDER_ABI_VERSION,
                 requested_features: ProviderFeatures::CELL_SNAPSHOTS.bits(),
@@ -4563,7 +4592,58 @@ mod tests {
                 ..CleatProviderDesc::default()
             });
             assert!(!provider.is_null());
-            cleat_provider_set_wake_callback(provider, Some(count_wake), &wake_count as *const AtomicUsize as *mut c_void);
+            cleat_provider_set_wake_callback(provider, Some(send_wake), &wake as *const _ as *mut c_void);
+            let session = cleat_session_create(
+                provider,
+                &CleatSessionDesc {
+                    cols: 20,
+                    rows: 3,
+                    vt_engine: CLEAT_PROVIDER_VT_GHOSTTY,
+                    command: command.as_ptr(),
+                    command_len: command.len(),
+                    ..CleatSessionDesc::default()
+                },
+            );
+            assert!(!session.is_null());
+
+            let mut last = snapshot_when(session, &wakes, |snapshot| {
+                let top: String = slice::from_raw_parts(snapshot.cells, snapshot.cols as usize)
+                    .iter()
+                    .filter(|cell| cell.grapheme_count > 0)
+                    .filter_map(|cell| char::from_u32(*cell.graphemes))
+                    .collect();
+                let total_rows = snapshot.scrollbar.total_rows;
+                if total_rows > 3 {
+                    assert_eq!(top.trim().parse::<u64>().map(|line| line + 3), Ok(total_rows), "the scrollbar is newer than the cells");
+                }
+                total_rows > LINES
+            });
+            cleat_session_release_snapshot(session, &mut last);
+
+            cleat_session_destroy(session);
+            cleat_provider_close(provider);
+        }
+    }
+
+    #[cfg(all(unix, feature = "ghostty-vt"))]
+    #[test]
+    fn in_process_viewport_move_advances_generation_and_reports_scrollback() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let root = temp.path().to_string_lossy();
+        let command = b"cat";
+
+        unsafe {
+            let (wake, wakes) = std::sync::mpsc::channel::<()>();
+            let provider = cleat_provider_open(&CleatProviderDesc {
+                abi_version: CLEAT_PROVIDER_ABI_VERSION,
+                requested_features: ProviderFeatures::CELL_SNAPSHOTS.bits(),
+                backend: CLEAT_PROVIDER_BACKEND_IN_PROCESS,
+                runtime_root: root.as_ptr(),
+                runtime_root_len: root.len(),
+                ..CleatProviderDesc::default()
+            });
+            assert!(!provider.is_null());
+            cleat_provider_set_wake_callback(provider, Some(send_wake), &wake as *const _ as *mut c_void);
 
             let session = cleat_session_create(
                 provider,
@@ -4586,29 +4666,24 @@ mod tests {
             let input = b"line 0\nline 1\nline 2\nline 3\nline 4\nline 5\nline 6\nline 7\n";
             assert!(cleat_session_write_bytes(session, input.as_ptr(), input.len()));
 
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
-            while cleat_session_dirty(session) == CleatDirtyState::Clean && std::time::Instant::now() < deadline {
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-            assert_ne!(cleat_session_dirty(session), CleatDirtyState::Clean, "session did not produce scrollback output");
-
-            let mut bottom = CleatSnapshot::default();
-            assert!(cleat_session_snapshot(session, &mut bottom));
+            // The terminal's echo and cat's own copy, then the empty row the cursor is on: past
+            // this snapshot nothing more is written, so observing it leaves the session clean.
+            let rows = 2 * input.iter().filter(|byte| **byte == b'\n').count() as u64 + 1;
+            let mut bottom = snapshot_when(session, &wakes, |snapshot| snapshot.scrollbar.total_rows == rows);
             assert_eq!(bottom.scrollbar.viewport_kind, CLEAT_VIEWPORT_LIVE_NORMAL);
-            assert!(bottom.scrollbar.total_rows > bottom.scrollbar.viewport_rows as u64, "expected scrollback: {:?}", bottom.scrollbar);
             assert!(bottom.scrollbar.at_bottom);
             let bottom_generation = bottom.render_generation;
             assert!(cleat_session_mark_observed(session, bottom_generation));
             cleat_session_release_snapshot(session, &mut bottom);
             assert_eq!(cleat_session_dirty(session), CleatDirtyState::Clean);
-            let wake_count_before_scroll = wake_count.load(Ordering::SeqCst);
+            while wakes.try_recv().is_ok() {}
 
             let command = CleatViewportCommand { kind: CLEAT_VIEWPORT_COMMAND_DELTA_ROWS, delta_rows: -2 };
             let mut result = CleatViewportCommandResult::default();
             assert!(cleat_session_scroll_viewport(session, &command, &mut result));
             assert_eq!(result.outcome, CLEAT_VIEWPORT_OUTCOME_MOVED);
             assert_eq!(cleat_session_dirty(session), CleatDirtyState::Full);
-            assert_eq!(wake_count.load(Ordering::SeqCst), wake_count_before_scroll + 1);
+            assert_eq!(wakes.try_iter().count(), 1);
 
             let mut scrolled = CleatSnapshot::default();
             assert!(cleat_session_snapshot(session, &mut scrolled));
@@ -4628,12 +4703,11 @@ mod tests {
                 wheel_delta_y: -2.0,
                 ..CleatInputEvent::default()
             };
-            let wake_count_before_wheel = wake_count.load(Ordering::SeqCst);
             let mut input_result = CleatInputResult::default();
             assert!(cleat_session_send_input_ex(session, &wheel, &mut input_result));
             assert_eq!(input_result, CleatInputResult { first_sequence: 1, count: 0 });
             assert_eq!(cleat_session_dirty(session), CleatDirtyState::Full);
-            assert_eq!(wake_count.load(Ordering::SeqCst), wake_count_before_wheel + 1);
+            assert_eq!(wakes.try_iter().count(), 1);
 
             let mut wheel_snapshot = CleatSnapshot::default();
             assert!(cleat_session_snapshot(session, &mut wheel_snapshot));

@@ -2,7 +2,7 @@
 """Run one command as a check: the viewer tests and ABI checks in targets.bzl.
 
   check-command.py [--env NAME=VALUE]... [--timeout SECONDS] [--fail]
-                   [--expect REGEX] [--quiet] -- CMD...
+                   [--expect REGEX] [--quiet] [--zig-cache DIR] -- CMD...
 
 The check passes when CMD exits 0 (non-zero with --fail) within the timeout
 and, with --expect, its output matches REGEX; CTest's ENVIRONMENT, TIMEOUT,
@@ -11,10 +11,13 @@ WILL_FAIL and PASS_REGULAR_EXPRESSION, which these checks used before.
 {tmp} in CMD is a fresh directory, removed afterwards, for outputs nobody
 reads (`zig cc -o {tmp}/x.obj`: zig writes Windows objects beside the
 source even when told /dev/null).
+--zig-cache gives CMD its own copy of a Zig global cache built beforehand: Zig
+writes to the cache it uses, and DIR is a build output.
 """
 import argparse
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,6 +30,7 @@ def main(argv):
     parser.add_argument("--fail", action="store_true")
     parser.add_argument("--expect")
     parser.add_argument("--quiet", action="store_true")
+    parser.add_argument("--zig-cache")
     parser.add_argument("cmd", nargs="+")
     args = parser.parse_args(argv)
     env = dict(os.environ)
@@ -35,6 +39,9 @@ def main(argv):
         env[name] = value
     with tempfile.TemporaryDirectory(prefix="jackstay-check-") as tmp:
         cmd = [arg.replace("{tmp}", tmp) for arg in args.cmd]
+        if args.zig_cache:
+            env["ZIG_GLOBAL_CACHE_DIR"] = shutil.copytree(args.zig_cache, os.path.join(tmp, "zig-global"))
+            env["ZIG_LOCAL_CACHE_DIR"] = os.path.join(tmp, "zig-local")
         try:
             result = subprocess.run(cmd, env=env, capture_output=True, text=True, errors="replace", timeout=args.timeout)
         except subprocess.TimeoutExpired as timeout:

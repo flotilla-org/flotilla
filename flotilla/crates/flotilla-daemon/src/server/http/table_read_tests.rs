@@ -12,7 +12,7 @@ use flotilla_address::{Address, Forge, Kind as AddressKind};
 use flotilla_engine_store::views::Views;
 use flotilla_protocol::table::{Message, Row};
 use flotilla_read_surface::ResourceReads;
-use flotilla_schema::{Described, Filterable, Kind, KindRegistry, NewChange, Table};
+use flotilla_schema::{Described, Edge, Filterable, Kind, KindRegistry, NewChange, Table};
 use flotilla_schema_sqlite::{stream::Service, Store};
 use flotilla_schema_sqlite_testkit::{
     self as fixtures, convoy, origin, AgentSession, AwaitingReply, Convoy, Dossier, Fixture, Message as MessageKind, Person, Pick,
@@ -152,20 +152,41 @@ fn sorted(mut cells: Vec<Value>) -> Vec<Value> {
     cells
 }
 
-/// Every covering value of `K` inserted, then moved by one edge where one applies: the tables
-/// hold every variant, and the log holds creates and edges between labels.
-fn fill<K: Fixture>(tc: &TestCase, store: &mut Store) {
-    for index in 0..K::COVERING {
-        let mut write = store.write().expect("write");
-        let stamp = write.insert(&format!("r{index}"), &K::generate(tc, Pick::Cover(index)), &origin()).expect("insert");
-        write.commit().expect("commit");
-        let current = store.read().expect("read").load::<K>(stamp.id).expect("load").expect("present");
-        if let Some((edge, _)) = current.value.edge(tc, Pick::Cover(index)) {
-            let mut write = store.write().expect("write");
-            write.apply_edge(current.stamp(), edge.clone(), &NewChange::new("test", edge.at())).expect("edge");
-            write.commit().expect("commit");
+/// A generated value of `K`, and one edge on it where one applies.
+type Moved<K> = (K, Option<Edge<K>>);
+
+/// Ten generated cases of every covering value of `K`, each with an edge.
+///
+/// Only the drawing happens in Hegel's cases. It times a whole case as input generation and fails a
+/// run whose first ten take 30 s, which a store written and read in each case did on a busy
+/// machine (#5348, as #5073). The store is filled and read once, with every case's values.
+fn moved<K: Fixture>() -> Vec<Moved<K>> {
+    let mut values = Vec::new();
+    hegel::Hegel::new(|tc| {
+        let drawn = (0..K::COVERING).map(|index| {
+            let value = K::generate(&tc, Pick::Cover(index));
+            let edge = value.stored().edge(&tc, Pick::Cover(index)).map(|(edge, _)| edge);
+            (value, edge)
+        });
+        values.extend(drawn.collect::<Vec<_>>());
+    })
+    .settings(hegel::Settings::new().test_cases(10))
+    .run();
+    values
+}
+
+/// Every one of `values` inserted, then moved by its edge: the tables hold every variant, and the
+/// log holds creates and edges between labels.
+fn fill<K: Fixture>(values: Vec<Moved<K>>, store: &mut Store) {
+    let mut write = store.write().expect("write");
+    for (index, (value, edge)) in values.into_iter().enumerate() {
+        let stamp = write.insert(&format!("r{index}"), &value, &origin()).expect("insert");
+        if let Some(edge) = edge {
+            let change = NewChange::new("test", edge.at());
+            write.apply_edge(stamp, edge, &change).expect("edge");
         }
     }
+    write.commit().expect("commit");
 }
 
 // Behaviour (#4214): on every table of `K` and on its log, the served description declares each
@@ -173,8 +194,9 @@ fn fill<K: Fixture>(tc: &TestCase, store: &mut Store) {
 // that is not required) or one of them, and is the name storage's own readable view gives that
 // row's code; a `where` on a name keeps exactly the rows carrying it, and a stored code that is no
 // name is refused as a `where` value.
-fn enums_read_as_names<K: Fixture>(tc: &TestCase) {
-    let served = served(fixtures::registry(), |store| fill::<K>(tc, store));
+fn enums_read_as_names<K: Fixture>() {
+    let values = moved::<K>();
+    let served = served(fixtures::registry(), |store| fill(values, store));
     let set = K::table_set();
     let mut tables: Vec<(Table, bool)> = set.tables.iter().map(|table| (table.clone(), false)).collect();
     tables.push((set.log_projection(), true));
@@ -227,39 +249,39 @@ fn enums_read_as_names<K: Fixture>(tc: &TestCase) {
     });
 }
 
-#[hegel::test(test_cases = 10)]
-fn message_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Resource<MessageKind>>(&tc);
+#[test]
+fn message_tables_read_enum_names() {
+    enums_read_as_names::<Resource<MessageKind>>();
 }
 
-#[hegel::test(test_cases = 10)]
-fn agent_session_person_and_service_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Resource<AgentSession>>(&tc);
-    enums_read_as_names::<Resource<Person>>(&tc);
-    enums_read_as_names::<Resource<ServiceKind>>(&tc);
+#[test]
+fn agent_session_person_and_service_tables_read_enum_names() {
+    enums_read_as_names::<Resource<AgentSession>>();
+    enums_read_as_names::<Resource<Person>>();
+    enums_read_as_names::<Resource<ServiceKind>>();
 }
 
-#[hegel::test(test_cases = 10)]
-fn awaiting_reply_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Resource<AwaitingReply>>(&tc);
+#[test]
+fn awaiting_reply_tables_read_enum_names() {
+    enums_read_as_names::<Resource<AwaitingReply>>();
 }
 
-#[hegel::test(test_cases = 10)]
-fn convoy_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Resource<Convoy>>(&tc);
+#[test]
+fn convoy_tables_read_enum_names() {
+    enums_read_as_names::<Resource<Convoy>>();
 }
 
-#[hegel::test(test_cases = 10)]
-fn vessel_and_terminal_session_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Resource<Vessel>>(&tc);
-    enums_read_as_names::<TerminalSession>(&tc);
+#[test]
+fn vessel_and_terminal_session_tables_read_enum_names() {
+    enums_read_as_names::<Resource<Vessel>>();
+    enums_read_as_names::<TerminalSession>();
 }
 
-#[hegel::test(test_cases = 10)]
-fn synthetic_tables_read_enum_names(tc: TestCase) {
-    enums_read_as_names::<Ticket>(&tc);
-    enums_read_as_names::<Referral>(&tc);
-    enums_read_as_names::<Dossier>(&tc);
+#[test]
+fn synthetic_tables_read_enum_names() {
+    enums_read_as_names::<Ticket>();
+    enums_read_as_names::<Referral>();
+    enums_read_as_names::<Dossier>();
 }
 
 /// A subject's forge reference as a forge writes it, from its parsed address: `owner/repo!N` for
