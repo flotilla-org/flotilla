@@ -412,6 +412,7 @@ async fn compose(
         .await
         .unwrap_or_else(|error| panic!("runtime: {error:?}"));
     front_door.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the blob store");
+    main_http.install_blob_store(Arc::clone(&runtime.blob_store)).expect("install the main socket's blob store");
     (daemon, runtime, shutdown, unanswering, main_http)
 }
 

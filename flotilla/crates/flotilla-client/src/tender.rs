@@ -108,8 +108,11 @@ fn standing(door: &PublicationId, tender: &Diagnostics, bindings: &[BindingEntry
 
 fn not_listed(door: &PublicationId, home: &str, this_machine: &Fingerprint, bindings: &[BindingEntry]) -> String {
     let fleet = front_door(&door.name).map_or("its fleet", |(fleet, _)| fleet);
-    let other =
-        bindings.iter().map(|binding| &binding.publication).find(|other| other.scope == door.scope && front_door(&other.name).is_some());
+    let offered = |entry: &&BindingEntry| {
+        let other = &entry.publication;
+        other != door && other.scope == door.scope && front_door(&other.name).is_some() && entry.state != BindingState::Revoked
+    };
+    let other = bindings.iter().find(offered).map(|entry| &entry.publication);
     match other {
         Some(other) => format!("{home} offers this machine no {door}, but does offer {other}: check the name"),
         None => format!(
@@ -167,7 +170,7 @@ mod tests {
             let refused = standing_of(DOOR, peer, &bindings).unwrap_or_else(|| panic!("{what} is refused"));
             assert!(refused.contains(says), "{what}: {refused}");
         }
-        let available = json!({ "state": "available", "route": "direct" });
+        let available = json!({ "state": "available", "route": { "instance": "ab12", "via": null } });
         assert_eq!(standing_of(DOOR, following(), &[(DOOR, available.clone())]), None);
         // A home that offers another door was misnamed, not closed to this machine.
         let other = "tender/ab12:flotilla/http/lab/home-2";
