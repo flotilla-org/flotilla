@@ -403,7 +403,7 @@ the toolchain or to `buck2/` lints every target and so fills it at once.
 
 ### The shared cache
 
-With the repository secret `BUCK2_CACHE_AUTHORIZATION` set, those two jobs use one shared cache
+With the repository secret `BUCK2_CACHE_AUTHORIZATION` set, the Linux jobs use one shared cache
 instead (#5290): `buck2/cache.sh remote --address grpcs://HOST:PORT` writes the same config for a
 server that runs elsewhere, any that speaks the Remote Execution cache protocol over gRPC. A push
 to main writes to it as it builds; every other run only reads, needs no password, and is given
