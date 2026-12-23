@@ -5,7 +5,8 @@
 # directory), and a user-level
 # Buck config that turns on the tree's execution platform's action cache
 # (buck2/platforms/cache.bzl) and points it there. Actions still run locally;
-# a new daemon looks each one up first and writes what it built.
+# a new daemon looks each one up first and writes what it built. Or, with
+# `remote`, the same config for a cache server that runs elsewhere (#5290).
 #
 # Usage:
 #   buck2/cache.sh salt [--salt TEXT]... [--salt-file FILE]...
@@ -24,7 +25,17 @@
 #       salted as above; with --upload-limit, an action whose outputs pass MIB
 #       is not written (CI's cache has no room for its test binaries; see
 #       buck2/README.md)
-#   buck2/cache.sh stop --dir DIR
+#   buck2/cache.sh remote --address grpcs://HOST:PORT [--authorization-env NAME] [--upload-limit MIB] [--salt TEXT]... [--salt-file FILE]...
+#       write that config for the Remote Execution API cache at HOST:PORT, over
+#       TLS (grpc:// without). It is asked one lookup first, and nothing is
+#       written, with status 1, when it gives no answer. The build reads only,
+#       unless --authorization-env names an environment variable holding an
+#       authorization header's value ("Basic dXNlcjpwYXNz") the server takes a
+#       write with. The config names the variable and never holds its value:
+#       Buck2's daemon reads it from its own environment, so the first buck2
+#       command must have it too. A build that uses the server runs under
+#       buck2/cache_guard.py, which goes on without it when it fails
+#   buck2/cache.sh stop [--dir DIR]
 #       stop the server, flushing DIR, print what it holds, and remove the config
 #
 # Start it before the first buck2 command, or `buck2 kill` after: a Buck2
@@ -43,10 +54,12 @@ tools="${BUCK2_CACHE_TOOLS:-$root/.tools/bin}"
 
 command=${1:-}
 shift || true
-dir="" max_size=10 upload_limit="" port=9092 salts=()
+dir="" max_size=10 upload_limit="" port=9092 salts=() address="" authorization_env=""
 while (($#)); do
   case "$1" in
     --dir) dir=${2:?}; shift 2 ;;
+    --address) address=${2:?}; shift 2 ;;
+    --authorization-env) authorization_env=${2:?}; shift 2 ;;
     --max-size) max_size=${2:?}; shift 2 ;;
     --upload-limit) upload_limit=${2:?}; shift 2 ;;
     --salt) salts+=("text:${2?}"); shift 2 ;;
@@ -90,6 +103,35 @@ bazel_remote() {
 }
 
 status() { curl --fail --silent --max-time 2 "http://127.0.0.1:$((port + 1))/status"; }
+
+# One Remote Execution API call by hand, so that asking needs no client: METHOD's
+# answer to MESSAGE (a protobuf, as printf escapes) as its gRPC status, empty
+# when there was none within five seconds. The header goes through a file
+# descriptor, not the command line.
+call() {
+  local url="${address/#grpc/http}/build.bazel.remote.execution.v2.$1" version=--http2
+  [[ $address == grpcs://* ]] || version=--http2-prior-knowledge
+  # shellcheck disable=SC2059
+  printf "$2" | curl --silent $version --max-time 5 --output /dev/null --dump-header - \
+    --header 'content-type: application/grpc' --header 'te: trailers' \
+    --header @<([[ -z ${3:-} ]] || printf 'authorization: %s\n' "$3") --data-binary @- "$url" \
+    | tr -d '\r' | sed -n 's/^grpc-status: *//p' | tail -n 1
+}
+
+# The blob "flotilla": its digest message, a lookup of it as an action
+# (GetActionResultRequest) and its upload (BatchUpdateBlobsRequest).
+probe_digest='\x0a\x4003c71b9d5c64fb1b7407d616220c4dad0dcd6d1304d6f00ab5f48a695b6f9c31\x10\x08'
+probe_lookup="\\0\\0\\0\\0\\x46\\x12\\x44$probe_digest"
+probe_write="\\0\\0\\0\\0\\x52\\x12\\x50\\x0a\\x44$probe_digest\\x12\\x08flotilla"
+
+# Whether the cache answers a lookup: found (0) or not found (5).
+answers() {
+  local status
+  status="$(call ActionCache/GetActionResult "$probe_lookup" || true)"
+  if [[ $status == 0 || $status == 5 ]]; then return 0; fi
+  echo "buck2/cache.sh: no answer from $address (${status:+gRPC status }${status:-no response})" >&2
+  return 1
+}
 
 case "$command" in
   salt)
@@ -135,10 +177,55 @@ case "$command" in
       ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
     echo "buck2/cache.sh: action cache over $dir ($(du -sh "$dir/cas" 2>/dev/null | cut -f1), at most ${max_size} GiB), salt $key"
     ;;
+  remote)
+    [[ $address =~ ^grpcs?://[^/]+:[0-9]+$ ]] || die "remote needs --address grpcs://HOST:PORT"
+    [[ -z $upload_limit || $upload_limit =~ ^[1-9][0-9]*$ ]] || die "--upload-limit takes whole MiB"
+    [[ -z $authorization_env || $authorization_env =~ ^[A-Za-z_][A-Za-z_0-9]*$ ]] || die "--authorization-env takes a variable's name"
+    key="$(salt)"
+    answers || exit 1
+    access="reads only"
+    if [[ -n $authorization_env && -n ${!authorization_env:-} ]]; then
+      status="$(call ContentAddressableStorage/BatchUpdateBlobs "$probe_write" "${!authorization_env}" || true)"
+      if [[ $status == 0 ]]; then
+        access="reads and writes"
+      else
+        access="reads only: it refused a write with \$$authorization_env (${status:+gRPC status }${status:-no response})"
+      fi
+    fi
+    tls=false
+    [[ $address != grpcs://* ]] || tls=true
+    writes=false
+    [[ $access != "reads and writes" ]] || writes=true
+    host="grpc://${address#*://}"
+    mkdir -p "$(dirname "$config")"
+    # `capabilities`: the server says whether it sends blobs compressed.
+    # `materializations`: a build fetches what a local action or a test reads,
+    # and leaves the rest of its targets' outputs on the server.
+    printf '%s\n' \
+      "# Written by buck2/cache.sh remote; removed by buck2/cache.sh stop." \
+      "[buck2_re_client]" \
+      "engine_address = $host" \
+      "action_cache_address = $host" \
+      "cas_address = $host" \
+      "tls = $tls" \
+      "capabilities = true" \
+      "[buck2]" \
+      "default_allow_cache_upload = $writes" \
+      "materializations = deferred_skip_final_artifacts" \
+      "[flotilla]" \
+      "action_cache = true" \
+      "cache_uploads = $writes" \
+      "cache_salt = $key" \
+      ${upload_limit:+"cache_upload_limit_mib = $upload_limit"} >"$config"
+    if [[ $writes == true ]]; then
+      # shellcheck disable=SC2016
+      printf '[buck2_re_client]\nhttp_headers = authorization: $%s\n' "$authorization_env" >>"$config"
+    fi
+    echo "buck2/cache.sh: shared action cache at $address, $access, salt $key"
+    ;;
   stop)
-    [[ -n $dir ]] || die "stop needs --dir"
     rm -f "$config"
-    if [[ -f $dir/bazel-remote.pid ]]; then
+    if [[ -n $dir && -f $dir/bazel-remote.pid ]]; then
       pid="$(cat "$dir/bazel-remote.pid")"
       held="$(status 2>/dev/null | python3 -c 'import json, sys; s = json.load(sys.stdin); print("%s blobs, %.2f GiB" % (s.get("NumFiles", "?"), s.get("CurrSize", 0) / 2**30))' 2>/dev/null || echo "unknown")"
       # It writes each blob as it arrives, so nothing is left to flush.

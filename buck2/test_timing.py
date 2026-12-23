@@ -45,5 +45,16 @@ class CriticalPath(unittest.TestCase):
         self.assertEqual(timing.render_critical_path([]), ["(empty)"])
 
 
+class CacheRow(unittest.TestCase):
+    def test_a_command_is_one_row(self):
+        summary = ("Build Summary\n- Duration: 26:46.1s\n\nActions\n- Local actions: 794\n- Remote actions: 0\n"
+                   "- Cached actions: 11429\n\nFile & Data\n- Total downloaded: 15GiB\n  - RE downloaded: 14GiB\n\n"
+                   "Network\n- Download Speed\n  - Average:  27MiB/s\n  - Peak: 360MiB/s\n")
+        self.assertEqual(timing.cache_row("build", summary), "| build | 12223 | 11429 (93%) | 14GiB | 27MiB/s / 360MiB/s | 26:46.1s |")
+
+    def test_what_buck_leaves_out_is_none(self):
+        self.assertEqual(timing.cache_row("test", "- Duration: 3.0s\n"), "| test | 0 | 0 | 0 |  | 3.0s |")
+
+
 if __name__ == "__main__":
     unittest.main()
