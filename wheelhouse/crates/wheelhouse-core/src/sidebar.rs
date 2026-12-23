@@ -941,7 +941,8 @@ impl Sidebar {
         Ok(vec![HostEffect::OpenWorkspace { workspace: id, name }])
     }
 
-    fn unused_name(&self) -> String {
+    /// What a new workspace is called when nothing names it.
+    pub fn unused_name(&self) -> String {
         let names: Vec<String> = self.workspaces.keys().filter_map(|id| self.resolved_name(*id)).collect();
         lifecycle::default_name(names.iter().map(String::as_str))
     }
@@ -1039,8 +1040,9 @@ impl Sidebar {
             self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, None)))?;
             return Ok(vec![HostEffect::RunCommand { argv }]);
         }
-        // With no subject to name it, it takes a new workspace's name.
-        let name = name.or_else(|| subject.is_none().then(|| self.unused_name()));
+        if name.is_none() && subject.is_none() {
+            return Err(format!("workspace {id} has no subject to name it"));
+        }
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, name)))?;
         Ok(vec![])
     }
