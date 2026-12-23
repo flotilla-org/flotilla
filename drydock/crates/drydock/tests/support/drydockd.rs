@@ -19,11 +19,12 @@ impl drydock::launch::ImageResolver for Digests {
     }
 }
 /// The agent build put in a vessel that takes one: no vessel here can run it.
+pub const BUILD: &[u8] = b"agent";
 struct Build;
 #[async_trait::async_trait]
 impl drydock::daemon::AgentBuilds for Build {
     async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
-        Ok(b"agent".into())
+        Ok(BUILD.into())
     }
 }
 /// drydockd on a socket, over a host that outlives it, as vendors do.

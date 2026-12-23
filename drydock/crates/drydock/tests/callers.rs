@@ -516,3 +516,37 @@ async fn provisions_of_one_label_take_turns_through_the_agents_start() {
         assert_ne!(ids[0], other);
     }
 }
+
+// #5276: a client that hangs up during the agent's upload leaves nothing a
+// retry could take for the agent, though its executable is half written and
+// the vendor may write the rest at any time. The retry of the label answers
+// the same environment with a whole agent started, as does one after the late
+// write, and what the first upload left is gone. The clock is paused, as above.
+#[tokio::test(start_paused = true)]
+async fn a_retry_never_starts_an_agent_whose_upload_was_cut_off() {
+    let uploads = uploads::Uploads::default();
+    let config = provider("a", "uploads", None, "agent=true, exclusive_label=true");
+    let modules = [("uploads".to_owned(), std::sync::Arc::new(uploads.clone()) as _)].into();
+    let drydock = Drydock::start_with(&config, None, modules).await;
+    let leaving = drydock.local();
+    let crew = request(&leaving, "a", "crew", GIB).await;
+    tokio::select! {
+        made = ProviderApi::provision(&leaving, "a", &crew) => panic!("the upload is still open: {made:?}"),
+        begun = uploads.begun.acquire() => begun.unwrap().forget(),
+    }
+    drop(leaving);
+    let client = drydock.local();
+    let left = ProviderApi::list(&client, "a").await.unwrap();
+    let [left] = &left[..] else { panic!("one environment: {left:?}") };
+
+    let retry = async || match ProviderApi::provision(&client, "a", &crew).await.unwrap() {
+        Provisioned::Existing(environment) => environment.id,
+        Provisioned::Created(made) => panic!("a second environment: {made:?}"),
+    };
+    assert_eq!(retry().await, left.id);
+    assert_eq!(uploads.files(&left.id), ["drydock-agent"]);
+    uploads.release.add_permits(1);
+    uploads.ended.acquire_many(2).await.unwrap().forget();
+    assert_eq!(retry().await, left.id);
+    assert_eq!(uploads.files(&left.id), ["drydock-agent"]);
+}
