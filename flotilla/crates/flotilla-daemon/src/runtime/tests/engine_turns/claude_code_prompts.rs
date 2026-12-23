@@ -318,9 +318,9 @@ async fn a_message_taken_up_as_its_vessel_went_is_received_from_the_shipped_log(
     fs::remove_dir_all(crew.home.path().join("projects")).expect("the vessel goes");
 
     let mut delivery = crew.crew.delivery();
-    passes(&mut delivery, 10).await;
+    settled_passes(&crew, &mut delivery).await;
     engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "its vessel went");
-    passes(&mut delivery, 20).await;
+    settled_passes(&crew, &mut delivery).await;
     assert_eq!(crew.received_by("waiting").await, Some(crew.crew.launch.clone()));
     assert_eq!(crew.typed().await.len(), 1);
 }
