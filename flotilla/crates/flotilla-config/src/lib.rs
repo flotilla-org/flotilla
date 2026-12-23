@@ -835,14 +835,19 @@ pub struct AdmissionConfig {
     pub free_space_floor_gib: u64,
     /// A Prometheus-compatible instant query endpoint (`…/api/v1/query`) the account draw asks for
     /// every host's usage readings and reported limits (#5046). Absent, the draw reads this host's
-    /// own crews' readings alone. It carries no credential.
+    /// own crews' readings alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_query_url: Option<String>,
+    /// The file holding the bearer token `usage_query_url` is asked with, for a server that needs
+    /// one; absent, the query carries no credential. It is read for each query, so replacing the
+    /// token needs no restart, and its path resolves as `[[notify.ntfy]] token_file` does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_query_token_file: Option<PathBuf>,
 }
 
 impl Default for AdmissionConfig {
     fn default() -> Self {
-        Self { free_space_floor_gib: default_free_space_floor_gib(), usage_query_url: None }
+        Self { free_space_floor_gib: default_free_space_floor_gib(), usage_query_url: None, usage_query_token_file: None }
     }
 }
 
