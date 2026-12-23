@@ -1194,7 +1194,10 @@ holds for a module that declares `exclusive_label` too: a `local` or `ssh_host`
 vessel taken up stopped fails where it was once answered. A successful
 provision is a usable environment. The module's own steps after create (a module that starts the
 agent, for one) do not run again; drydockd's own agent upload runs again where
-it is the bootstrap, putting the agent in only when it is absent.
+it is the bootstrap, putting the agent in only when it is absent. It uploads
+the agent under another name and moves it into place once it is whole, so an
+upload cut off by a client that hung up is never taken for the agent: a retry
+of the label uploads it again.
 
 Once the vendor has made an environment, nothing removes it after a failed
 provision, neither drydockd nor a module; a module undoes only a half-made

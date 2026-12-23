@@ -45,8 +45,9 @@ fn standing(convoy: &ResourceObject<Convoy>) -> ConvoyStanding {
     }
 }
 
-/// The works of `convoy`, named `name` and homed at `convoy_home`, that run on a vessel now: a
-/// standing convoy's failed work among them, waiting on its relaunch in place (#4957).
+/// The works of `convoy`, named `name` and homed at `convoy_home`, that run on a vessel now. A
+/// standing convoy keeps its crew running, so its failed work is among them, waiting on its
+/// relaunch in place (#4957), and so is its finished work, whose crew a roll relaunches too (#5283).
 fn works(name: &str, convoy_home: &str, convoy: &ResourceObject<Convoy>) -> Vec<WorkNeedingVessel> {
     let Some(status) = convoy.status.as_ref().filter(|status| !status.phase.is_terminal()) else { return Vec::new() };
     let Some(snapshot) = status.workflow_snapshot.as_ref() else { return Vec::new() };
@@ -55,7 +56,10 @@ fn works(name: &str, convoy_home: &str, convoy: &ResourceObject<Convoy>) -> Vec<
         .vessels
         .iter()
         .filter(|requirement| {
-            status.work.get(&requirement.name).is_some_and(|work| needs_vessel(work.phase) || (standing && work.phase == WorkPhase::Failed))
+            status
+                .work
+                .get(&requirement.name)
+                .is_some_and(|work| needs_vessel(work.phase) || (standing && matches!(work.phase, WorkPhase::Failed | WorkPhase::Complete)))
         })
         .filter_map(|requirement| {
             let (host, kind) = placed_host(convoy, &requirement.name)?;

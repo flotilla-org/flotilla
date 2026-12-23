@@ -169,9 +169,14 @@ pub fn supervise(tcp_port: Option<std::num::NonZeroU16>) -> Vec<String> {
 /// then start it. Returns what the start printed, which carries the
 /// `drydock-tcp-token` line when the start asks for one. A failure names the
 /// step ([`step`]). An exec port that reports no exit status shows a failed
-/// start as no hello, the caller's proof that the agent runs. The presence
-/// check is deliberately weak (any executable file there): the hello replaces
-/// an agent that is not this build.
+/// start as no hello, the caller's proof that the agent runs.
+///
+/// The presence check is deliberately weak (any executable file there): the
+/// hello replaces an agent that is not this build. So a file cut off in its
+/// upload must never be there. Each upload goes to a name of its own beside
+/// the agent's, and is moved into place once [`ProviderApi::put_file`] has
+/// answered for it; an upload whose caller left, which the provider may still
+/// be writing, is never moved. The move clears away what such uploads left.
 pub(crate) async fn upload_agent(
     api: &dyn ProviderApi,
     provider: &str,
@@ -187,8 +192,11 @@ pub(crate) async fn upload_agent(
             .trim()
             == "present";
     if !present {
-        let file = GuestFile { path: AGENT_EXECUTABLE.into(), mode: 0o755 };
+        let uploaded = format!("{AGENT_EXECUTABLE}.upload-{}", uuid::Uuid::new_v4().simple());
+        let file = GuestFile { path: uploaded.clone(), mode: 0o755 };
         api.put_file(provider, id, &file, build).await.map_err(step("upload the vessel agent"))?;
+        let install = format!("mv -f {uploaded} {AGENT_EXECUTABLE} && rm -f {AGENT_EXECUTABLE}.upload-*");
+        run(api, provider, id, &["sh", "-c", &install]).await.map_err(step("put the vessel agent in place"))?;
     }
     let argv = supervise(tcp_port);
     let output =
