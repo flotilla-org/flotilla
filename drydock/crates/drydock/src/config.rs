@@ -110,6 +110,10 @@ pub struct Provider {
     pub parent: Option<Parent>,
     /// The machine whose filesystem this instance's `host_path` storage is.
     pub storage_host: Option<String>,
+    /// Whether its environments' memory may add up to more than their
+    /// machine has.
+    #[serde(default)]
+    pub overcommit: bool,
 }
 /// A registry drydock can copy images into and providers can pull them from.
 #[derive(Clone, Deserialize)]
@@ -184,6 +188,7 @@ impl Provider {
             parent: self.parent.clone(),
             endpoint: None,
             storage_host: self.storage_host.clone(),
+            overcommit: self.overcommit,
         }
     }
 }

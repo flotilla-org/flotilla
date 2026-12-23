@@ -283,6 +283,7 @@ impl Daytona {
         let p = &v.policy;
         let policy = json!({"block":p.network_block_all,"cidrs":p.network_allow_list,"domains":p.domain_allow_list});
         Ok(Environment {
+            resources: None,
             id: v.id.to_string(),
             provider: self.name.clone(),
             label: v.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),

@@ -9,7 +9,7 @@ use crate::{
     kit::{
         self, GIB, LABEL_TAG, StateTable, Vendor,
         api::{Api, Auth, Body, operation},
-        endpoint::{Endpoint, TlsFiles, Upgrade},
+        endpoint::{Endpoint, Opened, TlsFiles},
         guest::{Guest, GuestOutput},
         image::{check_prepare, check_prepared},
         relay::{multiplexed, read_output},
@@ -31,6 +31,7 @@ use std::{
     sync::{Arc, Mutex, PoisonError},
     time::Duration,
 };
+use tokio::io::AsyncReadExt;
 
 const ENGINE: Vendor = Vendor("Docker Engine");
 /// The API version every request names: Engine 25 and later.
@@ -41,6 +42,12 @@ const AGENT: &str = "/opt/drydock/drydock-agent";
 const HANDSHAKE: Duration = Duration::from_secs(30);
 /// How many containers are inspected at once for their sizes.
 const INSPECTS: usize = 8;
+/// The CPU shares Linux takes: https://docs.kernel.org/scheduler/sched-design-CFS.html
+const CPU_SHARES: std::ops::RangeInclusive<u64> = 2..=262_144;
+/// How much of a mount's archive is read for its first entry's owner.
+const ARCHIVE_HEAD: u64 = 8 << 10;
+/// The events that change a container's state.
+const FOLLOWED: [&str; 6] = ["create", "start", "pause", "unpause", "die", "destroy"];
 /// How many times an exec's exit is asked for once its stream ends.
 const EXIT_POLLS: usize = 10;
 
@@ -81,6 +88,8 @@ struct Info {
     memory_total: Option<u64>,
     #[serde(rename = "SecurityOptions")]
     security_options: Option<Vec<String>>,
+    #[serde(rename = "CgroupDriver")]
+    cgroup_driver: Option<String>,
 }
 #[derive(Deserialize)]
 #[serde(rename_all = "PascalCase")]
@@ -156,6 +165,10 @@ struct HostConfig {
     /// The container's limits, on an inspect alone; zero for none.
     nano_cpus: Option<i64>,
     memory: Option<i64>,
+    /// Memory and swap together; -1 for no limit.
+    memory_swap: Option<i64>,
+    cpu_shares: Option<i64>,
+    cgroup_parent: Option<String>,
 }
 impl HostConfig {
     /// The size a container is held to; none when either limit is missing.
@@ -164,6 +177,32 @@ impl HostConfig {
         let memory_bytes = u64::try_from(self.memory?).ok().filter(|n| *n > 0)?;
         Some(Size { cpus, memory_bytes, disk_bytes: None })
     }
+}
+/// One reading of a container's use, of which only its memory is read.
+#[derive(Deserialize)]
+struct Stats {
+    memory_stats: Option<MemoryStats>,
+}
+#[derive(Deserialize)]
+struct MemoryStats {
+    usage: Option<u64>,
+}
+/// One line of the engine's event stream.
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct EngineEvent {
+    action: String,
+    actor: Actor,
+    #[serde(rename = "timeNano")]
+    time_nano: Option<i64>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "PascalCase")]
+struct Actor {
+    #[serde(rename = "ID")]
+    id: kit::api::Text,
+    /// The container's labels, among the engine's own words of the event.
+    attributes: Option<BTreeMap<String, String>>,
 }
 /// A list row: the state is its name alone.
 #[derive(Deserialize)]
@@ -203,7 +242,11 @@ struct Settings {
     /// `unix://` and a path, or `tcp://host:port` with `tls`.
     endpoint: Option<String>,
     tls: Option<TlsFiles>,
-    /// How often drydockd lists containers.
+    /// The systemd slice every container runs in, by its unit name.
+    slice: Option<String>,
+    /// Each container's CPU weight, as Docker's CPU shares.
+    cpu_shares: Option<u64>,
+    /// How often drydockd lists containers, beside the engine's events.
     poll_seconds: u64,
     /// How long a pull may take: the engine answers once it ends.
     pull_seconds: u64,
@@ -214,7 +257,16 @@ struct Settings {
 }
 impl Default for Settings {
     fn default() -> Self {
-        Self { endpoint: None, tls: None, poll_seconds: 30, pull_seconds: 600, exec_seconds: 60, upload_seconds: 300 }
+        Self {
+            endpoint: None,
+            tls: None,
+            slice: None,
+            cpu_shares: None,
+            poll_seconds: 30,
+            pull_seconds: 600,
+            exec_seconds: 60,
+            upload_seconds: 300,
+        }
     }
 }
 
@@ -249,6 +301,12 @@ impl Module for DockerEngineModule {
         if [settings.poll_seconds, settings.pull_seconds, settings.exec_seconds, settings.upload_seconds].contains(&0) {
             return Err(refused("Docker Engine's poll, pull, exec and upload settings must be positive"));
         }
+        if settings.slice.as_deref().is_some_and(|slice| slice.contains('/') || slice.strip_suffix(".slice").is_none_or(str::is_empty)) {
+            return Err(refused("Docker Engine's slice must be a systemd slice's unit name, such as \"crews.slice\""));
+        }
+        if settings.cpu_shares.is_some_and(|shares| !CPU_SHARES.contains(&shares)) {
+            return Err(refused(format!("Docker Engine's cpu_shares must be {} to {}", CPU_SHARES.start(), CPU_SHARES.end())));
+        }
         let given = config.endpoint.as_ref().map(|Local::Unix(path)| format!("unix://{path}"));
         let address = match (given, settings.endpoint.clone()) {
             (Some(_), Some(_)) => return Err(refused("Docker Engine takes no endpoint in its settings when it has a parent")),
@@ -272,7 +330,7 @@ impl Module for DockerEngineModule {
             stated: Mutex::new(Stated {
                 readiness: Readiness::Unknown { reason: "Docker Engine has not been asked yet".into() },
                 platform: None,
-                remaps_users: None,
+                users: None,
             }),
             images: Mutex::default(),
             sizes: Mutex::default(),
@@ -297,7 +355,20 @@ pub struct DockerEngine {
 struct Stated {
     readiness: Readiness,
     platform: Option<Platform>,
-    remaps_users: Option<bool>,
+    users: Option<Users>,
+}
+
+/// How the engine's guests' users are its machine's.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Users {
+    /// The same ids.
+    Same,
+    /// The engine runs as a user, in the guests' own user namespace, so the
+    /// ids it states are the guest's.
+    Rootless,
+    /// The engine runs as the machine's root (`userns-remap`) and states its
+    /// machine's ids, without saying which are the guest's.
+    Remapped,
 }
 
 /// An OCI platform from the engine's words, when they make one.
@@ -373,11 +444,37 @@ fn mounted(reported: Vec<EngineMount>, asked: &[Asked]) -> Vec<Mounted> {
         })
         .collect()
 }
-/// Whether the engine says it maps the guest's uids to others on its machine:
-/// user-namespaced or rootless. Absent when its info does not say.
-fn remaps_users(info: Info) -> Option<bool> {
+/// What a container's inspect states of its resources; its use is asked apart.
+fn resources(state: &State, host: Option<&HostConfig>) -> Resources {
+    let limit = |stated: Option<i64>| stated.and_then(|n| u64::try_from(n).ok()).filter(|n| *n > 0);
+    let memory = host.and_then(|h| limit(h.memory));
+    let both = host.and_then(|h| limit(h.memory_swap));
+    Resources {
+        memory_bytes: None,
+        memory_limit_bytes: memory,
+        swap_limit_bytes: memory.zip(both).and_then(|(memory, both)| both.checked_sub(memory)),
+        cpu_shares: host.and_then(|h| limit(h.cpu_shares)),
+        slice: host.and_then(|h| h.cgroup_parent.clone()).filter(|parent| parent.ends_with(".slice")),
+        out_of_memory: state.oom_killed,
+        exit_code: state.exit_code.filter(|_| matches!(&*state.status, "exited" | "dead")),
+    }
+}
+/// The owner of an archive's first entry.
+fn archive_owner(head: &[u8]) -> Option<Owner> {
+    let mut archive = tar::Archive::new(head);
+    let entry = archive.entries().ok()?.next()?.ok()?;
+    let id = |stated: std::io::Result<u64>| u32::try_from(stated.ok()?).ok();
+    Some(Owner { uid: id(entry.header().uid())?, gid: id(entry.header().gid())? })
+}
+/// How the engine says it maps the guest's uids to its machine's. Absent when
+/// its info does not say.
+fn users(info: Info) -> Option<Users> {
     let options = info.security_options?;
-    Some(options.iter().flat_map(|o| o.split(',')).any(|part| matches!(part, "name=userns" | "name=rootless")))
+    let has = |name: &str| options.iter().flat_map(|o| o.split(',')).any(|part| part == name);
+    if has("name=rootless") {
+        return Some(Users::Rootless);
+    }
+    Some(if has("name=userns") { Users::Remapped } else { Users::Same })
 }
 fn egress_model() -> EgressModel {
     EgressModel {
@@ -446,6 +543,44 @@ impl DockerEngine {
             vendor: Some(VendorState { state, reason: None, tags: labels }),
             mounts: None,
             image_user: None,
+            resources: None,
+        }
+    }
+    /// The memory a container uses now; none when the engine does not say.
+    async fn memory_in_use(&self, id: &str, c: &Credentials) -> Option<u64> {
+        let mut url = self.container_url(id, &["stats"]).ok()?;
+        // One reading, without the second the engine otherwise waits to compare CPU use.
+        url.query_pairs_mut().append_pair("stream", "false").append_pair("one-shot", "true");
+        match self.api.get::<Stats>(url, c).await {
+            Ok(stats) => stats.memory_stats?.usage,
+            Err(error) => {
+                tracing::warn!(provider = %self.name, environment_id = %id, %error, "a container's memory use could not be read");
+                None
+            }
+        }
+    }
+    fn users(&self) -> Option<Users> {
+        self.stated.lock().unwrap_or_else(PoisonError::into_inner).users
+    }
+    /// Who owns what is mounted at `target`, in the engine's own ids: the
+    /// owner of its archive's first entry, which is the path itself. None
+    /// when it cannot be read.
+    async fn owner(&self, id: &str, target: &str) -> Option<Owner> {
+        let read = async {
+            let mut url = self.container_url(id, &["archive"])?;
+            url.query_pairs_mut().append_pair("path", target);
+            let mut head = Vec::new();
+            // The rest, the whole tree, is never sent: the connection closes here.
+            let read = self.stream(url).await?.take(ARCHIVE_HEAD).read_to_end(&mut head).await;
+            read.map_err(|error| ProtocolError::unavailable(format!("the archive of {target} ended: {error}"), None))?;
+            Ok::<_, ProtocolError>(head)
+        };
+        match read.await {
+            Ok(head) => archive_owner(&head),
+            Err(error) => {
+                tracing::warn!(provider = %self.name, environment_id = %id, %target, %error, "a mount's owner could not be read");
+                None
+            }
         }
     }
     /// Inspect's row: the list row's words, with the exit code, the memory
@@ -458,7 +593,7 @@ impl DockerEngine {
             words.extend(s.exit_code.map(|code| format!("ExitCode {code}")));
             words.extend(s.oom_killed.filter(|k| *k).map(|_| "OOMKilled".to_owned()));
         }
-        words.extend(s.error.filter(|e| !e.is_empty()));
+        words.extend(s.error.clone().filter(|e| !e.is_empty()));
         let at = match &*s.status {
             "running" => time(s.started_at.as_deref()),
             "exited" | "dead" => time(s.finished_at.as_deref()),
@@ -473,13 +608,23 @@ impl DockerEngine {
                 None => sizes.remove(&id),
             };
         }
+        let mut resources = resources(&s, v.host_config.as_ref());
         let (network, asked) = v.host_config.map_or((None, None), |h| (h.network_mode, h.mounts));
         let image_user = v.config.as_ref().map(Config::image_user);
         let labels = v.config.and_then(|c| c.labels);
-        let mut environment = self.environment(id, s.status.into(), labels, network, platform, size);
+        let mut environment = self.environment(id, s.status.to_string(), labels, network, platform, size);
         environment.image_user = image_user;
         environment.timestamp = at;
         environment.mounts = v.mounts.map(|reported| mounted(reported, asked.as_deref().unwrap_or_default()));
+        if self.users() == Some(Users::Rootless) {
+            for mounted in environment.mounts.iter_mut().flatten().filter(|m| matches!(m.mount.storage, Storage::HostPath { .. })) {
+                mounted.owner = self.owner(&environment.id, &mounted.mount.target).await;
+            }
+        }
+        if matches!(&*s.status, "running" | "paused") {
+            resources.memory_bytes = self.memory_in_use(&environment.id, c).await;
+        }
+        environment.resources = Some(resources);
         if let Some(vendor) = &mut environment.vendor {
             vendor.reason = (!words.is_empty()).then(|| words.join(", "));
         }
@@ -518,9 +663,17 @@ impl DockerEngine {
         *request.timeout_mut() = Some(HANDSHAKE);
         request.headers_mut().insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
         *request.body_mut() = Some(json!({"Detach": false, "Tty": false}).to_string().into());
-        match self.endpoint.upgrade(request, "tcp").await {
-            Ok(Upgrade::Switched(stream)) => Ok(stream),
-            Ok(Upgrade::Answered(response)) => Err(self.api.failure(&operation, &response)),
+        self.opened(&operation, self.endpoint.upgrade(request, "tcp").await)
+    }
+    /// The engine's answer to a `GET`, read as it arrives.
+    async fn stream(&self, url: reqwest::Url) -> Result<ByteStream> {
+        let operation = operation(&Method::GET, &url);
+        self.opened(&operation, self.endpoint.stream(reqwest::Request::new(Method::GET, url)).await)
+    }
+    fn opened(&self, operation: &str, answer: std::result::Result<Opened, String>) -> Result<ByteStream> {
+        match answer {
+            Ok(Opened::Stream(stream)) => Ok(stream),
+            Ok(Opened::Answered(response)) => Err(self.api.failure(operation, &response)),
             Err(error) => Err(ProtocolError::Unavailable {
                 reason: format!("Docker Engine {operation} transport failed"),
                 retry_after: None,
@@ -549,15 +702,17 @@ impl Provider for DockerEngine {
             quota: true,
             machine_memory: true,
             storage: storage(),
-            remaps_users: self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users,
+            remaps_users: self.users().map(|users| users != Users::Same),
             ..remote
         }
     }
     fn ways_in(&self) -> Vec<WayIn> {
-        vec![WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
+        // The list repairs what the stream misses: it states no heartbeat, so
+        // a silent one cannot be told from a dead one.
+        vec![WayIn::Feed { heartbeat_ms: None }, WayIn::Poll { interval_ms: self.settings.poll_seconds.saturating_mul(1000) }]
     }
     fn operations(&self) -> Operations<'_> {
-        Operations { exec: Some(self), files: Some(self), quota: Some(self), ..Operations::default() }
+        Operations { exec: Some(self), files: Some(self), quota: Some(self), events: Some(self), feed: Some(self), ..Operations::default() }
     }
     /// Access is the endpoint's own; no credential is delivered.
     fn readiness(&self, _: &Credentials) -> Readiness {
@@ -568,22 +723,16 @@ impl Provider for DockerEngine {
     async fn refresh_readiness(&self, c: &Credentials) {
         let Ok(url) = self.url(&["version"]) else { return };
         // A failed info keeps what the engine said before.
-        let known = self.stated.lock().unwrap_or_else(PoisonError::into_inner).remaps_users;
+        let known = self.users();
         let stated = match self.api.get::<Version>(url, c).await {
             Ok(v) => {
                 let info = match self.url(&["info"]) {
                     Ok(url) => self.api.get::<Info>(url, c).await.ok(),
                     Err(_) => None,
                 };
-                Stated {
-                    readiness: Readiness::Ready,
-                    platform: stated_platform(v.os, v.arch),
-                    remaps_users: info.map_or(known, remaps_users),
-                }
+                Stated { readiness: Readiness::Ready, platform: stated_platform(v.os, v.arch), users: info.map_or(known, users) }
             }
-            Err(error) => {
-                Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), remaps_users: known }
-            }
+            Err(error) => Stated { readiness: Readiness::Unknown { reason: error.to_string() }, platform: self.platform(), users: known },
         };
         *self.stated.lock().unwrap_or_else(PoisonError::into_inner) = stated;
     }
@@ -642,6 +791,11 @@ impl Provider for DockerEngine {
         if let Some(reason) = unenforced(&info) {
             return Err(refused(reason).into());
         }
+        if let (Some(slice), Some(driver)) = (&self.settings.slice, info.cgroup_driver.as_deref().filter(|driver| *driver != "systemd")) {
+            let reason =
+                format!("Docker Engine cannot put a container in {slice}: its cgroup driver is {driver}, and a slice needs systemd");
+            return Err(refused(reason).into());
+        }
         let caller = r.caller.as_ref().map(Caller::to_string);
         let mut labels = BTreeMap::from([(LABEL_TAG, r.label.as_str())]);
         labels.extend(caller.as_deref().map(|caller| (CALLER_TAG, caller)));
@@ -655,6 +809,12 @@ impl Provider for DockerEngine {
         let mut host = json!({"NanoCpus": (r.size.cpus * 1e9).round() as i64, "Memory": memory, "Init": true, "CapAdd": ["NET_ADMIN"]});
         if info.swap_limit == Some(true) {
             host["MemorySwap"] = json!(memory);
+        }
+        if let Some(slice) = &self.settings.slice {
+            host["CgroupParent"] = json!(slice);
+        }
+        if let Some(shares) = self.settings.cpu_shares {
+            host["CpuShares"] = json!(shares);
         }
         if let Some(mode) = network {
             host["NetworkMode"] = json!(mode);
@@ -782,6 +942,50 @@ impl Provider for DockerEngine {
     }
 }
 
+/// The engine's container events; on a shared account those of this
+/// instance's containers.
+#[async_trait]
+impl VendorFeed for DockerEngine {
+    async fn open(&self, _: &Credentials) -> Result<ByteStream> {
+        let mut filters = json!({"type": ["container"], "event": FOLLOWED});
+        if self.ownership == Ownership::SharedAccount {
+            filters["label"] = json!([format!("{OWNER_TAG}={}", self.name)]);
+        }
+        let mut url = self.url(&["events"])?;
+        url.query_pairs_mut().append_pair("filters", &filters.to_string());
+        self.stream(url).await
+    }
+}
+/// The state each event leaves a container in, as the engine's own name.
+#[async_trait]
+impl VendorEvents for DockerEngine {
+    async fn event(&self, delivery: VendorDelivery) -> Result<Vec<VendorObservation>> {
+        let event: EngineEvent = serde_json::from_value(delivery.body).map_err(|_| ENGINE.incomplete("event"))?;
+        let state = match event.action.as_str() {
+            "create" => "created",
+            "start" | "unpause" => "running",
+            "pause" => "paused",
+            "die" => "exited",
+            "destroy" => "destroyed",
+            _ => return Ok(vec![]),
+        };
+        let mut tags = event.actor.attributes.unwrap_or_default();
+        let code = tags.remove("exitCode");
+        // The engine's own words, beside the labels.
+        for word in ["image", "name", "execDuration"] {
+            tags.remove(word);
+        }
+        let reason = code.filter(|_| state == "exited").map(|code| format!("ExitCode {code}"));
+        Ok(vec![VendorObservation {
+            id: event.actor.id.into(),
+            // The engine does not say who destroyed it.
+            state: Some(if state == "destroyed" { Observation::Gone { cause: None } } else { kit::observe(STATES, state) }),
+            vendor: VendorState { state: state.into(), reason, tags: Some(tags) },
+            timestamp: event.time_nano.map(|at| chrono::DateTime::from_timestamp_nanos(at).into()),
+        }])
+    }
+}
+
 impl DockerEngine {
     /// The engine's exec takes an argv, env and user; its output is read until
     /// the process ends or `exec_seconds` pass, then its exit code is read.
@@ -899,6 +1103,7 @@ mod tests {
     fn info(memory: Option<bool>, cpu: Option<bool>, warnings: &[&str]) -> Info {
         let warnings = Some(warnings.iter().map(|w| w.to_string()).collect());
         Info {
+            cgroup_driver: None,
             memory_limit: memory,
             swap_limit: None,
             cpu_cfs_quota: cpu,
@@ -918,10 +1123,10 @@ mod tests {
             security_options: options.map(|o| o.iter().map(|s| s.to_string()).collect()),
             ..info(None, None, &[])
         };
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(true));
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin", "name=rootless,profile=x"]))), Some(true));
-        assert_eq!(remaps_users(with(Some(&["name=seccomp,profile=builtin"]))), Some(false));
-        assert_eq!(remaps_users(with(None)), None);
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=userns"]))), Some(Users::Remapped));
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin", "name=rootless,profile=x"]))), Some(Users::Rootless));
+        assert_eq!(users(with(Some(&["name=seccomp,profile=builtin"]))), Some(Users::Same));
+        assert_eq!(users(with(None)), None);
     }
 
     // Only the mounts a container was created with are its mounts: an

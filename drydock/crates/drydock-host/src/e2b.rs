@@ -479,6 +479,7 @@ impl E2b {
             _ => Observation::Unknown { reason: UnknownReason::ProviderStateUnknown },
         };
         Ok(Environment {
+            resources: None,
             label: v.metadata.as_ref().and_then(|m| m.get(LABEL_TAG).cloned()),
             caller: Caller::tagged(v.metadata.as_ref()),
             id: v.id.to_string(),

@@ -1872,6 +1872,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "tender",
  "tender-client",

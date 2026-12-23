@@ -401,6 +401,7 @@ impl HyperV {
             timestamp: None,
             vendor: Some(VendorState { state: vendor, reason: words, tags: Some(tags) }),
             mounts: None,
+            resources: None,
             image_user: None,
         }
     }

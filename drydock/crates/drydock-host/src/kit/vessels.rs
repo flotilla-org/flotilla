@@ -227,6 +227,7 @@ impl<M: Machine> Vessels<M> {
             Observation::Stopped { cause: Some(StopCause::GuestHalted), kept: None }
         };
         Environment {
+            resources: None,
             id: found.id,
             label: found.record.label,
             caller: found.record.caller,

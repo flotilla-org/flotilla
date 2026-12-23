@@ -15,6 +15,7 @@ use libc::{SIGTERM, kill};
 use local::{echo, endpoint};
 use reqwest::Method;
 use rigging_process::EnvVars;
+use rigging_stream::local::LocalListener;
 #[cfg(unix)]
 use rigging_stream::local::connect;
 use tempfile::TempDir;
@@ -83,25 +84,6 @@ async fn state_of(control: &Control, id: &PublicationId) -> Option<(Availability
         .map(|entry| (entry.publication.availability, entry.publication.generation))
 }
 
-/// Aborted tasks release the previous daemon's store lock as they unwind; a
-/// separate process releases it on exit.
-async fn restart(root: &Path) -> Daemon {
-    timeout(Duration::from_secs(5), async {
-        loop {
-            match Daemon::start(paths(root)).await {
-                Ok(daemon) => return daemon,
-                // A pipe goes as the task holding it unwinds, too.
-                Err(error) if ["would block", "WouldBlock", "in use"].iter().any(|text| error.to_string().contains(text)) => {
-                    sleep(Duration::from_millis(20)).await
-                }
-                Err(error) => panic!("restart: {error}"),
-            }
-        }
-    })
-    .await
-    .expect("previous daemon releases its store")
-}
-
 // The instance keeps one key across restarts, and the control API answers in
 // JSON or CBOR as the client asks.
 #[tokio::test]
@@ -119,10 +101,41 @@ async fn identity_persists_and_control_speaks_json_and_cbor() {
         control.call(Method::POST, api::TRUSTED, Some(&trusted(&peer)), Format::Cbor).await.expect("trust over CBOR");
     assert_eq!(added.fingerprint, peer.fingerprint());
     daemon.shutdown().await;
-    let restarted = restart(root.path()).await;
+    let restarted = Daemon::start(paths(root.path())).await.expect("restart");
     assert_eq!(restarted.instance().fingerprint, json.fingerprint);
     let members: Vec<TrustedMember> = control.get(api::TRUSTED).await.expect("trusted group");
     assert_eq!(members, vec![added], "the Trusted Group persists in configuration");
+}
+
+// Once a daemon has stopped, another starts on its paths at once, whatever was
+// going on in it: here a stream to a service that never answers or closes. On
+// one thread, a task still unwinding gets no turn before the next one starts.
+#[tokio::test]
+async fn a_stopped_daemon_leaves_its_paths_to_the_next() {
+    let root = root();
+    let paths = paths(root.path());
+    let mut daemon = Daemon::start(paths.clone()).await.expect("daemon");
+    let control = Control::new(&paths.control_socket());
+    let host = daemon.instance().fingerprint;
+    let peer = Identity::generate();
+    let _: TrustedMember = control.post(api::TRUSTED, &trusted(&peer)).await.expect("trust");
+    let service = endpoint(root.path(), "silent");
+    let mut listener = LocalListener::bind(&service).expect("service");
+    let id = PublicationId::new("vessel/test", "silent");
+    let client = SshTender::new(paths.peer_socket(), host.clone(), vec![peer.clone()]).expect("peer client");
+    let session = Session { caller: peer.fingerprint(), pinned_host: host, via: None };
+    let mut open = Vec::new();
+    for _ in 0..2 {
+        // Publishing and each open probe or reach the service, which holds every connection.
+        let request = publish_request(&id, &service);
+        let publishing = control.post::<_, Publication>(api::PUBLISH, &request);
+        let (published, probe) = tokio::join!(publishing, listener.accept());
+        published.expect("publish");
+        let (stream, held) = tokio::join!(client.connect(&session, &id), listener.accept());
+        open.push((stream.expect("connect"), held.expect("service"), probe.expect("probe")));
+        timeout(Duration::from_secs(20), daemon.shutdown()).await.expect("it stops with streams open");
+        daemon = Daemon::start(paths.clone()).await.expect("the next starts at once");
+    }
 }
 
 // A published local socket is reachable by Trusted Group members through the
@@ -395,7 +408,7 @@ async fn restart_resumes_configuration_and_withdraws_the_rest() {
     daemon.shutdown().await;
 
     fs::write(paths.config_file(), entry("kept")).expect("config without the dropped entry");
-    let _daemon = restart(root.path()).await;
+    let _daemon = Daemon::start(paths.clone()).await.expect("restart");
     let after: PublicationList = control.get(api::PUBLICATIONS).await.expect("publications");
     assert_ne!(after.epoch, before.epoch);
     assert_eq!(state_of(&control, &kept).await.map(|state| state.0), Some(Availability::Available));

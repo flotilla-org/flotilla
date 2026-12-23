@@ -189,7 +189,6 @@ struct Binder {
     runtime: PathBuf,
     own: Fingerprint,
     identity: Identity,
-    policy: MemoryTender,
     links: Links,
     endpoints: Endpoints,
     grace: Duration,
@@ -199,6 +198,9 @@ struct Binder {
     events: UnboundedSender<Event>,
     view: Arc<Mutex<View>>,
     changes: watch::Sender<()>,
+    /// Last, so that the Bindings' files go before the authority's store,
+    /// whose next holder makes its own.
+    policy: MemoryTender,
 }
 
 struct Peer {
