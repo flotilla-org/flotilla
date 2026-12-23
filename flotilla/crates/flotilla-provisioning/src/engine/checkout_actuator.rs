@@ -488,10 +488,9 @@ impl<P: CheckoutProvider> CheckoutActuator<P> {
                 false,
             )),
             // An ended launch is never revived, so this checkout can never be made from it.
-            Some((launch, LifecycleState::GaveUp { cause }, clone_request)) => Err(ProviderFailure::new(
-                Cause::new(cause.category, gave_up(&launch, &clone_request.url, &host, &cause.detail)),
-                false,
-            )),
+            Some((launch, LifecycleState::GaveUp { cause }, clone_request)) => {
+                Err(ProviderFailure::new(Cause::new(cause.category, gave_up(&launch, &clone_request.url, &host, &cause.detail)), false))
+            }
             Some((launch, state, clone_request)) if !state.live() => Err(ProviderFailure::new(
                 Cause::new(CauseCategory::External, format!("clone {launch} of {} on {host} is gone", clone_request.url)),
                 false,

@@ -13,7 +13,7 @@ use flotilla_projections::IssuePollingHealth;
 
 use flotilla_credentials::CredentialStore;
 use flotilla_protocol::HostSummary;
-use flotilla_resources::launch_name::LaunchName;
+use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
@@ -450,15 +450,10 @@ async fn retry_refused_clones(daemon: &Arc<InProcessDaemon>) {
     let reads = daemon.lifecycle_reads();
     let retried = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || -> Result<(), String> {
         let clones = reads.clones()?;
-        let mut newest = BTreeMap::new();
-        for launch in clones.here()? {
-            newest
-                .entry(launch.clone_name().to_owned())
-                .and_modify(|held: &mut (u64, bool)| *held = (*held).max((LaunchName::number_of(&launch.name), launch.refused)))
-                .or_insert((LaunchName::number_of(&launch.name), launch.refused));
-        }
-        for (clone, _) in newest.into_iter().filter(|(_, (_, refused))| *refused) {
-            clones.renew(&clone)?;
+        for (clone, launch) in clone_records::newest_launches(clones.here()?) {
+            if launch.refused {
+                clones.renew(&clone)?;
+            }
         }
         Ok(())
     }))

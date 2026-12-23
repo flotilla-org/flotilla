@@ -45,17 +45,28 @@ pub fn gave_up(launch: &str, url: &str, host: &str, cause: &str) -> String {
     format!("clone {launch} of {url} on {host} gave up: {cause}")
 }
 
+/// The newest of `launches`, all held at one home, by the clone each is a launch of.
+pub fn newest_launches(launches: Vec<CloneRecord>) -> BTreeMap<String, CloneRecord> {
+    newest(launches, |launch| launch.clone_name().to_owned())
+}
+
 /// The refused launches among `launches` that still stand, by the environment each is in: of the
 /// clones of one repository there, the launch requested last, when it was refused.
 pub fn standing_refusals(launches: Vec<CloneRecord>) -> BTreeMap<String, CloneRecord> {
-    let mut newest = BTreeMap::<String, CloneRecord>::new();
+    let mut newest = newest(launches, |launch| launch.spec.env_ref.clone());
+    newest.retain(|_, launch| launch.refused);
+    newest
+}
+
+fn newest(launches: Vec<CloneRecord>, group: impl Fn(&CloneRecord) -> String) -> BTreeMap<String, CloneRecord> {
     let order = |record: &CloneRecord| (record.requested_at, crate::launch_name::LaunchName::number_of(&record.name));
+    let mut newest = BTreeMap::<String, CloneRecord>::new();
     for launch in launches {
-        if newest.get(&launch.spec.env_ref).is_none_or(|held| order(held) < order(&launch)) {
-            newest.insert(launch.spec.env_ref.clone(), launch);
+        let group = group(&launch);
+        if newest.get(&group).is_none_or(|held| order(held) < order(&launch)) {
+            newest.insert(group, launch);
         }
     }
-    newest.retain(|_, launch| launch.refused);
     newest
 }
 
