@@ -144,7 +144,9 @@ fn a_create_another_writer_makes_first_finds_the_record_there() {
     let other = Home::with_log("other", Racing::over(&log)).expect("valid declaration");
     let racing = Racing::over(&log);
     *racing.race.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move || {
-        other.create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("the other writer's create");
+        other
+            .create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1))
+            .expect("the other writer's create");
     }));
     let writer = Home::with_log("writer", racing).expect("valid declaration");
     let created = writer.create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2));

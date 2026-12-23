@@ -238,8 +238,11 @@ impl<V: Verbs + 'static> Server<V> {
     fn instructions(&self) -> String {
         let caller = match &self.caller {
             Caller::User => {
-                format!("Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, \
-                     recorded as your own session when your harness names your conversation, else as the user.", tables::TOOL)
+                format!(
+                    "Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, \
+                     recorded as your own session when your harness names your conversation, else as the user.",
+                    tables::TOOL
+                )
             }
             Caller::Crew { role, convoy } => {
                 format!("Each tool but `{}` is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.", tables::TOOL)

@@ -89,8 +89,8 @@ fn awaiting_kind(
 /// itself a stall's supervision request, reopens it and ends its stall; any other turn, such
 /// as a peer's handoff, reopens it and leaves the stall for guidance to end.
 fn turn_resume_intent(request: &CrewTurnIntent) -> ResumeIntent {
-    let guidance = request.stall_of.is_none()
-        && (request.relation == flotilla_resources::MessageRelation::Supervisor || request.sender.is_operator());
+    let guidance =
+        request.stall_of.is_none() && (request.relation == flotilla_resources::MessageRelation::Supervisor || request.sender.is_operator());
     if guidance {
         ResumeIntent::Reopen
     } else {

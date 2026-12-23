@@ -133,7 +133,10 @@ fn session_print_then_parse_is_identity(tc: hegel::TestCase) {
     assert_eq!(resolve(&text, &BuiltinForges).as_ref(), Ok(&session));
     // #4355: the session's AgentSession record is named by its id.
     assert_eq!(record_name(&session), Some(id.clone()));
-    assert!(session.child(Kind::Message, &id).is_err() && format!("{session}/message:x").parse::<Address>().is_err(), "its role has the inbox");
+    assert!(
+        session.child(Kind::Message, &id).is_err() && format!("{session}/message:x").parse::<Address>().is_err(),
+        "its role has the inbox"
+    );
     let elsewhere = role.parent().expect("a role has a parent");
     assert!(elsewhere.child(Kind::Session, &id).is_err(), "a session under {elsewhere} is refused");
     assert!(format!("{elsewhere}/session:x").parse::<Address>().is_err());

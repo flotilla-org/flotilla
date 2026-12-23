@@ -86,7 +86,9 @@ async fn port_round_trips_every_message_edge_at_the_home_sequence() {
         assert_eq!(&stored(&store, message), &*resource);
     }
 
-    sessions.create(session().id.as_str(), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session");
+    sessions
+        .create(session().id.as_str(), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2))
+        .expect("session");
     sessions
         .apply(
             &session().id,
@@ -143,7 +145,10 @@ async fn a_write_commits_only_while_the_records_its_step_read_are_as_read() {
     let reading = |version: Option<Version>| InputRead { kind: Resource::<Message>::KIND.into(), name: read.clone(), version };
     let session = |id: &str| {
         let made = Home::<AgentSession>::new(HOME).expect("scratch home");
-        made.create(id, agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session").resource.clone()
+        made.create(id, agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2))
+            .expect("session")
+            .resource
+            .clone()
     };
     let sessions = log.consumers();
 

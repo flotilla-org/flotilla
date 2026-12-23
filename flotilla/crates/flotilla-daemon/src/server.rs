@@ -797,7 +797,8 @@ async fn handle_client_with_caller(
     let identity = match tender_caller {
         MainSocketCaller::Host(host) => {
             let principal_ref = flotilla_protocol::PrincipalRef::implicit_for_namespace(daemon.provisioning_namespace().await);
-            let caller = flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None, session: None };
+            let caller =
+                flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None, session: None };
             CallerIdentity::Supplied(Some(Box::new(caller)))
         }
         MainSocketCaller::Person(person) => {

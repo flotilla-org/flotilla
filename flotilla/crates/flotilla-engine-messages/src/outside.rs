@@ -33,11 +33,17 @@ impl Sessions {
     /// The live session of `conversation`, attached with one more connection: the one it had, or
     /// a new one working for `on_behalf_of`. A session's `on_behalf_of` never changes, so the one
     /// it had keeps its own.
-    fn connect(&self, conversation: &Conversation, on_behalf_of: Option<Address>, now: Timestamp) -> Result<Resource<AgentSession>, String> {
+    fn connect(
+        &self,
+        conversation: &Conversation,
+        on_behalf_of: Option<Address>,
+        now: Timestamp,
+    ) -> Result<Resource<AgentSession>, String> {
         let mut connections = self.connections.lock().expect("session connections");
-        let known = self.live_outside()?.into_iter().find(|session| {
-            session.state().identity() == Some((conversation.harness.as_str(), conversation.id.as_str()))
-        });
+        let known = self
+            .live_outside()?
+            .into_iter()
+            .find(|session| session.state().identity() == Some((conversation.harness.as_str(), conversation.id.as_str())));
         let name = match known {
             Some(session) => session.name().to_owned(),
             None => {

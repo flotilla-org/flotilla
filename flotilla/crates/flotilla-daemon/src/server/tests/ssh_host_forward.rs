@@ -588,7 +588,8 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let text = refused["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("(403 unauthorized)") && text.contains("not available to an environment"), "{text}");
 
-    let explain = serde_json::json!({"name": "convoy_explain", "arguments": {"subjects": [format!("convoy:{}", launch.replace('#', "%23"))]}});
+    let explain =
+        serde_json::json!({"name": "convoy_explain", "arguments": {"subjects": [format!("convoy:{}", launch.replace('#', "%23"))]}});
     let line = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": explain}).to_string();
     let explained = asking.answer(&line).await.expect("answered");
     assert_eq!(explained["result"]["isError"], false, "{explained}");

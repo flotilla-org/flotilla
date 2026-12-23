@@ -206,7 +206,8 @@ async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
         let _ = taken.lock().expect("observer").send(home.to_owned());
     }));
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
-    let created = sessions.create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    let created =
+        sessions.create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     // Blocks the only worker: a materialiser that waited for it would never run.
     assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
     assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);

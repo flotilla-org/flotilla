@@ -1499,7 +1499,14 @@ mod tests {
     }
 
     fn user() -> CommandCaller {
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None, session: None }
+        CommandCaller {
+            principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
+            process: None,
+            crew: None,
+            host: None,
+            via: None,
+            session: None,
+        }
     }
 
     fn step(description: String) -> DaemonEvent {

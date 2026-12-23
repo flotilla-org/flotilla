@@ -431,7 +431,8 @@ async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
     let store = open(Connection::open_in_memory().expect("SQLite"));
     // Written through the log alone: a home reads the store's views, which would hold the store open.
     let earlier = Home::<AgentSession>::new(HOME).expect("scratch home");
-    let earlier = earlier.create("earlier", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    let earlier =
+        earlier.create("earlier", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     Log::<AgentSession>::create_resource(&StoreLog::new(Arc::clone(&store)), HOME, Timestamp(1), earlier.resource, &[]).expect("stored");
     let conn = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner().into_connection();
     // SQLite drops no referencing column, so the earlier table is rebuilt without them.
@@ -439,9 +440,18 @@ async fn a_session_table_predating_its_convoy_and_harness_gains_them_at_open() {
         .replace("\"agent_session\" (", "\"agent_session_before\" (")
         .lines()
         .filter(|line| {
-            !["  \"convoy\"", "  \"vessel\"", "  \"role\"", "  \"harness\"", "  \"thread_id\"", "  \"stop_notice\"", "  \"stop_resets_at\"", "  \"on_behalf_of\""]
-                .iter()
-                .any(|column| line.starts_with(column))
+            ![
+                "  \"convoy\"",
+                "  \"vessel\"",
+                "  \"role\"",
+                "  \"harness\"",
+                "  \"thread_id\"",
+                "  \"stop_notice\"",
+                "  \"stop_resets_at\"",
+                "  \"on_behalf_of\"",
+            ]
+            .iter()
+            .any(|column| line.starts_with(column))
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -493,7 +503,8 @@ async fn an_agent_session_table_predating_whom_it_works_for_keeps_every_row() {
     }
     let conn = Arc::try_unwrap(store).unwrap_or_else(|_| panic!("store still held")).into_inner().into_connection();
     conn.execute_batch("DROP VIEW agent_session_view; ALTER TABLE agent_session DROP COLUMN on_behalf_of;").expect("predate the column");
-    let columns: String = conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'agent_session'", [], |row| row.get(0)).expect("table");
+    let columns: String =
+        conn.query_row("SELECT sql FROM sqlite_schema WHERE name = 'agent_session'", [], |row| row.get(0)).expect("table");
     assert!(!columns.contains("on_behalf_of"), "the earlier build's table: {columns}");
 
     let store = Arc::new(StoreHandle::new(Store::open(conn, HOME, registry().expect("registry")).expect("opens with the column")));
