@@ -7083,3 +7083,26 @@ impl flotilla_capability_contract::SessionCapabilitySource for CredentialStore {
         Ok(capabilities)
     }
 }
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn registry_directories_and_quoting(tc: hegel::TestCase) {
+        let text = format!("{}{}", text(&tc), tc.draw(gs::text().alphabet("a'\\\"$ ").max_size(9)));
+        assert_eq!(super::registry_environment_dir(&text), format!("env-{}", hex::encode(&text)));
+        let quoted = flotilla_protocol::arg::shell_quote(&text);
+        assert_eq!(super::shell_single_quote(&text), quoted);
+        assert_eq!(crate::vessel_config::shell_quote(&text), quoted);
+    }
+}

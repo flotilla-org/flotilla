@@ -997,3 +997,25 @@ mod mirror_remote_tests {
         assert!(spec.with_declared_remotes(["https://github.com/flotilla-org/flotilla", "https://github.com/other/flotilla"]).is_err());
     }
 }
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn workspace_slugs(tc: hegel::TestCase) {
+        let text = text(&tc);
+        let slug = crate::kebab_slug(&text);
+        let slug = if slug.is_empty() { "repository" } else { &slug };
+        assert_eq!(super::normalize_workspace_slug(&text), slug.chars().take(48).collect::<String>().trim_matches('-'));
+    }
+}

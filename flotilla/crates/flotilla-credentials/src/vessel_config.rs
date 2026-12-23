@@ -408,7 +408,7 @@ fn resolve_fragments(fragments: &[Fragment], append_supported: bool) -> Result<V
     Ok(rendered)
 }
 
-fn shell_quote(value: &str) -> String {
+pub(crate) fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
 

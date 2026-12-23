@@ -6476,3 +6476,24 @@ fn admission_kinds(reads: &flotilla_read_surface::ResourceReads) -> flotilla_adm
         dispatch_weights: reads.listed(),
     }
 }
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn static_ssh_environment_ids(tc: hegel::TestCase) {
+        let text = text(&tc);
+        let suffix = if text.is_empty() { "empty".to_owned() } else { hex::encode(&text) };
+        assert_eq!(super::static_ssh_environment_id(&text), super::EnvironmentId::new(format!("static-ssh-{suffix}")));
+    }
+}

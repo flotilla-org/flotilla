@@ -2792,3 +2792,26 @@ mod registered_charter_tests {
         drop(topology);
     }
 }
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn manifest_root_names(tc: hegel::TestCase) {
+        use sha2::Digest;
+        let (host, path, source) = (text(&tc), text(&tc), text(&tc));
+        let digest = sha2::Sha256::digest(format!("{host}\0{source}\0{path}"));
+        let name = super::manifest_root_name(&host, std::path::Path::new(&path), &source);
+        assert_eq!(name, format!("manifest-{}", hex::encode(&digest[..8])));
+    }
+}

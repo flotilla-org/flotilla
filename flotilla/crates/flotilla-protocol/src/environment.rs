@@ -601,3 +601,37 @@ mod observation_incarnation_tests {
         }
     }
 }
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn environment_path_components(tc: hegel::TestCase) {
+        use super::{EnvironmentId, HostId};
+        let text = text(&tc);
+        for (id, kind) in [(EnvironmentId::Provisioned(text.clone()), "prov"), (EnvironmentId::Host(HostId::new(text.clone())), "host")] {
+            let component = id.qualified_path_component();
+            assert_eq!(component, format!("{kind}~{}", hex::encode(&text)));
+            assert_eq!(String::from_utf8(hex::decode(component.split_once('~').unwrap().1).unwrap()).unwrap(), text);
+        }
+    }
+
+    // `hex` takes what the decoder here took, but for a sign, which no encoder writes.
+    #[hegel::test]
+    fn environment_path_decoding(tc: hegel::TestCase) {
+        let digits: String = tc.draw(gs::text().alphabet("0123456789abcdefABCDEFgé").max_size(12));
+        let new = hex::decode(&digits).ok().and_then(|bytes| String::from_utf8(bytes).ok());
+        let old = super::EnvironmentId::from_qualified_path_component(&format!("prov~{digits}")).ok();
+        assert_eq!(old, new.map(super::EnvironmentId::Provisioned));
+    }
+}

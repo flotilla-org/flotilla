@@ -74,6 +74,16 @@ pub fn forge_clone_key(forge_ref: &str, owner: &str, repo_name: &str, env_ref: &
     keyed_hash("clone-v2", &[forge_ref, owner, repo_name, env_ref])
 }
 
+/// `text`'s runs of ASCII letters and digits, in lower case, joined by single dashes; empty when
+/// it has none. Stored names and paths are made of these, so the output must never change.
+pub fn kebab_slug(text: &str) -> String {
+    text.split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase()
+}
+
 pub fn descriptive_repo_slug(canonical_url: &str) -> String {
     let without_scheme = canonical_url.split_once("://").map(|(_, rest)| rest).unwrap_or(canonical_url);
     without_scheme
@@ -170,5 +180,26 @@ mod tests {
     #[test]
     fn descriptive_slug_is_stable_and_readable() {
         assert_eq!(descriptive_repo_slug("https://github.com/flotilla-org/flotilla"), "github-com-flotilla-org-flotilla");
+    }
+}
+
+// #5270: the shared helper answers what the copies here answer, over generated text and all of ASCII.
+#[cfg(test)]
+mod shared_helper_comparison {
+    use hegel::generators as gs;
+
+    fn text(tc: &hegel::TestCase) -> String {
+        if tc.draw(gs::booleans()) {
+            tc.draw(gs::text().max_size(90))
+        } else {
+            tc.draw(gs::text().alphabet("aZ09 -_./:~é").max_size(90))
+        }
+    }
+
+    #[hegel::test]
+    fn repository_slugs(tc: hegel::TestCase) {
+        let text = format!("{}{}", tc.draw(gs::sampled_from(vec!["", "https://", "ssh://"])), text(&tc));
+        let bare = text.split_once("://").map_or(text.as_str(), |(_, rest)| rest);
+        assert_eq!(super::descriptive_repo_slug(&text), super::kebab_slug(bare));
     }
 }
