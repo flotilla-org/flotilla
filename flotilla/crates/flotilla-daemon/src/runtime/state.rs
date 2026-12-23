@@ -23,7 +23,7 @@ use flotilla_provisioning::engine::controller::BackingEvent;
 use flotilla_provisioning::reconcilers::clone::runtime::CloneFlights;
 use flotilla_provisioning::reconcilers::ForgeDefaultBranchResolver;
 use flotilla_resources::environment_records::EnvironmentRecord;
-use flotilla_resources::{Convoy, Host, HostSpec, ResourceError, ResourceObject};
+use flotilla_resources::{vessel_reads, Convoy, Host, HostSpec, ResourceError, ResourceObject};
 use flotilla_store::load_metrics::ControllerMetricsRegistry;
 use tokio::sync::{Mutex, Semaphore};
 
@@ -326,6 +326,32 @@ impl ControllerRuntimeState {
             None if env_ref == self.host_direct_environment_name => Arc::new(HostVesselAgent::new(runner(env_ref)?)),
             None => Arc::new(RunnerVesselAgent(runner(env_ref)?)),
         })
+    }
+
+    /// Makes ready the directory a launch in `env_ref` starts in, `cwd`, before anything of the
+    /// launch runs there: the one rule for every environment kind and for terminals and feeders
+    /// alike. A vessel with repositories starts among its checkouts, whose delivery
+    /// made the directory; one that is gone is lost work, never replaced with an empty directory.
+    /// Any other crew is given its directory here, whatever the vessel's image holds.
+    pub(super) async fn start_directory(
+        &self,
+        env_ref: &str,
+        access: Option<&super::ssh_host_vessels::VesselAccess>,
+        vessel: Option<&str>,
+        cwd: &Path,
+    ) -> Result<(), String> {
+        if let Some(vessel) = vessel {
+            let read = vessel_reads::get(self.daemon.lifecycle_reads().as_ref(), vessel)?;
+            if read.is_some_and(|read| without_repositories(&read)) {
+                let agent = self.vessel_agent(env_ref, access).await?;
+                agent.own_dir(cwd).await.map_err(|error| format!("cannot prepare working directory {}: {error}", cwd.display()))?;
+            }
+        }
+        if env_ref == self.host_direct_environment_name {
+            // cleat starts a session whose directory is missing in its own directory instead.
+            flotilla_provider_runtime::check_working_directory(cwd)?;
+        }
+        Ok(())
     }
 
     /// Registers a provisioned environment's handle under its backing id.
@@ -695,4 +721,10 @@ impl StandingConvoyBackingInspector for ControllerRuntimeState {
         }
         Ok(())
     }
+}
+
+/// Whether `vessel`'s work is known to have no repository.
+fn without_repositories(vessel: &vessel_reads::VesselRead) -> bool {
+    let scope = vessel.requirement().and_then(|requirement| requirement.repository_refs.as_ref());
+    vessel.convoy.as_ref().is_some_and(|convoy| scope.map_or(convoy.admission.repositories.is_empty(), |scope| scope.is_empty()))
 }

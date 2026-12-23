@@ -148,6 +148,15 @@ pub struct AgentRunner {
     bases: WritableBases,
     closed: std::sync::atomic::AtomicBool,
     user: std::sync::OnceLock<flotilla_resources::EnvironmentUser>,
+    /// What gives the vessel's user a directory where the agent, running as that user, cannot.
+    owner: Option<Arc<dyn DirectoryOwner>>,
+}
+
+/// The vessel's root, reached beside its agent, for the one thing a launch needs of it.
+#[async_trait]
+pub trait DirectoryOwner: Send + Sync {
+    /// As [`VesselAgent::own_dir`].
+    async fn own_dir(&self, path: &Path) -> Result<(), String>;
 }
 struct PublishedLayer {
     sources: String,
@@ -253,7 +262,13 @@ impl AgentRunner {
             bases: WritableBases::Contained,
             closed: std::sync::atomic::AtomicBool::new(false),
             user: Default::default(),
+            owner: None,
         }
+    }
+
+    pub fn with_directory_owner(mut self, owner: Arc<dyn DirectoryOwner>) -> Self {
+        self.owner = Some(owner);
+        self
     }
 
     /// Whom the vessel's processes run as, where the vessel names one.
@@ -606,6 +621,12 @@ impl VesselAgent for Arc<AgentRunner> {
         // and refuses anything else, a symbolic link included, at `path`.
         let options = self.options(FileOptions { mode: Some(mode), parents: true, ..FileOptions::default() });
         self.client().await?.create_dir(path, &options).await.map_err(|error| format!("create {}: {error}", path.display()))
+    }
+    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+        match &self.owner {
+            Some(owner) => owner.own_dir(path).await,
+            None => super::vessel_ops::make_missing_dir(self, path).await,
+        }
     }
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
         match self.client().await?.read_bytes(path, limit).await {

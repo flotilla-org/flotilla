@@ -3,11 +3,14 @@
 //! email: a reading from a session with no open binding for its harness names no account, so it
 //! is not recorded.
 
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::Path, sync::Arc};
 
+use flotilla_config::AdmissionConfig;
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::UsageWindowReport;
-use tracing::debug;
+use tracing::{debug, info, warn};
+
+use crate::token_file::TokenFile;
 
 /// The credential AgentSession `session`'s role is bound to for `item`, the harness adapter that
 /// declares the access (`claude-code`), if an open binding names one.
@@ -76,7 +79,7 @@ pub(crate) const QUERY_CACHE_FOR: std::time::Duration = std::time::Duration::fro
 /// How far back the query looks: the longest usage window a vendor reports, a week.
 const LOOKBACK: &str = "7d";
 
-/// The series a reading is joined from, each looked up by its labels less the host-wide ones.
+/// The metrics a reading is joined from, by their labels less the metric's name.
 const USED: &str = "flotilla_account_usage_used_percent";
 const RESETS: &str = "flotilla_account_usage_resets_at_seconds";
 const OBSERVED: &str = "flotilla_account_usage_observed_at_seconds";
@@ -95,13 +98,17 @@ pub(crate) struct FleetUsage {
 impl FleetUsage {
     pub(crate) fn new(
         local: Arc<flotilla_resources::account_usage::AccountUsage>,
-        query_url: Option<&str>,
+        config: &AdmissionConfig,
+        config_dir: &Path,
         http: Arc<dyn flotilla_provider_runtime::HttpClient>,
     ) -> Result<Self, String> {
-        let query = query_url
+        let query = config
+            .usage_query_url
+            .as_deref()
             .map(|url| {
                 let url = url::Url::parse(url).map_err(|error| format!("[admission] usage_query_url: {error}"))?;
-                Ok::<_, String>(MetricsQuery { url, http, cache: tokio::sync::Mutex::new(None) })
+                let token_file = config.usage_query_token_file.as_deref().map(|file| TokenFile::new(config_dir, file));
+                Ok::<_, String>(MetricsQuery { url, token_file, http, cache: tokio::sync::Mutex::new(None) })
             })
             .transpose()?;
         Ok(Self { local, query })
@@ -119,17 +126,14 @@ impl flotilla_resources::account_usage::UsageReadings for FleetUsage {
                     readings.windows.extend(fleet.windows);
                     readings.limits = fleet.limits;
                 }
-                Err(error) => {
-                    debug!(%error, "account usage readings unavailable; drawing on this host's own");
-                    readings.unavailable = Some(error);
-                }
+                Err(error) => readings.unavailable = Some(error),
             }
         }
         readings
     }
 }
 
-/// An instant query's samples, each its labels and value.
+/// An instant query's samples, each its labels, `__name__` among them, and value.
 type Samples = Vec<(BTreeMap<String, String>, f64)>;
 
 /// What one answer of the query held, kept for later draws.
@@ -138,6 +142,7 @@ type Cached = (tokio::time::Instant, Vec<String>, Result<flotilla_resources::acc
 struct MetricsQuery {
     /// The query endpoint, such as `https://metrics.example/api/v1/query`.
     url: url::Url,
+    token_file: Option<TokenFile>,
     http: Arc<dyn flotilla_provider_runtime::HttpClient>,
     cache: tokio::sync::Mutex<Option<Cached>>,
 }
@@ -145,7 +150,8 @@ struct MetricsQuery {
 impl MetricsQuery {
     /// The readings and limits of `credentials`, from the cache while it is fresh for the same
     /// accounts, else asked again within [`QUERY_BOUND`]. A failure is kept as long as an answer,
-    /// so a metrics server that is down costs a draw the bound once per [`QUERY_CACHE_FOR`].
+    /// so a metrics server that is down costs a draw the bound once per [`QUERY_CACHE_FOR`], and
+    /// tells the next answer whether it starts or ends the readings being unavailable.
     async fn read(&self, credentials: &[String]) -> Result<flotilla_resources::account_usage::Readings, String> {
         let mut cache = self.cache.lock().await;
         let mut wanted = credentials.to_vec();
@@ -159,34 +165,37 @@ impl MetricsQuery {
             Ok(answer) => answer,
             Err(_) => Err(format!("the metrics query did not answer within {}s", QUERY_BOUND.as_secs())),
         };
+        let was_unavailable = matches!(cache.as_ref(), Some((_, _, Err(_))));
+        match &answer {
+            Err(error) if !was_unavailable => warn!(%error, "account usage readings unavailable; drawing on this host's own"),
+            Ok(_) if was_unavailable => info!("account usage readings are back"),
+            _ => {}
+        }
         *cache = Some((tokio::time::Instant::now(), wanted, answer.clone()));
         answer
     }
 
+    /// One query for every series of `credentials`. The server may answer another: see [`join_series`].
     async fn ask(&self, credentials: &[String]) -> Result<flotilla_resources::account_usage::Readings, String> {
-        let selector = credential_selector(credentials);
-        let series = [USED, RESETS, OBSERVED, LIMIT].map(|name| self.instant(format!("last_over_time({name}{selector}[{LOOKBACK}])")));
-        let [used, resets, observed, limits] = futures::future::join_all(series).await.try_into().expect("four queries");
-        let (used, resets, observed, limits) = (used?, resets?, observed?, limits?);
-        Ok(join_series(used, resets, observed, limits))
-    }
-
-    /// One instant query's samples, each as its labels and value.
-    async fn instant(&self, query: String) -> Result<Samples, String> {
+        let names = [USED, RESETS, OBSERVED, LIMIT].join("|");
+        let query = format!("last_over_time({{__name__=~\"{names}\",credential=~\"{}\"}}[{LOOKBACK}])", credential_pattern(credentials));
         let mut url = self.url.clone();
         url.query_pairs_mut().append_pair("query", &query);
-        let request = reqwest::Request::new(reqwest::Method::GET, url);
+        let mut request = reqwest::Request::new(reqwest::Method::GET, url);
+        if let Some(token_file) = &self.token_file {
+            request.headers_mut().insert(reqwest::header::AUTHORIZATION, token_file.authorization().await?);
+        }
         let label = flotilla_provider_runtime::ChannelLabel::Http("account-usage-query".into());
         let response = self.http.execute(request, &label).await.map_err(|error| format!("the metrics query failed: {error}"))?;
         if !response.status().is_success() {
             return Err(format!("the metrics query answered {}", response.status()));
         }
-        parse_vector(response.body())
+        Ok(join_series(parse_vector(response.body())?, credentials))
     }
 }
 
-/// `{credential=~"…"}` naming exactly `credentials`, each escaped for a PromQL regex in a string.
-fn credential_selector(credentials: &[String]) -> String {
+/// A PromQL regex matching exactly `credentials`, escaped as it stands in a string.
+fn credential_pattern(credentials: &[String]) -> String {
     let names: Vec<String> =
         credentials
             .iter()
@@ -202,7 +211,7 @@ fn credential_selector(credentials: &[String]) -> String {
                     .collect()
             })
             .collect();
-    format!("{{credential=~\"{}\"}}", names.join("|"))
+    names.join("|")
 }
 
 /// A Prometheus instant query's vector: `{"status":"success","data":{"resultType":"vector",
@@ -217,23 +226,33 @@ fn parse_vector(body: &[u8]) -> Result<Samples, String> {
         .iter()
         .filter_map(|sample| {
             let metric = sample.get("metric")?.as_object()?;
-            let labels = metric
-                .iter()
-                .filter(|(name, _)| name.as_str() != "__name__")
-                .filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned())))
-                .collect();
+            let labels = metric.iter().filter_map(|(name, value)| Some((name.clone(), value.as_str()?.to_owned()))).collect();
             let value = sample.get("value")?.get(1)?.as_str()?.parse::<f64>().ok()?;
             Some((labels, value))
         })
         .collect())
 }
 
-/// The readings and limits the series hold: each used-percent sample is one window's reading,
-/// joined by its labels with its reset and when its host received it.
-fn join_series(used: Samples, resets: Samples, observed: Samples, limits: Samples) -> flotilla_resources::account_usage::Readings {
+/// The readings and limits `samples` hold of `credentials`: each used-percent sample is one
+/// window's reading, joined by its labels with its reset and when its host received it. A sample
+/// says itself which metric and account it is of, and any other is ignored: a server may hold its
+/// caller to these metrics by answering one fixed query, of every account, whatever it is asked.
+fn join_series(samples: Samples, credentials: &[String]) -> flotilla_resources::account_usage::Readings {
     use chrono::DateTime;
-    let resets: BTreeMap<_, _> = resets.into_iter().collect();
-    let observed: BTreeMap<_, _> = observed.into_iter().collect();
+    let (mut used, mut resets, mut observed, mut limits) = (Vec::new(), BTreeMap::new(), BTreeMap::new(), Vec::new());
+    for (mut labels, value) in samples {
+        let Some(name) = labels.remove("__name__") else { continue };
+        if !labels.get("credential").is_some_and(|credential| credentials.contains(credential)) {
+            continue;
+        }
+        match name.as_str() {
+            USED => used.push((labels, value)),
+            RESETS => drop(resets.insert(labels, value)),
+            OBSERVED => drop(observed.insert(labels, value)),
+            LIMIT => limits.push((labels, value)),
+            _ => {}
+        }
+    }
     let windows = used
         .into_iter()
         .filter_map(|(labels, used_percent)| {
@@ -263,76 +282,93 @@ fn join_series(used: Samples, resets: Samples, observed: Samples, limits: Sample
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
+    use std::{sync::Mutex, time::Duration};
 
     use flotilla_provider_runtime::{ChannelLabel, HttpClient};
-    use flotilla_resources::account_usage::{AccountUsage, UsageReadings};
+    use flotilla_resources::account_usage::{AccountUsage, Readings, UsageReadings};
 
     use super::*;
 
-    /// A stand-in for the metrics server's query endpoint: it answers each instant query with the
-    /// series it holds of that query's metric, or never answers while `silent`.
+    /// How the metrics server takes a query.
+    #[derive(Default)]
+    enum Server {
+        #[default]
+        Answers,
+        /// Refuses with a 401 all but this `Authorization`.
+        Wants(&'static str),
+        Unreachable,
+        Silent,
+    }
+
+    /// The network boundary: a metrics server that ignores the query it is sent, answering every
+    /// series it holds.
     #[derive(Default)]
     struct Metrics {
-        /// Metric name → samples, each its labels and value.
-        series: Mutex<BTreeMap<String, Vec<(serde_json::Value, f64)>>>,
-        silent: std::sync::atomic::AtomicBool,
-        asked: Mutex<Vec<String>>,
+        series: Mutex<Vec<serde_json::Value>>,
+        server: Mutex<Server>,
+        /// Each request's query and `Debug` text.
+        asked: Mutex<Vec<(String, String)>>,
     }
 
     impl Metrics {
-        fn hold(&self, name: &str, labels: serde_json::Value, value: f64) {
-            self.series.lock().expect("series").entry(name.to_owned()).or_default().push((labels, value));
+        fn hold(&self, name: &str, mut labels: serde_json::Value, value: f64) {
+            labels["__name__"] = name.into();
+            self.series.lock().expect("series").push(serde_json::json!({"metric": labels, "value": [1_900_000_000, value.to_string()]}));
+        }
+
+        fn is(&self, server: Server) {
+            *self.server.lock().expect("server") = server;
+        }
+
+        fn asked(&self) -> usize {
+            self.asked.lock().expect("asked").len()
         }
     }
 
     #[async_trait::async_trait]
     impl HttpClient for Metrics {
         async fn execute(&self, request: reqwest::Request, _: &ChannelLabel) -> Result<http::Response<bytes::Bytes>, String> {
-            if self.silent.load(std::sync::atomic::Ordering::SeqCst) {
-                std::future::pending::<()>().await;
-            }
             assert_eq!((request.method().as_str(), request.url().path()), ("GET", "/api/v1/query"));
             let query = request.url().query_pairs().find(|(name, _)| name == "query").map(|(_, query)| query.into_owned()).expect("query");
-            self.asked.lock().expect("asked").push(query.clone());
-            let name = query.strip_prefix("last_over_time(").and_then(|rest| rest.split('{').next()).expect("a metric").to_owned();
-            let result: Vec<serde_json::Value> = self
-                .series
-                .lock()
-                .expect("series")
-                .get(&name)
-                .into_iter()
-                .flatten()
-                .map(|(labels, value)| serde_json::json!({"metric": labels, "value": [1_900_000_000, value.to_string()]}))
-                .collect();
-            let body = serde_json::json!({"status": "success", "data": {"resultType": "vector", "result": result}});
-            Ok(http::Response::builder().status(200).body(bytes::Bytes::from(body.to_string())).expect("response"))
+            self.asked.lock().expect("asked").push((query, format!("{request:?}")));
+            let respond = |status: u16, body: String| Ok(http::Response::builder().status(status).body(body.into()).expect("response"));
+            let silent = match &*self.server.lock().expect("server") {
+                Server::Answers => false,
+                Server::Wants(authorization) => {
+                    if request.headers().get("authorization").is_none_or(|sent| sent != authorization) {
+                        return respond(401, String::new());
+                    }
+                    false
+                }
+                Server::Unreachable => return Err("connection refused".to_owned()),
+                Server::Silent => true,
+            };
+            if silent {
+                std::future::pending::<()>().await;
+            }
+            let result = self.series.lock().expect("series").clone();
+            respond(200, serde_json::json!({"status": "success", "data": {"resultType": "vector", "result": result}}).to_string())
         }
     }
 
-    fn fleet(local: Arc<AccountUsage>, metrics: &Arc<Metrics>) -> FleetUsage {
-        FleetUsage::new(local, Some("https://metrics.test/api/v1/query"), Arc::clone(metrics) as Arc<dyn HttpClient>).expect("usage")
+    fn fleet(local: AccountUsage, metrics: &Arc<Metrics>, token_file: Option<&Path>) -> FleetUsage {
+        let config = AdmissionConfig {
+            usage_query_url: Some("https://metrics.test/api/v1/query".into()),
+            usage_query_token_file: token_file.map(Path::to_path_buf),
+            ..AdmissionConfig::default()
+        };
+        // The token file is named whole, so the config directory is never read.
+        FleetUsage::new(Arc::new(local), &config, Path::new("/nowhere"), Arc::clone(metrics) as Arc<dyn HttpClient>).expect("usage")
     }
 
     fn credentials() -> Vec<String> {
         vec!["claude-a".into(), "claude-b.x".into()]
     }
 
-    // Behaviour (#5046): a reading another host published, and a limit another host's crew
-    // reported, are read through the metrics alone, joined by their labels with the host that
-    // received them; the query names exactly the candidates, escaped. This host's own readings are
-    // read beside them. A host that restarted (its own readings gone) reads its earlier reading
-    // back from the metrics, which looked back over the longest window.
-    #[tokio::test(start_paused = true)]
-    async fn readings_and_limits_published_by_any_host_are_read_through_the_metrics() {
-        let metrics = Arc::new(Metrics::default());
-        let labels = serde_json::json!({"__name__": "x", "host": "b5", "credential": "claude-a", "source": "claude-code-status-line", "window": "seven_day", "job": "flotillad"});
-        metrics.hold(USED, labels.clone(), 42.0);
-        metrics.hold(RESETS, labels.clone(), 1_900_100_000.0);
-        metrics.hold(OBSERVED, labels, 1_899_999_000.0);
-        metrics.hold(LIMIT, serde_json::json!({"host": "b3", "credential": "claude-b.x"}), 1_900_050_000.0);
-        let local = Arc::new(AccountUsage::default());
-        let report = flotilla_protocol::UsageWindowReport {
+    /// A host whose own crew reported 7% of `claude-a`'s five hours used.
+    fn own_reading() -> AccountUsage {
+        let local = AccountUsage::default();
+        let report = UsageWindowReport {
             source: "claude-code-status-line".into(),
             window: "five_hour".into(),
             limit: None,
@@ -342,56 +378,133 @@ mod tests {
             resets_at: None,
         };
         local.record("claude-a", &[report], chrono::DateTime::from_timestamp(1_900_000_000, 0).expect("time"));
-
-        let readings = fleet(Arc::clone(&local), &metrics).readings(&credentials()).await;
-        assert_eq!(readings.unavailable, None);
-        assert_eq!(readings.windows.len(), 2, "{readings:?}");
-        let published = readings.windows.iter().find(|reading| reading.host.as_deref() == Some("b5")).expect("b5's reading");
-        assert_eq!((published.window.as_str(), published.used_percent), ("seven_day", 42.0));
-        assert_eq!(published.resets_at.map(|at| at.timestamp()), Some(1_900_100_000));
-        assert_eq!(published.observed_at.timestamp(), 1_899_999_000);
-        assert!(readings.windows.iter().any(|reading| reading.host.is_none() && reading.window == "five_hour"), "the host's own");
-        assert_eq!(readings.limits.get("claude-b.x").map(|at| at.timestamp()), Some(1_900_050_000));
-        let asked = metrics.asked.lock().expect("asked").clone();
-        assert_eq!(asked.len(), 4);
-        assert!(asked.iter().all(|query| query.ends_with(r#"{credential=~"claude-a|claude-b\\.x"}[7d])"#)), "{asked:?}");
-
-        // Restarted: nothing of its own, the earlier reading read back.
-        let restarted = fleet(Arc::new(AccountUsage::default()), &metrics).readings(&credentials()).await;
-        assert!(restarted.windows.iter().any(|reading| reading.host.as_deref() == Some("b5")), "{restarted:?}");
+        local
     }
 
-    // Behaviour (#5046): with the endpoint not answering, the readings come back within the bound,
-    // saying they were unavailable, with this host's own; the failure is kept for the cache's time,
-    // so the next draw does not wait again, and asked afresh after it.
+    // Behaviour: a reading another host published, and a limit another host's crew
+    // reported, are read through the metrics alone, beside this host's own; so a host that
+    // restarted reads its earlier readings back. One query names exactly the four metrics and the
+    // candidates, escaped. The server ignores it and answers every series it has: each sample is
+    // read as the metric it names, and another account's, another metric's and an unnamed one are
+    // left out.
     #[tokio::test(start_paused = true)]
-    async fn an_unreachable_endpoint_answers_within_the_bound_with_the_hosts_own() {
+    async fn a_server_that_answers_every_series_gives_the_candidates_readings_alone() {
         let metrics = Arc::new(Metrics::default());
-        metrics.silent.store(true, std::sync::atomic::Ordering::SeqCst);
-        let local = Arc::new(AccountUsage::default());
-        let report = flotilla_protocol::UsageWindowReport {
+        let window = |credential: &str| serde_json::json!({"host": "b5", "credential": credential, "source": "claude-code-status-line", "window": "seven_day", "job": "flotillad"});
+        let limit = |credential: &str| serde_json::json!({"host": "b3", "credential": credential});
+        for (credential, used) in [("claude-a", 42.0), ("claude-unasked", 99.0)] {
+            metrics.hold(OBSERVED, window(credential), 1_899_999_000.0);
+            metrics.hold(LIMIT, limit(if credential == "claude-a" { "claude-b.x" } else { credential }), 1_900_050_000.0);
+            metrics.hold("flotilla_account_unasked", window(credential), 13.0);
+            metrics.hold(USED, window(credential), used);
+            metrics.hold(RESETS, window(credential), 1_900_100_000.0);
+        }
+        metrics.series.lock().expect("series").push(serde_json::json!({"metric": window("claude-a"), "value": [1_900_000_000, "77"]}));
+
+        let at = |seconds| chrono::DateTime::from_timestamp(seconds, 0).expect("time");
+        let published = flotilla_resources::account_usage::WindowReading {
+            credential: "claude-a".into(),
+            host: Some("b5".into()),
             source: "claude-code-status-line".into(),
-            window: "seven_day".into(),
             limit: None,
+            window: "seven_day".into(),
             window_minutes: None,
             model: None,
-            used_percent: 7.into(),
-            resets_at: None,
+            used_percent: 42.0,
+            resets_at: Some(at(1_900_100_000)),
+            observed_at: at(1_899_999_000),
         };
-        local.record("claude-a", &[report], chrono::Utc::now());
-        let usage = fleet(local, &metrics);
-        let started = tokio::time::Instant::now();
-        let readings = usage.readings(&credentials()).await;
-        assert!(started.elapsed() <= QUERY_BOUND + std::time::Duration::from_millis(1), "{:?}", started.elapsed());
-        assert_eq!(readings.unavailable.as_deref(), Some("the metrics query did not answer within 2s"));
-        assert_eq!(readings.windows.len(), 1, "the host's own readings stand");
+        let own = own_reading().window_readings(&credentials());
+        for (local, own) in [(own_reading(), own), (AccountUsage::default(), Vec::new())] {
+            let expected = Readings {
+                windows: own.into_iter().chain([published.clone()]).collect(),
+                limits: BTreeMap::from([("claude-b.x".to_owned(), at(1_900_050_000))]),
+                unavailable: None,
+            };
+            assert_eq!(fleet(local, &metrics, None).readings(&credentials()).await, expected);
+        }
+        let asked = metrics.asked.lock().expect("asked");
+        let query = r#"last_over_time({__name__=~"flotilla_account_usage_used_percent|flotilla_account_usage_resets_at_seconds|flotilla_account_usage_observed_at_seconds|flotilla_account_limit_resets_at_seconds",credential=~"claude-a|claude-b\\.x"}[7d])"#;
+        assert_eq!(asked.iter().map(|(query, _)| query.as_str()).collect::<Vec<_>>(), [query, query], "one query a host");
+        assert!(asked.iter().all(|(_, request)| !request.contains("authorization")), "no token configured, none sent: {asked:?}");
+    }
 
-        let again = tokio::time::Instant::now();
-        assert!(usage.readings(&credentials()).await.unavailable.is_some());
-        assert_eq!(again.elapsed(), std::time::Duration::ZERO, "the failure is kept: no second wait");
+    // Behaviour: the token file's token is sent, and a token written over it is sent by the
+    // next query, once the cache has run out.
+    #[tokio::test(start_paused = true)]
+    async fn a_replaced_token_is_sent_by_the_next_query() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("metrics-token");
+        std::fs::write(&file, "made-up-one\n").expect("token");
+        let metrics = Arc::new(Metrics::default());
+        metrics.is(Server::Wants("Bearer made-up-one"));
+        let usage = fleet(AccountUsage::default(), &metrics, Some(&file));
+        assert_eq!(usage.readings(&credentials()).await.unavailable, None);
 
-        metrics.silent.store(false, std::sync::atomic::Ordering::SeqCst);
-        tokio::time::sleep(QUERY_CACHE_FOR).await;
-        assert_eq!(usage.readings(&credentials()).await.unavailable, None, "asked afresh once the cache is stale");
+        std::fs::write(&file, "made-up-two\n").expect("token");
+        metrics.is(Server::Wants("Bearer made-up-two"));
+        tokio::time::sleep(QUERY_CACHE_FOR - Duration::from_millis(1)).await;
+        assert_eq!((usage.readings(&credentials()).await.unavailable, metrics.asked()), (None, 1), "the cached answer serves");
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        assert_eq!((usage.readings(&credentials()).await.unavailable, metrics.asked()), (None, 2), "the new token is accepted");
+    }
+
+    // Behaviour: whatever keeps the readings away, a draw gets this host's own within
+    // the bound, saying why; the failure is kept for the cache's time, so the next draw does not
+    // ask again, and asked afresh after it. It is logged once when it starts and once when readings
+    // return, and again for a later failure. The token is in no log, reason or request's `Debug`.
+    #[tokio::test(start_paused = true)]
+    async fn unavailable_readings_leave_the_hosts_own_and_are_logged_once() {
+        const TOKEN: &str = "made-up-secret";
+        const WANTED: Server = Server::Wants("Bearer made-up-secret");
+        let good = format!("{TOKEN}\n");
+        let unsendable = format!("{TOKEN}\nmore");
+        for (case, token, server, why) in [
+            ("no file", None, WANTED, "metrics-token: "),
+            ("a file that is no header", Some(&unsendable), WANTED, "holds no header value"),
+            ("a refusal", Some(&good), Server::Wants("Bearer another"), "401"),
+            ("no connection", Some(&good), Server::Unreachable, "connection refused"),
+            ("no answer", Some(&good), Server::Silent, "did not answer within 2s"),
+        ] {
+            let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::TRACE);
+            let _default = tracing::dispatcher::set_default(&dispatch);
+            let logged = |text: &str| logs.lines().iter().filter(|line| line.contains(text)).count();
+            let dir = tempfile::tempdir().expect("tempdir");
+            let file = dir.path().join("metrics-token");
+            if let Some(token) = token {
+                std::fs::write(&file, token).expect("token");
+            }
+            let metrics = Arc::new(Metrics::default());
+            metrics.is(server);
+            let usage = fleet(own_reading(), &metrics, Some(&file));
+            for query in 1..=3 {
+                let started = tokio::time::Instant::now();
+                let readings = usage.readings(&credentials()).await;
+                assert!(started.elapsed() <= QUERY_BOUND + Duration::from_millis(1), "{case}: {:?}", started.elapsed());
+                assert_eq!((readings.windows.len(), readings.limits.len()), (1, 0), "{case}: the host's own readings stand");
+                let reason = readings.unavailable.expect(case);
+                assert!(reason.contains(why) && !reason.contains(TOKEN), "{case}: {reason}");
+                let (again, asked) = (tokio::time::Instant::now(), metrics.asked());
+                assert_eq!(usage.readings(&credentials()).await.unavailable, Some(reason), "{case}: the failure is kept");
+                assert_eq!((again.elapsed(), metrics.asked()), (Duration::ZERO, asked), "{case}: nothing is asked again");
+                assert_eq!(logged("readings unavailable"), 1, "{case}, query {query}: {}", logs.text());
+                tokio::time::sleep(QUERY_CACHE_FOR).await;
+            }
+
+            std::fs::write(&file, &good).expect("token");
+            metrics.is(WANTED);
+            for _ in 0..2 {
+                assert_eq!(usage.readings(&credentials()).await.unavailable, None, "{case}: asked afresh once the cache is stale");
+                assert_eq!((logged("readings unavailable"), logged("readings are back")), (1, 1), "{case}: {}", logs.text());
+                tokio::time::sleep(QUERY_CACHE_FOR).await;
+            }
+            metrics.is(Server::Unreachable);
+            assert!(usage.readings(&credentials()).await.unavailable.is_some(), "{case}");
+            assert_eq!(logged("readings unavailable"), 2, "{case}: a later failure is logged: {}", logs.text());
+
+            assert!(!logs.text().contains(TOKEN), "{case}: {}", logs.text());
+            let asked = metrics.asked.lock().expect("asked");
+            assert!(asked.iter().all(|(_, request)| request.contains("authorization") && !request.contains(TOKEN)), "{case}: {asked:?}");
+        }
     }
 }

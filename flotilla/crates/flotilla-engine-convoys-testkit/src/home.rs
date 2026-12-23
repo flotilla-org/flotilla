@@ -59,6 +59,12 @@ impl EngineHome {
         self.convoys.launch(crate::convoy(&self.namespace, name, spec, status)).await
     }
 
+    /// Resolves once the store's views hold every write its log holds now, by position: a follower
+    /// started after this is told of none of them.
+    pub async fn views_caught_up(&self) {
+        flotilla_engine_store::views::Views::of(&self.service().store()).expect("the store's views").caught_up().await;
+    }
+
     /// Replicates this home's log into `target`, as a peer's arrives: what this home wrote reads
     /// there as another home's.
     pub fn replicate_to(&self, target: &EngineHome) {

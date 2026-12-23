@@ -149,6 +149,15 @@ uishell_sidebar_record_note(UIShell_SidebarState *state, String8 name, U64 gener
   state->records = record;
 }
 
+// The poll that saves runs again when the records are due, without a frame:
+// nothing drawn changes as they are written, so a window waiting for them
+// stays idle (#5104).
+internal void
+uishell_sidebar_records_poll_when_due(UIShell_SidebarState *state, U64 now)
+{
+  rd_request_idle_poll_at(now_time_us() + (state->records_due-now)*1000);
+}
+
 // Writes the records whose generation moved since they were written, and
 // deletes those the core no longer has (a forgotten workspace's), once due:
 // a second after a change was first seen, or with `flush`, now. Generations
@@ -177,8 +186,7 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
   }
   if(!changed) { state->records_due = 0; }
   else if(!flush && !state->records_due) { state->records_due = now+UIShell_RecordsDelayMs; }
-  // A frame comes when it's due, without input.
-  if(changed && !flush && now < state->records_due) { rd_request_frame(); }
+  if(changed && !flush && now < state->records_due) { uishell_sidebar_records_poll_when_due(state, now); }
   if(changed && (flush || now >= state->records_due))
   {
     state->records_due = 0;
@@ -213,7 +221,7 @@ uishell_sidebar_records_save(UIShell_SidebarState *state, U64 now, B32 flush)
     if(failed && !flush)
     {
       state->records_due = now+UIShell_RecordsDelayMs;
-      rd_request_frame();
+      uishell_sidebar_records_poll_when_due(state, now);
     }
   }
   scratch_end(scratch);

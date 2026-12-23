@@ -61,6 +61,9 @@ pub const DUMMY_FLEET_ENV: &str = "FLOTILLA_DUMMY_FLEET";
 /// The dummy crew's harness, the one program a dummy environment's detection finds.
 pub const DUMMY_CREW_BINARY: &str = flotilla_connector_dummy::CREW;
 
+/// The directories a dummy image holds, a workspace not among them.
+const IMAGE_DIRECTORIES: [&str; 5] = [DUMMY_HOME, "/opt", "/run", "/tmp", "/var/lib"];
+
 /// `$0` of the agent exit-receipt batch script run by `flotilla_agent::process`.
 const EXIT_RECEIPT_BATCH: &str = "flotilla-agent-exits";
 
@@ -258,6 +261,11 @@ impl DummyEnvironmentProvider {
             let id = id.to_string();
             Box::new(move |change| journal(DummyVendorChange::Files { id: id.clone(), change })) as FileJournal
         });
+        // Its image's own directories, and each one its engine made to mount something at. As
+        // drydock does, a sandbox's vendor also makes the workspace it declares.
+        let workspace = (self.class == DummyEnvironmentClass::CloudSandbox).then(|| self.class.capabilities().workspace_root);
+        let made = mounts.iter().map(|mount| mount.environment_path.as_path()).chain(workspace.as_deref());
+        let directories = made.chain(IMAGE_DIRECTORIES.iter().map(Path::new)).flat_map(Path::ancestors).map(Path::to_path_buf).collect();
         DummyEnvironment {
             container_name: format!("flotilla-dummy-{id}"),
             local_image_id: dummy_image_id(&image),
@@ -268,6 +276,8 @@ impl DummyEnvironmentProvider {
                 journal,
                 environment: environment.clone(),
                 this: this.clone(),
+                image: true,
+                directories: Mutex::new(directories),
                 ..DummyCommandRunner::default()
             }),
             environment,
@@ -706,6 +716,11 @@ impl super::VesselAgent for DummyVesselAgent {
         })
     }
     async fn create_dir(&self, path: &Path, _mode: u32) -> Result<(), String> {
+        self.runner.writable(path)?;
+        self.own_dir(path).await
+    }
+    /// As the vessel's root, which may make a directory anywhere.
+    async fn own_dir(&self, path: &Path) -> Result<(), String> {
         if self.runner.files().contains_key(path) {
             return Err(format!("{} is not a directory", path.display()));
         }
@@ -961,6 +976,9 @@ pub struct DummyCommandRunner {
     files: Mutex<HashMap<PathBuf, String>>,
     directories: Mutex<BTreeSet<PathBuf>>,
     journal: Option<FileJournal>,
+    /// Whether the tree is a vessel's image: its processes start only in directories it holds, and,
+    /// the crew's user not being root, make none beside those at its root.
+    image: bool,
     /// Bumped at each change to the tree, for the files the vessel's agent follows.
     changed: tokio::sync::watch::Sender<u64>,
     /// What every process in the backing runs with.
@@ -1022,6 +1040,24 @@ impl DummyCommandRunner {
 
     fn directories(&self) -> std::sync::MutexGuard<'_, BTreeSet<PathBuf>> {
         self.directories.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Refuses `cwd` as a real vessel's agent does, where no process can start in it.
+    fn enter(&self, cwd: &Path) -> Result<(), String> {
+        match !self.image || self.directories().contains(cwd) {
+            true => Ok(()),
+            false => Err(format!("process.cwd {}: No such file or directory (os error 2)", cwd.display())),
+        }
+    }
+
+    /// Refuses to make anything at `path` where the crew's user would have to make a directory at
+    /// the root for it.
+    fn writable(&self, path: &Path) -> Result<(), String> {
+        let top = path.ancestors().filter(|ancestor| ancestor.parent() == Some(Path::new("/"))).last();
+        match top.filter(|top| self.image && !self.directories().contains(*top)) {
+            Some(top) => Err(format!("create {}: Permission denied (os error 13)", top.display())),
+            None => Ok(()),
+        }
     }
 
     fn has_path(&self, path: &Path) -> bool {
@@ -1177,7 +1213,8 @@ impl DummyCommandRunner {
 
 #[async_trait]
 impl CommandRunner for DummyCommandRunner {
-    async fn run(&self, cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
+        self.enter(cwd)?;
         let output = self.execute(cmd, args);
         if output.success() {
             Ok(output.stdout)
@@ -1186,7 +1223,8 @@ impl CommandRunner for DummyCommandRunner {
         }
     }
 
-    async fn run_output(&self, cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.enter(cwd)?;
         Ok(self.execute(cmd, args))
     }
 
@@ -1214,16 +1252,19 @@ impl CommandRunner for DummyCommandRunner {
         if let Some(existing) = self.files().get(path) {
             return Ok(existing.clone());
         }
+        self.writable(path)?;
         self.change(DummyFileChange::Wrote { path: path.into(), content: content.into() });
         Ok(content.to_string())
     }
 
     async fn write_file(&self, path: &Path, content: &str) -> Result<(), String> {
+        self.writable(path)?;
         self.change(DummyFileChange::Wrote { path: path.into(), content: content.into() });
         Ok(())
     }
 
     async fn write_file_with_mode(&self, path: &Path, content: &str, _mode: u32) -> Result<(), String> {
+        self.writable(path)?;
         self.change(DummyFileChange::Wrote { path: path.into(), content: content.into() });
         Ok(())
     }

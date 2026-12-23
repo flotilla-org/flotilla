@@ -11292,9 +11292,11 @@ rd_workspace_surface_key(U64 workspace)
 }
 
 internal void
-rd_request_frame(void)
+rd_request_frame_from(char *file, U32 line)
 {
   rd_state->num_frames_requested = 4;
+  rd_state->frame_requester_file = file;
+  rd_state->frame_requester_line = line;
 }
 
 // Asks for one frame at at_us on now_time_us's clock, without building the
@@ -11316,7 +11318,8 @@ rd_request_frame_at(U64 at_us)
 internal void
 rd_request_idle_poll_at(U64 at_us)
 {
-  rd_state->idle_poll_due_us = Max(at_us, 1);
+  at_us = Max(at_us, 1);
+  if(rd_state->idle_poll_due_us == 0 || at_us < rd_state->idle_poll_due_us) { rd_state->idle_poll_due_us = at_us; }
 }
 
 ////////////////////////////////
@@ -12860,6 +12863,7 @@ rd_frame(void)
         
         // rjf: request frame
         rd_request_frame();
+        snprintf((char *)rd_state->frame_command, sizeof(rd_state->frame_command), "%.*s", str8_varg(cmd->name));
         
         // An Automation Endpoint invocation's commands may be refused, and
         // the user errors they log are its result (ADR 0014); they still

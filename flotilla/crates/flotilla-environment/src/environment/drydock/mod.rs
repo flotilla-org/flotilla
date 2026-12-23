@@ -289,13 +289,17 @@ impl DrydockEnvironmentProvider {
         if let Some((hostname, port)) = &self.lab_reach {
             handle.exposures.outward("lab", lab_request(hostname, *port, self.guest.lab_port)?).await?;
         }
-        let workspace = &handle.capabilities.workspace_root;
-        ensure_directory(agent, workspace).await?;
-        // An image may ship its workspace as root's; a host's directory is not the vessel's to take.
-        match handle.capabilities.host_filesystem {
-            true => Ok(()),
-            false => agent.own_directory(workspace).await,
-        }
+        own_dir(agent, &handle.capabilities.workspace_root, handle.capabilities.host_filesystem).await
+    }
+}
+
+/// Makes `path` a directory of the vessel's user. An image may ship it as root's; a host's
+/// directory is not the vessel's to take.
+async fn own_dir(agent: &Arc<AgentRunner>, path: &Path, host_filesystem: bool) -> Result<(), String> {
+    ensure_directory(agent, path).await?;
+    match host_filesystem {
+        true => Ok(()),
+        false => agent.own_directory(path).await,
     }
 }
 

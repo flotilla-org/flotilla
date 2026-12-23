@@ -56,6 +56,14 @@ pub async fn create_dir(runner: &dyn CommandRunner, path: &Path, mode: u32) -> R
         .map_err(|error| format!("create {}: {error}", path.display()))
 }
 
+/// Create the directory `path` through `agent` where nothing is there.
+pub(super) async fn make_missing_dir<A: VesselAgent + ?Sized>(agent: &A, path: &Path) -> Result<(), String> {
+    match agent.stat(path).await? {
+        None => agent.create_dir(path, 0o755).await,
+        Some(_) => Ok(()),
+    }
+}
+
 /// Make `path` a symbolic link to `target`: a new link replaces what was there,
 /// unless it is a directory.
 pub async fn symlink(runner: &dyn CommandRunner, path: &Path, target: &Path) -> Result<(), String> {
