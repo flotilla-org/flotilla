@@ -4,7 +4,9 @@ rehearsal (flotilla/scripts/tests/staging_rehearsal.py) runs the rest against a 
     python3 -m unittest discover -s buck2 -p test_linux_test.py
 """
 import json
+from pathlib import Path
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +69,29 @@ class Decide(unittest.TestCase):
         ):
             with self.subTest(name):
                 self.assertEqual(self.decide("push", linux_test.MAIN, git, gh, contents)[1] is not None, skips)
+
+
+class Again(unittest.TestCase):
+    # A rerun takes the tests that failed last. It takes the whole job when nothing was named, when
+    # the build failed and so no test ran, and when the tests were split anew since: that report is
+    # of another job, and what it does not name may never have run.
+    def test_a_rerun_takes_only_what_failed_in_this_job(self):
+        def report(attempt, stage, *failed):
+            return {"attempt": attempt, "stage": stage, "failed": [{"target": target} for target in failed]}
+        for reports, since, failed in (
+            ([report(1, "tests", "a", "b")], 1, ["a", "b"]),
+            ([report(1, "tests", "a", "b"), report(2, "tests", "b")], 1, ["b"]),
+            ([report(1, "tests", "a"), report(2, "tests")], 1, ["a"]),
+            ([report(1, "build", "a")], 1, []),
+            ([report(1, "tests")], 1, []),
+            ([], 1, []),
+            ([report(1, "tests", "a")], 2, []),
+            ([report(1, "tests", "a"), report(2, "tests", "b")], 2, ["b"]),
+        ):
+            with self.subTest(reports=reports, since=since), tempfile.TemporaryDirectory() as directory:
+                for n, each in enumerate(reports):
+                    Path(directory, f"{n}.json").write_text(json.dumps(each))
+                self.assertEqual(linux_test.failed_before(directory, since), failed)
 
 
 class ReadsBuck(unittest.TestCase):

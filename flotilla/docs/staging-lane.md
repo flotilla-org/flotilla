@@ -161,12 +161,14 @@ left. To merge by hand, use `gh stack merge`.
 
 ### The Linux tests
 
-The full Linux tests, buck2.yml's `Test` job, run once per batch:
+The full Linux tests run once per batch. buck2.yml splits them into up to six jobs side by
+side (`Buck2: tests <n>`; "The Linux test jobs" in `buck2/README.md`), and its `Test` job
+passes when all of those have. When the tests are skipped, those jobs and `Test` are too:
 
 | Where | `Test` |
 | --- | --- |
 | a pull request | skipped, unless it is labelled `ci:full` (read when the run starts: after labelling, push again or re-run all jobs). Its other jobs run as before, and its crew runs the tests of the packages it changed |
-| a push to `staging` | builds every target and tests what the batch changes. It compares with the `main` commit in the batch's own `Staging-Batch:` trailer, not with the previous push, which may be a batch that failed. No other job runs there |
+| a push to `staging` | builds and tests what the batch changes. It compares with the `main` commit in the batch's own `Staging-Batch:` trailer, not with the previous push, which may be a batch that failed. No other job runs there |
 | a push to `main` | skipped when the tree is identical to a batch whose `Test` passed; otherwise runs, against what `main` held before the push |
 
 `buck2/linux_test.py` makes these decisions in the workflow's select job, and runs
@@ -184,11 +186,13 @@ run `Test`. A batch of one runs it nowhere but on `staging`.
 The driver merges, so merge nothing by hand past it: a hand merge gives `main` a tree
 no batch has, which then runs the tests and makes the batch in flight miss.
 
-**When tests fail**, the job's report (the artifact `linux-test-report-<attempt>`) names
-each failed target, the cases its output names, and the batch's pull requests that can
-affect it (Buck's `rdeps` over what each one changed). Then:
+**When tests fail**, the report of each job they ran in (the artifact
+`linux-test-report-<n>-<attempt>`) names each failed target, the cases its output names,
+and the batch's pull requests that can affect it (`buck2/affected_tests.py` over what each
+one changed). The driver reads every job's report. Then:
 
-1. The driver reruns the job once, which tests only what failed, on the same commit.
+1. The driver reruns the failed jobs once, on the same commit. Each tests only what failed
+   in it; a job that passed is not run again.
 2. Tests that pass on the rerun do not stop the batch. Each is recorded on an open
    issue titled `Unreliable test: <target>`, opened if there is none, with the batch and
    the run. One that cannot be written now is written by a later pass
@@ -207,7 +211,7 @@ pull request is waiting, the driver also tests a suspect's targets on `main` alo
 lets the suspect go if they fail there.
 
 A target that failed to build is treated the same way, except that its rerun is of the
-whole job, since no test ran. A run that ends without naming a target (a lost runner, a
+whole of its job, since no test ran. A run that ends without naming a target (a lost runner, a
 timeout) is rerun once; the second time, the failure is the whole batch's. If the tests
 have not finished after `tests.minutes` (300), the commit stays untested and the next
 pass waits for the same run, without repeating a finished trial (`trial.json`).

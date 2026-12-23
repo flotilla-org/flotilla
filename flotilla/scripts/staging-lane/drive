@@ -16,7 +16,8 @@ One pass (`drive --config FILE`), run by a timer on the build host (`setup-drive
 3. Testing a commit runs two things side by side: the trial, which builds its generation
    (`build-generation`), publishes it (`publish`, with the lane's publish configuration) and waits
    for every lane host's scenario result for that generation; and the full Linux tests, which
-   GitHub's Test job starts for the push to `staging` (buck2.yml, buck2/linux_test.py). A batch
+   GitHub starts for the push to `staging`, split into jobs that its Test job waits for (buck2.yml,
+   buck2/linux_test.py). A batch
    passes only if both do. A test that failed is rerun once, alone, on the same commit; one that then
    passes does not stop the batch, and is written on its own issue as unreliable. A missing scenario
    result by the deadline is a failure; tests not finished by theirs leave the commit untested, and
@@ -384,8 +385,9 @@ class Forgejo:
 
 class LinuxTests:
     """The full Linux tests of a `staging` commit: the Test job of the workflow run GitHub started for
-    its push, read and rerun through gh's login. Each attempt leaves a report of what failed
-    (`linux-test-report-<attempt>`, written by buck2/linux_test.py)."""
+    its push, read and rerun through gh's login. Test waits for the jobs the tests are split into, and
+    each of those leaves a report of what failed (`linux-test-report-<job>-<attempt>`, written by
+    buck2/linux_test.py). A rerun repeats only the jobs that failed."""
 
     def __init__(self, config):
         settings = config.get("tests", {})
@@ -406,15 +408,14 @@ class LinuxTests:
         return next((job["conclusion"] for job in jobs if job["name"] == TEST_JOB), None)
 
     def reports(self, run_id):
-        """Each attempt's report, by attempt; an attempt that left none is absent."""
-        found = {}
+        """Every report of the run's jobs; one that ended without a word left none."""
+        found = []
         artifacts = gh_json(f"repos/{self.repository}/actions/runs/{run_id}/artifacts?per_page=100")["artifacts"]
         for name in sorted({a["name"] for a in artifacts if a["name"].startswith("linux-test-report-")}):
             with tempfile.TemporaryDirectory() as directory:
                 run(["gh", "run", "download", str(run_id), "-R", self.repository, "-n", name, "-D", directory], capture_output=True, text=True)
                 for path in Path(directory).rglob("*.json"):
-                    report = json.loads(path.read_text())
-                    found[report["attempt"]] = report
+                    found.append(json.loads(path.read_text()))
         return found
 
     def rerun(self, run_id):
@@ -454,21 +455,24 @@ MAX_ATTEMPTS = 3
 
 
 def judge(attempt, conclusion, reports):
-    """What a finished attempt of the tests means, from every attempt's report. A target counts as
+    """What a finished attempt of the tests means, from every job's report of it and of the earlier
+    ones. A job that passed before is not in a rerun, and has no report of it. A target counts as
     failing once it has failed twice; one that failed and later passed is unreliable. Returns the
     state (passed, failed or rerun), the failing targets' report entries, and the unreliable ones."""
-    failed = {n: {entry["target"]: entry for entry in report["failed"]} for n, report in reports.items() if n <= attempt}
+    failed = {}
+    for report in (report for report in reports if report["attempt"] <= attempt):
+        for entry in report["failed"]:
+            failed.setdefault(report["attempt"], {}).setdefault(entry["target"], {**entry, "jobs": []})["jobs"].append(report["shard"])
     if conclusion == "success":
         failed[attempt] = {}
     latest = failed.get(attempt, {})
-    # Attempts whose tests ran to the end, so a target they do not name passed.
-    ran = {n for n, report in reports.items() if report["stage"] == "tests" and (report["passed"] or report["failed"])}
-    if conclusion == "success":
-        ran.add(attempt)
+    # The jobs whose tests ran to the end, by attempt: a target of theirs that nobody names passed.
+    ran = [(r["attempt"], r["shard"]) for r in reports if r["stage"] == "tests" and (r["passed"] or r["failed"])]
     unreliable = {}
     for n in sorted(failed):
         for target, entry in failed[n].items():
-            if any(later > n and target not in failed[later] for later in ran if later in failed):
+            if (conclusion == "success" and n < attempt) or any(
+                    n < later <= attempt and job in entry["jobs"] and target not in failed.get(later, {}) for later, job in ran):
                 unreliable[target] = {**entry, "attempt": n}
     result = {"failed": [], "unreliable": [unreliable[target] for target in sorted(unreliable)]}
     if conclusion == "success":

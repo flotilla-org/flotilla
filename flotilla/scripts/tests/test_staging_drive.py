@@ -72,7 +72,7 @@ class FourBatches(Rehearsed):
         self.assertEqual(len(self.comments(2)), 1)
         self.assertIn(again["commit"], self.comments(2)[0])
 
-    # A failure nothing in the batch can affect is asked of main alone. Main fails too: nobody is
+    # A failure below what the batch changes, which nothing in it can affect, is asked of main alone. Main fails too: nobody is
     # held, the same batch is not tried again, and the pull request that mends main gets through.
     def test_a_batch_on_a_broken_main(self):
         staging_rehearsal.main_broken(self.lane)
@@ -81,6 +81,19 @@ class FourBatches(Rehearsed):
                          [("batch", [1], False), ("batch", [], False), ("batch", [1, 2], True)])
         self.assertEqual([r["held"] for r in self.lane.records() if r["kind"] == "hold"], [[], []])
         self.assertEqual(self.comments(1), [])
+
+
+class SplitIntoJobs(Rehearsed):
+    # The tests run in several jobs (#5292), and two fail, each for another pull request. The rerun
+    # repeats those two jobs alone, each only its own failure; the lane reads both their reports, so
+    # it holds both pull requests in the end, and the one neither names merges.
+    def test_failures_in_two_jobs_are_both_seen(self):
+        staging_rehearsal.two_jobs_fail(self.lane)
+        first = self.lane.actions.all_runs(STAGING)[0]
+        self.assertEqual(first["tested"], {"1": ["root//alpha:check", "root//beta:check", "root//gamma:check"], "2": ["root//beta:check", "root//gamma:check"]})
+        self.assertEqual([len(jobs) for jobs in first["jobs"].values()], [3, 2])
+        self.assertEqual([(e["target"], e["pulls"]) for e in self.lane.records()[0]["tests"]["failed"]], [("root//beta:check", [2]), ("root//gamma:check", [3])])
+        self.assertEqual((self.lane.merged, set(self.lane.holds()["suspects"])), ({1}, {"2", "3"}))
 
 
 class WithAStack(unittest.TestCase):
@@ -238,37 +251,45 @@ class MainAsked(unittest.TestCase):
 
 
 class Judged(unittest.TestCase):
-    # Over any history of a commit's attempts: judging ends within three; a target that fails every
-    # time never passes, and is named; one that fails and later passes is always reported; a pass
-    # leaves nothing failing. The generator draws, per attempt, a lost runner, a build that fails
+    # Over any history of a commit's attempts, its targets split into one to three jobs of which a
+    # rerun repeats those that failed: judging ends within three; a target that fails every time
+    # never passes, and is named; one that fails and later passes is always reported, whatever the
+    # other jobs do; a pass leaves nothing failing. Draws, per job, a lost runner, a build that fails
     # (before any test runs), or tests, over targets that fail always, once or never.
     def test_every_history_ends_and_hides_nothing(self):
         draw = random.Random(5207)
         for _ in range(3000):
             always = set(draw.sample("abcd", draw.randint(0, 2)))
             once = {t: draw.randint(1, 3) for t in "abcd" if t not in always and draw.random() < 0.4}
-            reports, scope, seen = {}, None, []
+            count = draw.randint(1, 3)
+            jobs = {str(n): set("abcd"[n::count]) for n in range(count)}  # those still to pass, and what each is to run
+            reports, failed_once, mended = [], set(), set()
             for attempt in range(1, 10):
-                failing = {t for t in "abcd" if t in always or once.get(t) == attempt}
-                kind = draw.choices(["lost", "build", "tests"], [1, 1, 4])[0]
-                named = set()
-                if kind != "lost":
-                    named = failing if scope is None or kind == "build" else failing & scope
-                    reports[attempt] = {"attempt": attempt, "stage": kind if named else "tests", "passed": not named,
-                                        "failed": [{"target": t} for t in sorted(named)]}
-                seen.append(named)
-                verdict = drive.judge(attempt, "success" if kind != "lost" and not named else "failure", reports)
+                latest = set()
+                for job, scope in list(jobs.items()):
+                    failing = {t for t in scope if t in always or once.get(t) == attempt}
+                    kind = draw.choices(["lost", "build", "tests"], [1, 1, 4])[0]
+                    if kind == "lost":
+                        continue
+                    reports.append({"shard": job, "attempt": attempt, "stage": kind if failing else "tests", "passed": not failing,
+                                    "failed": [{"target": t} for t in sorted(failing)]})
+                    if kind == "tests" or not failing:
+                        mended |= failed_once & (scope - failing)
+                    if not failing:
+                        del jobs[job]
+                    elif kind == "tests":
+                        jobs[job] = failing
+                    latest |= failing
+                failed_once |= latest
+                draw.shuffle(reports)
+                verdict = drive.judge(attempt, "failure" if jobs else "success", reports)
                 if verdict["state"] != "rerun":
                     break
-                scope = named if named and kind == "tests" else scope
             self.assertLessEqual(attempt, 3)
+            self.assertEqual(verdict["state"], "failed" if jobs else "passed")
             failed = {entry["target"] for entry in verdict["failed"]}
-            unreliable = {entry["target"] for entry in verdict["unreliable"]}
-            if verdict["state"] == "passed":
-                self.assertEqual((failed, unreliable), (set(), set().union(*seen)))
-            elif named:
-                self.assertTrue(failed and failed <= named)
-            self.assertFalse(failed & unreliable)
+            self.assertEqual({entry["target"] for entry in verdict["unreliable"]}, mended)
+            self.assertTrue(failed <= latest and bool(failed) == bool(latest), (failed, latest))
 
 
 class Green(unittest.TestCase):

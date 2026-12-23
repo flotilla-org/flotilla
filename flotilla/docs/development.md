@@ -27,12 +27,10 @@ To run `Test` on the pull request itself, add the `ci:full` label, then push aga
 re-run all jobs: the label starts no run. `main` runs `Test` only for a tree that no
 passing batch had.
 
-`Test` covers the targets that depend on a changed file (Buck's
-`rdeps` over the file's owners). A change to Buck's configuration, `.cargo/`,
-the toolchains, `buck2/` or `third-party/` selects every target; a changed
-`<project>/BUCK` selects every target above that project. A batch is
-compared with the main commit it was made from, and a push to main with the previous
-commit.
+`Test` covers the targets whose Buck hash the change alters, and those above them
+(`buck2/affected_tests.py`, which says what selects every target). A batch is
+compared with the main commit it was made from, and a push to main with what main held
+before it.
 
 `ci/affected/selection.py` still decides which projects' own workflows run
 (`select-project.sh`), and coverage reads flotilla's packages from it.

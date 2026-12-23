@@ -280,7 +280,10 @@ buck2/platform_tests.py macos --base origin/main   # what the macOS job would ru
 buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit
 ```
 
-- **Test**: the select job splits the tests a change can affect into jobs that run side by
+- **Test**: the Linux tests run once per staging batch, not on a pull request unless it is
+  labelled `ci:full`. `linux_test.py` decides that, says against what commit, and reports which
+  targets failed and which of the batch's pull requests can affect them
+  (`flotilla/docs/staging-lane.md`, "The Linux tests"). When they run, the select job splits the tests a change can affect into jobs that run side by
   side, each building only what its own tests need, and `Test`, the required check, passes when
   all of them have ("The Linux test jobs" below).
 - **Format**: `<pkg>-rustfmt`'s `[check]` runs the stable toolchain's rustfmt over the crate's
@@ -296,9 +299,6 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   `lint.py graph` (in the generated files job) fails when one does. A library is linted twice,
   alone and with its unit tests: only the first reports code that nothing but a test uses
   (`dead_code`, unused imports) and code under `cfg(not(test))`.
-- **Linux tests**: `linux_test.py` decides whether the Test job runs (once per staging batch;
-  `flotilla/docs/staging-lane.md`, "The Linux tests"), against what, and reports which targets
-  failed and which of the batch's pull requests can affect them.
 - **Doctests**: a library with doctests (a code block in its sources) has `doctests = True`;
   `buck2 test` of the library runs them, and `affected_tests.py` selects it.
 - **Feature variants**: a crate built with other features than the tree's resolution is a
@@ -320,7 +320,7 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
 A job's expected time is its tests' plus the building they need, which its tests share, over four
 cores, so tests over one expensive library stay together. It takes the fewest jobs that each end
 within 15 minutes of building and testing (`GOAL`), at most 6 (`MAX_SHARDS`), so a small change
-runs in one. A pull request, a push to main and a manual run all split the same way. The select
+runs in one. A staging batch, a pull request, a push to main and a manual run all split the same way. The select
 job's summary shows the split. With the `ci:full` label a pull request runs every Linux test,
 which a change to the split itself wants: it alters no target, so it selects none.
 
@@ -338,7 +338,8 @@ which a change to the split itself wants: it alters no target, so it selects non
 - **Targets no test needs** (examples, release variants) are built by one of the jobs.
 
 `Test` fails when a test job failed, was cancelled or never started. GitHub's "Re-run failed
-jobs" reruns those and `Test` alone, on the same split. The jobs are named
+jobs" reruns those and `Test` alone, on the same split; for a staging batch, a job then runs
+only the tests that failed in it. The jobs are named
 `Buck2: tests <n> (<projects>)`, and `<n>`'s targets are in the run's `linux-test-plan` artifact.
 To list the ones that did not pass:
 
@@ -443,7 +444,7 @@ directory, and its server runs in the build's container. CI's Linux test jobs, w
 shared cache (below), restore main's from GitHub's Actions cache (keyed by the salt) to `/mnt`
 and save none, as the repository's caches share 10 GB, and build only the targets the change can
 affect (`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
-manual run the `Buck2: action cache` job, which nothing waits for, builds `//...`, saves the next
+manual run (not `staging`, which reads main's) the `Buck2: action cache` job, which nothing waits for, builds `//...`, saves the next
 one when it passes and drops the older ones on its ref. The test jobs install different system
 packages and share one cache, so its salt names what installing all of them would give
 (`packages` of `buck2/action-cache`). CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most

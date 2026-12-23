@@ -199,6 +199,8 @@ def targets():
             "//:.github/workflows/buck2.yml",
             "//buck2:affected_tests.py",
             "//buck2:linux_test.py",
+            "//buck2:test_shards.py",
+            "//buck2:timing.py",
         ],
         env = {"FAKE_FORGE": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)"},
         target_compatible_with = ["prelude//os:linux"],

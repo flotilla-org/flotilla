@@ -10,8 +10,8 @@ stand-in GitHub (github_stand_in.py) for its pull requests instead.
 Three things are stood in for, each at the edge of the process that calls it:
 
 - GitHub Actions (`Actions`): for each push to `staging` or `main` it runs the steps of buck2.yml's
-  own select and Test jobs that decide, build and test, read from the workflow file, in a fresh
-  clone. `gh` (a script on PATH) reads its runs and asks for reruns.
+  own select, test and Test jobs that decide, split, build and test, read from the workflow file, in
+  a fresh clone. `gh` (a script on PATH) reads its runs and asks for reruns.
 - the lane hosts and the build host's Docker (`build-generation`, `publish` and `ssh`): a trial
   passes unless the commit holds a file named `trial-breaks`.
 - GitHub's side of a merge: after each pass, what the forge merged is squashed onto `main`, one
@@ -42,11 +42,12 @@ TREE = FLOTILLA.parent
 WORKFLOW = TREE / ".github" / "workflows" / "buck2.yml"
 REPOSITORY = "flotilla-org/flotilla"
 STAGING, MAIN = "refs/heads/staging", "refs/heads/main"
-PROJECTS = ("alpha", "beta", "gamma", "delta")
+PROJECTS = ("alpha", "beta", "gamma", "delta", "above")
 
 BUCKCONFIG = """
 [cells]
 root = .
+toolchains = toolchains
 [cell_aliases]
 prelude = root
 [build]
@@ -89,12 +90,17 @@ generated = rule(impl = _generated, attrs = {"src": attrs.source()})
 PROJECT_BUCK = """
 load("//platforms:defs.bzl", "generated", "script_test")
 script_test(name = "check", script = "check.sh", srcs = ["value"])
-generated(name = "out", src = "input")
+generated(name = "out", src = "input", visibility = ["PUBLIC"])
+"""
+# Its test needs what delta generates.
+ABOVE_BUCK = """
+load("//platforms:defs.bzl", "script_test")
+script_test(name = "check", script = "check.sh", srcs = ["value", "//delta:out"])
 """
 
 # `gh`, as far as the lane and the workflow use it: Actions' state, read from files.
 GH = r'''#!/usr/bin/env python3
-import json, os, re, shutil, sys
+import io, json, os, re, shutil, sys, zipfile
 from pathlib import Path
 state, args = Path(os.environ["REHEARSAL_ACTIONS"]), sys.argv[1:]
 runs = [json.loads(p.read_text()) for p in sorted(state.glob("run-*.json"))]
@@ -105,6 +111,15 @@ def stand_in():
     os.execv(sys.executable, [sys.executable, os.environ["REHEARSAL_GITHUB"], *args])
 if args[0] == "pr": stand_in()
 path = args[-1]
+if "/actions/artifacts" in path:  # the times earlier runs recorded, which split the tests
+    times = state / "times.json"
+    if path.endswith("/zip"):
+        archive = io.BytesIO()
+        with zipfile.ZipFile(archive, "w") as file: file.write(times, "times.json")
+        sys.stdout.buffer.write(archive.getvalue())
+    else:
+        print(json.dumps({"artifacts": [{"id": 1, "created_at": "", "expired": False, "workflow_run": {"repository_id": 1, "head_repository_id": 1}}] * times.exists()}))
+    sys.exit()
 if "POST" in args:
     run = next(r for r in runs if r["id"] == int(re.search(r"/actions/runs/(\d+)/rerun-failed-jobs$", path)[1]))
     if run["status"] != "completed": sys.exit("gh: This workflow is already running (HTTP 403)")
@@ -160,7 +175,8 @@ def step(job, identity):
 
 
 class Actions(threading.Thread):
-    """GitHub Actions for one repository: runs the select and Test jobs' own steps per push."""
+    """GitHub Actions for one repository: runs the own steps of the select job, the test jobs it
+    splits the tests into and Test, per push; a rerun repeats the jobs that failed, and Test."""
 
     def __init__(self, rehearsal):
         super().__init__(daemon=True)
@@ -168,7 +184,7 @@ class Actions(threading.Thread):
         self.state.mkdir()
         self.queue, self.stopping, self.failure = [], False, None
         self.seen = rehearsal.origin("rev-parse", STAGING)
-        self.runs = 0
+        self.runs, self.plans = 0, {}
         self.lose_runners = 0  # how many of the next attempts end without a word
 
     def write(self, run):
@@ -214,46 +230,57 @@ class Actions(threading.Thread):
             subprocess.run(["git", "clone", "-q", self.rehearsal.origin_path, clone], check=True, env=environment)
             subprocess.run(["git", "-C", clone, "checkout", "-q", "--detach", run["head_sha"]], check=True, env=environment)
 
-            def perform(job, identity, **extra):
+            def perform(job, identity, temp=temp, **extra):
                 outputs = temp / f"outputs-{job}-{identity}"
                 outputs.touch()
                 with open(self.rehearsal.root / f"run-{name}.log", "a") as log:
                     done = subprocess.run(["bash", "-e", "-c", step(job, identity)], cwd=clone, stdout=log, stderr=subprocess.STDOUT,
-                                          env={**environment, "GITHUB_OUTPUT": str(outputs), **extra})
+                                          env={**environment, "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(outputs), **extra})
                 return done.returncode == 0, dict(line.split("=", 1) for line in outputs.read_text().splitlines())
 
             where = f"{'staging' if run['ref'] == STAGING else 'main'} {run['head_sha'][:12]}, attempt {run['run_attempt']}"
-            ok, selected = perform("select", "base")
-            report, tested = temp / "linux-test-report.json", ""
-            if ok and selected["test"] == "true" and run["ref"] == STAGING and run["run_attempt"] == 1 \
+            plan, tested = self.rehearsal.root / f"plan-{run['id']}", ""
+            if run["run_attempt"] == 1:  # it passed, so a rerun does not repeat it
+                ok, selected = perform("select", "base")
+                if ok and selected["test"] == "true":
+                    ok, split = perform("select", "shards", BASE=selected["base"])
+                    selected |= split
+                    shutil.copytree(temp / "linux-test-plan", plan)
+                if not ok:
+                    raise AssertionError(f"the select job failed: {(self.rehearsal.root / f'run-{name}.log').read_text()}")
+                self.plans[run["id"]] = selected, {shard["id"]: False for shard in json.loads(selected.get("shards", "[]"))}
+            selected, passed = self.plans[run["id"]]
+            if selected["test"] == "true" and run["ref"] == STAGING and run["run_attempt"] == 1 \
                     and '"targets"' not in self.rehearsal.origin("log", "-1", "--format=%B", sha):  # main alone has no trial
                 deadline = time.monotonic() + 15
                 while not (meeting / f"trial-{sha}").exists() and time.monotonic() < deadline:
                     time.sleep(0.05)
                 if (meeting / f"trial-{sha}").exists():
                     (meeting / f"tests-{sha}-saw-trial").touch()
-            if ok and selected["test"] == "false":
+            if selected["test"] == "false":
                 run["conclusion"] = "skipped"
-            elif ok and run["ref"] == STAGING and self.lose_runners:
-                self.lose_runners -= 1
-                ok = False
-            elif ok:
-                earlier = self.state / "artifacts" / str(run["id"])
-                if run["run_attempt"] > 1 and earlier.is_dir():
-                    shutil.copytree(earlier, temp / "linux-test-reports")
-                ok, planned = perform("build-test", "select", base=selected["base"])
-                if ok and planned["build"] != "0":
-                    ok, _ = perform("build-test", "build", BUILD=planned["build"])
-                if ok and planned["count"] != "0":
-                    ok, _ = perform("build-test", "test")
-                tests = (temp / "tests.txt").read_text().split()
-                tested = f" (against {selected['base'][:12]}, build {planned['build']}, tests: {' '.join(tests) or 'none'})"
-                run["tested"] = {**run.get("tested", {}), str(run["run_attempt"]): tests}
-            run["conclusion"] = run["conclusion"] or ("success" if ok else "failure")
-            if report.exists() and run["ref"] == STAGING:
-                artifact = self.state / "artifacts" / str(run["id"]) / f"linux-test-report-{run['run_attempt']}"
-                artifact.mkdir(parents=True)
-                shutil.copy(report, artifact)
+            else:
+                lost = run["ref"] == STAGING and self.lose_runners > 0
+                self.lose_runners -= lost
+                jobs = {}
+                for shard in [] if lost else [shard for shard, ended in passed.items() if not ended]:
+                    own, artifacts = temp / f"job-{shard}", self.state / "artifacts" / str(run["id"])
+                    shutil.copytree(plan, own / "linux-test-plan")
+                    for earlier in artifacts.glob(f"linux-test-report-{shard}-*") if run["run_attempt"] > 1 else []:
+                        shutil.copytree(earlier, own / "linux-test-reports" / earlier.name)
+                    given = {"temp": own, "SHARD": str(shard), "SPLIT": selected["attempt"], "GITHUB_ENV": str(own / "env")}
+                    passed[shard] = perform("tests", "build", **given)[0] and perform("tests", "test", **given)[0]
+                    jobs[shard] = (own / "shard" / "tests.txt").read_text().split()
+                    report = own / "linux-test-report.json"
+                    if report.exists() and run["ref"] == STAGING:
+                        artifact = artifacts / f"linux-test-report-{shard}-{run['run_attempt']}"
+                        artifact.mkdir(parents=True)
+                        shutil.copy(report, artifact)
+                ok, _ = perform("build-test", "passed", SELECT="success", SHARDS=selected["shards"], TESTS="success" if all(passed.values()) else "failure")
+                run["conclusion"] = "success" if ok else "failure"
+                tested = f" (against {selected['base'][:12]}, " + ("; ".join(f"job {shard}: {' '.join(tests) or 'no test'}" for shard, tests in jobs.items()) or "no job") + ")"
+                run["tested"] = {**run.get("tested", {}), str(run["run_attempt"]): sorted(test for tests in jobs.values() for test in tests)}
+                run["jobs"] = {**run.get("jobs", {}), str(run["run_attempt"]): list(jobs)}
             self.rehearsal.say(f"actions: Test on {where}: {run['conclusion']}{tested}")
             if (clone / "buck-out").exists():
                 subprocess.run(["buck2", "kill"], cwd=clone, env=environment, capture_output=True, check=True)
@@ -336,17 +363,18 @@ class Rehearsal:
             target = self.work / path
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(text)
+            target.chmod(0o755 if text.startswith("#!") else 0o644)
         self.git("add", "-A")
         self.git("commit", "-q", "-m", message)
         return self.git("rev-parse", "HEAD")
 
     def seed(self):
-        files = {".buckconfig": BUCKCONFIG, ".buckroot": "", "prelude.bzl": "", "platforms/defs.bzl": RULES, ".gitignore": "buck-out\n",
+        files = {".buckconfig": BUCKCONFIG, ".buckroot": "", "prelude.bzl": "", "platforms/defs.bzl": RULES, "toolchains/BUCK": "", ".gitignore": "buck-out\n",
                  "platforms/BUCK": 'load(":defs.bzl", "host")\nhost(name = "host", visibility = ["PUBLIC"])\n'}
-        for name in ("affected_tests.py", "linux_test.py"):
+        for name in ("affected_tests.py", "linux_test.py", "test_shards.py", "timing.py"):
             files[f"buck2/{name}"] = (TREE / "buck2" / name).read_text()
         for project in PROJECTS:
-            files |= {f"{project}/BUCK": PROJECT_BUCK, f"{project}/value": "good\n", f"{project}/input": "fine\n",
+            files |= {f"{project}/BUCK": ABOVE_BUCK if project == "above" else PROJECT_BUCK, f"{project}/value": "good\n", f"{project}/input": "fine\n",
                       f"{project}/check.sh": f"if [[ {project} == gamma ]] && rm {self.flaky} 2>/dev/null; then echo 'test gamma::sometimes ... FAILED'; exit 1; fi\n"
                                              f"grep -q good {project}/value || {{ echo 'test {project}::value_is_good ... FAILED'; exit 1; }}\n"}
         self.commit("the tree", files)
@@ -476,6 +504,10 @@ class Rehearsal:
         """Whether the commit's trial and its tests each saw the other running."""
         return all((self.meeting / saw).exists() for saw in (f"trial-{commit}-saw-tests", f"tests-{commit}-saw-trial"))
 
+    def measured(self, tests):
+        """What earlier runs recorded of these tests, in seconds: the split goes by it."""
+        (self.root / "actions" / "times.json").write_text(json.dumps({"tests": tests, "builds": {}}))
+
     def trial_outlasts(self, attempt):
         """From now on a trial ends only once this attempt of the commit's tests has started."""
         (self.meeting / "trial-outlasts-attempt").write_text(str(attempt))
@@ -509,12 +541,23 @@ def fails_once(lane):
 def main_broken(lane):
     """A batch on a main that is itself broken: nobody is held, and the fix gets through."""
     lane.push_main("delta breaks", {"delta/input": "broken\n"})
-    lane.open_pull("alpha two", {"alpha/value": "good two\n"})
-    lane.lane()  # the batch fails to build what none of it touches
+    lane.open_pull("above two", {"above/value": "good two\n"})
+    lane.lane()  # the batch fails to build what its test needs and none of it touches
     lane.lane()  # main alone fails too
     lane.lane()  # the same batch is not tried again
     lane.open_pull("delta mended", {"delta/input": "mended\n"})
     lane.lane()
+
+
+def two_jobs_fail(lane):
+    """A batch whose tests are split into jobs, two of which fail, each for another pull request: the
+    rerun repeats those two alone, and the lane puts their reports together."""
+    lane.measured({f"root//{project}:check": 3600.0 for project in PROJECTS})
+    lane.open_pull("alpha two", {"alpha/value": "good two\n"})
+    lane.open_pull("beta breaks", {"beta/value": "bad\n"})
+    lane.open_pull("gamma breaks", {"gamma/value": "bad\n"})
+    for _ in range(4):
+        lane.lane()
 
 
 def stack(lane):
@@ -526,7 +569,7 @@ def stack(lane):
     lane.lane()
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken, stack)}
+SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken, two_jobs_fail, stack)}
 
 
 def show(name):
@@ -539,6 +582,6 @@ def show(name):
 
 
 if __name__ == "__main__":
-    with concurrent.futures.ThreadPoolExecutor(5) as pool:
+    with concurrent.futures.ThreadPoolExecutor(6) as pool:
         for text in pool.map(show, sys.argv[1:] or SCENARIOS):
             print(text, end="\n\n", flush=True)

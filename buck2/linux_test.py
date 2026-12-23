@@ -1,33 +1,35 @@
 #!/usr/bin/env python3
-"""The Linux Test job's decisions and its report (#5207); buck2.yml runs each part.
+"""When the Linux tests run, and what failed in them (#5207); buck2.yml runs each part.
 
-    buck2/linux_test.py gate                          # does Test run for this event, and against what
-    buck2/linux_test.py plan --base REV --out DIR [--reports DIR]    # what it builds and tests
+    buck2/linux_test.py gate                          # do they run for this event, and against what
+    buck2/linux_test.py asked --out DIR               # the targets a batch names, if it names some
+    buck2/linux_test.py again --shard DIR --reports DIR --since N    # on a rerun, only what failed
     buck2/linux_test.py run build|tests --report FILE -- ARG...      # buck2 build|test ARG..., reported
 
 The full Linux tests run once per staging batch (flotilla/docs/staging-lane.md):
 
-- **A pull request** skips Test unless it is labelled `ci:full`.
+- **A pull request** skips them unless it is labelled `ci:full`.
 - **A push to `staging`** tests a batch against the main commit its own message names (the
   `Staging-Batch:` trailer), never against the previous push: that may be a batch that failed,
   whose changes this one still carries. A batch that names `targets` is main alone, asked whether
   those fail there too: it runs only them. A batch of no pull request is main's own tree: nothing.
-- **A push to `main`** skips Test when its tree is identical to a batch whose Test passed. Otherwise
+- **A push to `main`** skips them when its tree is identical to a batch whose Test passed. Otherwise
   it is measured from what `main` held before the push: a stack lands as one push of several commits.
-- Anything else, and any question that cannot be answered, runs Test.
+- Anything else, and any question that cannot be answered, runs them.
 
-`gate` writes `base` and `test` to $GITHUB_OUTPUT. When Test is skipped it leaves a notice titled
-"Test skipped on purpose" on its own check run. A job GitHub skipped because an earlier one failed
-has the same `skipped` conclusion; the notice is how the staging lane tells the two apart.
+`gate` writes `base`, `test` and `attempt` (the run's) to $GITHUB_OUTPUT. When it skips them it
+leaves a notice titled "Test skipped on purpose" on its own check run. A job GitHub skipped because
+an earlier one failed has the same `skipped` conclusion; the notice is how the staging lane tells
+the two apart.
 
-`plan` writes DIR/targets.txt and DIR/tests.txt, and `build` (`all`, or how many targets), `count`
-(how many tests) and `scope` to $GITHUB_OUTPUT. A rerun of a batch's job, given the earlier
-attempts' reports in --reports, takes only the tests that failed (`scope=failed`).
+test_shards.py splits the tests into jobs, and each job reports for itself. `again` cuts a rerun
+job's tests.txt down to those that failed in it before, and empties its targets.txt. The reports
+from before attempt `--since`, when the split was made, are of other jobs and are not read.
 
-`run` writes FILE: whether it passed and each target that failed, with the test cases its output
-names and the batch's pull requests that can affect it (Buck's `rdeps` over what each one changed).
-A run that failed without naming a target (a lost runner, a crash) says so by an empty list, or by
-leaving no report at all.
+`run` writes FILE: the job ($SHARD) and attempt, whether it passed, and each target that failed,
+with the test cases its output names and the batch's pull requests that can affect it
+(affected_tests.py over what each one changed). A run that failed without naming a target (a lost
+runner, a crash) says so by an empty list, or by leaving no report at all.
 """
 import argparse
 import json
@@ -54,6 +56,10 @@ def git(*args):
 
 def gh(*args):
     return subprocess.run(["gh", *args], check=True, capture_output=True, text=True).stdout
+
+
+def attempt():
+    return int(os.environ.get("GITHUB_RUN_ATTEMPT", "1"))
 
 
 def output(**values):
@@ -133,45 +139,40 @@ def gate(_args):
     base, skipped = decide(env["EVENT"], env["REF"], env["GITHUB_REPOSITORY"], env.get("PR"), env.get("BASE_REF") or "main", env.get("BEFORE"))
     if skipped:
         print(f"::notice title={CHECK} skipped on purpose::{skipped}")
-    output(base=base, test="false" if skipped else "true")
+    output(base=base, test="false" if skipped else "true", attempt=attempt())
 
 
-def failed_before(reports):
-    """The tests the newest earlier attempt that named any failed, or [] when a full run is due: no
-    attempt named one, or it failed to build, so its tests never ran."""
+def write_lines(path, lines):
+    Path(path).write_text("".join(f"{line}\n" for line in lines), encoding="utf-8")
+
+
+def asked(args):
+    """Whether this commit is main asked about some targets; if so, writes them as the selection."""
+    targets = (trailer("HEAD") or {}).get("targets") if os.environ["REF"] == STAGING else None
+    if targets:
+        # A target only the held pull requests have cannot fail on main.
+        for name, template in (("targets", affected_tests.BUILD), ("tests", affected_tests.TESTS)):
+            write_lines(Path(args.out) / f"{name}.txt", sorted(affected_tests.uquery(template.format("//...")) & set(targets)))
+    print("true" if targets else "false")
+
+
+def failed_before(reports, since):
+    """The tests that failed in the newest attempt of this job that named any, or [] when all of the
+    job is due: no attempt named one, or it failed to build, so its tests never ran."""
     newest = None
-    for path in sorted(Path(reports).rglob("*.json")) if reports and Path(reports).is_dir() else []:
+    for path in sorted(Path(reports).rglob("*.json")) if Path(reports).is_dir() else []:
         report = json.loads(path.read_text(encoding="utf-8"))
-        if report["failed"] and (newest is None or report["attempt"] > newest["attempt"]):
+        if report["failed"] and report["attempt"] >= since and (newest is None or report["attempt"] > newest["attempt"]):
             newest = report
     return [entry["target"] for entry in newest["failed"]] if newest and newest["stage"] == "tests" else []
 
 
-def plan(args):
-    contents = trailer("HEAD") if os.environ["REF"] == STAGING else None
-    asked = (contents or {}).get("targets")
-    again = failed_before(args.reports)
-    scope, build, tests = "selected", None, None
-    if again:
-        scope, build, tests = "failed", [], again
-    elif asked:
-        # A target only the held pull requests have cannot fail on main.
-        scope = "asked"
-        build = sorted(affected_tests.uquery("//...") & set(asked))
-        tests = sorted(affected_tests.uquery(affected_tests.TESTS.format("//...")) & set(asked))
-    else:
-        tests = sorted(affected_tests.affected(args.base, "HEAD", affected_tests.TESTS))
-        if os.environ["EVENT"] == "pull_request":
-            build = sorted(affected_tests.affected(args.base, "HEAD", affected_tests.BUILD))
-    out = Path(args.out)
-    (out / "targets.txt").write_text("".join(f"{t}\n" for t in build or []))
-    (out / "tests.txt").write_text("".join(f"{t}\n" for t in tests))
-    output(build="all" if build is None else len(build), count=len(tests), scope=scope)
-    summary = f"Building {'every target' if build is None else f'{len(build)} targets'} and testing {len(tests)} against {args.base} (scope: {scope})\n"
-    print(summary, end="")
-    if os.environ.get("GITHUB_STEP_SUMMARY"):
-        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as file:
-            file.write(summary)
+def again(args):
+    failed = failed_before(args.reports, args.since)
+    if failed:
+        write_lines(Path(args.shard) / "tests.txt", failed)
+        write_lines(Path(args.shard) / "targets.txt", [])
+        print(f"a rerun: only the {len(failed)} tests that failed")
 
 
 class Reading:
@@ -235,12 +236,13 @@ def affected_by_pull(contents):
         for head in heads:
             merges[head] = (first, commit)
     # One main already holds was merged without a commit, and changes nothing.
-    return {pull["number"]: affected_tests.affected(*merges[pull["head"]], affected_tests.BUILD) if pull["head"] in merges else set()
-            for pull in contents["pulls"]}
+    merged = [pull for pull in contents["pulls"] if pull["head"] in merges]
+    found = affected_tests.affected_by_each([merges[pull["head"]] for pull in merged])
+    return {pull["number"]: set() for pull in contents["pulls"]} | {pull["number"]: targets for pull, targets in zip(merged, found)}
 
 
 def run(args):
-    report = {"attempt": int(os.environ.get("GITHUB_RUN_ATTEMPT", "1")), "stage": args.stage, "passed": False, "failed": []}
+    report = {"shard": os.environ["SHARD"], "attempt": attempt(), "stage": args.stage, "passed": False, "failed": []}
     reading = Reading()
     with tempfile.TemporaryDirectory() as scratch:
         built = os.path.join(scratch, "build-report.json")
@@ -291,10 +293,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
     commands.add_parser("gate")
-    planning = commands.add_parser("plan")
-    planning.add_argument("--base", required=True)
-    planning.add_argument("--out", required=True)
-    planning.add_argument("--reports")
+    commands.add_parser("asked").add_argument("--out", required=True)
+    rerun = commands.add_parser("again")
+    rerun.add_argument("--shard", required=True)
+    rerun.add_argument("--reports", required=True)
+    rerun.add_argument("--since", type=int, required=True)
     running = commands.add_parser("run")
     running.add_argument("stage", choices=["build", "tests"])
     running.add_argument("--report", required=True)
@@ -304,7 +307,7 @@ def main():
         ours, bucks = ours[:ours.index(separator)], ours[ours.index(separator) + 1:]
     args = parser.parse_args(ours)
     args.arguments = bucks
-    return {"gate": gate, "plan": plan, "run": run}[args.command](args)
+    return {"gate": gate, "asked": asked, "again": again, "run": run}[args.command](args)
 
 
 if __name__ == "__main__":

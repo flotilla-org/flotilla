@@ -42,6 +42,7 @@ jobs:
       macos: ${{ steps.buck.outputs.macos }}
       base: ${{ steps.base.outputs.base }}
       test: ${{ steps.base.outputs.test }}
+      attempt: ${{ steps.base.outputs.attempt }}
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
       shards: ${{ steps.shards.outputs.shards }}
@@ -106,10 +107,8 @@ jobs:
           echo "windows=$windows" | tee -a "$GITHUB_OUTPUT"
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       - name: Install the pinned Rust toolchain
-        if: github.ref != 'refs/heads/staging'
         run: rustc --version
       - run: buck2/fetch-tools.sh
-        if: github.ref != 'refs/heads/staging'
       # Whether the Rust jobs on macOS and Windows have anything to check
       # (buck2/platform_tests.py), configured for that OS from here. On a pull
       # request macOS also needs the ci:macos or ci:full label, or a change
@@ -141,11 +140,14 @@ jobs:
           echo "macos=$macos" | tee -a "$GITHUB_OUTPUT"
       # The Linux tests and targets the change can affect, split into the test
       # jobs by what each took in earlier runs (buck2/test_shards.py, #5292).
-      # With the ci:full label, a pull request's are all of them.
+      # With the ci:full label, a pull request's are all of them. A staging
+      # batch that is main alone names its own.
       - name: Select the Linux tests and split them into jobs
         id: shards
+        if: steps.base.outputs.test == 'true'
         env:
           EVENT: ${{ github.event_name }}
+          REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
           BASE: ${{ steps.base.outputs.base }}
           GH_TOKEN: ${{ github.token }}
@@ -158,14 +160,18 @@ jobs:
             labels=$(gh pr view "$PR" --repo "$GITHUB_REPOSITORY" --json labels --jq '.labels[].name') || labels=''
             if grep -qx 'ci:full' <<< "$labels"; then change=(--all); fi
           fi
-          buck2/affected_tests.py --build "${change[@]}" > "$plan/targets.txt" & targets=$!
-          buck2/affected_tests.py "${change[@]}" > "$plan/tests.txt"
-          wait "$targets"
+          asked=$(python3 buck2/linux_test.py asked --out "$plan")
+          if [ "$asked" = false ]; then
+            buck2/affected_tests.py --build "${change[@]}" > "$plan/targets.txt" & targets=$!
+            buck2/affected_tests.py "${change[@]}" > "$plan/tests.txt"
+            wait "$targets"
+          fi
           echo "Linux: $(wc -l < "$plan/tests.txt") test targets and $(wc -l < "$plan/targets.txt") targets to build against $BASE" | tee -a "$GITHUB_STEP_SUMMARY"
           python3 buck2/test_shards.py times --out "$plan/times.json"
           python3 buck2/test_shards.py plan --tests "$plan/tests.txt" --targets "$plan/targets.txt" \
             --times "$plan/times.json" --out "$plan/plan.json"
       - uses: actions/upload-artifact@v4
+        if: steps.base.outputs.test == 'true'
         with:
           name: linux-test-plan
           path: ${{ runner.temp }}/linux-test-plan
@@ -349,7 +355,7 @@ jobs:
   tests:
     name: 'Buck2: tests ${{ matrix.shard.id }} (${{ matrix.shard.name }})'
     needs: select
-    if: needs.select.outputs.shards != '[]'
+    if: needs.select.outputs.test == 'true' && needs.select.outputs.shards != '[]'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -402,15 +408,37 @@ jobs:
         with:
           name: linux-test-plan
           path: ${{ runner.temp }}/linux-test-plan
+      # A rerun of a staging batch's job tests only what failed in it before,
+      # which its earlier reports name.
+      - name: Read this job's earlier reports
+        if: github.ref == 'refs/heads/staging' && github.run_attempt > 1
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: linux-test-report-${{ matrix.shard.id }}-*
+          path: ${{ runner.temp }}/linux-test-reports
       - name: Build this job's targets
+        id: build
+        env:
+          REF: ${{ github.ref }}
+          SHARD: ${{ matrix.shard.id }}
+          SPLIT: ${{ needs.select.outputs.attempt }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
-          python3 buck2/test_shards.py shard ${{ matrix.shard.id }} --plan "$RUNNER_TEMP/linux-test-plan/plan.json" --out "$RUNNER_TEMP/shard"
+          python3 buck2/test_shards.py shard "$SHARD" --plan "$RUNNER_TEMP/linux-test-plan/plan.json" --out "$RUNNER_TEMP/shard"
+          python3 buck2/linux_test.py again --shard "$RUNNER_TEMP/shard" --reports "$RUNNER_TEMP/linux-test-reports" --since "$SPLIT"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          buck2/cache_guard.py buck2 build @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
+          if [ -s "$RUNNER_TEMP/shard/targets.txt" ]; then
+            buck2/cache_guard.py python3 buck2/linux_test.py run build --report "$RUNNER_TEMP/linux-test-report.json" -- \
+              @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
+          fi
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Run this job's tests
+        id: test
+        env:
+          REF: ${{ github.ref }}
+          SHARD: ${{ matrix.shard.id }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           if [ ! -s "$RUNNER_TEMP/shard/tests.txt" ]; then echo "No tests, only targets to build."; exit 0; fi
@@ -419,7 +447,8 @@ jobs:
           # keep a four-core runner near full without starving hegel's
           # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
           # seed per test, as under Cargo: Buck passes tests no variable itself.
-          buck2/cache_guard.py buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
+          buck2/cache_guard.py python3 buck2/linux_test.py run tests --report "$RUNNER_TEMP/linux-test-report.json" -- \
+            --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
@@ -433,6 +462,16 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --cache --since 0 --log-dir "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      # What failed and which of the batch's pull requests can affect it: the
+      # staging lane reads every job's to rerun, hold or merge.
+      - name: Upload this job's test report
+        if: always() && github.ref == 'refs/heads/staging'
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-test-report-${{ matrix.shard.id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/linux-test-report.json
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Upload the Buck2 event logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -455,18 +494,20 @@ jobs:
         if: ${{ !cancelled() }}
         run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
-  # The required check: passes when the select job and every test job have. It
-  # always runs, as GitHub counts a skipped required check as passed.
+  # The required check: passes when the select job and every test job have.
+  # GitHub counts a skipped required check as passed, so it is skipped only when
+  # the select job passed and said the Linux tests are not due here (#5207).
   build-test:
     name: Test
     needs: [select, tests]
-    if: always()
+    if: ${{ always() && !(needs.select.result == 'success' && needs.select.outputs.test == 'false') }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
     timeout-minutes: 10
     steps:
       - name: Require every test job to have passed
+        id: passed
         env:
           SELECT: ${{ needs.select.result }}
           SHARDS: ${{ needs.select.outputs.shards }}
@@ -510,10 +551,11 @@ jobs:
   # The action cache the test jobs read (buck2/cache.sh, #5069): every target,
   # built from the last one, on each push to main and manual run. One job
   # saves it whole, as the test jobs each build a part and the repository's
-  # caches share 10 GB. Nothing waits for it.
+  # caches share 10 GB. Nothing waits for it. A ref reads main's caches as well
+  # as its own, so the staging batches use this one too and save none.
   action-cache:
     name: 'Buck2: action cache'
-    if: github.event_name != 'pull_request'
+    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/staging'
     runs-on: ubuntu-latest
     permissions:
       contents: read
