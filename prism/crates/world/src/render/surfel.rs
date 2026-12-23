@@ -24,6 +24,14 @@ struct Scratch {
 }
 
 impl Resolver {
+    pub(super) fn refresh_lighting(&mut self, device: &Device, lights: &[BindGroupEntry]) {
+        self.lighting = device.create_bind_group(&BindGroupDescriptor {
+            label: Some("Surfel lighting"),
+            layout: &self.shade.get_bind_group_layout(0),
+            entries: lights,
+        });
+    }
+
     pub fn new(device: &Device, lights: &[BindGroupEntry], paired: bool, raw: bool) -> Self {
         let code = device.create_shader_module(include_wgsl!("surfel.wgsl"));
 

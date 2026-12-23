@@ -65,15 +65,35 @@ fn stationary_observers_receive_surface_changes_without_mesh_uploads(
         Some([0, 255, 0, 255]),
         None,
         Some([0, 0, 0, 255]),
+        Some([0, 0, 255, 255]),
+        None,
     ] {
         if let Some(rgb) = color {
-            queue.write_texture(
-                source.as_image_copy(),
-                &rgb,
-                Default::default(),
-                source.size(),
-            );
-            renderer.display_changed();
+            if rgb == [0, 0, 255, 255] {
+                let replacement = texture(
+                    3,
+                    2,
+                    TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
+                );
+                queue.write_texture(
+                    replacement.as_image_copy(),
+                    &rgb.repeat(6),
+                    TexelCopyBufferLayout {
+                        bytes_per_row: Some(12),
+                        ..Default::default()
+                    },
+                    replacement.size(),
+                );
+                renderer.replace_display(&device, replacement.create_view(&Default::default()));
+            } else {
+                queue.write_texture(
+                    source.as_image_copy(),
+                    &rgb,
+                    Default::default(),
+                    source.size(),
+                );
+                renderer.display_changed();
+            }
         }
         let mut e = device.create_command_encoder(&Default::default());
         let read = buffer(&device, 512, BufferUsages::MAP_READ);
@@ -134,6 +154,10 @@ fn stationary_observers_receive_surface_changes_without_mesh_uploads(
         assert!(samples[2][i][1] > samples[2][i][0], "{samples:?}");
         assert!(samples[4][i][1] < samples[2][i][1], "{samples:?}");
     }
-    assert_eq!(renderer.resolved_reuses(), 4);
+    assert_eq!(samples[5], samples[6]);
+    for pixel in samples[5] {
+        assert!(pixel[2] > pixel[0] && pixel[2] > pixel[1], "{samples:?}");
+    }
+    assert_eq!(renderer.resolved_reuses(), 6);
     Ok(())
 }

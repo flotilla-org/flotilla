@@ -60,3 +60,88 @@ model stays on one device. This lets multiple passes reuse the same
 model buffer, including a separate Studio pass using Geometry::buffer.
 A second device must leave the option off or use fresh model data.
 Device IDs can repeat across independent wgpu instances.
+
+### Live displays
+
+With `surface-map`, create the renderer using `Renderer::with_display`
+or `Renderer::with_display_options`. The host supplies a filterable 2D
+colour texture view on the renderer's device. After writing new pixels
+to the same resource, call `display_changed()` once before drawing the
+next view. For a resized or replaced texture call
+`replace_display(device, view)` between frames instead. This refreshes
+sampling bindings and invalidates previously resolved images for all
+observers. It preserves geometry, pipelines and shadow depth.
+
+A host withdrawing a source must supply cleared pixels or a replacement
+view. It still owns authorisation, producer completion and texture reuse.
+
+### First-use compilation
+
+`Renderer::new` and `Renderer::with_options` build their standard passes
+up front with default options. Keep this policy for a live performance that can switch scenes
+abruptly. For predominantly dry scenes, set
+`RendererOptions.defer_effects` before calling `Renderer::with_options`
+or `Renderer::with_display_options`. Both create lighting layouts and
+groups immediately, including for passes whose pipeline hasn't been used.
+Replacing a surface or updating a light before
+first use therefore takes the normal binding path.
+
+The same pass recipe builds both variants. Only selected single-group
+passes defer compilation, and paired depth variants remain eager.
+A deferred pass keeps its device, shader handles, layout and recipe
+for the renderer's lifetime. The first pipeline access compiles it
+synchronously and subsequent accesses reuse it. Plan for this cost when
+choosing the policy. This doesn't change shader fidelity, resolution,
+or the passes a scene may use.
+
+On Metal, run the first-use and race image comparisons with
+
+```sh
+cargo test --locked -p prism-world --features performance,surface-map --lib -- render::pipeline:: render::race_test:: --ignored --test-threads=1
+```
+
+### Preparing a later scene
+
+A host that knows the next scene can take individual jobs from a
+deferred renderer. For example, an upcoming glass object above water
+can request the following work.
+
+```rust
+use prism_world::Effect;
+
+let upcoming = [Effect::Water, Effect::Glass, Effect::ReflectedGlass];
+let jobs: Vec<_> = upcoming.into_iter()
+    .flat_map(|effect| renderer.pending_pipelines(effect))
+    .collect();
+```
+
+Schedule each job's `prepare()` on the host's existing worker, outside
+render and audio callbacks. Each is one pipeline. This lets the host
+budget work and discard a speculative branch by dropping its remaining
+jobs. Queued jobs hold weak references. A job whose owner disappeared
+returns false. A running job can finish after retirement. Duplicate
+requests share compilation with each other and with drawing. A draw
+that arrives before completion can still wait. Readiness covers the
+pipeline only, excluding textures, uploads and GPU execution.
+
+The Metal race test records which groups were first used during a
+visit, then requests those groups on a fresh renderer before replaying
+the same camera schedule. The host controls ordering and prediction.
+The separate Wheelhouse trial limits speculative scheduling to its replay.
+
+In a local debug Metal run at 1280×720, both camera schedules observed
+facing surfaces, glass, water and reflected glass. Seven pipelines were
+prepared, leaving guide and study untouched. First-frame wall time
+included encoding, submission and waiting for GPU completion.
+
+| Schedule | First use during draw | Worker before draw | First draw after preparation |
+| --- | ---: | ---: | ---: |
+| Single camera | 133.373 ms | 111.045 ms | 21.691 ms |
+| Interleaved cameras | 146.832 ms | 110.978 ms | 33.074 ms |
+
+The host joined the worker before the cut. These isolated timings
+show where the work ran. They do not measure concurrent playback,
+production latency or display intervals. Program and master captures
+on ticks 0, 12, 41 and 69 matched the eager reference byte for byte
+in both modes. Add `--nocapture` to the Metal command above to see
+the first-frame and worker times.

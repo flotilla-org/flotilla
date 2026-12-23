@@ -30,7 +30,7 @@ pub(super) fn projection(camera: Camera, aspect: f32) -> glam::Mat4 {
     p * lh::view::look_at_mat4(camera.eye, camera.target, Vec3::Y)
 }
 
-// Explicit layout only for paired pipelines. Auto layouts are pipeline-exclusive.
+// Explicit layout for paired and deferred pipelines. Auto layouts are pipeline-exclusive.
 // Both variants then consume the same lighting, facing and water bind groups.
 pub(super) fn pipelines(
     d: &Device,
@@ -41,6 +41,26 @@ pub(super) fn pipelines(
     if !enabled {
         return (d.create_render_pipeline(desc), None);
     }
+    let fs = desc.fragment.as_ref().and_then(|f| f.entry_point);
+    let (_, shared) = shared_layout(d, desc.label, lights, fs);
+    let mut paired = RenderPipelineDescriptor {
+        layout: Some(&shared),
+        ..desc.clone()
+    };
+    let forward = d.create_render_pipeline(&paired);
+    paired.depth_stencil.as_mut().unwrap().depth_compare = Some(CompareFunction::GreaterEqual);
+    if fs == Some("sky") {
+        paired.vertex.entry_point = Some("screenFar");
+    }
+    (forward, Some(d.create_render_pipeline(&paired)))
+}
+
+pub(super) fn shared_layout(
+    d: &Device,
+    label: Option<&str>,
+    lights: &[BindGroupEntry],
+    fs: Option<&str>,
+) -> (BindGroupLayout, PipelineLayout) {
     let buffer = |ty| BindingType::Buffer {
         ty,
         has_dynamic_offset: false,
@@ -61,10 +81,7 @@ pub(super) fn pipelines(
         count: None,
     };
     let layout = |entries: &[BindGroupLayoutEntry]| {
-        d.create_bind_group_layout(&BindGroupLayoutDescriptor {
-            label: desc.label,
-            entries,
-        })
+        d.create_bind_group_layout(&BindGroupLayoutDescriptor { label, entries })
     };
     let lighting = layout(
         &lights
@@ -85,7 +102,6 @@ pub(super) fn pipelines(
             })
             .collect::<Vec<_>>(),
     );
-    let fs = desc.fragment.as_ref().and_then(|f| f.entry_point);
     let inputs = match fs {
         Some("shade" | "shadeLake") => Some(layout(&[
             entry(0, filter),
@@ -97,20 +113,11 @@ pub(super) fn pipelines(
     };
     let groups = [Some(&lighting), inputs.as_ref()];
     let shared = d.create_pipeline_layout(&PipelineLayoutDescriptor {
-        label: desc.label,
+        label,
         bind_group_layouts: &groups[..1 + usize::from(inputs.is_some())],
         immediate_size: 0,
     });
-    let mut paired = RenderPipelineDescriptor {
-        layout: Some(&shared),
-        ..desc.clone()
-    };
-    let forward = d.create_render_pipeline(&paired);
-    paired.depth_stencil.as_mut().unwrap().depth_compare = Some(CompareFunction::GreaterEqual);
-    if fs == Some("sky") {
-        paired.vertex.entry_point = Some("screenFar");
-    }
-    (forward, Some(d.create_render_pipeline(&paired)))
+    (lighting, shared)
 }
 
 #[cfg(test)]

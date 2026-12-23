@@ -26,6 +26,8 @@ pub enum MeterScope {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct RendererOptions {
+    /// Compile optional single-group passes on demand or via warmup tickets.
+    pub defer_effects: bool,
     pub depth: crate::DepthPolicy,
     pub geometry: GeometryPolicy,
     pub livery: Livery,
