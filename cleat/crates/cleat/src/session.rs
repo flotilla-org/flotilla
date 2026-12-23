@@ -4854,11 +4854,9 @@ struct PacketClient {
     pending_output: PendingOutput,
     input_reader: ActiveClientReader,
     input_buffer: Vec<u8>,
-    /// A channel open waiting for `admission`, and whether it has a default view.
-    waiting_open: Option<(OpenChannel, bool)>,
+    waiting_open: Option<WaitingOpen>,
     /// Frames that depend on `waiting_open`, or on one another's order.
     deferred_frames: VecDeque<PacketFrame>,
-    admission: crate::output_admission::Admission,
     channels: HashMap<u32, PacketSessionChannel>,
     selectors: Vec<String>,
     screen_activity_stable_ms: Option<u64>,
@@ -4868,6 +4866,14 @@ struct PacketClient {
     /// overflows. Client failures are never daemon-fatal: the client is
     /// reaped (with role release) on the next servicing pass.
     dead: bool,
+}
+
+/// A channel open waiting for output admission. It owns the admission, so an
+/// open that comes to nothing drops the lease it was granted.
+struct WaitingOpen {
+    open: OpenChannel,
+    default_view: bool,
+    admission: crate::output_admission::Admission,
 }
 
 /// One attachment: a client's subscription to one session over a packet
@@ -5013,7 +5019,6 @@ impl PacketClient {
             input_buffer: Vec::new(),
             waiting_open: None,
             deferred_frames: VecDeque::new(),
-            admission: Default::default(),
             channels: HashMap::new(),
             selectors,
             screen_activity_stable_ms,
@@ -5061,7 +5066,7 @@ impl PacketClient {
     /// Whether `frame` has to wait behind a waiting channel open: control frames
     /// keep their order, and a channel's frames follow the one that addresses it.
     fn must_defer(&self, frame: &PacketFrame) -> bool {
-        let opening = self.waiting_open.as_ref().map(|(open, _)| open.channel);
+        let opening = self.waiting_open.as_ref().map(|waiting| waiting.open.channel);
         if opening.is_none() && self.deferred_frames.is_empty() {
             return false;
         }
@@ -5198,14 +5203,14 @@ fn service_packet_clients(
         // A channel open whose verdict has arrived goes first, then the frames
         // deferred behind it. Until then, only frames that depend on neither pass.
         let client = &mut packet_clients[index];
-        let mut resumed = if client.admission.ready() { client.waiting_open.take() } else { None };
+        let mut resumed = client.waiting_open.take_if(|waiting| waiting.admission.ready());
         let mut arrived = std::mem::take(&mut pending);
         pending.append(&mut client.deferred_frames);
         pending.append(&mut arrived);
         loop {
-            let handled = if let Some((open, default_view)) = resumed.take() {
+            let handled = if let Some(waiting) = resumed.take() {
                 let mut updates = Vec::new();
-                open_packet_channel(layout, sessions, packet_clients, index, open, default_view, &mut updates).map(|()| updates)
+                open_packet_channel(layout, sessions, packet_clients, index, waiting, &mut updates).map(|()| updates)
             } else if let Some(frame) = pending.pop_front() {
                 if packet_clients[index].must_defer(&frame) {
                     packet_clients[index].deferred_frames.push_back(frame);
@@ -5352,7 +5357,8 @@ fn handle_packet_frame(
     match (frame.channel, frame.msg_type) {
         (CHANNEL_CONTROL, MSG_CONTROL_OPEN_CHANNEL) => {
             let open = frame.decode::<OpenChannel>().map_err(|err| format!("decode open-channel packet: {err}"))?;
-            open_packet_channel(layout, sessions, packet_clients, index, open, true, &mut updates)?;
+            let requested = WaitingOpen { open, default_view: true, admission: Default::default() };
+            open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         (CHANNEL_CONTROL, crate::packet::MSG_CONTROL_OPEN_ATTACHMENT) => {
             let open = frame.decode::<crate::packet::OpenAttachment>().map_err(|err| format!("decode open-attachment packet: {err}"))?;
@@ -5373,7 +5379,8 @@ fn handle_packet_frame(
                 take: false,
                 identity: open.identity,
             };
-            open_packet_channel(layout, sessions, packet_clients, index, open, false, &mut updates)?;
+            let requested = WaitingOpen { open, default_view: false, admission: Default::default() };
+            open_packet_channel(layout, sessions, packet_clients, index, requested, &mut updates)?;
         }
         (CHANNEL_CONTROL, MSG_CONTROL_CLOSE_CHANNEL) => {
             let close = frame.decode::<CloseChannel>().map_err(|err| format!("decode close-channel packet: {err}"))?;
@@ -5680,10 +5687,10 @@ fn open_packet_channel(
     sessions: &mut HashMap<String, HostedSession>,
     packet_clients: &mut [PacketClient],
     index: usize,
-    open: OpenChannel,
-    default_view: bool,
+    requested: WaitingOpen,
     updates: &mut Vec<DirectoryEntry>,
 ) -> Result<(), String> {
+    let WaitingOpen { mut open, default_view, mut admission } = requested;
     if open.channel == CHANNEL_CONTROL {
         packet_clients[index].enqueue_control(
             MSG_CONTROL_ERROR,
@@ -5694,7 +5701,6 @@ fn open_packet_channel(
     if packet_clients[index].channels.contains_key(&open.channel) {
         return Err("session channel is already open".into());
     }
-    let mut open = open;
     open.identity = normalize_attachment_identity(open.identity);
     let Some(hosted) = sessions.get_mut(&open.session_id) else {
         packet_clients[index].enqueue_control(
@@ -5719,10 +5725,9 @@ fn open_packet_channel(
         return Ok(());
     }
 
-    let PacketClient { admission, output_context, .. } = &mut packet_clients[index];
-    let output_lease = match admission.admit(output_context, layout, &[&open.session_id]) {
+    let output_lease = match admission.admit(&packet_clients[index].output_context, layout, &[&open.session_id]) {
         None => {
-            packet_clients[index].waiting_open = Some((open, default_view));
+            packet_clients[index].waiting_open = Some(WaitingOpen { open, default_view, admission });
             return Ok(());
         }
         Some(Ok(mut leases)) => leases.remove(&open.session_id).flatten(),

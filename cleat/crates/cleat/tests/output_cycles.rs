@@ -33,10 +33,14 @@ impl Session {
         let root = tempfile::tempdir().unwrap();
         let layout = RuntimeLayout::new(root.path().to_owned()).with_daemon(daemon.into()).unwrap();
         let service = SessionService::new(layout.clone());
-        service
+        let session = Self { _root: root, layout, service };
+        session.create(engine);
+        session
+    }
+    fn create(&self, engine: VtEngineKind) {
+        self.service
             .create(Some("same".into()), Some(engine), None, Some(r"printf '\033[1;1H\033[31mrepaint\033[0m'; sleep 60".into()), true)
             .unwrap();
-        Self { _root: root, layout, service }
     }
     fn context(&self) -> String {
         serde_json::json!({"version": 1, "context": {"kind": "session", "source": {
@@ -517,4 +521,31 @@ fn output_admission_keeps_frames_behind_a_waiting_channel_open() {
     assert_eq!(frame.msg_type, cleat::packet::MSG_SESSION_ROLE);
     let terminal = b.service.inspect("same").unwrap().terminal;
     assert_eq!((terminal.cols, terminal.rows), (77, 13));
+}
+
+// A channel open whose session ends while it waits for the coordinator fails
+// and leaves no edge behind, though it was admitted.
+#[test]
+fn output_admission_waiting_open_for_an_ended_session_leaves_no_lease() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let a = Session::new("one");
+    let b = Session::new("two");
+    let (mut packet, head) = b.connect("connect", Some(&a.context()));
+    assert!(head.starts_with("HTTP/1.1 101"), "{head}");
+    let lock = hold_coordinator();
+    open_channel(&mut packet, 1, ChannelRole::Watcher);
+    // The second answer comes a whole pass after the frame was sent.
+    b.service.inspect("same").unwrap();
+    b.service.inspect("same").unwrap();
+    b.service.kill("same").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while b.service.inspect("same").is_ok() {
+        assert!(Instant::now() < deadline, "the session never ended");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    lock.unlock().unwrap();
+    while PacketFrame::read(&mut packet).unwrap().msg_type != MSG_CONTROL_ERROR {}
+    b.create(VtEngineKind::Passthrough);
+    let (_ba, head) = a.connect("watch", Some(&b.context()));
+    assert!(head.starts_with("HTTP/1.1 101"), "the failed open retained an edge: {head}");
 }
