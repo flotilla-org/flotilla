@@ -435,10 +435,9 @@ rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
 directory, and its server runs in the build's container. CI's Linux test jobs, where they have no
-shared cache (below), restore main's
-from GitHub's Actions cache (keyed by the salt) to `/mnt` and save none, as the repository's
-caches share 10 GB, and build only the targets the change can affect
-(`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
+shared cache (below), restore main's from GitHub's Actions cache (keyed by the salt) to `/mnt`
+and save none, as the repository's caches share 10 GB, and build only the targets the change can
+affect (`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
 manual run the `Buck2: action cache` job, which nothing waits for, builds `//...`, saves the next
 one when it passes and drops the older ones on its ref. The test jobs install different system
 packages and share one cache, so its salt names what installing all of them would give
