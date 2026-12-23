@@ -789,7 +789,7 @@ uishell_dispatch_tab_command(String8 name)
   else if(str8_match(name, str8_lit("build_tab"), 0))
   {
     Temp scratch = scratch_begin(0, 0);
-    String8 expr_file_path = rd_file_path_from_eval_string(scratch.arena, uishell_regs()->expr);
+    String8 expr_file_path = rd_file_path_from_expr(scratch.arena, uishell_regs()->expr);
     RD_PanelAddress panel = uishell_regs()->panel;
     if(!rd_panel_exists(panel))
     {
@@ -929,7 +929,7 @@ uishell_dispatch_tab_command(String8 name)
     Temp scratch = scratch_begin(0, 0);
     CFG_Node *tab = rd_cfg_from_view(uishell_regs()->tab);
     String8 expr = rd_expr_from_cfg(tab);
-    String8 full_path = rd_file_path_from_eval_string(scratch.arena, expr);
+    String8 full_path = rd_file_path_from_expr(scratch.arena, expr);
     wm_set_clipboard_text(full_path);
     scratch_end(scratch);
   }
@@ -1702,7 +1702,7 @@ uishell_dispatch_query_command(String8 name)
         }
       }
 
-      RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+      RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
       String8 current_query_cmd_name = cmd->first->string;
       // Adapted from RAD a7163099 (MIT). Embedded repeats restore input focus
       // before initialization, including file-path defaults. Cursor/mark columns
@@ -1801,7 +1801,7 @@ uishell_dispatch_query_command(String8 name)
     }
     else if(!(cmd_kind_info.query_flags & UIShell_QueryFlag_KeepOldInput))
     {
-      RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+      RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
       vs->query_is_open = 0;
       vs->query_string_size = 0;
     }
@@ -1823,7 +1823,7 @@ uishell_dispatch_query_command(String8 name)
     CFG_Node *query = cfg_node_child_from_string_or_alloc(rd_state->cfg, view, str8_lit("query"));
     CFG_Node *input = cfg_node_child_from_string_or_alloc(rd_state->cfg, query, str8_lit("input"));
     cfg_node_new_replace(rd_state->cfg, input, uishell_regs()->string);
-    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
     vs->query_cursor = vs->query_mark = txt_pt(1, uishell_regs()->string.size+1);
     vs->query_string_size = Min(sizeof(vs->query_buffer), uishell_regs()->string.size);
     MemoryCopy(vs->query_buffer, uishell_regs()->string.str, vs->query_string_size);

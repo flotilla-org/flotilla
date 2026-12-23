@@ -197,7 +197,7 @@ uishell_edit_command_diagnostics(B32 native)
   {
     RD_WindowState *ws = &windows[w];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[w][p]));
-    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][p]), 0);
+    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][p]));
     vs->query_is_open = 0;
     uishell_cmd("run_command", .cmd_name = query_commands[c]);
     uishell_edit_drain_commands();
@@ -209,7 +209,7 @@ uishell_edit_command_diagnostics(B32 native)
     String8 other_text[2][2] = {0}, other_command[2][2] = {0};
     for(U64 ow = 0; ow < 2; ow++) for(U64 op = 0; op < 2; op++)
     {
-      other_states[ow][op] = *rd_view_state_from_view(rd_view_address_from_cfg(views[ow][op]), 0);
+      other_states[ow][op] = *rd_view_state_from_view(rd_view_address_from_cfg(views[ow][op]));
       UIShell_RegsScope(.view = rd_view_address_from_cfg(views[ow][op]))
       {
         other_text[ow][op] = push_str8_copy(arena, rd_view_query_input());
@@ -228,7 +228,7 @@ uishell_edit_command_diagnostics(B32 native)
     for(U64 ow = 0; ow < 2; ow++) for(U64 op = 0; op < 2; op++)
     {
       if(ow == w && op == p) { continue; }
-      RD_ViewState *other = rd_view_state_from_view(rd_view_address_from_cfg(views[ow][op]), 0);
+      RD_ViewState *other = rd_view_state_from_view(rd_view_address_from_cfg(views[ow][op]));
       EditCheck(other->query_is_open == other_states[ow][op].query_is_open &&
                 other->contents_are_focused == other_states[ow][op].contents_are_focused);
       EditCheck(other->query_cursor.column == other_states[ow][op].query_cursor.column &&
@@ -265,7 +265,7 @@ uishell_edit_command_diagnostics(B32 native)
     uishell_query_fixture_slot = file ? UIShell_AppRegSlot_FilePath : UIShell_AppRegSlot_String;
     RD_WindowState *ws = &windows[0];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[0][0]));
-    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[0][0]), 0);
+    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[0][0]));
     vs->query_is_open = 0;
     uishell_cmd("update_query", .string = str8_lit("old")); uishell_edit_drain_commands();
     uishell_cmd("push_query", .cmd_name = str8_lit("query_fixture")); uishell_edit_drain_commands();
@@ -301,7 +301,7 @@ uishell_edit_command_diagnostics(B32 native)
     state.key_map = cfg_key_map_from_cfg(arena);
     RD_WindowState *ws = &windows[w];
     uishell_edit_set_window(ws, rd_view_address_from_cfg(views[w][0]));
-    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][0]), 0);
+    RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(views[w][0]));
     vs->query_is_open = 0;
     WM_Event press = {.kind = WM_EventKind_Press, .window = ws->os, .key = WM_Key_K, .modifiers = WM_Modifier_Alt};
     EditCheck(!uishell_route_edit_activation(arena, ws, &press, 0));
@@ -798,7 +798,7 @@ uishell_edit_command_diagnostics(B32 native)
     ui_state_release(windows[w].ui);
   }
   for(RD_ViewState *vs = query_slots[0].first; vs; vs = vs->hash_next)
-  { arena_release(vs->arena); ev_view_release(vs->ev_view); }
+  { arena_release(vs->arena); }
   cfg_state_release(state.cfg);
   arena_release(arena);
   rd_state = saved_rd; cfg_ctx_select(saved_cfg); ui_select_state(saved_ui); wm_clipboard_io = saved_clip;

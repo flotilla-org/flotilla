@@ -37,8 +37,9 @@ rd_icon_kind_from_cfg(CFG_Node *cfg)
   if(str8_match(cfg->string, str8_lit("table"), 0)) { expr_string = str8_zero(); }
   if(expr_string.size != 0)
   {
-    String8 query_name = rd_query_from_eval_string(scratch.arena, expr_string);
-    if(query_name.size != 0)
+    RD_Source source = rd_source_from_expr(scratch.arena, expr_string);
+    String8 query_name = source.name;
+    if(source.kind == WHEELHOUSE_SOURCE_QUERY)
     {
       String8 query_code_name = query_name;
       if(rd_display_from_code_name(query_code_name).size == 0)
@@ -51,7 +52,7 @@ rd_icon_kind_from_cfg(CFG_Node *cfg)
         icon_kind = query_icon_kind;
       }
     }
-    else if(rd_file_path_from_eval_string(scratch.arena, expr_string).size != 0)
+    else if(source.name.size != 0)
     {
       icon_kind = RD_IconKind_FileOutline;
     }
@@ -130,8 +131,9 @@ rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 
     }
     if(expr_string.size != 0)
     {
-      String8 query_name = rd_query_from_eval_string(arena, expr_string);
-      if(query_name.size != 0)
+      RD_Source source = rd_source_from_expr(arena, expr_string);
+      String8 query_name = source.name;
+      if(source.kind == WHEELHOUSE_SOURCE_QUERY)
       {
         String8 query_code_name = query_name;
         String8 query_display_name = rd_display_from_code_name(query_code_name);
@@ -149,7 +151,7 @@ rd_title_fstrs_from_cfg_ex(Arena *arena, CFG_Node *cfg, B32 include_extras, B32 
       }
       else
       {
-        file_path = rd_file_path_from_eval_string(arena, expr_string);
+        file_path = source.name;
         if(file_path.size != 0)
         {
           icon_kind = RD_IconKind_FileOutline;
@@ -1172,7 +1174,6 @@ rd_fstrs_from_code_string(Arena *arena, F32 alpha, B32 indirection_size_change, 
   TXT_Token *tokens_opl = tokens.v+tokens.count;
   S32 indirection_counter = 0;
   indirection_size_change = 0;
-  B32 preceded_by_dot = 0;
   for(TXT_Token *token = tokens.v; token < tokens_opl; token += 1)
   {
     RD_CodeColorSlot token_color_slot = rd_code_color_slot_from_txt_token_kind(token->kind);
@@ -1201,18 +1202,6 @@ rd_fstrs_from_code_string(Arena *arena, F32 alpha, B32 indirection_size_change, 
       case TXT_TokenKind_Identifier:
       case TXT_TokenKind_Keyword:
       {
-        RD_CodeColorSlot lookup_theme_color_slot = RD_CodeColorSlot_CodeDefault;
-        B32 is_called = (token+1 < tokens_opl && token[1].kind == TXT_TokenKind_Symbol && str8_match(str8_substr(string, token[1].range), str8_lit("("), 0));
-        if(!preceded_by_dot)
-        {
-          lookup_theme_color_slot = rd_code_color_slot_from_txt_token_kind_lookup_string(token->kind, token_string, 1, is_called);
-        }
-        if(lookup_theme_color_slot != RD_CodeColorSlot_CodeDefault)
-        {
-          Vec4F32 lookup_color = rd_rgba_from_code_color_slot(lookup_theme_color_slot);
-          F32 lookup_color_mix_t = ui_anim(ui_key_from_stringf(ui_key_zero(), "%S_lookup", token_string), 1.f);
-          token_color_rgba = mix_4f32(token_color_rgba, lookup_color, lookup_color_mix_t);
-        }
         token_color_rgba.w *= alpha;
         DR_FStr fstr =
         {
@@ -1335,14 +1324,6 @@ rd_fstrs_from_code_string(Arena *arena, F32 alpha, B32 indirection_size_change, 
         }
         
       }break;
-    }
-    if(token->kind == TXT_TokenKind_Symbol && str8_match(token_string, str8_lit("."), 0))
-    {
-      preceded_by_dot = 1;
-    }
-    else
-    {
-      preceded_by_dot = 0;
     }
     if(str8_match(token_string, str8_lit("}"), 0)) { indirection_counter -= 1; }
     if(str8_match(token_string, str8_lit("]"), 0)) { indirection_counter -= 1; }

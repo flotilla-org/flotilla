@@ -279,7 +279,7 @@ uishell_list_release(void *state)
 internal UIShell_List *
 uishell_list_from_view(CFG_Node *view)
 {
-  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
   UIShell_List *list = rd_view_user_data(vs, sizeof(UIShell_List));
   if(list->core == 0)
   {
@@ -560,7 +560,7 @@ WH_VIEW_UI_FUNCTION_DEF(watch)
   Rng2F32 rect = ctx->rect;
   Temp scratch = scratch_begin(0, 0);
   CFG_Node *view = rd_cfg_from_view(uishell_regs()->view);
-  RD_ViewState *vs = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(uishell_regs()->view);
   UIShell_List *list = uishell_list_from_view(view);
   UI_ScrollPt2 scroll = rd_view_scroll_pos();
   B32 is_lister = (cfg_node_child_from_string(view, str8_lit("lister")) != &cfg_nil_node);

@@ -18,11 +18,6 @@ uishell_import_fixture_path(Arena *arena, String8 root, String8 relative)
 internal void
 uishell_check_config_directory_roundtrip(Arena *arena, U32 *failures, CFG_State *state)
 {
-  CFG_SchemaTable schemas = {0};
-  schemas.slots_count = 16;
-  schemas.slots = push_array(arena, CFG_SchemaNode *, schemas.slots_count);
-  cfg_schema_table_insert(arena, &schemas, str8_lit("target"),
-                         md_tree_from_string(arena, str8_lit("x: { working_directory: @folder path }"))->first);
   String8 roots[] = {str8_lit("/tmp/project/"), str8_lit("C:/project/")};
   String8 moved_roots[] = {str8_lit("/tmp/moved/"), str8_lit("C:/moved/")};
   for(U64 root_idx = 0; root_idx < ArrayCount(roots); root_idx += 1)
@@ -31,15 +26,15 @@ uishell_check_config_directory_roundtrip(Arena *arena, U32 *failures, CFG_State 
     String8 paths[] = {str8_chop(root, 1), root, str8f(arena, "%Ssub/", root), str8_zero()};
     for(U64 path_idx = 0; path_idx < ArrayCount(paths); path_idx += 1)
     {
-      CFG_Node *target = cfg_node_new(state, &cfg_nil_node, str8_lit("target"));
-      cfg_node_new(state, cfg_node_new(state, target, str8_lit("working_directory")), paths[path_idx]);
+      CFG_Node *target = cfg_node_new(state, &cfg_nil_node, str8_lit("terminal"));
+      cfg_node_new(state, cfg_node_new(state, target, str8_lit("cwd")), paths[path_idx]);
       for(U32 pass_idx = 0; pass_idx < 2; pass_idx += 1)
       {
-        String8 saved = cfg_string_from_tree(arena, &schemas, root, target);
-        CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(arena, state, &schemas, root, saved);
+        String8 saved = cfg_string_from_tree(arena, root, target);
+        CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(arena, state, root, saved);
         UIImportCheck(loaded.count == 1);
         target = loaded.first->v;
-        String8 value = cfg_node_child_from_string(target, str8_lit("working_directory"))->first->string;
+        String8 value = cfg_node_child_from_string(target, str8_lit("cwd"))->first->string;
         if(paths[path_idx].size == 0)
         {
           UIImportCheck(value.size == 0);
@@ -50,9 +45,9 @@ uishell_check_config_directory_roundtrip(Arena *arena, U32 *failures, CFG_State 
         }
         if(path_idx == 1 && pass_idx == 0)
         {
-          CFG_NodePtrList moved = cfg_node_ptr_list_from_string(arena, state, &schemas, moved_roots[root_idx], saved);
+          CFG_NodePtrList moved = cfg_node_ptr_list_from_string(arena, state, moved_roots[root_idx], saved);
           UIImportCheck(moved.count == 1);
-          String8 moved_value = cfg_node_child_from_string(moved.first->v, str8_lit("working_directory"))->first->string;
+          String8 moved_value = cfg_node_child_from_string(moved.first->v, str8_lit("cwd"))->first->string;
           UIImportCheck(path_match_normalized(moved_value, moved_roots[root_idx]));
         }
       }

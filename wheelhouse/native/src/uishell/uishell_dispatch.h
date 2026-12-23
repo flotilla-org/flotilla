@@ -37,7 +37,7 @@ uishell_write_config_data(Arena *arena, String8 dst_path, String8 bucket_name, U
       String8 root_path = str8_chop_last_slash(dst_path);
       str8_list_push(arena, &strings, part == UIShell_ConfigPart_Windows ?
                      uishell_workspace_store_window_text(arena, root_path, child) :
-                     cfg_string_from_tree(arena, rd_state->cfg_schema_table, root_path, child));
+                     cfg_string_from_tree(arena, root_path, child));
     }
     str8_list_push(arena, &strings, extra);
     String8 data = str8_list_join(arena, &strings, 0);
@@ -150,7 +150,7 @@ uishell_dispatch_config_command(String8 name)
     CFG_NodePtrList file_cfg_list = {0};
     if(file_is_okay)
     {
-      file_cfg_list = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, rd_state->cfg_schema_table, str8_chop_last_slash(file_path), file_data);
+      file_cfg_list = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_chop_last_slash(file_path), file_data);
     }
     
     if(file_is_okay)
@@ -427,7 +427,7 @@ uishell_dispatch_file_command(String8 name)
     FileProperties props = properties_from_file_path(path);
     if(props.created != 0)
     {
-      String8 expr = rd_eval_string_from_file_path(scratch.arena, path);
+      String8 expr = rd_expr_from_file_path(scratch.arena, path);
       UIShell_RegsScope(.string = str8_lit("pending"), .expr = expr)
       {
         uishell_push_cmd_current(str8_lit("build_tab"));

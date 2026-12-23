@@ -97,7 +97,7 @@ uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s
   String8 transport = rd_view_setting_from_view(view, str8_lit("agent_transport"));
   String8 host = rd_view_setting_from_view(view, str8_lit("agent_host"));
   B32 agent = endpoint.size != 0 && thread.size != 0;
-  String8 path = agent ? str8_zero() : uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(view)));
+  String8 path = agent ? str8_zero() : rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(view)));
   String8 source = agent ? push_str8f(scratch.arena, "%S %S %S %S", endpoint, thread, transport, host) : path;
   if(!str8_match(source, s->source, 0))
   {
@@ -173,7 +173,7 @@ uishell_agent_document_follow(RD_ViewAddress view, UIShell_AgentDocumentState *s
 internal UIShell_AgentDocumentState *
 uishell_agent_document_state_from_view(RD_ViewAddress view)
 {
-  RD_ViewState *vs = rd_view_state_from_view(view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(view);
   UIShell_AgentDocumentState *s = (UIShell_AgentDocumentState *)rd_view_user_data(vs, sizeof(UIShell_AgentDocumentState));
   vs->release_user_data = uishell_agent_document_release;
   if(!s->initialized)
@@ -189,7 +189,7 @@ internal UIShell_AgentDocumentState *
 uishell_agent_document_state(WH_ViewContext *ctx)
 {
   // The registry's state is the one the tab reads.
-  Assert(wh_view_state(ctx, UIShell_AgentDocumentState) == rd_view_state_from_view(ctx->settings.view, 0)->user_data);
+  Assert(wh_view_state(ctx, UIShell_AgentDocumentState) == rd_view_state_from_view(ctx->settings.view)->user_data);
   return uishell_agent_document_state_from_view(ctx->settings.view);
 }
 

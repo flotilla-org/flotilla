@@ -43,6 +43,7 @@ pub mod settings;
 pub mod sidebar;
 pub mod sidebar_arrangement;
 pub mod slots;
+pub mod source;
 pub mod state;
 pub mod stream;
 pub mod subject_source;

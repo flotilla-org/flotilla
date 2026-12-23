@@ -40,8 +40,8 @@ uishell_cmd_list_push_new(Arena *arena, UIShell_CmdList *cmds, String8 name, UIS
 ////////////////////////////////
 //~ Renderer Registry (uishell/uishell_renderers.h)
 
-#define WH_RENDERER_DECLARE(name, ui, state, content, traits, width, host, expand, placeholder) \
-  {str8_lit_comp(#name), WH_VIEW_UI_FUNCTION_NAME(ui), state, content, expand, placeholder, &rd_view_registrations[WH_RendererIndex_##name]},
+#define WH_RENDERER_DECLARE(name, ui, state, content, traits, width, host, placeholder) \
+  {str8_lit_comp(#name), WH_VIEW_UI_FUNCTION_NAME(ui), state, content, placeholder, &rd_view_registrations[WH_RendererIndex_##name]},
 read_only global WH_Renderer wh_renderers[] =
 {
   WH_RENDERERS(WH_RENDERER_DECLARE)
@@ -226,25 +226,6 @@ wh_visualizer_from_name(String8 name)
   WH_Renderer *renderer = wh_renderer_from_name(name);
   if(rd_state->headless_views || !wh_renderer_has_trait(renderer, RD_ViewTrait_Visualizer)) { renderer = &wh_nil_renderer; }
   return renderer;
-}
-
-// Every config schema by name (wheelhouse-core's settings.rs).
-internal UIShell_NameSchemaInfoArray
-uishell_name_schemas(void)
-{
-  local_persist UIShell_NameSchemaInfo infos[64];
-  local_persist U64 count = 0;
-  if(count == 0)
-  {
-    WheelhouseText name, schema;
-    for(U64 i = 0; wheelhouse_setting_schema(i, &name, &schema); i += 1)
-    {
-      AssertAlways(i < ArrayCount(infos));
-      infos[count++] = (UIShell_NameSchemaInfo){str8((U8 *)name.data, name.len), str8((U8 *)schema.data, schema.len)};
-    }
-  }
-  UIShell_NameSchemaInfoArray result = {infos, count};
-  return result;
 }
 
 #if !defined(RD_APP_VOCAB_INFO_TABLE)
@@ -1026,127 +1007,42 @@ rd_immediate_cfg_from_keyf(char *fmt, ...)
 }
 
 ////////////////////////////////
-//~ rjf: Evaluation Spaces
+//~ View Sources (docs/design/view-sources.md)
 
-//- rjf: asynchronous streamed reads -> hashes from spaces
+internal RD_Source
+rd_source_from_expr(Arena *arena, String8 expr)
+{
+  RD_Source result = {0};
+  U8 *name = push_array_no_zero(arena, U8, expr.size);
+  size_t size = 0;
+  result.kind = wheelhouse_source_read(rd_setting_text(expr), name, expr.size, &size);
+  result.name = str8(name, size);
+  return result;
+}
+
+internal String8
+rd_file_path_from_expr(Arena *arena, String8 expr)
+{
+  RD_Source source = rd_source_from_expr(arena, expr);
+  return source.kind == WHEELHOUSE_SOURCE_FILE || source.kind == WHEELHOUSE_SOURCE_FOLDER ? source.name : str8_zero();
+}
+
+internal String8
+rd_expr_from_file_path(Arena *arena, String8 path)
+{
+  String8 result = {0};
+  result.size = wheelhouse_source_of_file(rd_setting_text(path), 0, 0);
+  result.str = push_array_no_zero(arena, U8, result.size);
+  wheelhouse_source_of_file(rd_setting_text(path), result.str, result.size);
+  return result;
+}
 
 internal C_Key
-rd_key_from_eval_space_range(E_Space space, Rng1U64 range, B32 zero_terminated)
+rd_key_from_source_range(RD_Source source, Rng1U64 range)
 {
   C_Key result = {0};
-  switch(space.kind)
-  {
-    case E_SpaceKind_HashStoreKey:
-    {
-      C_Root root = {space.u64_0};
-      C_ID id = {space.u128};
-      result = c_key_make(root, id);
-    }break;
-    case E_SpaceKind_File:
-    {
-      U64 file_path_string_id = space.u64_0;
-      String8 file_path = e_string_from_id(file_path_string_id);
-      result = fs_key_from_path_range(file_path, range, 0);
-    }break;
-  }
-  return result;
-}
-
-//- rjf: space -> entire range
-
-internal Rng1U64
-rd_whole_range_from_eval_space(E_Space space)
-{
-  Rng1U64 result = {0};
-  switch(space.kind)
-  {
-    case E_SpaceKind_HashStoreKey:
-    {
-      C_Root root = {space.u64_0};
-      C_ID id = {space.u128};
-      C_Key key = c_key_make(root, id);
-      U128 hash = c_hash_from_key(key, 0);
-      Access *access = access_open();
-      {
-        String8 data = c_data_from_hash(access, hash);
-        result = r1u64(0, data.size);
-      }
-      access_close(access);
-    }break;
-    case E_SpaceKind_File:
-    {
-      U64 file_path_string_id = space.u64_0;
-      String8 file_path = e_string_from_id(file_path_string_id);
-      FileProperties props = properties_from_file_path(file_path);
-      result = r1u64(0, props.size);
-    }break;
-  }
-  return result;
-}
-
-////////////////////////////////
-//~ rjf: Evaluation View Visualization & Interaction
-
-//- rjf: eval <-> file path
-
-internal String8
-rd_file_path_from_eval(Arena *arena, E_Eval eval)
-{
-  String8 result = {0};
-  switch(eval.space.kind)
-  {
-    default:{}break;
-    case E_SpaceKind_File:
-    {
-      result = push_str8_copy(arena, e_string_from_id(eval.space.u64_0));
-    }break;
-    case E_SpaceKind_FileSystem:
-    {
-      result = push_str8_copy(arena, e_string_from_id(eval.value.u64));
-    }break;
-  }
-  return result;
-}
-
-internal String8
-rd_file_path_from_eval_string(Arena *arena, String8 string)
-{
-  String8 result = {0};
-  {
-    Temp scratch = scratch_begin(&arena, 1);
-    E_Eval eval = e_eval_from_string(string);
-    result = rd_file_path_from_eval(arena, eval);
-    scratch_end(scratch);
-  }
-  return result;
-}
-
-internal String8
-rd_eval_string_from_file_path(Arena *arena, String8 string)
-{
-  Temp scratch = scratch_begin(&arena, 1);
-  String8 string_escaped = escaped_from_raw_str8(scratch.arena, string);
-  String8 result = push_str8f(arena, "file:\"%S\".data", string_escaped);
-  scratch_end(scratch);
-  return result;
-}
-
-//- rjf: eval -> query
-
-internal String8
-rd_query_from_eval_string(Arena *arena, String8 string)
-{
-  String8 result = {0};
-  {
-    Temp scratch = scratch_begin(&arena, 1);
-    E_Expr *expr = e_parse_from_string(string).expr;
-    if(expr->kind == E_ExprKind_LeafIdentifier &&
-       str8_match(expr->qualifier, str8_lit("query"), 0))
-    {
-      result = expr->string;
-    }
-    scratch_end(scratch);
-  }
+  if(source.kind == WHEELHOUSE_SOURCE_QUERY && str8_match(source.name, str8_lit("output"), 0)) { result = rd_state->shell_output_key; }
+  if(source.kind == WHEELHOUSE_SOURCE_FILE) { result = fs_key_from_path_range(source.name, range, 0); }
   return result;
 }
 
@@ -1154,11 +1050,10 @@ rd_query_from_eval_string(Arena *arena, String8 string)
 //~ rjf: View Functions
 
 internal RD_ViewState *
-rd_view_state_from_view(RD_ViewAddress view, U64 sub_key)
+rd_view_state_from_view(RD_ViewAddress view)
 {
   RD_ViewState *view_state = &rd_nil_view_state;
-  if(sub_key == 0 && rd_state->view_state_last_accessed != 0 && rd_state->view_state_last_accessed != &rd_nil_view_state &&
-     rd_state->view_state_last_accessed->sub_key == 0 &&
+  if(rd_state->view_state_last_accessed != 0 && rd_state->view_state_last_accessed != &rd_nil_view_state &&
      rd_view_address_match(rd_state->view_state_last_accessed->view, view))
   {
     view_state = rd_state->view_state_last_accessed;
@@ -1170,7 +1065,7 @@ rd_view_state_from_view(RD_ViewAddress view, U64 sub_key)
     RD_ViewStateSlot *slot = &rd_state->view_state_slots[slot_idx];
     for(RD_ViewState *v = slot->first; v != 0; v = v->hash_next)
     {
-      if(v->sub_key == sub_key && rd_view_address_match(v->view, view))
+      if(rd_view_address_match(v->view, view))
       {
         view_state = v;
         break;
@@ -1194,19 +1089,14 @@ rd_view_state_from_view(RD_ViewAddress view, U64 sub_key)
     RD_ViewStateSlot *slot = &rd_state->view_state_slots[slot_idx];
     DLLPushBack_NP(slot->first, slot->last, view_state, hash_next, hash_prev);
     view_state->view = view;
-    view_state->sub_key = sub_key;
     view_state->arena = arena_alloc();
     view_state->arena_reset_pos = arena_pos(view_state->arena);
-    view_state->ev_view = ev_view_alloc();
   }
   if(view_state != &rd_nil_view_state)
   {
     view_state->last_frame_index_touched = rd_state->frame_index;
   }
-  if(sub_key == 0)
-  {
-    rd_state->view_state_last_accessed = view_state;
-  }
+  rd_state->view_state_last_accessed = view_state;
   return view_state;
 }
 
@@ -1224,10 +1114,8 @@ rd_view_state_from_view(RD_ViewAddress view, U64 sub_key)
 //   start again when it reopens: a terminal with a session re-attaches.
 // - a View that isn't a Slot, with its owner: the sidebar's with its window,
 //   and an immediate tree's
-//   (command palette, queries, hover evaluation) with that tree, which lives
+//   (command palette, queries) with that tree, which lives
 //   while it is hot (rd_immediate_cfg_from_key).
-// - a visualizer in a watch row (a state with a sub-key), while its row is
-//   built, and never longer than its View.
 // A move that changes a View's address (into another owner, which may give
 // it another key) takes its state along (rd_view_moved), as a keep-previous
 // rebind takes the replaced instance's to the previous instance's address.
@@ -1266,7 +1154,6 @@ rd_view_states_free_released(void)
   {
     next = vs->hash_next;
     if(vs->release_user_data) { vs->release_user_data(vs->user_data); }
-    ev_view_release(vs->ev_view);
     if(vs->held_cmd_arena) { arena_release(vs->held_cmd_arena); }
     for(RD_ArenaExt *ext = vs->first_arena_ext; ext != 0; ext = ext->next)
     {
@@ -1287,7 +1174,6 @@ rd_view_states_release_unowned(void)
     {
       next = vs->hash_next;
       B32 live = rd_view_node_is_live(rd_cfg_from_view(vs->view));
-      if(vs->sub_key != 0 && vs->last_frame_index_touched+2 < rd_state->frame_index) { live = 0; }
       if(!live) { rd_view_state_release(vs); }
     }
   }
@@ -1308,7 +1194,7 @@ rd_view_states_rekey(RD_ViewAddress from, RD_ViewAddress to)
     // The View at `to` already has a state under this sub-key: it keeps it.
     B32 taken = 0;
     for(RD_ViewState *other = to_slot->first; other != 0 && !taken; other = other->hash_next)
-    { taken = other->sub_key == vs->sub_key && rd_view_address_match(other->view, to); }
+    { taken = rd_view_address_match(other->view, to); }
     if(taken) { rd_view_state_release(vs); continue; }
     DLLRemove_NP(from_slot->first, from_slot->last, vs, hash_next, hash_prev);
     vs->view = to;
@@ -1362,14 +1248,8 @@ internal void
 wh_view_ui_direct(WH_Renderer *renderer, RD_ViewAddress view, Rng2F32 rect)
 {
   Temp scratch = scratch_begin(0, 0);
-  RD_ViewState *vs = rd_view_state_from_view(view, 0);
+  RD_ViewState *vs = rd_view_state_from_view(view);
   WH_ViewContext ctx = wh_view_context_from_view(scratch.arena, view, renderer, rd_view_user_data(vs, renderer->state_size), rect);
-  // As the panel's View container does: a legacy-eval Renderer reads its
-  // content from its expression's evaluation.
-  if(wh_renderer_has_trait(renderer, RD_ViewTrait_LegacyEval))
-  {
-    ctx.legacy_eval = e_eval_from_string(rd_expr_from_cfg(rd_cfg_from_view(view)));
-  }
   wh_slot_host_ui(renderer, &ctx, vs);
   scratch_end(scratch);
 }
@@ -1526,12 +1406,6 @@ wh_view_setting_u64(WH_ViewContext *ctx, String8 name)
   return rd_view_setting_u64_from_view(ctx->settings.view, name);
 }
 
-internal F32
-wh_view_setting_f32(WH_ViewContext *ctx, String8 name)
-{
-  return rd_view_setting_f32_from_view(ctx->settings.view, name);
-}
-
 WH_VIEW_UI_FUNCTION_DEF(null)
 {
   (void)ctx;
@@ -1643,10 +1517,10 @@ WH_VIEW_UI_FUNCTION_DEF(pending)
     }
   }
   
-  // rjf: unpack view's target expression & hash
-  E_Eval eval = ctx->legacy_eval;
+  // rjf: unpack view's target & hash
+  RD_Source source = wh_view_source(scratch.arena, ctx);
   Rng1U64 range = r1u64(0, 1024);
-  C_Key key = rd_key_from_eval_space_range(eval.space, range, 0);
+  C_Key key = rd_key_from_source_range(source, range);
   U128 hash = c_hash_from_key(key, 0);
   
   // rjf: determine if hash's blob is ready, and which viewer to use
@@ -1679,7 +1553,7 @@ WH_VIEW_UI_FUNCTION_DEF(pending)
       new_view_name = uishell_file_view_name_from_probe(num_utf8_bytes, num_unknown_bytes);
       // Text whose media type a Handler takes is that Handler's Renderer's
       // (markdown is Rich Text's).
-      WH_Handler *handler = wh_handler_from_media_type(WH_Content_File, wh_media_type_from_path(rd_file_path_from_eval(scratch.arena, eval)));
+      WH_Handler *handler = wh_handler_from_media_type(WH_Content_File, wh_media_type_from_path(source.name));
       if(str8_match(new_view_name, str8_lit("text"), 0) && handler->renderer.size) { new_view_name = handler->renderer; }
     }
     access_close(access);
@@ -1703,7 +1577,7 @@ WH_VIEW_UI_FUNCTION_DEF(pending)
       UIShell_Cmd *cmd = &cmd_node->cmd;
       uishell_push_stored_cmd(cmd->name, cmd->regs);
     }
-    RD_ViewState *vs = rd_view_state_from_view(uishell_regs()->view, 0);
+    RD_ViewState *vs = rd_view_state_from_view(uishell_regs()->view);
     cfg_node_equip_string(rd_state->cfg, rd_cfg_from_view(uishell_regs()->view), new_view_name);
     for(RD_ArenaExt *ext = vs->first_arena_ext; ext != 0; ext = ext->next)
     {
@@ -1733,7 +1607,7 @@ rd_view_ui(Rng2F32 rect)
   ProfBeginFunction();
   RD_ViewAddress address = uishell_regs()->view;
   CFG_Node *view = rd_cfg_from_view(address);
-  RD_ViewState *vs = rd_view_state_from_view(address, 0);
+  RD_ViewState *vs = rd_view_state_from_view(address);
   String8 expr_string = rd_expr_from_cfg(view);
   WH_Renderer *renderer = wh_renderer_from_name(view->string);
 
@@ -1887,10 +1761,6 @@ rd_view_ui(Rng2F32 rect)
   {
     Temp scratch = scratch_begin(0, 0);
     WH_ViewContext ctx = wh_view_context_from_view(scratch.arena, address, renderer, rd_view_user_data(vs, renderer->state_size), rect);
-    if(wh_renderer_has_trait(renderer, RD_ViewTrait_LegacyEval))
-    {
-      ctx.legacy_eval = e_eval_from_string(expr_string);
-    }
     
     ////////////////////////////
     //- rjf: the shell's own pages keep focus on their query bar
@@ -1901,7 +1771,7 @@ rd_view_ui(Rng2F32 rect)
     }
     
     ////////////////////////////
-    //- rjf: visualizer hook
+    //- rjf: a View's content
     //
     else
     {
@@ -1960,10 +1830,7 @@ rd_view_ui(Rng2F32 rect)
       if(!rd_state->headless_views || !wh_renderer_has_trait(renderer, RD_ViewTrait_Visualizer) ||
          (rd_state->headless_sections && wh_renderer_has_trait(renderer, RD_ViewTrait_Section)))
       {
-        E_ParentKey(ctx.legacy_eval.key)
-        {
-          wh_slot_host_ui(renderer, &ctx, vs);
-        }
+        wh_slot_host_ui(renderer, &ctx, vs);
       }
     }
     scratch_end(scratch);
@@ -2017,14 +1884,14 @@ rd_view_ui(Rng2F32 rect)
 internal Arena *
 rd_view_arena(void)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   return view_state->arena;
 }
 
 internal UI_ScrollPt2
 rd_view_scroll_pos(void)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   return view_state->scroll_pos;
 }
 
@@ -2080,38 +1947,10 @@ rd_view_setting_u64_from_name(String8 name)
   return rd_view_setting_u64_from_view(uishell_regs()->view, name);
 }
 
-internal F32
-rd_view_setting_f32_from_name(String8 name)
+internal RD_Source
+wh_view_source(Arena *arena, WH_ViewContext *ctx)
 {
-  return rd_view_setting_f32_from_view(uishell_regs()->view, name);
-}
-
-//- rjf: evaluation & tag (a view's 'call') parameter extraction
-
-internal Rng1U64
-rd_space_range_from_eval(E_Eval eval)
-{
-  Rng1U64 range = e_range_from_eval(eval);
-  U64 size_setting = rd_view_setting_u64_from_name(str8_lit("size"));
-  if(size_setting != 0)
-  {
-    range.max = range.min + size_setting;
-  }
-  return range;
-}
-
-internal TXT_LangKind
-rd_lang_kind_from_eval(E_Eval eval)
-{
-  TXT_LangKind lang_kind = TXT_LangKind_Null;
-  Temp scratch = scratch_begin(0, 0);
-  String8 file_path = rd_file_path_from_eval(scratch.arena, eval);
-  if(file_path.size != 0)
-  {
-    lang_kind = txt_lang_kind_from_extension(str8_skip_last_dot(file_path));
-  }
-  scratch_end(scratch);
-  return lang_kind;
+  return rd_source_from_expr(arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
 }
 
 //- rjf: pushing/attaching view resources
@@ -2119,14 +1958,14 @@ rd_lang_kind_from_eval(E_Eval eval)
 internal void *
 rd_view_state_by_size(U64 size)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   return rd_view_user_data(view_state, size);
 }
 
 internal Arena *
 rd_push_view_arena(void)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   RD_ArenaExt *ext = push_array(view_state->arena, RD_ArenaExt, 1);
   ext->arena = arena_alloc();
   SLLQueuePush(view_state->first_arena_ext, view_state->last_arena_ext, ext);
@@ -2146,7 +1985,7 @@ rd_store_view_expr_string(String8 string)
 internal void
 rd_store_view_loading_info(B32 is_loading, U64 progress_u64, U64 progress_u64_target)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   B32 loading_state_is_new = (is_loading && view_state->loading_t_target != (F32)!!is_loading);
   view_state->loading_t_target = (F32)!!is_loading;
   view_state->loading_progress_v = progress_u64;
@@ -2160,7 +1999,7 @@ rd_store_view_loading_info(B32 is_loading, U64 progress_u64, U64 progress_u64_ta
 internal void
 rd_store_view_scroll_pos(UI_ScrollPt2 pos)
 {
-  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view, 0);
+  RD_ViewState *view_state = rd_view_state_from_view(uishell_regs()->view);
   view_state->scroll_pos = pos;
 }
 
@@ -3907,7 +3746,7 @@ rd_dock_restore_window(CFG_Node *window)
 //
 // A transient View keeps everything on its node. Settings resolve
 // explicitly (rd_setting_from_name): the View's own, its Workspace's, its
-// window's, the user's (then the project's), then those scopes' schema
+// window's, the user's (then the project's), then those scopes'
 // defaults.
 
 read_only global String8 rd_view_logical_settings[] =
@@ -6505,7 +6344,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
         B32 panel_has_keys = (panel_tree.focused == panel && panel->address.owner.kind == RD_PanelOwnerKind_Workspace);
         RD_ViewAddress selected_tab = panel->selected_tab;
         CFG_Node *selected_tab_cfg = rd_cfg_from_view(selected_tab);
-        RD_ViewState *selected_tab_view_state = rd_view_state_from_view(selected_tab, 0);
+        RD_ViewState *selected_tab_view_state = rd_view_state_from_view(selected_tab);
         ProfScope("leaf panel UI work - %.*s: %.*s", str8_varg(selected_tab_cfg->string), str8_varg(rd_expr_from_cfg(selected_tab_cfg)))
           UI_Focus(panel_is_focused ? UI_FocusKind_Null : UI_FocusKind_Off)
         {
@@ -6769,9 +6608,9 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
                          .view = selected_tab);
             {
               String8 view_expr = rd_expr_from_cfg(selected_tab_cfg);
-              String8 view_file_path = rd_file_path_from_eval_string(rd_frame_arena(), view_expr);
+              String8 view_file_path = rd_file_path_from_expr(rd_frame_arena(), view_expr);
               // NOTE(rjf): we want to only fill out this view's file path slot if it
-              // evaluates one - this way, a view can use the slot to know the selected
+              // has one - this way, a view can use the slot to know the selected
               // file path (if there is one). this is useful when pushing commandas which
               // apply to a cursor, for example.
               if(view_file_path.size != 0)
@@ -8546,7 +8385,7 @@ rd_window_frame(void)
         CFG_Node *root = rd_immediate_cfg_from_keyf("window_query_%p", window);
         CFG_Node *view = cfg_node_child_from_string_or_alloc(rd_state->cfg, root, str8_lit("watch"));
         CFG_Node *query = cfg_node_child_from_string_or_alloc(rd_state->cfg, view, str8_lit("query"));
-        RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+        RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
         
         // rjf: did this view ID change? -> reset open animation
         B32 reset_open = 0;
@@ -8680,9 +8519,9 @@ rd_window_frame(void)
           }
           uishell_regs()->view = rd_view_address_from_cfg(view);
           String8 view_expr = rd_expr_from_cfg(view);
-          String8 view_file_path = rd_file_path_from_eval_string(rd_frame_arena(), view_expr);
+          String8 view_file_path = rd_file_path_from_expr(rd_frame_arena(), view_expr);
           // NOTE(rjf): we want to only fill out this view's file path slot if it
-          // evaluates one - this way, a view can use the slot to know the selected
+          // has one - this way, a view can use the slot to know the selected
           // file path (if there is one). this is useful when pushing commandas which
           // apply to a cursor, for example.
           if(view_file_path.size != 0)
@@ -8717,7 +8556,7 @@ rd_window_frame(void)
           WheelhouseIngressPlacementProps *overlay = 0;
           if(t == query_floating_view_task && uishell_placement_annotating)
           {
-            RD_ViewState *query_vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+            RD_ViewState *query_vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
             String8 name = t->regs && t->regs->cmd_name.size ? t->regs->cmd_name : str8_lit("query");
             overlay = uishell_placement_annotate_overlay(container, ws, name, str8(query_vs->query_buffer, query_vs->query_string_size));
           }
@@ -8769,7 +8608,7 @@ rd_window_frame(void)
           
           // rjf: build loading overlay
           {
-            RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+            RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
             F32 loading_t = vs->loading_t;
             if(loading_t > 0.01f) UI_Parent(loading_overlay_container)
             {
@@ -8818,7 +8657,7 @@ rd_window_frame(void)
         if(t == query_floating_view_task)
         {
           CFG_Node *view = query_floating_view_task->view;
-          RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(query_floating_view_task->view), 0);
+          RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(query_floating_view_task->view));
           String8 cmd_name = ws->query_regs->cmd_name;
           UIShell_AppCmdInfo cmd_info = uishell_app_cmd_info_from_string(cmd_name);
           
@@ -11190,7 +11029,7 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
   U64 theme_hash = u64_hash_from_seed_str8(5381, theme_name);
   for(CFG_NodePtrNode *n = colors_cfgs.first; n != 0; n = n->next)
   {
-    String8 color_cfg_string = cfg_string_from_tree(scratch_arena, rd_state->cfg_schema_table, str8_zero(), n->v);
+    String8 color_cfg_string = cfg_string_from_tree(scratch_arena, str8_zero(), n->v);
     theme_hash = u64_hash_from_seed_str8(theme_hash, color_cfg_string);
     ThemeTask *t = push_array(scratch_arena, ThemeTask, 1);
     SLLQueuePushFront(first_task, last_task, t);
@@ -11351,29 +11190,6 @@ rd_code_color_slot_from_txt_token_kind(TXT_TokenKind kind)
     case TXT_TokenKind_Meta:   {color = RD_CodeColorSlot_CodeMeta;}break;
     case TXT_TokenKind_Comment:{color = RD_CodeColorSlot_CodeComment;}break;
     case TXT_TokenKind_Symbol: {color = RD_CodeColorSlot_CodeDelimiterOperator;}break;
-  }
-  return color;
-}
-
-internal RD_CodeColorSlot
-rd_code_color_slot_from_txt_token_kind_lookup_string(TXT_TokenKind kind, String8 string, B32 allow_macros, B32 is_called)
-{
-  RD_CodeColorSlot color = RD_CodeColorSlot_CodeDefault;
-  if(kind == TXT_TokenKind_Identifier || kind == TXT_TokenKind_Keyword)
-  {
-    B32 mapped = 0;
-    
-    // rjf: try to map as macro
-    if((!mapped || is_called) && allow_macros)
-    {
-      E_Expr *expr = e_string2expr_map_lookup(e_ir_ctx->macro_map, string);
-      if(expr != &e_expr_nil)
-      {
-        mapped = 1;
-        color = RD_CodeColorSlot_CodeMeta;
-      }
-    }
-    
   }
   return color;
 }
@@ -11593,28 +11409,27 @@ uishell_regs_fill_slot_from_string(UIShell_ContextRegSlot slot, String8 query_ex
     //- rjf: line numbers
     case UIShell_ContextRegSlot_Cursor:
     {
-      E_Eval eval = e_value_eval_from_eval(e_eval_from_string(string));
-      if(eval.msgs.max_kind == E_MsgKind_Null)
+      U64 line = 0;
+      if(try_u64_from_str8_c_rules(str8_skip_chop_whitespace(string), &line))
       {
         uishell_regs()->cursor.column = 1;
-        uishell_regs()->cursor.line   = (S64)eval.value.u64;
+        uishell_regs()->cursor.line   = (S64)line;
       }
       else
       {
         log_user_errorf("Couldn't interpret \"`%S`\" as a line number.", string);
       }
     }break;
-    case UIShell_ContextRegSlot_Vaddr: goto use_numeric_eval;
-    use_numeric_eval:
+    case UIShell_ContextRegSlot_Vaddr:
     {
-      E_Eval eval = e_eval_from_string(string);
-      if(eval.msgs.max_kind == E_MsgKind_Null)
+      U64 address = 0;
+      if(try_u64_from_str8_c_rules(str8_skip_chop_whitespace(string), &address))
       {
-        uishell_regs()->vaddr = eval.value.u64;
+        uishell_regs()->vaddr = address;
       }
       else
       {
-        log_user_errorf("Couldn't evaluate `%S` as an address.", string);
+        log_user_errorf("Couldn't interpret `%S` as an address.", string);
       }
     }break;
   }
@@ -11982,7 +11797,6 @@ rd_init(CmdLine *cmdln)
   }
   rd_state->num_frames_requested = 2;
   rd_state->seconds_until_autosave = 0.5f;
-  rd_state->eval_cache = e_cache_alloc();
   rd_state->settings = wheelhouse_settings_new();
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
@@ -11996,20 +11810,6 @@ rd_init(CmdLine *cmdln)
   rd_state->drag_drop_arena = arena_alloc();
   rd_state->drag_drop_regs = push_array(rd_state->drag_drop_arena, UIShell_Regs, 1);
   rd_state->top_regs = &rd_state->base_regs;
-  
-  // rjf: set up schemas
-  {
-    rd_state->cfg_schema_table = push_array(rd_state->arena, CFG_SchemaTable, 1);
-    rd_state->cfg_schema_table->slots_count = 4096;
-    rd_state->cfg_schema_table->slots = push_array(rd_state->arena, CFG_SchemaNode *, rd_state->cfg_schema_table->slots_count);
-    UIShell_NameSchemaInfoArray name_schemas = uishell_name_schemas();
-    for EachIndex(idx, name_schemas.count)
-    {
-      String8 name = name_schemas.v[idx].name;
-      MD_Node *schema = md_tree_from_string(rd_state->arena, name_schemas.v[idx].schema)->first;
-      cfg_schema_table_insert(rd_state->arena, rd_state->cfg_schema_table, name, schema);
-    }
-  }
   
   // rjf: set up theme presets
   {
@@ -12487,7 +12287,6 @@ rd_frame(void)
     {
       Arena *arena = arena_alloc();
       String8 data = cfg_string_from_tree(arena,
-                                          rd_state->cfg_schema_table,
                                           str8_zero(),
                                           cfg_node_child_from_string(cfg_node_root(), table[idx].name));
       c_submit_data(table[idx].key, &arena, data);
@@ -12774,20 +12573,6 @@ rd_frame(void)
   }
   
   //////////////////////////////
-  //- rjf: given frame time history, decide on amount of time we're willing to wait for memory read results
-  // for evaluations
-  //
-  {
-    rd_state->frame_eval_memread_endt_us = 0;
-    U64 frame_time_target_cap_us = (U64)(1000000/target_hz);
-    if(frame_time_history_avg_us < frame_time_target_cap_us)
-    {
-      U64 spare_time = (frame_time_target_cap_us - frame_time_history_avg_us) + 4000;
-      rd_state->frame_eval_memread_endt_us = now_time_us() + spare_time;
-    }
-  }
-  
-  //////////////////////////////
   //- rjf: target Hz -> delta time
   //
   U64 frame_now_us = now_time_us();
@@ -13047,155 +12832,9 @@ rd_frame(void)
   ProfScope("loop - consume events in core, tick engine, and repeat") for(U64 cmd_process_loop_idx = 0; cmd_process_loop_idx < 3; cmd_process_loop_idx += 1)
   {
     ////////////////////////////
-    //- rjf: unpack basic evaluation context
-    //
-    ProfBegin("unpack eval-dependent info");
-    E_Space primary_space = {0};
-    ProfEnd();
-    
-    ////////////////////////////
-    //- rjf: begin evaluation
-    //
-    e_select_cache(rd_state->eval_cache);
-    
-    ////////////////////////////
-    //- rjf: build base evaluation context
-    //
-    E_BaseCtx *eval_base_ctx = push_array(scratch.arena, E_BaseCtx, 1);
-    {
-      E_BaseCtx *ctx = eval_base_ctx;
-      ctx->address_arch = Arch_CURRENT;
-      
-    }
-    e_select_base_ctx(eval_base_ctx);
-    
-    ////////////////////////////
-    //- rjf: build extra types & maps
-    //
-    E_String2ExprMap *macro_map = push_array(scratch.arena, E_String2ExprMap, 1);
-    macro_map[0] = e_string2expr_map_make(scratch.arena, 512);
-    EV_ExpandRuleTable *expand_rule_table = push_array(scratch.arena, EV_ExpandRuleTable, 1);
-    ProfScope("build extra types & maps")
-    {
-      //- rjf: add macro for output log
-      {
-        Access *access = access_open();
-        C_Key key = rd_state->shell_output_key;
-        U128 hash = c_hash_from_key(key, 0);
-        String8 data = c_data_from_hash(access, hash);
-        E_Space space = e_space_make(E_SpaceKind_HashStoreKey);
-        space.u64_0 = key.root.u64[0];
-        space.u128 = key.id.u128[0];
-        E_Expr *expr = e_push_expr(scratch.arena, E_ExprKind_LeafOffset, r1u64(0, 0));
-        expr->space    = space;
-        expr->mode     = E_Mode_Offset;
-        expr->type_key = e_type_key_cons_array(e_type_key_basic(E_TypeKind_U8), data.size, 0);
-        e_string2expr_map_insert(scratch.arena, macro_map, str8_lit("output"), expr);
-        access_close(access);
-      }
-      
-      //- rjf: choose set of lenses
-      // TODO(rjf): @lenses generate via metaprogram
-      struct
-      {
-        String8 name;
-        B32 inherited_by_members;
-        B32 inherited_by_elements;
-        B32 array_like;
-        E_TypeIRExtFunctionType *irext;
-        E_TypeAccessFunctionType *access;
-        E_TypeExpandRule expand;
-      }
-      lens_table[] =
-      {
-        {str8_lit("raw"),         0, 0, 0,        0, 0, {0}},
-        {str8_lit("bin"),         1, 1, 0,        0, 0, {0}},
-        {str8_lit("oct"),         1, 1, 0,        0, 0, {0}},
-        {str8_lit("dec"),         1, 1, 0,        0, 0, {0}},
-        {str8_lit("hex"),         1, 1, 0,        0, 0, {0}},
-        {str8_lit("digits"),      1, 1, 0,        0, 0, {0}},
-        {str8_lit("no_string"),   1, 1, 0,        0, 0, {0}},
-        {str8_lit("no_char"),     1, 1, 0,        0, 0, {0}},
-        {str8_lit("no_addr"),     1, 1, 0,        0, 0, {0}},
-        {str8_lit("sequence"),    0, 0, 1,        0, 0, {E_TYPE_EXPAND_INFO_FUNCTION_NAME(sequence), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(sequence)}},
-        {str8_lit("rows"),        0, 0, 0,        0, 0, {E_TYPE_EXPAND_INFO_FUNCTION_NAME(rows), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(rows)}},
-        {str8_lit("columns"),     0, 0, 0,        0, 0, {0}},
-        {str8_lit("flatten"),     0, 0, 0,        0, 0, {0}},
-        {str8_lit("omit"),        0, 0, 0,        0, 0, {E_TYPE_EXPAND_INFO_FUNCTION_NAME(omit), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(omit)}},
-        {str8_lit("range1"),      0, 0, 0,        0, 0, {0}},
-        {str8_lit("array"),       0, 0, 1,        0, 0, {E_TYPE_EXPAND_INFO_FUNCTION_NAME(array), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(array)}},
-        {str8_lit("slice"),       0, 0, 1,        E_TYPE_IREXT_FUNCTION_NAME(slice), E_TYPE_ACCESS_FUNCTION_NAME(slice), {E_TYPE_EXPAND_INFO_FUNCTION_NAME(slice), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(slice)}},
-        {str8_lit("list"),        0, 0, 1,        E_TYPE_IREXT_FUNCTION_NAME(list), E_TYPE_ACCESS_FUNCTION_NAME(list), {E_TYPE_EXPAND_INFO_FUNCTION_NAME(list), E_TYPE_EXPAND_RANGE_FUNCTION_NAME(list)}},
-      };
-      
-      //- rjf: fill lenses in ev expand rule map
-      for EachElement(idx, wh_renderers)
-      {
-        if(wh_renderers[idx].expand != 0)
-        {
-          ev_expand_rule_table_push_new(scratch.arena, expand_rule_table, wh_renderers[idx].name, wh_renderers[idx].expand);
-        }
-      }
-      
-      //- rjf: fill macros w/ types for lenses
-      for EachElement(idx, lens_table)
-      {
-        E_TypeFlags type_flags = 0;
-        if(lens_table[idx].inherited_by_members)
-        {
-          type_flags |= E_TypeFlag_InheritedByMembers;
-        }
-        if(lens_table[idx].inherited_by_elements)
-        {
-          type_flags |= E_TypeFlag_InheritedByElements;
-        }
-        if(lens_table[idx].array_like)
-        {
-          type_flags |= E_TypeFlag_ArrayLikeExpansion;
-        }
-        E_Expr *expr = e_push_expr(scratch.arena, E_ExprKind_LeafOffset, r1u64(0, 0));
-        expr->type_key = e_type_key_cons(.kind = E_TypeKind_LensSpec,
-                                         .flags = type_flags,
-                                         .name = lens_table[idx].name,
-                                         .irext = lens_table[idx].irext,
-                                         .access = lens_table[idx].access,
-                                         .expand = lens_table[idx].expand);
-        e_string2expr_map_insert(scratch.arena, macro_map, lens_table[idx].name, expr);
-      }
-    }
-    ev_select_expand_rule_table(expand_rule_table);
-    
-    ////////////////////////////
-    //- rjf: build IR evaluation context
-    //
-    E_IRCtx *ir_ctx = push_array(scratch.arena, E_IRCtx, 1);
-    {
-      E_IRCtx *ctx = ir_ctx;
-      ctx->macro_map      = macro_map;
-    }
-    e_select_ir_ctx(ir_ctx);
-    
-    ////////////////////////////
-    //- rjf: build eval interpretation context
-    //
-    E_InterpretCtx *interpret_ctx = push_array(scratch.arena, E_InterpretCtx, 1);
-    {
-      E_InterpretCtx *ctx = interpret_ctx;
-      ctx->primary_space     = primary_space;
-    }
-    e_select_interpret_ctx(interpret_ctx);
-    
-    ////////////////////////////
-    //- rjf: evaluate unpacked settings (must be used earlier than this point in the frame,
-    // but cannot evaluate before this point, so we need to prep for next frame
+    //- rjf: unpack settings used earlier than this point in the frame, for the next one
     //
     rd_state->alt_menu_bar_enabled = rd_setting_b32_from_name(str8_lit("focus_menu_bar_with_alt"));
-    rd_state->eval_viz_base_string_flags = 0;
-    if(rd_setting_b32_from_name(str8_lit("display_pointer_addresses_before_contents")))
-    {
-      rd_state->eval_viz_base_string_flags |= EV_StringFlag_AddressesBeforeContent;
-    }
-    rd_state->eval_viz_base_string_flags |= EV_StringFlag_DisplayAddressUnmappedStatus;
     
     ////////////////////////////
     //- rjf: autosave if needed
@@ -13353,8 +12992,8 @@ rd_frame(void)
           }
           UIShell_RegsScope(.tab = tab_n->v, .view = tab_n->v)
           {
-            String8 eval_string = rd_expr_from_cfg(tab);
-            String8 file_path = rd_file_path_from_eval_string(scratch.arena, eval_string);
+            String8 expr = rd_expr_from_cfg(tab);
+            String8 file_path = rd_file_path_from_expr(scratch.arena, expr);
             if(file_path.size != 0)
             {
               String8 name = str8_skip_last_slash(file_path);
@@ -13395,7 +13034,7 @@ rd_frame(void)
     F32 tooltip_animations_f   = (F32)!!rd_setting_b32_from_name(str8_lit("tooltip_animations"));
     F32 menu_animations_f      = (F32)!!rd_setting_b32_from_name(str8_lit("menu_animations"));
     // animation-speed multiplier scales every decay constant (lower = slower).
-    // the schema surfaces [0.1, 3.0] in the UI; this clamp is just a defensive
+    // lists offer [0.1, 3.0]; this clamp is just a defensive
     // floor/ceiling for hand-edited configs — off zero so animations never
     // freeze, and a sane ceiling above the surfaced range.
     F32 anim_speed = Clamp(0.1f, rd_setting_f32_from_name(str8_lit("animation_speed")), 8.f);

@@ -90,10 +90,8 @@ build_panel(RD_Arrangement *arrangement, RD_PanelID id, CFG_Node *node)
 internal RD_Arrangement *
 build(Arena *arena, char *text)
 {
-  CFG_SchemaNode *slot = 0;
-  CFG_SchemaTable schemas = {&slot, 1};
   Temp scratch = scratch_begin(&arena, 1);
-  CFG_NodePtrList parsed = cfg_node_ptr_list_from_string(scratch.arena, cfg, &schemas, str8_zero(), str8_cstring(text));
+  CFG_NodePtrList parsed = cfg_node_ptr_list_from_string(scratch.arena, cfg, str8_zero(), str8_cstring(text));
   RD_Arrangement *arrangement = rd_arrangement_alloc(arena, test_owner);
   for(CFG_NodePtrNode *n = parsed.first; n; n = n->next)
   {

@@ -356,16 +356,6 @@ uishell_store_page_param(Arena *arena, String8 url, String8 name)
 
 //- View Specs
 
-// The file a text View shows, from its `file:"<path>".data` expression.
-internal String8
-uishell_store_file_from_expr(Arena *arena, String8 expr)
-{
-  String8 prefix = str8_lit("file:\""), suffix = str8_lit("\".data");
-  if(expr.size <= prefix.size+suffix.size || !str8_match(str8_prefix(expr, prefix.size), prefix, 0) ||
-     !str8_match(str8_postfix(expr, suffix.size), suffix, 0)) { return str8_zero(); }
-  return raw_from_escaped_str8(arena, str8_substr(expr, r1u64(prefix.size, expr.size-suffix.size)));
-}
-
 // An agent session's transport as Wheelhouse holds it: local is empty, as
 // in a View saved before there was any other (#737).
 internal String8
@@ -480,7 +470,7 @@ uishell_store_spec_from_view(Arena *arena, CFG_Node *view, UIShell_ViewSpec *spe
     return 1;
   }
   B32 file_view = str8_match(kind, str8_lit("text"), 0) || str8_match(kind, str8_lit("rich_text"), 0);
-  String8 path = file_view ? uishell_store_file_from_expr(arena, expr) : str8_zero();
+  String8 path = file_view ? rd_file_path_from_expr(arena, expr) : str8_zero();
   if(path.size)
   {
     spec->content = WHEELHOUSE_SLOT_FILE;
@@ -808,7 +798,7 @@ uishell_store_view_from_spec(CFG_Node *owner, String8 key, UIShell_ViewSpec *spe
       case WHEELHOUSE_SLOT_COMMAND: { expr = spec->command; has_cwd = spec->has_cwd; cwd = spec->cwd; } break;
       case WHEELHOUSE_SLOT_FILE:
       {
-        expr = rd_eval_string_from_file_path(scratch.arena, spec->path);
+        expr = rd_expr_from_file_path(scratch.arena, spec->path);
         WH_Handler *handler = wh_handler_from_media_type(WH_Content_File, wh_media_type_from_path(spec->path));
         if(handler->renderer.size) { kind = handler->renderer; }
       } break;
@@ -1931,7 +1921,7 @@ uishell_store_apply(UIShell_SidebarState *state, CFG_Node *owner, CFG_Node *view
   B32 in_place = !shows && terminal && str8_match(kind, view->string, 0) && !keep_previous &&
                  recipe.content != WHEELHOUSE_SLOT_CLEAT_BINDING;
   UIShell_ManagedPrepared prepared = {0};
-  B32 ok = !in_place || uishell_managed_prepare(rd_view_state_from_view(rd_view_address_from_cfg(view), 0)->user_data, recipe.command, recipe.has_cwd, recipe.cwd, &prepared);
+  B32 ok = !in_place || uishell_managed_prepare(rd_view_state_from_view(rd_view_address_from_cfg(view))->user_data, recipe.command, recipe.has_cwd, recipe.cwd, &prepared);
   char *error = 0;
   ok = ok && UIShell_StoreCall(state, wheelhouse_slot_valid(state->core, workspace, uishell_sidebar_text(key), content->token, &error));
   wheelhouse_string_free(error);
@@ -3595,7 +3585,7 @@ uishell_workspace_store_window_text(Arena *arena, String8 root_path, CFG_Node *w
   }
   // The sidebar's arrangement is the Dashboard's (uishell_sidebar_store.c).
   uishell_sidebar_store_presentation(copy_state, window, copy);
-  String8 result = cfg_string_from_tree(arena, rd_state->cfg_schema_table, root_path, copy);
+  String8 result = cfg_string_from_tree(arena, root_path, copy);
   cfg_state_release(copy_state);
   scratch_end(scratch);
   return result;

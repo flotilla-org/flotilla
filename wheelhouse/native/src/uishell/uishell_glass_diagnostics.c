@@ -191,8 +191,7 @@ uishell_glass_diagnostics(CmdLine *cmd_line)
     for EachElement(file_idx, files)
     {
       CFG_Node *root = cfg_node_new(rd_state->cfg, cfg_node_root(), str8_lit("glass_diagnostic_user"));
-      CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, rd_state->cfg_schema_table,
-                                                             str8_zero(), str8_cstring(files[file_idx].text));
+      CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_zero(), str8_cstring(files[file_idx].text));
       for(CFG_NodePtrNode *n = loaded.first; n != 0; n = n->next) { cfg_node_insert_child(rd_state->cfg, root, root->last, n->v); }
       rd_glass_migrate_cfg(root);
       String8 glass = cfg_node_child_from_string(root, str8_lit("glass"))->first->string;

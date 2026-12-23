@@ -126,7 +126,6 @@ internal UI_Signal ui_sort_headerf(B32 sorting, B32 ascending, char *fmt, ...);
 //~ rjf: Color Pickers
 
 //- rjf: tooltips
-internal void ui_do_color_tooltip_hsva(Vec4F32 hsva);
 
 ////////////////////////////////
 //~ rjf: Simple Layout Widgets

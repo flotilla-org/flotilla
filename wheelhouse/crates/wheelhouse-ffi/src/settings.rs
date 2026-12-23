@@ -1,6 +1,6 @@
 //! Settings (wheelhouse-core's settings.rs) as typed values.
 use super::*;
-use wheelhouse_core::settings::{schemas, Level, Query, Settings, Value, Want, LEVELS};
+use wheelhouse_core::settings::{is_path, Level, Query, Settings, Value, Want, LEVELS};
 
 /// Where a setting's value comes from, most specific first: the first level
 /// with one wins.
@@ -128,12 +128,11 @@ pub unsafe extern "C" fn wheelhouse_setting_read(
     1
 }
 
-/// The settings' schemas, as metadesk: each scope's name and text, which
-/// live as long as the library. Returns 0 past the last.
+/// Whether `name` in `scope` holds a path.
 #[no_mangle]
-pub unsafe extern "C" fn wheelhouse_setting_schema(index: usize, name: *mut Text, schema: *mut Text) -> u32 {
-    let Some((scope, text)) = schemas().get(index) else { return 0 };
-    *name = Text::borrowed(scope);
-    *schema = Text::borrowed(text);
-    1
+pub unsafe extern "C" fn wheelhouse_setting_is_path(scope: Text, name: Text) -> u32 {
+    match (scope.borrow(), name.borrow()) {
+        (Ok(scope), Ok(name)) => is_path(scope, name) as u32,
+        _ => 0,
+    }
 }

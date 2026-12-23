@@ -21,7 +21,7 @@ uishell_query_ui_diagnostics(RD_WindowState *ws)
   // address.
   CFG_Node *host = cfg_node_new(rd_state->cfg, cfg_node_from_id(ws->cfg_id), str8_lit("workspace"));
   CFG_Node *view = rd_fixture_view(rd_fixture_leaf(rd_fixture_owner(host)), str8_lit("text"), str8_zero(), 1);
-  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
   B32 ok = 1;
 #define QueryCheck(expr) do { if(!(expr)) { fprintf(stderr, "FAIL embedded query UI %d: %s\n", __LINE__, #expr); ok = 0; } } while(0)
   UIShell_RegsScope(.window = ws->cfg_id, .view = rd_view_address_from_cfg(view), .tab = rd_view_address_from_cfg(view),

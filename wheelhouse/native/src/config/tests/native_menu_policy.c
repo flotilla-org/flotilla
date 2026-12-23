@@ -15,9 +15,7 @@ cfg_native_menu_diagnostics(void)
   CFG_State *cfg = cfg_state_alloc();
   cfg_ctx_select(cfg_state_ctx(cfg));
   CFG_Node *user = cfg_node_new(cfg, cfg_node_root(), str8_lit("user"));
-  CFG_SchemaNode *schema_slot = 0;
-  CFG_SchemaTable schemas = {&schema_slot, 1};
-  CFG_NodePtrList parsed = cfg_node_ptr_list_from_string(arena, cfg, &schemas, str8_zero(), str8_lit(
+  CFG_NodePtrList parsed = cfg_node_ptr_list_from_string(arena, cfg, str8_zero(), str8_lit(
     "keybindings: {\n"
     " { palette left_mouse super }\n"
     " { palette k p super }\n" // Flattened by legacy parser; not a native single stroke.

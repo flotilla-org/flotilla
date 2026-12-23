@@ -5425,16 +5425,6 @@ uishell_rt_overlays(Arena *arena, UIShell_RichTextState *s, UIShell_RtPlaced *p,
 #undef UISHELL_RT_QUAD
 }
 
-// A file View's expression, `file:"<path>".data`, as rd_eval_string_from_file_path writes it.
-internal String8
-uishell_rt_path_from_expr(Arena *arena, String8 expr)
-{
-  String8 prefix = str8_lit("file:\""), suffix = str8_lit("\".data");
-  if(expr.size <= prefix.size+suffix.size || !str8_match(str8_prefix(expr, prefix.size), prefix, 0) ||
-     !str8_match(str8_postfix(expr, suffix.size), suffix, 0)) { return str8_zero(); }
-  return raw_from_escaped_str8(arena, str8_substr(expr, r1u64(prefix.size, expr.size-suffix.size)));
-}
-
 // Whether `view` shows a conversation: an agent's thread, or a conversation
 // file. Read from its settings, so its panel knows before it is built.
 internal B32
@@ -5444,7 +5434,7 @@ uishell_rt_view_is_conversation(RD_ViewAddress view)
   if(!str8_match(cfg->string, str8_lit("rich_text"), 0)) { return 0; }
   if(rd_view_setting_from_view(view, str8_lit("agent_endpoint")).size && rd_view_setting_from_view(view, str8_lit("agent_thread")).size) { return 1; }
   Temp scratch = scratch_begin(0, 0);
-  String8 path = uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(cfg));
+  String8 path = rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(cfg));
   B32 conversation = str8_match(wh_media_type_from_path(path), str8_lit(WH_CONVERSATION_MEDIA_TYPE), 0);
   scratch_end(scratch);
   return conversation;
@@ -5582,7 +5572,7 @@ internal B32
 uishell_rt_tool_call(RD_ViewAddress view, String8 id, B32 reveal)
 {
   if(id.size == 0 || !str8_match(rd_cfg_from_view(view)->string, str8_lit("rich_text"), 0)) { return 0; }
-  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view, 0)->user_data;
+  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view)->user_data;
   if(s == 0 || s->doc == 0 || !s->conversation) { return 0; }
   char *error = 0;
   U64 key = 0;
@@ -5606,7 +5596,7 @@ uishell_rt_documents(Arena *arena, RD_ViewAddress view)
 {
   String8Array result = {0};
   if(!str8_match(rd_cfg_from_view(view)->string, str8_lit("rich_text"), 0)) { return result; }
-  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view, 0)->user_data;
+  UIShell_RichTextState *s = (UIShell_RichTextState *)rd_view_state_from_view(view)->user_data;
   if(s == 0 || s->doc == 0 || !s->conversation) { return result; }
   char *error = 0;
   WheelhouseAgentDocuments *documents = wheelhouse_rich_text_conversation_documents(s->doc, &error);
@@ -6205,7 +6195,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
 {
   Temp scratch = scratch_begin(0, 0);
   UIShell_RichTextState *s = wh_view_state(ctx, UIShell_RichTextState);
-  rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_rt_release;
+  rd_view_state_from_view(ctx->settings.view)->release_user_data = uishell_rt_release;
   if(!s->initialized) { uishell_rt_reset(s); }
   char *error = 0;
   s->stats.frames += 1;
@@ -6223,7 +6213,7 @@ WH_VIEW_UI_FUNCTION_DEF(rich_text)
   String8 agent_transport = wh_view_setting(ctx, str8_lit("agent_transport"));
   String8 agent_host = wh_view_setting(ctx, str8_lit("agent_host"));
   B32 agent = agent_endpoint.size != 0 && agent_thread.size != 0 && agent_endpoint.size <= sizeof(s->agent_endpoint);
-  String8 path = agent ? str8_zero() : uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
+  String8 path = agent ? str8_zero() : rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(rd_cfg_from_view(ctx->settings.view)));
   String8 thread = agent ? str8_zero() : wh_view_setting(ctx, str8_lit("thread"));
   if((!str8_match(path, str8(s->path, s->path_size), 0) || !str8_match(thread, s->thread, 0)) && path.size <= sizeof(s->path))
   {
@@ -6890,12 +6880,12 @@ uishell_rt_toggle_source(RD_ViewAddress address)
   else if(str8_match(view->string, str8_lit("text"), 0))
   {
     Temp scratch = scratch_begin(0, 0);
-    String8 path = uishell_rt_path_from_expr(scratch.arena, rd_expr_from_cfg(view));
+    String8 path = rd_file_path_from_expr(scratch.arena, rd_expr_from_cfg(view));
     to = wh_handler_from_media_type(WH_Content_File, wh_media_type_from_path(path))->renderer;
     scratch_end(scratch);
   }
   if(to.size == 0 || view == &cfg_nil_node) { return; }
-  RD_ViewState *vs = rd_view_state_from_view(address, 0);
+  RD_ViewState *vs = rd_view_state_from_view(address);
   cfg_node_equip_string(rd_state->cfg, view, to);
   for(RD_ArenaExt *ext = vs->first_arena_ext; ext != 0; ext = ext->next) { arena_release(ext->arena); }
   if(vs->release_user_data) { vs->release_user_data(vs->user_data); vs->release_user_data = 0; }

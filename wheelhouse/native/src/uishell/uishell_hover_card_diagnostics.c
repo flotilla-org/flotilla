@@ -2227,12 +2227,12 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
         cfg_node_new(rd_state->cfg, invalid_views, str8_lit("sidebar_section"));
       }
       Temp failed_scratch = scratch_begin(0, 0);
-      String8 before_failure = cfg_string_from_tree(failed_scratch.arena, rd_state->cfg_schema_table, str8_zero(), invalid_owner);
+      String8 before_failure = cfg_string_from_tree(failed_scratch.arena, str8_zero(), invalid_owner);
       CFG_ID valid_window_id = ws->cfg_id;
       ws->cfg_id = invalid_owner->id;
       UIShell_LocalPin *failed_pin = uishell_sidebar_card_pin(ws, original, 1);
       ws->cfg_id = valid_window_id;
-      String8 after_failure = cfg_string_from_tree(failed_scratch.arena, rd_state->cfg_schema_table, str8_zero(), invalid_owner);
+      String8 after_failure = cfg_string_from_tree(failed_scratch.arena, str8_zero(), invalid_owner);
       CardCheck(!failed_pin && str8_match(before_failure, after_failure, 0),
                 "rejected creation removes tentative panels/root and preserves the existing tree");
       scratch_end(failed_scratch);
@@ -2492,7 +2492,7 @@ uishell_hover_card_diagnostics(RD_WindowState *ws)
   return failures == 0;
 }
 
-// Full card/panel diagnostics need the live frame's View and evaluator registries.
+// Full card/panel diagnostics need the live frame's View registry.
 internal B32
 uishell_tooltip_and_card_diagnostics(RD_WindowState *ws)
 {
