@@ -13,11 +13,17 @@ The full Linux tests run once per staging batch (flotilla/docs/staging-lane.md):
   `Staging-Batch:` trailer), never against the previous push: that may be a batch that failed,
   whose changes this one still carries. A batch that names `targets` is main alone, asked whether
   those fail there too: it runs only them. A batch of no pull request is main's own tree: nothing.
-- **A push to `main`** skips them when its tree is identical to a batch whose Test passed. Otherwise
-  it is measured from what `main` held before the push: a stack lands as one push of several commits.
+- **A push to `main`** skips them when its tree is identical to a batch whose Test passed.
 - Anything else, and any question that cannot be answered, runs them.
 
-`gate` writes `base`, `test` and `attempt` (the run's) to $GITHUB_OUTPUT. When it skips them it
+A batch lands on `main` as one push per pull request, and only the last has the batch's tree. So a
+push that `main` has already moved on from runs nothing here, no macOS, Windows or Clippy job either:
+the push after it does, measured from the last commit whose jobs did run (`last_run`). A push that is
+a step of a passed batch waits up to $WAIT seconds for the next one. When none comes (the forge
+refused it), it runs like any other, so `main`'s newest commit always runs.
+
+`gate` writes `base`, `test`, `others` (whether the jobs beside the Linux tests run) and `attempt`
+(the run's) to $GITHUB_OUTPUT. When it skips them it
 leaves a notice titled "Test skipped on purpose" on its own check run. A job GitHub skipped because
 an earlier one failed has the same `skipped` conclusion; the notice is how the staging lane tells
 the two apart.
@@ -39,13 +45,16 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import urllib.parse
 from pathlib import Path
 
 import affected_tests
 
 STAGING, MAIN = "refs/heads/staging", "refs/heads/main"
 TRAILER = "Staging-Batch: "
-CHECK = "Test"
+CHECK, SELECT = "Test", "Buck2: select"
+MOVED_ON = "Main moved on"
 # A crash or a full disk can fail every case of a target; an issue's body has a size limit.
 MAX_CASES = 10
 
@@ -79,11 +88,15 @@ def trailer(commit):
     return None
 
 
+def newest_check(repository, commit, name):
+    """A commit's newest check run of this name, or None."""
+    answer = json.loads(gh("api", f"repos/{repository}/commits/{commit}/check-runs?check_name={urllib.parse.quote(name)}&filter=latest&per_page=100"))
+    return max((run for run in answer["check_runs"] if run["name"] == name), key=lambda run: run["id"], default=None)
+
+
 def test_passed(repository, commit):
-    """Whether the newest Test check run of a commit succeeded."""
-    answer = json.loads(gh("api", f"repos/{repository}/commits/{commit}/check-runs?check_name={CHECK}&filter=latest&per_page=100"))
-    runs = [run for run in answer["check_runs"] if run["name"] == CHECK]
-    return bool(runs) and max(runs, key=lambda run: run["id"])["conclusion"] == "success"
+    check = newest_check(repository, commit, CHECK)
+    return check is not None and check["conclusion"] == "success"
 
 
 def passed_batch(repository, commit):
@@ -100,46 +113,92 @@ def passed_batch(repository, commit):
     return None
 
 
-def decide(event, ref, repository, pull=None, base_ref="main", before=None):
-    """(the commit to compare with, why Test is skipped or None)."""
+def step_of_batch(repository, commit):
+    """The staging batch whose Test passed that this commit's tree is a step of, or None: the batch
+    was made by merging its pull requests one by one, as they are then squashed onto main."""
+    tree = git("rev-parse", f"{commit}^{{tree}}")
+    # One that is landing was tested lately.
+    for batch in git("log", "--first-parent", "-n", "10", "--format=%H", "refs/remotes/origin/staging").splitlines():
+        contents = trailer(batch)
+        if contents and contents["pulls"] and tree in git("log", "--first-parent", "--format=%T", f"{contents['base']}..{batch}^2").split() \
+                and test_passed(repository, batch):
+            return batch
+    return None
+
+
+def moved_on(seconds):
+    """Whether main holds something newer than this commit, or does within this time."""
+    deadline = time.monotonic() + seconds
+    while True:
+        git("fetch", "--quiet", "origin", "main")
+        if git("rev-parse", "FETCH_HEAD") != git("rev-parse", "HEAD"):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(5)
+
+
+def last_run(repository):
+    """The newest commit of main before this one whose jobs ran: what this run is measured from. One
+    whose select job has not said so yet may still leave them to this run, so it does not count, and
+    neither does a commit that was not the last of its push, as in a stack: it has no run."""
+    commits = git("log", "--first-parent", "-n", "50", "--format=%H", "HEAD^").splitlines()
+    for commit in commits:
+        try:
+            select = newest_check(repository, commit, SELECT)
+            if select and select["conclusion"] == "success" \
+                    and MOVED_ON not in gh("api", f"repos/{repository}/check-runs/{select['id']}/annotations?per_page=100", "--jq", ".[].title").splitlines():
+                return commit
+        except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
+            print(f"could not read what ran on {commit}: {error}", file=sys.stderr)
+            break
+    return commits[-1]
+
+
+def decide(event, ref, repository, pull=None, base_ref="main", wait=0):
+    """(the commit to compare with, why Test is skipped or None, whether the other jobs run)."""
     if event == "pull_request":
         base = git("merge-base", f"origin/{base_ref}", "HEAD")
         try:
             labels = gh("pr", "view", pull, "--repo", repository, "--json", "labels", "--jq", ".labels[].name").splitlines()
         except (OSError, subprocess.CalledProcessError) as error:
             print(f"could not read the pull request's labels, so Test runs: {error}", file=sys.stderr)
-            return base, None
-        return base, None if "ci:full" in labels else "the staging lane tests this pull request in its batch; label it ci:full to run Test here"
+            return base, None, True
+        return base, None if "ci:full" in labels else "the staging lane tests this pull request in its batch; label it ci:full to run Test here", True
     if ref == STAGING:
         contents = trailer("HEAD")
         if contents is None:  # pushed by hand
-            return git("merge-base", "origin/main", "HEAD"), None
+            return git("merge-base", "origin/main", "HEAD"), None, False
         base = contents["base"]
         if subprocess.run(["git", "merge-base", "--is-ancestor", base, "HEAD"]).returncode != 0:
             sys.exit(f"linux_test: the batch names {base} as its base, which it does not contain")
         if event == "push" and not contents["pulls"] and not contents.get("targets"):
-            return base, "the batch holds no pull request: it is main's own tree"
-        return base, None
-    base = git("rev-parse", "HEAD^")
-    if before and subprocess.run(["git", "merge-base", "--is-ancestor", before, "HEAD^"], stderr=subprocess.DEVNULL).returncode == 0:
-        base = before
-    if event == "push" and ref == MAIN:
+            return base, "the batch holds no pull request: it is main's own tree", False
+        return base, None, False
+    if ref != MAIN:
+        return git("rev-parse", "HEAD^"), None, True
+    base = last_run(repository)
+    if event == "push":
         try:
             batch = passed_batch(repository, "HEAD")
+            if moved_on(wait if not batch and step_of_batch(repository, "HEAD") else 0):
+                return base, "main has moved on: the run of its newest commit covers this one", False
         except (OSError, subprocess.CalledProcessError, ValueError, KeyError) as error:
-            print(f"could not read the staging batches, so Test runs: {error}", file=sys.stderr)
-            return base, None
+            print(f"could not read the staging batches or main, so Test runs: {error}", file=sys.stderr)
+            return base, None, True
         if batch:
-            return base, f"this tree is staging batch {batch}'s, whose Test passed"
-    return base, None
+            return base, f"this tree is staging batch {batch}'s, whose Test passed", True
+    return base, None, True
 
 
 def gate(_args):
     env = os.environ
-    base, skipped = decide(env["EVENT"], env["REF"], env["GITHUB_REPOSITORY"], env.get("PR"), env.get("BASE_REF") or "main", env.get("BEFORE"))
+    base, skipped, others = decide(env["EVENT"], env["REF"], env["GITHUB_REPOSITORY"], env.get("PR"), env.get("BASE_REF") or "main", int(env["WAIT"]))
     if skipped:
         print(f"::notice title={CHECK} skipped on purpose::{skipped}")
-    output(base=base, test="false" if skipped else "true", attempt=attempt())
+    if env["REF"] == MAIN and not others:
+        print(f"::notice title={MOVED_ON}::{skipped}")
+    output(base=base, test="false" if skipped else "true", others="true" if others else "false", attempt=attempt())
 
 
 def write_lines(path, lines):

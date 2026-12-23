@@ -9,8 +9,8 @@ on:
     branches: [main]
   # The full Linux tests run once per staging batch (#5207): on `staging`, where
   # the staging lane pushes each batch, and not again on main when main gets the
-  # tree a batch passed with. buck2/linux_test.py decides. The other jobs run on
-  # pull requests and on main, and not on `staging`.
+  # tree a batch passed with. The other jobs run on pull requests and, once per
+  # batch, on its last commit on main; not on `staging`. buck2/linux_test.py decides.
   push:
     branches: [main, staging]
   workflow_dispatch:
@@ -43,6 +43,7 @@ jobs:
       base: ${{ steps.base.outputs.base }}
       test: ${{ steps.base.outputs.test }}
       attempt: ${{ steps.base.outputs.attempt }}
+      others: ${{ steps.base.outputs.others }}
       rust-macos: ${{ steps.platforms.outputs.macos }}
       rust-windows: ${{ steps.platforms.outputs.windows }}
       shards: ${{ steps.shards.outputs.shards }}
@@ -54,10 +55,12 @@ jobs:
           # branch.
           fetch-depth: 0
       # The commit a change is measured from (a pull request's merge base with
-      # main, the main commit a staging batch names, what a push found there), and
-      # whether the Linux tests run. A pull request leaves them to its batch
-      # unless labelled ci:full; main skips them when its tree is a batch's that
-      # passed. Skipping leaves a notice titled "Test skipped on purpose" on
+      # main, the main commit a staging batch names, main's last commit whose
+      # jobs ran), whether the Linux tests run, and whether the others do. A pull
+      # request leaves the Linux tests to its batch unless labelled ci:full; main
+      # skips them when its tree is a batch's that passed. A batch lands on main
+      # one pull request at a time: only its last push runs anything, so a push
+      # main has moved on from runs none of these jobs. Skipping leaves a notice titled "Test skipped on purpose" on
       # this job, which the staging lane looks for: a job skipped because this
       # one failed has the same conclusion.
       - id: base
@@ -66,18 +69,18 @@ jobs:
           REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
-          BEFORE: ${{ github.event.before }}
+          WAIT: 300
           GH_TOKEN: ${{ github.token }}
         run: python3 buck2/linux_test.py gate
       - id: gate
-        if: github.ref != 'refs/heads/staging'
+        if: steps.base.outputs.others == 'true'
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
           GH_TOKEN: ${{ github.token }}
         run: bash flotilla/ci/affected/select-project.sh wheelhouse
       - id: buck
-        if: github.ref != 'refs/heads/staging'
+        if: steps.base.outputs.others == 'true'
         env:
           EVENT: ${{ github.event_name }}
           SELECTED: ${{ steps.gate.outputs.selected }}
@@ -114,7 +117,7 @@ jobs:
       # request macOS also needs the ci:macos or ci:full label, or a change
       # that names macOS, as the projects' macOS jobs did.
       - id: platforms
-        if: github.ref != 'refs/heads/staging'
+        if: steps.base.outputs.others == 'true'
         env:
           EVENT: ${{ github.event_name }}
           PR: ${{ github.event.pull_request.number }}
@@ -267,7 +270,7 @@ jobs:
   clippy:
     name: Clippy
     needs: select
-    if: github.ref != 'refs/heads/staging'
+    if: needs.select.outputs.others == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -555,7 +558,8 @@ jobs:
   # as its own, so the staging batches use this one too and save none.
   action-cache:
     name: 'Buck2: action cache'
-    if: github.event_name != 'pull_request' && github.ref != 'refs/heads/staging'
+    needs: select
+    if: github.event_name != 'pull_request' && needs.select.outputs.others == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read

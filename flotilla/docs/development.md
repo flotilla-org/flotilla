@@ -25,12 +25,12 @@ affect it, and a comment on it names the test.
 
 To run `Test` on the pull request itself, add the `ci:full` label, then push again or
 re-run all jobs: the label starts no run. `main` runs `Test` only for a tree that no
-passing batch had.
+passing batch had, and runs its other jobs once per batch, on the last commit.
 
 `Test` covers the targets whose Buck hash the change alters, and those above them
 (`buck2/affected_tests.py`, which says what selects every target). A batch is
-compared with the main commit it was made from, and a push to main with what main held
-before it.
+compared with the main commit it was made from, and a push to main with the last
+commit there whose jobs ran.
 
 `ci/affected/selection.py` still decides which projects' own workflows run
 (`select-project.sh`), and coverage reads flotilla's packages from it.
