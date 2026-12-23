@@ -183,7 +183,10 @@ fn render(
         out.number("flotilla_blob_sync_failing", "gauge", "", u8::from(sync.last_error.is_some()));
     }
     // What this daemon's crews last reported of their accounts' usage windows (#5045), as the
-    // vendor reported them: an unreported window has no sample, never a zero.
+    // vendor reported them: an unreported window has no sample, never a zero. These and the limits
+    // below carry no `fleet` label, and the lab's metrics server answers `[admission]
+    // usage_query_url` only with series that have none (`fleet=""`): adding the label here would
+    // hide them from that query, so the lab's query must change with it.
     for (key, reading) in daemon.account_usage().readings() {
         let mut labels =
             format!(",credential=\"{}\",source=\"{}\",window=\"{}\"", escaped(&key.credential), escaped(&key.source), escaped(&key.window));

@@ -257,7 +257,8 @@ impl DaemonRuntime {
         // usage_query_url` every host's from the metrics server (#5046).
         let usage = crate::account_usage::FleetUsage::new(
             daemon.account_usage(),
-            daemon_config.admission.usage_query_url.as_deref(),
+            &daemon_config.admission,
+            config.base_path().as_path(),
             Arc::new(flotilla_provider_runtime::LazyHttpClient::default()),
         )?;
         daemon.admission().set_usage_readings(Arc::new(usage));
