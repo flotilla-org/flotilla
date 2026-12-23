@@ -89,13 +89,19 @@ fn hex_pair(digits: &[u8], uppercase_only: bool) -> Option<u8> {
 mod tests {
     use super::*;
 
-    // ADR 0066 §4: only unreserved bytes stay bare; everything else, including
-    // `/`, `:`, `%` and space, is encoded with uppercase hex.
+    // ADR 0066 §4: only unreserved bytes stay bare; everything else is encoded with uppercase
+    // hex. Addresses are stored, so this is fixed. All of ASCII, and characters of two to four
+    // bytes.
     #[test]
     fn encodes_every_reserved_byte_with_uppercase_hex() {
-        assert_eq!(encode("flotilla-org/flotilla"), "flotilla-org%2Fflotilla");
-        assert_eq!(encode("a b:c%d~e._-"), "a%20b%3Ac%25d~e._-");
-        assert_eq!(encode("é"), "%C3%A9");
+        let ascii: String = (0..=127_u8).map(char::from).collect();
+        assert_eq!(
+            encode(&ascii),
+            "%00%01%02%03%04%05%06%07%08%09%0A%0B%0C%0D%0E%0F%10%11%12%13%14%15%16%17%18%19%1A%1B%1C%1D%1E%1F\
+             %20%21%22%23%24%25%26%27%28%29%2A%2B%2C-.%2F0123456789%3A%3B%3C%3D%3E%3F%40\
+             ABCDEFGHIJKLMNOPQRSTUVWXYZ%5B%5C%5D%5E_%60abcdefghijklmnopqrstuvwxyz%7B%7C%7D~%7F"
+        );
+        assert_eq!(encode("é中🚀"), "%C3%A9%E4%B8%AD%F0%9F%9A%80");
     }
 
     // ADR 0066 §4: the parser refuses non-canonical input in stored data.
