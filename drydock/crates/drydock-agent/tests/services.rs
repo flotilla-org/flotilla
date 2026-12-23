@@ -54,9 +54,10 @@ async fn a_full_log_is_rotated_keeping_one_previous_file() {
     let previous = PathBuf::from(format!("{}.1", log.display()));
     let size = |path: &Path| std::fs::metadata(path).map_or(0, |m| m.len());
     let done = h.vessel().join("done");
-    until("the log was rotated", async || done.exists() && size(&previous) > 64 * 1024 * 1024).await;
+    // The copy appears whole before the log is emptied, so only the emptied log ends a rotation.
+    until("the log was rotated", async || done.exists() && size(&previous) > 64 * 1024 * 1024 && size(&log) < 64 * 1024 * 1024).await;
     // Rotation may come mid-write, so the rest of the output is in the log.
-    assert!(size(&log) + size(&previous) <= 70_000_000 && size(&log) < 64 * 1024 * 1024);
+    assert!(size(&log) + size(&previous) <= 70_000_000);
     let kept = std::fs::read(&previous).unwrap();
     assert!(kept.chunks(8).all(|line| line == &b"0123456\n"[..line.len()]), "the previous log holds the service's output");
     h.client.remove_service("big", None).await.unwrap();

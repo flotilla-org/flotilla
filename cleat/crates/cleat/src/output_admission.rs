@@ -1,10 +1,11 @@
 //! Local output dependency admission. A lease lives exactly as long as its
 //! output subscription; OS file locks also release leases on daemon death.
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     fs::{self, File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
+    sync::mpsc,
 };
 
 use serde::{Deserialize, Serialize};
@@ -197,33 +198,67 @@ fn coordinator_dir() -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[derive(Debug)]
-pub(crate) enum AdmissionError {
-    Busy,
-    Rejected(String),
+/// Each admitted session's lease; `None` where the context has no graph edge.
+pub(crate) type Leases = HashMap<String, Option<OutputLease>>;
+type Verdict = Result<Leases, String>;
+
+/// One subscriber's admissions. A free coordinator decides at once. While
+/// another daemon holds it, a thread waits for its release, so the daemon's
+/// event loop never blocks, and the verdict is delivered to [`Self::ready`].
+#[derive(Default)]
+pub(crate) struct Admission {
+    waiting: Option<mpsc::Receiver<Verdict>>,
+    granted: Leases,
+    refused: Option<String>,
 }
 
-impl std::fmt::Display for AdmissionError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Busy => f.write_str("output admission: coordinator busy; retry output admission"),
-            Self::Rejected(message) => f.write_str(message),
+impl Admission {
+    /// Whether no admission is waiting for the coordinator.
+    pub(crate) fn ready(&mut self) -> bool {
+        let verdict = match self.waiting.as_ref().map(mpsc::Receiver::try_recv) {
+            None => return true,
+            Some(Err(mpsc::TryRecvError::Empty)) => return false,
+            Some(Err(mpsc::TryRecvError::Disconnected)) => Err("output admission: the coordinator wait ended without a verdict".into()),
+            Some(Ok(verdict)) => verdict,
+        };
+        self.waiting = None;
+        match verdict {
+            Ok(leases) => self.granted.extend(leases),
+            Err(message) => self.refused = Some(message),
         }
+        true
     }
-}
 
-impl std::error::Error for AdmissionError {}
-
-impl From<String> for AdmissionError {
-    fn from(message: String) -> Self {
-        Self::Rejected(format!("output admission: {message}"))
+    /// Leases for output from `sessions` to `context`. `None` while the
+    /// coordinator is held elsewhere: call again once [`Self::ready`].
+    pub(crate) fn admit(&mut self, context: &OutputContext, layout: &RuntimeLayout, sessions: &[&str]) -> Option<Verdict> {
+        let OutputContext::Session { source } = context else {
+            return Some(Ok(sessions.iter().map(|session| (session.to_string(), None)).collect()));
+        };
+        if !self.ready() {
+            return None;
+        }
+        let edges = || -> Result<Vec<Edge>, String> {
+            let missing = sessions.iter().filter(|session| !self.granted.contains_key(**session));
+            missing.map(|session| Ok(Edge { source: source.clone(), target: SessionIdentity::new(layout, session)? })).collect()
+        };
+        let outcome = match self.refused.take() {
+            Some(message) => Err(message),
+            None => edges().and_then(|edges| if edges.is_empty() { Ok(None) } else { request(&coordinator_dir()?, edges) }),
+        };
+        match outcome {
+            Ok(waiting) => self.waiting = waiting,
+            Err(message) => return Some(Err(message)),
+        }
+        if !self.ready() {
+            return None;
+        }
+        let mut granted = std::mem::take(&mut self.granted);
+        Some(match self.refused.take() {
+            Some(message) => Err(message),
+            None => Ok(sessions.iter().filter_map(|session| granted.remove_entry(*session)).collect()),
+        })
     }
-}
-
-pub(crate) fn admit(context: &OutputContext, layout: &RuntimeLayout, session: &str) -> Result<Option<OutputLease>, AdmissionError> {
-    let OutputContext::Session { source } = context else { return Ok(None) };
-    let target = SessionIdentity::new(layout, session)?;
-    admit_at(&coordinator_dir()?, Edge { source: source.clone(), target }).map(Some)
 }
 
 struct AdmissionLock(File);
@@ -237,15 +272,40 @@ impl Drop for AdmissionLock {
     }
 }
 
-fn admit_at(directory: &Path, edge: Edge) -> Result<OutputLease, AdmissionError> {
-    let operation = || -> Result<OutputLease, Box<dyn std::error::Error>> {
-        let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(directory.join("admission.lock"))?;
-        match lock.try_lock() {
-            Ok(()) => {}
-            Err(std::fs::TryLockError::WouldBlock) => return Err(AdmissionError::Busy.into()),
-            Err(e) => return Err(e.into()),
+/// Decide on `edges` now if the coordinator is free, else on a thread that
+/// blocks until it is released. Either way the verdict arrives on the receiver.
+fn request(directory: &Path, edges: Vec<Edge>) -> Result<Option<mpsc::Receiver<Verdict>>, String> {
+    let failed = |error: std::io::Error| format!("output admission: {error}");
+    let lock = OpenOptions::new().create(true).truncate(false).read(true).write(true).open(directory.join("admission.lock"));
+    let lock = lock.map_err(failed)?;
+    let (verdict, delivered) = mpsc::channel();
+    match lock.try_lock() {
+        Ok(()) => {
+            let _ = verdict.send(admit_held(directory, AdmissionLock(lock), edges));
         }
-        let _lock = AdmissionLock(lock);
+        Err(std::fs::TryLockError::WouldBlock) => {
+            let directory = directory.to_owned();
+            let wait = move || {
+                let locked = loop {
+                    match lock.lock() {
+                        Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                        locked => break locked,
+                    }
+                };
+                let decided = locked.map_err(failed).and_then(|()| admit_held(&directory, AdmissionLock(lock), edges));
+                // A subscriber that has gone drops its leases with the receiver.
+                let _ = verdict.send(decided);
+            };
+            std::thread::Builder::new().name("cleat-admission".into()).spawn(wait).map_err(failed)?;
+        }
+        Err(std::fs::TryLockError::Error(error)) => return Err(failed(error)),
+    }
+    Ok(Some(delivered))
+}
+
+/// Admit all of `new` or none, holding the coordinator throughout.
+fn admit_held(directory: &Path, _lock: AdmissionLock, new: Vec<Edge>) -> Verdict {
+    let operation = || -> Result<Leases, Box<dyn std::error::Error>> {
         let mut edges = Vec::new();
         for entry in fs::read_dir(directory)? {
             let path = entry?.path();
@@ -269,22 +329,24 @@ fn admit_at(directory: &Path, edge: Edge) -> Result<OutputLease, AdmissionError>
                 Err(e) => return Err(e.into()),
             }
         }
-        if closes_cycle(&edges, &edge) {
-            return Err("attachment cycle rejected before output or resize".into());
+        let mut leases = Leases::new();
+        for edge in new {
+            if closes_cycle(&edges, &edge) {
+                return Err("attachment cycle rejected before output or resize".into());
+            }
+            let path = directory.join(format!("{}.lease", uuid::Uuid::new_v4()));
+            let mut lease = OutputLease { _file: OpenOptions::new().create_new(true).read(true).write(true).open(&path)?, path };
+            serde_json::to_writer(&mut lease._file, &edge)?;
+            lease._file.flush()?;
+            // Shared locks permit readers on Windows too. The coordinator lock
+            // prevents another admission observing the write before this lock.
+            lease._file.lock_shared()?;
+            leases.insert(edge.target.session.clone(), Some(lease));
+            edges.push(edge);
         }
-        let path = directory.join(format!("{}.lease", uuid::Uuid::new_v4()));
-        let mut lease = OutputLease { _file: OpenOptions::new().create_new(true).read(true).write(true).open(&path)?, path };
-        serde_json::to_writer(&mut lease._file, &edge)?;
-        lease._file.flush()?;
-        // Shared locks permit readers on Windows too. The coordinator lock
-        // prevents another admission observing the write before this lock.
-        lease._file.lock_shared()?;
-        Ok(lease)
+        Ok(leases)
     };
-    operation().map_err(|error| match error.downcast::<AdmissionError>() {
-        Ok(error) => *error,
-        Err(error) => AdmissionError::from(error.to_string()),
-    })
+    operation().map_err(|error| format!("output admission: {error}"))
 }
 
 fn closes_cycle(edges: &[Edge], new: &Edge) -> bool {
@@ -309,8 +371,13 @@ mod tests {
     fn remote_admission_creates_no_graph_lease_or_local_identity() {
         let root = tempfile::tempdir().unwrap();
         let layout = RuntimeLayout::new(root.path().join("absent"));
-        assert!(admit(&OutputContext::Remote, &layout, "missing").unwrap().is_none());
+        let leases = Admission::default().admit(&OutputContext::Remote, &layout, &["missing"]).unwrap().unwrap();
+        assert!(leases["missing"].is_none());
         assert!(!layout.root().exists());
+    }
+
+    fn admit_at(directory: &Path, edge: Edge) -> Verdict {
+        request(directory, vec![edge]).unwrap().unwrap().recv().unwrap()
     }
 
     fn identity(daemon: &str, session: &str) -> SessionIdentity {
@@ -365,19 +432,28 @@ mod tests {
         let lock = AdmissionLock(file);
         let _inherited = lock.0.try_clone().unwrap();
         drop(lock);
-        assert!(admit_at(dir.path(), edge("a", "b")).is_ok());
+        assert!(File::create(dir.path().join("admission.lock")).unwrap().try_lock().is_ok());
     }
 
+    // A held coordinator neither blocks the caller nor refuses: the verdict
+    // comes when it is released, and a subscriber gone by then leaves no edge.
     #[test]
-    fn busy_coordinator_rejects_promptly_without_leaking_an_edge() {
+    fn a_held_coordinator_decides_when_released() {
         let dir = tempfile::tempdir().unwrap();
-        let lock = File::create(dir.path().join("admission.lock")).unwrap();
-        lock.lock().unwrap();
-        let lock = AdmissionLock(lock);
-        let error = admit_at(dir.path(), edge("a", "b")).err().expect("busy coordinator must reject");
-        assert!(matches!(error, AdmissionError::Busy), "{error}");
+        let hold = || {
+            let lock = File::create(dir.path().join("admission.lock")).unwrap();
+            lock.lock().unwrap();
+            AdmissionLock(lock)
+        };
+        let lock = hold();
+        let ab = request(dir.path(), vec![edge("a", "b")]).unwrap().unwrap();
+        assert!(matches!(ab.try_recv(), Err(mpsc::TryRecvError::Empty)));
         drop(lock);
-        assert!(admit_at(dir.path(), edge("b", "a")).is_ok());
+        let ab = ab.recv().unwrap().unwrap();
+        let lock = hold();
+        let ba = request(dir.path(), vec![edge("b", "a")]).unwrap().unwrap();
+        drop((ab, lock));
+        assert!(ba.recv().unwrap().is_ok(), "the graph is read at the release, not at the request");
     }
 
     #[test]
@@ -441,7 +517,8 @@ mod process_tests {
         let directory = PathBuf::from(directory);
         let identity =
             |session: &str| SessionIdentity { runtime_root: directory.clone(), daemon: "default".into(), session: session.into() };
-        let _lease = admit_at(&directory, Edge { source: identity("a"), target: identity("b") }).unwrap();
+        let _lease =
+            request(&directory, vec![Edge { source: identity("a"), target: identity("b") }]).unwrap().unwrap().recv().unwrap().unwrap();
         fs::write(directory.join("ready"), b"ready").unwrap();
         loop {
             std::thread::park_timeout(std::time::Duration::from_secs(1));
@@ -469,6 +546,11 @@ mod process_tests {
             daemon: "default".into(),
             session: session.into(),
         };
-        assert!(admit_at(directory.path(), Edge { source: identity("b"), target: identity("a") }).is_ok());
+        assert!(request(directory.path(), vec![Edge { source: identity("b"), target: identity("a") }])
+            .unwrap()
+            .unwrap()
+            .recv()
+            .unwrap()
+            .is_ok());
     }
 }
