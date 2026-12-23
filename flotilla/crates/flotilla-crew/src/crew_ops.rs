@@ -89,8 +89,8 @@ fn awaiting_kind(
 /// itself a stall's supervision request, reopens it and ends its stall; any other turn, such
 /// as a peer's handoff, reopens it and leaves the stall for guidance to end.
 fn turn_resume_intent(request: &CrewTurnIntent) -> ResumeIntent {
-    let guidance = request.stall_of.is_none()
-        && (request.relation == flotilla_resources::MessageRelation::Supervisor || matches!(request.sender, Party::Person(_)));
+    let guidance =
+        request.stall_of.is_none() && (request.relation == flotilla_resources::MessageRelation::Supervisor || request.sender.is_operator());
     if guidance {
         ResumeIntent::Reopen
     } else {
@@ -430,9 +430,12 @@ pub struct MessageAttribution {
 }
 
 impl MessageAttribution {
+    /// An operator as sender: a person from the role they hold, or the session a caller is
+    /// recorded as ([`Party::operator`]) from its own address.
     pub fn operator(principal: Option<&PrincipalRef>) -> Self {
         let name = principal.map_or(PrincipalRef::IMPLICIT_NAME, |principal| principal.name.as_str());
-        Self { sender: format!("principal:{name}"), party: Party::Person(name.to_owned()), in_reply_to: None, invocation: None }
+        let party = Party::operator(name);
+        Self { sender: party.operator_name(name), party, in_reply_to: None, invocation: None }
     }
 
     /// A crew member as sender (#4967): its role in its convoy, in `project`, sending as itself.
@@ -1361,7 +1364,8 @@ impl CrewService {
             return Ok((sender, party));
         }
         let name = &principal.expect("authenticated operator").name;
-        Ok((format!("principal:{name}"), Party::Person(name.clone())))
+        let party = Party::operator(name);
+        Ok((party.operator_name(name), party))
     }
 
     /// The escalation a supervision ruling replies to.
@@ -2070,7 +2074,7 @@ impl CrewService {
         let receiver = self.party_inbox(namespace, &seat, &project).await?;
         let sender = self.party_inbox(namespace, &attribution.party, &project).await?;
         let relation = match attribution.party {
-            Party::Person(_) => flotilla_resources::MessageRelation::Supervisor,
+            Party::Person(_) | Party::Session(_) => flotilla_resources::MessageRelation::Supervisor,
             _ => flotilla_resources::MessageRelation::Peer,
         };
         let mut intent = Intent::new(sender, receiver, relation, text.to_owned());
@@ -2576,7 +2580,7 @@ impl CrewService {
     /// its supervision hears; a system sender's turn goes to the operator. A person sending reads
     /// the refusal, and a supervision turn's refusal moves its stall up its own ladder.
     async fn refuse_undeliverable(&self, request: &CrewTurnIntent, reason: String) -> String {
-        if request.stall_of.is_some() || matches!(request.sender, Party::Person(_)) {
+        if request.stall_of.is_some() || request.sender.is_operator() {
             return reason;
         }
         let evidence = format!(
@@ -2734,7 +2738,7 @@ impl CrewService {
         let inbox = self.turn_inbox(request, receiver).await?;
         // A person and a fleet role hold no terminal session.
         let spelled = match receiver {
-            Party::Person(_) | Party::Fleet(_) => None,
+            Party::Person(_) | Party::Fleet(_) | Party::Session(_) => None,
             Party::Seat { .. } | Party::Inbox(_) => flotilla_messaging::inbox_receiver(&*self.reads.convoys, &request.namespace, &inbox)
                 .await
                 .map_err(|error| error.to_string())?,

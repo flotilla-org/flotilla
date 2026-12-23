@@ -356,6 +356,7 @@ async fn call(verbs: &Verbs, verb: &str, subjects: &[&str], params: Value) -> Re
                 crew: None,
                 host: None,
                 via: None,
+                session: None,
             },
             "default",
             verb,

@@ -165,7 +165,7 @@ fn resources_survive_the_codec() {
     assert_eq!((message.spec(), message.since()), (&spec, Timestamp(1)));
 
     let sessions = Home::<AgentSession>::new("home").expect("valid");
-    sessions.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("created");
+    sessions.create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("created");
     round_trip(&sessions, "s");
 
     let convoys = Home::<Convoy>::new("home").expect("valid");

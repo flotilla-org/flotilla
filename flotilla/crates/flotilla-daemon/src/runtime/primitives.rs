@@ -60,7 +60,7 @@ use flotilla_resources::{
 use flotilla_schema::Timestamp;
 use flotilla_state_machines::{
     machines::{
-        agent_session::EndReason,
+        agent_session::{is_outside, EndReason},
         consumer::Receiver,
         message::{Deliver, Message},
     },
@@ -895,7 +895,9 @@ impl MessageDelivery {
         let held: BTreeSet<_> = self.holders.values().map(|holder| holder.consumer.id.to_string()).collect();
         let (created, live) = self.primitives.sessions().live();
         let mut freed = false;
-        for name in live.difference(&held).cloned().collect::<Vec<_>>() {
+        // One flotilla did not start has no launch: it ends as its connection and what it started
+        // say (`flotilla_engine_convoys::session_retire`).
+        for name in live.difference(&held).filter(|name| !is_outside(name)).cloned().collect::<Vec<_>>() {
             // A turn still settling ends its session only once its receipt is recorded.
             if self.inflight.values().any(|turn| turn.consumer.id == name) {
                 continue;

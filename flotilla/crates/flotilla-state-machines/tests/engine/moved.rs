@@ -87,7 +87,7 @@ fn observe(activity: Activity, cause: &str) -> Observe {
 fn racing(race: Option<Observe>) -> (Arc<MemoryLog<AgentSession>>, Home<AgentSession, Racing>) {
     let log = Arc::new(MemoryLog::new());
     let other = Home::with_log("other", Racing::over(&log)).expect("valid declaration");
-    other.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
+    other.create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
     let racing = Racing::over(&log);
     if let Some(edge) = race {
         *racing.race.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move || {
@@ -144,10 +144,12 @@ fn a_create_another_writer_makes_first_finds_the_record_there() {
     let other = Home::with_log("other", Racing::over(&log)).expect("valid declaration");
     let racing = Racing::over(&log);
     *racing.race.lock().unwrap_or_else(PoisonError::into_inner) = Some(Box::new(move || {
-        other.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("the other writer's create");
+        other
+            .create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1))
+            .expect("the other writer's create");
     }));
     let writer = Home::with_log("writer", racing).expect("valid declaration");
-    let created = writer.create("s", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2));
+    let created = writer.create("s", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2));
     assert_eq!(created.err(), Some(WriteError::Exists("s".into())));
     assert_eq!(log.get("s").expect("the log reads").expect("the session").since(), Timestamp(1), "the first create stays");
 }

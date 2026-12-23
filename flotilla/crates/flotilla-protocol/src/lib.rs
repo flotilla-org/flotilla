@@ -123,6 +123,22 @@ pub struct CommandCaller {
     /// it for them: the principal is that person (#4981).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub via: Option<CallerHost>,
+    /// The session this host's daemon knows the caller by: an agent flotilla did not start, on a
+    /// `flotilla mcp` connection (#5323). It may do what the principal may, and what it does is
+    /// recorded as the session ([`Self::recorded`]). A crew has none here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<StartedBy>,
+}
+
+impl CommandCaller {
+    /// Whom what this caller does is recorded as: its session, by address, when it has one, else
+    /// its principal.
+    pub fn recorded(&self) -> PrincipalRef {
+        match &self.session {
+            Some(session) => PrincipalRef { namespace: self.principal_ref.namespace.clone(), name: session.session.clone() },
+            None => self.principal_ref.clone(),
+        }
+    }
 }
 
 /// The thread and tool call that started a convoy or a session (#4959), as the resource API and
@@ -192,6 +208,9 @@ impl fmt::Display for CommandCaller {
         }
         if let Some(crew) = &self.crew {
             return write!(f, "crew:{}/{}/{}/{}#{}", crew.namespace, crew.convoy, crew.vessel, crew.role, crew.crew_id);
+        }
+        if let Some(session) = &self.session {
+            return f.write_str(&session.session);
         }
         if let Some(process) = &self.process {
             return write!(f, "{} (uid={}, pid={})", self.principal_ref.name, process.uid, process.pid);
@@ -526,6 +545,46 @@ pub const CREW_CLAIM_VARIABLES: [&str; 6] =
 /// environment socket the peer process is not the crew's, so these claims alone narrow the crews
 /// placed in the environment to the caller; on a mounted one they must agree with the peer's.
 pub const CREW_CLAIMS_HEADER: &str = "flotilla-crew-claims";
+
+/// The path an agent's MCP server holds a stream open on while it runs, so that the daemon knows
+/// the agent by a session (#5323): `POST` a [`SessionOpen`], answered with one line, a
+/// [`SessionOpened`], and then nothing until either side closes. The session is connected while
+/// the stream is open.
+pub const SESSION_STREAM_PATH: &str = "/v1/session";
+
+/// The HTTP header in which a call on another connection names the caller's own session: a
+/// [`SessionCall`], as JSON.
+pub const SESSION_HEADER: &str = "flotilla-session";
+
+/// The session a call is made as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCall {
+    /// The address its open stream was answered with.
+    pub session: String,
+    /// The harness's thread that makes the call, by which its session logs are kept: the
+    /// conversation's own, or one of its subagents'.
+    pub thread: String,
+}
+
+/// Who is on an MCP connection, as its server says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOpen {
+    /// The harness, as session logs name it: `claude-code` or `codex`.
+    pub harness: String,
+    /// The harness's own id for the conversation, which finds its session again.
+    pub conversation: String,
+    /// The name of the person it says it works for (`flotilla mcp --for`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
+}
+
+/// What a session stream is answered with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionOpened {
+    /// The session's address. None for a crew, which has its own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<String>,
+}
 
 /// The crew claims present in an environment, keeping only nonempty identity variables.
 pub fn crew_claims_from(lookup: impl Fn(&str) -> Option<String>) -> std::collections::BTreeMap<String, String> {

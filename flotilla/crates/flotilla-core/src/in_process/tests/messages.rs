@@ -467,6 +467,7 @@ async fn a_forwarded_crew_caller_carries_the_starter_its_host_read() {
         ),
         host: None,
         via: None,
+        session: None,
     };
     let forwarded = |caller: CommandCaller| CommandCaller {
         host: Some(CallerHost { name: "calling".into(), instance: "calling-instance".into() }),

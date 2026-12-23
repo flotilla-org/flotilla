@@ -39,6 +39,10 @@ pub struct Args {
     /// a crew's own role in its convoy)
     #[arg(long)]
     pub context: Option<String>,
+    /// The person this agent works for, by the name the fleet's designation lists: recorded on the
+    /// agent's session as its claim, and granting nothing (default: unknown)
+    #[arg(long = "for", value_name = "PERSON")]
+    pub works_for: Option<String>,
 }
 
 /// Serves MCP on stdin and stdout until stdin ends.
@@ -48,9 +52,10 @@ pub async fn run(args: Args) -> Result<()> {
     let socket = client_socket_path(args.socket.as_deref(), args.config_dir.as_deref());
     let caller = daemon::caller_from(|key| std::env::var(key).ok());
     let claims = flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok());
-    let verbs = daemon::SocketVerbs::new(socket, claims);
+    let conversation = daemon::conversation_from(|key| std::env::var(key).ok());
+    let verbs = daemon::SocketVerbs::new(socket, claims).working_for(args.works_for);
     let context = daemon::resolve_context(&verbs, &caller, explicit).await.map_err(|error| eyre!(error))?;
-    let server = Arc::new(server::Server::new(verbs, context, caller));
+    let server = Arc::new(server::Server::new(verbs, context, caller).in_conversation(conversation));
     server.serve(tokio::io::BufReader::new(tokio::io::stdin()), tokio::io::stdout()).await?;
     Ok(())
 }

@@ -13,6 +13,57 @@ passes this host's daemon socket and config directory, so `flotilla` itself carr
 Hosts ship it; vessels and the crew harness config follow in #5022.
 It starts no daemon, and serves only this host's: `flotilla mcp` refuses `--daemon` and `FLOTILLA_DAEMON`.
 
+## Who is calling
+
+A crew calling through `flotilla mcp` is that crew: its claims say so, and nothing here applies to it.
+
+Any other agent is known by an **AgentSession** of its own on this host (#5323). Its first tool call
+makes the session; connecting and listing tools do not. The harness's own id for the conversation
+finds it again, so a conversation resumed under the same id is the same session:
+
+| Harness | Where the id is |
+| --- | --- |
+| Claude Code | `CLAUDE_CODE_SESSION_ID` in the server's environment |
+| Codex | `sessionId` in each tool call's `_meta`, else `threadId` |
+
+Codex's `sessionId` is its root thread's id, which its subagents share, so they are one session
+though each has a connection and a `threadId` of its own. The first id a connection gives is its id
+throughout; a call's comes before the environment's. An agent whose harness gives no id has no
+session: its calls run, and are recorded, as the user.
+
+Claude Code says its `--continue`, and `--resume` without an id, may give the server a new id: such a
+conversation is a new session.
+
+What the agent does is recorded as its session: a convoy it starts has it in `started_by_session`,
+with the thread that made the call in `started_by_thread`, and a message it sends is from its
+address. It may do what this machine's user may do. A question from a convoy it started goes to the
+person, as from one they started themselves.
+
+| Address | Of |
+| --- | --- |
+| `host:<home>/session:<name>` | the session, which is also its inbox |
+| `host:<home>/session:<name>/message:<id>` | a message to it |
+
+The server holds one stream open to the daemon from the first call until it exits
+(`POST /v1/session`). The session's `channel` is `Attached` while a stream of its conversation is
+open and `Detached` once the last one closes. When the daemon restarts, the agent's next call opens
+the stream again. A detached session stays, and can come back, while a convoy it started is open or
+a message to it waits; after that it ends.
+
+### Whom it works for
+
+`flotilla mcp --for robert` says whom the agent works for:
+
+```json
+{"mcpServers": {"flotilla": {"command": "flotilla", "args": ["mcp", "--for", "robert"]}}}
+```
+
+The session shows it as `on_behalf_of`, here `person:robert`; without `--for` it is empty, which is
+unknown. The name must be one the fleet's designation lists as a person, else each tool call is
+refused and says so. It is the agent's claim, not proof: it grants nothing, and no permission check
+reads it. It is set when the session is made and does not change: a conversation that returns with
+another `--for` keeps the first.
+
 ## Tools
 
 Each verb the daemon lists to the caller (`GET /verbs`) is one tool, beside [`table_read`](#reading-tables):
@@ -32,7 +83,7 @@ an elicitation: the harness asks its user before a tool call as it does for any 
 
 A verb's call is `POST /verbs/{name}` with the agent's own credentials: the socket's peer is the agent's
 process, and in a vessel its crew claims ride in the claims header, as the vessel CLI's do. The
-daemon checks and records the agent as the caller. A subject that is not done (`not_applicable`,
+daemon checks and records the agent as the caller ([who is calling](#who-is-calling)). A subject that is not done (`not_applicable`,
 `refused`, `failed`) makes the result `isError`, naming each subject and why, such as the `when`
 condition that failed; a refusal of the whole call is `isError` with the daemon's message. The
 answer is the result's `structuredContent`.
