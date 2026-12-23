@@ -1,10 +1,12 @@
 name: Buck2 action cache
 description: >-
-  Restore a Buck2 action cache (buck2/cache.sh) from GitHub's Actions cache and
-  start its server. With `save`, the job's end saves the next one if the job
-  passed, and the older ones of this name on the ref are dropped now. Run it
-  before the first buck2 command, and end the job with
-  `buck2/cache.sh stop --dir /mnt/<name>`, which the save follows.
+  Give the job's Buck2 an action cache (buck2/cache.sh): the shared one, with
+  `shared`, when its server answers (#5290), and otherwise GitHub's Actions
+  cache, restored and served on loopback. With `save`, the job's end saves the
+  next of those if the job passed, and the older ones of this name on the ref
+  are dropped now. The job summary says which cache it is. Run it before the
+  first buck2 command, run the builds under `buck2/cache_guard.py`, and end the
+  job with `buck2/cache.sh stop --dir /mnt/<name>`, which the save follows.
 inputs:
   name:
     description: The cache's directory under /mnt, and the start of its key
@@ -12,9 +14,21 @@ inputs:
   max-size:
     description: Its cap in GiB
     required: true
+  packages:
+    description: >-
+      Every system package a job sharing this cache can install, after
+      `apt-get update`. Jobs that install different ones of them then use one
+      cache, named by what all of them would install.
+    default: ''
   save:
-    description: "'true' to save the next cache"
+    description: "'true' to save the next cache in GitHub's Actions cache"
     required: true
+  shared:
+    description: "'true' to use the shared cache"
+    default: 'false'
+  authorization:
+    description: The authorization header to write to the shared cache with; without one the job only reads
+    default: ''
 runs:
   using: composite
   steps:
@@ -26,23 +40,62 @@ runs:
       shell: bash
       env:
         NAME: ${{ inputs.name }}
+        PACKAGES: ${{ inputs.packages }}
       run: |
-        dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
+        # What is installed, and what installing PACKAGES would add or upgrade
+        # (`Inst name [old] (new ...)`), which comes first and so is kept.
+        {
+          if [ -n "$PACKAGES" ]; then
+            apt-get install --simulate $PACKAGES | sed -nE 's/^Inst ([^ ]+) (\[[^]]*\] )?\(([^ ]+) .*/\1 \3/p'
+          fi
+          dpkg-query -W -f '${Package} ${Version}\n'
+        } | LC_ALL=C sort -s -u -t ' ' -k 1,1 | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
           > "$RUNNER_TEMP/$NAME-packages.txt"
         salt="--salt $ImageOS --salt-file rust-toolchain.toml --salt-file $RUNNER_TEMP/$NAME-packages.txt"
         echo "salt=$salt" >> "$GITHUB_OUTPUT"
         echo "prefix=$NAME-$(buck2/cache.sh salt $salt)-" >> "$GITHUB_OUTPUT"
         sudo mkdir -p "/mnt/$NAME"
         sudo chown "$USER" "/mnt/$NAME"
+    # Buck2's daemon reads the header from the environment it starts with, so it
+    # starts here, and no other step has it.
+    - name: Ask the shared action cache
+      id: shared
+      shell: bash
+      env:
+        SHARED: ${{ inputs.shared }}
+        BUCK2_CACHE_AUTHORIZATION: ${{ inputs.authorization }}
+        ADDRESS: grpcs://b0.boxes.lab.flotilla.work:443
+        SALT: ${{ steps.key.outputs.salt }}
+      run: |
+        export PATH="$PWD/.tools/bin:$PATH"
+        used=false
+        if [ "$SHARED" != true ]; then
+          echo "Action cache: GitHub's, as the job has no shared one (the secret is absent)." | tee -a "$GITHUB_STEP_SUMMARY"
+        elif ! said=$(buck2/cache.sh remote --address "$ADDRESS" --authorization-env BUCK2_CACHE_AUTHORIZATION $SALT 2>&1); then
+          :
+        elif timeout 60 buck2 server > /dev/null; then
+          used=true
+          echo "$said" | tee -a "$GITHUB_STEP_SUMMARY"
+        else
+          # A daemon that did start has the shared cache's config and password.
+          buck2/cache.sh stop
+          timeout 60 buck2 kill || pkill -KILL buck2 || true
+          said="Buck2's daemon did not start with the shared action cache"
+        fi
+        if [ "$SHARED" = true ] && [ "$used" = false ]; then
+          echo "::warning::$said"
+          echo "$said. Action cache: GitHub's instead." >> "$GITHUB_STEP_SUMMARY"
+        fi
+        echo "used=$used" >> "$GITHUB_OUTPUT"
     - name: Restore the action cache
-      if: inputs.save != 'true'
+      if: steps.shared.outputs.used != 'true' && inputs.save != 'true'
       uses: actions/cache/restore@v4
       with:
         path: /mnt/${{ inputs.name }}/cas
         key: ${{ steps.key.outputs.prefix }}${{ github.run_id }}
         restore-keys: ${{ steps.key.outputs.prefix }}
     - name: Restore the action cache, and save it after the job
-      if: inputs.save == 'true'
+      if: steps.shared.outputs.used != 'true' && inputs.save == 'true'
       uses: actions/cache@v4
       with:
         path: /mnt/${{ inputs.name }}/cas
@@ -50,7 +103,7 @@ runs:
         restore-keys: ${{ steps.key.outputs.prefix }}
     # The newest of this salt's on the ref stays until the job saves the next.
     - name: Drop the older action caches
-      if: inputs.save == 'true'
+      if: steps.shared.outputs.used != 'true' && inputs.save == 'true'
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -65,6 +118,7 @@ runs:
             done
     # An action whose outputs pass 24 MiB is not written.
     - name: Start the action cache
+      if: steps.shared.outputs.used != 'true'
       shell: bash
       env:
         NAME: ${{ inputs.name }}

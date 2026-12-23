@@ -580,7 +580,8 @@ pub enum ManifestSubCommand {
 
 #[derive(clap::Subcommand)]
 pub enum EnsureSubCommand {
-    /// Replace one drifted running generation, or all drifted ensures
+    /// Relaunch a standing role's crew in its convoy: one that drifted or stopped after failed
+    /// launches, or all drifted ensures
     Roll {
         #[arg(required_unless_present = "drifted", conflicts_with = "drifted")]
         name: Option<String>,

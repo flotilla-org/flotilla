@@ -9,11 +9,16 @@ use chrono::{DateTime, Utc};
 
 use flotilla_engine_convoys_testkit::{single_agent, EngineHome};
 use flotilla_engine_messages_testkit::{acknowledge, person_messages};
+use flotilla_inbox::InboxBackend;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming, Sender, Subject},
     ConvoyEnsure, ConvoySpec,
 };
 use flotilla_schema_sqlite::stream::Service;
+use flotilla_state_machines::{
+    machines::message::{Deliver, Message},
+    Resource, Transport,
+};
 use flotilla_store::kind_ports::ApplyMeta;
 use futures::{stream::BoxStream, StreamExt};
 use hegel::{generators as gs, TestCase};
@@ -67,16 +72,43 @@ impl Engine {
         self.home.messages.primitives().as_ref()
     }
 
-    async fn acknowledge(&self, fact: &Fact) {
-        let primitives = self.home.messages.primitives();
+    /// The attention messages about `fact` that wait for the person.
+    async fn open_about(&self, fact: &Fact) -> Vec<Resource<Message>> {
         let sender = format!("fleet:lab/role:{}", fact.sender().role());
-        let pending = person_messages(primitives, NAMESPACE).await;
-        for message in pending.iter().filter(|message| message.spec().sender.as_str() == sender) {
-            let about = message.spec().subject().expect("subject").address.clone();
-            if about.as_str().ends_with(subject_suffix(&fact.subject()).replace('#', "%23").as_str()) {
-                acknowledge(primitives, NAMESPACE, message).await;
-            }
+        let suffix = subject_suffix(&fact.subject()).replace('#', "%23");
+        let mut pending = person_messages(self.home.messages.primitives(), NAMESPACE).await;
+        pending.retain(|message| {
+            let about = &message.spec().subject().expect("subject").address;
+            message.spec().sender.as_str() == sender && about.as_str().ends_with(&suffix)
+        });
+        pending
+    }
+
+    async fn acknowledge(&self, fact: &Fact) {
+        for message in self.open_about(fact).await {
+            acknowledge(self.home.messages.primitives(), NAMESPACE, &message).await;
         }
+    }
+
+    /// Clears `fact`'s attention as a person's acknowledgement of it, its receipt already taken, is
+    /// written.
+    async fn clear_as_acknowledged(&self, fact: &Fact) {
+        let primitives = self.home.messages.primitives();
+        let person = primitives.register_person(flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now())).await;
+        let person = person.expect("the person");
+        let open = self.open_about(fact).await;
+        for message in &open {
+            primitives.inbox().receive(&person, message.name(), Transport::Turn).await.expect("the person's receipt");
+        }
+        let acknowledged = async {
+            for message in &open {
+                let taken = Deliver { receiver: person.clone(), transport: Transport::Turn };
+                primitives.inbox().deliver(message.name(), taken).await.expect("the acknowledgement, written first");
+            }
+        };
+        let subject = fact.subject();
+        let ((), cleared) = tokio::join!(acknowledged, self.attentions().clear(NAMESPACE, fact.sender(), &subject));
+        cleared.expect("cleared, whichever ended it");
     }
 
     /// How many records the engine stores, open or not.
@@ -148,9 +180,20 @@ const FACTS: usize = 7;
 
 #[derive(Debug, Clone, Copy)]
 enum Step {
-    Raise { fact: usize, reason: usize },
-    Clear { fact: usize },
-    Acknowledge { fact: usize },
+    Raise {
+        fact: usize,
+        reason: usize,
+    },
+    Clear {
+        fact: usize,
+    },
+    Acknowledge {
+        fact: usize,
+    },
+    /// Its writer clears it as a person acknowledges it.
+    ClearAsAcknowledged {
+        fact: usize,
+    },
 }
 
 /// One fact's episode, as its writer knows it.
@@ -229,17 +272,20 @@ async fn check(engine: &Engine, model: &mut Model, after: &[Step]) {
     }
 }
 
-// Behaviour: any sequence of raises, clears and acknowledgements of every fact leaves the engine's
-// open attentions and answered episodes as the model's. The case count is the profile's.
+// Behaviour: any sequence of raises, clears and acknowledgements of every fact, and of clears that
+// meet an acknowledgement on its way, leaves the engine's open attentions and answered episodes as
+// the model's; a clear whose attention ends first is no error (#5298). The case count is the
+// profile's.
 #[hegel::test]
 fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
     let count = tc.draw(gs::integers::<usize>().min_value(1).max_value(14));
     let steps: Vec<Step> = (0..count)
         .map(|_| {
             let fact = tc.draw(gs::integers::<usize>().min_value(0).max_value(FACTS - 1));
-            match tc.draw(gs::integers::<u8>().min_value(0).max_value(5)) {
+            match tc.draw(gs::integers::<u8>().min_value(0).max_value(6)) {
                 0..=2 => Step::Raise { fact, reason: tc.draw(gs::integers::<usize>().min_value(0).max_value(1)) },
                 3 => Step::Clear { fact },
+                4 => Step::ClearAsAcknowledged { fact },
                 _ => Step::Acknowledge { fact },
             }
         })
@@ -267,6 +313,10 @@ fn the_engine_keeps_the_attentions_contract(tc: TestCase) {
                     let key = key(&demo, fact);
                     engine.attentions().clear(NAMESPACE, key.0, &key.1).await.expect("clear");
                     model.end(&key);
+                }
+                Step::ClearAsAcknowledged { fact } => {
+                    engine.clear_as_acknowledged(&attention(&demo, fact, "", DateTime::UNIX_EPOCH).fact).await;
+                    model.end(&key(&demo, fact));
                 }
                 Step::Acknowledge { fact } => {
                     let key = key(&demo, fact);

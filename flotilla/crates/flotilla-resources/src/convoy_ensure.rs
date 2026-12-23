@@ -102,6 +102,11 @@ pub fn generation_changes(declared: &ConvoyEnsureSpec, convoy: &crate::ResourceO
     changes
 }
 
+/// The command that rolls standing role `ensure`, starting its crew again if its launches failed.
+pub fn ensure_roll_command(ensure: &str) -> String {
+    format!("flotilla ensure roll {ensure}")
+}
+
 /// How `declared` differs from the configuration that admitted a role's current generation, one
 /// line per change; `admitted` is `None` when that generation recorded none. Empty when they agree.
 /// A role's drift is derived from its generation, never held (#3108).
