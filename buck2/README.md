@@ -304,8 +304,10 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   rigging-http-client without TLS, Tender's SSH Cleat proof, and drydock with a tools image
   named at compile time. A variant can be limited to some platforms and some tests.
 - **macOS and Windows**: `platform_tests.py` holds, per OS, the Clippy, build and test
-  selection the projects' own jobs ran there (`PLATFORMS`), narrowed on a pull request to what
-  the change can affect. A `(target, [filters])` entry runs only the named tests.
+  selection (`PLATFORMS`): only what differs there, since Linux checks every crate. It is
+  narrowed on a pull request to what the change can affect. A `(target, [filters])` entry runs
+  only the named tests. Give a new entry a reason it differs by system, and keep the system
+  code in a small crate low in the graph: an entry that builds the daemon costs macOS ten minutes.
 - **Repository checks**: the Git boundary (Format), and the build graph and rigging's
   project dependencies (generated files).
 
