@@ -293,7 +293,8 @@ fn only_a_link_into_an_app_bundle_is_repointed() {
 /// Programs already running follow the fleet the person connects to next.
 #[test]
 fn the_command_socket_leads_to_the_fleet_last_pointed_at() {
-    let dir = TempDir::new().unwrap();
+    // Short, as sockets go in it.
+    let dir = TempDir::new_in("/tmp").unwrap();
     let link = dir.path().join("dashboard/flotilla.sock");
     let serve = |name: &str| (UnixListener::bind(dir.path().join(name)).unwrap(), dir.path().join(name));
     let ((first, first_at), (second, second_at)) = (serve("first"), serve("second"));
