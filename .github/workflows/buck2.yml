@@ -257,6 +257,8 @@ jobs:
           name: buck2-clippy-cache
           max-size: 2
           save: ${{ github.event_name != 'pull_request' }}
+          shared: ${{ secrets.BUCK2_CACHE_AUTHORIZATION != '' }}
+          authorization: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.BUCK2_CACHE_AUTHORIZATION || '' }}
       # `cargo clippy --all-targets -- -D warnings` over every target the
       # change can affect, feature variants included.
       - name: Clippy over the affected targets
@@ -269,7 +271,7 @@ jobs:
           echo "Clippy: $(wc -l < "$RUNNER_TEMP/rust.txt") targets against $BASE" >> "$GITHUB_STEP_SUMMARY"
           if [ -s "$RUNNER_TEMP/rust.txt" ]; then
             start=$(date +%s)
-            python3 buck2/lint.py clippy "@$RUNNER_TEMP/rust.txt"
+            buck2/cache_guard.py python3 buck2/lint.py clippy "@$RUNNER_TEMP/rust.txt"
             echo "Clippy: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
           fi
       # binnacle's documentation, with rustdoc's warnings as errors
@@ -278,12 +280,17 @@ jobs:
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           buck2 cquery 'kind(rust_library, //binnacle:) - filter("--", //binnacle:)' | sed 's/ (.*//; s/$/[doc]/' > "$RUNNER_TEMP/docs.txt"
-          buck2 build @"$RUNNER_TEMP/docs.txt"
+          buck2/cache_guard.py buck2 build @"$RUNNER_TEMP/docs.txt"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: What the action cache gave
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --cache --since 0 --log-dir "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload the Buck2 event logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -343,13 +350,16 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
-      # What main's action cache job last built (#5069).
+      # What main last built: the shared cache, which main's pushes write as they
+      # build (#5290), or what its action cache job last saved (#5069).
       - uses: ./buck2/action-cache
         with:
           name: buck2-action-cache
           max-size: 5
           packages: ${{ env.SYSTEM_PACKAGES }}
           save: false
+          shared: ${{ secrets.BUCK2_CACHE_AUTHORIZATION != '' }}
+          authorization: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.BUCK2_CACHE_AUTHORIZATION || '' }}
       - uses: actions/download-artifact@v4
         with:
           name: linux-test-plan
@@ -360,7 +370,7 @@ jobs:
           python3 buck2/test_shards.py shard ${{ matrix.shard.id }} --plan "$RUNNER_TEMP/linux-test-plan/plan.json" --out "$RUNNER_TEMP/shard"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          buck2 build @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
+          buck2/cache_guard.py buck2 build @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: Run this job's tests
         run: |
@@ -371,7 +381,7 @@ jobs:
           # keep a four-core runner near full without starving hegel's
           # 30 s TooSlow health check. CI selects hegel's ci profile, a fixed
           # seed per test, as under Cargo: Buck passes tests no variable itself.
-          buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
+          buck2/cache_guard.py buck2 test --skip-incompatible-targets @"$RUNNER_TEMP/shard/tests.txt" -- --env RUST_TEST_THREADS=2 --env "CI=$CI" --timeout 900
           echo "Tests: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
@@ -380,6 +390,11 @@ jobs:
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
           python3 buck2/test_shards.py measure --log-dir "$RUNNER_TEMP/buck2-logs" --out "$RUNNER_TEMP/times/times-${{ matrix.shard.id }}.json"
           df -h /
+      - name: What the action cache gave
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --cache --since 0 --log-dir "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload the Buck2 event logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -496,18 +511,25 @@ jobs:
           max-size: 5
           packages: ${{ env.SYSTEM_PACKAGES }}
           save: true
+          shared: ${{ secrets.BUCK2_CACHE_AUTHORIZATION != '' }}
+          authorization: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && secrets.BUCK2_CACHE_AUTHORIZATION || '' }}
       - name: Build every target
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
-          buck2 build //... --keep-going
+          buck2/cache_guard.py buck2 build //... --keep-going
           echo "Build: $(( $(date +%s) - start )) s" >> "$GITHUB_STEP_SUMMARY"
       - name: 'Timing: Buck2'
         if: ${{ !cancelled() && env.BUCK2_SINCE != '' }}
         run: |
           export PATH="$PWD/.tools/bin:$PATH"
           python3 buck2/timing.py --since "$BUCK2_SINCE" --copy-to "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
+      - name: What the action cache gave
+        if: ${{ !cancelled() }}
+        run: |
+          export PATH="$PWD/.tools/bin:$PATH"
+          python3 buck2/timing.py --cache --since 0 --log-dir "$RUNNER_TEMP/buck2-logs" --summary "$GITHUB_STEP_SUMMARY"
       - name: Upload the Buck2 event logs
         if: always()
         uses: actions/upload-artifact@v4

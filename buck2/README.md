@@ -377,18 +377,19 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
-directory, and its server runs in the build's container. CI's Linux Test job restores main's
-from GitHub's Actions cache (keyed by the salt) to `/mnt`; a push to main or a manual run saves
-the next one when the job passes and drops the older ones on its ref. Pull requests read main's
-and save none, as the repository's caches share 10 GB, and build only the targets their change
-can affect (`buck2/affected_tests.py --build`, by the rules that select their tests); a push to
-main builds `//...`. CI passes `--upload-limit 24`: an action whose outputs pass 24 MiB (most
-test binaries, the binaries' links, the staticlibs, the largest rlibs) is not written, which
-keeps what a `//...` build reads and writes to about 3.7 GiB. Each save carries the restored
-entries forward, so CI's `--max-size 5` is what a saved cache comes to once main has moved
-(4.6 GiB in the Actions cache). bazel-remote evicts least recently used first, and a build's
-lookups and writes make their entries newer than any it does not touch, so a cap above one
-build's 3.7 GiB evicts only entries that build never used.
+directory, and its server runs in the build's container. CI's Linux Test job, where it has no
+shared cache (below), restores main's from GitHub's Actions cache (keyed by the salt) to
+`/mnt`; a push to main or a manual run saves the next one when the job passes and drops the
+older ones on its ref. Pull requests read main's and save none, as the repository's caches
+share 10 GB, and build only the targets their change can affect (`buck2/affected_tests.py
+--build`, by the rules that select their tests); a push to main builds `//...`. CI passes
+`--upload-limit 24`: an action whose outputs pass 24 MiB (most test binaries, the binaries'
+links, the staticlibs, the largest rlibs) is not written, which keeps what a `//...` build
+reads and writes to about 3.7 GiB. Each save carries the restored entries forward, so CI's
+`--max-size 5` is what a saved cache comes to once main has moved (4.6 GiB in the Actions
+cache). bazel-remote evicts least recently used first, and a build's lookups and writes make
+their entries newer than any it does not touch, so a cap above one build's 3.7 GiB evicts only
+entries that build never used.
 
 The Linux Clippy job keeps a smaller cache of its own (`buck2/action-cache`): `buck2-clippy-cache-*`,
 at most 2 GiB, saved by pushes to main and read by pull requests. A full set is under 1 GiB;
@@ -399,6 +400,28 @@ metadata Clippy reads, the proc macros and the build scripts' output, and
 result: the prelude never uploads one. A push writes what its own change affects, so a cache
 begun by a new salt (a new runner image, say) fills over the pushes that follow; a change to
 the toolchain or to `buck2/` lints every target and so fills it at once.
+
+### The shared cache
+
+With the repository secret `BUCK2_CACHE_AUTHORIZATION` set, those two jobs use one shared cache
+instead (#5290): `buck2/cache.sh remote --address grpcs://HOST:PORT` writes the same config for a
+server that runs elsewhere, any that speaks the Remote Execution cache protocol over gRPC. A push
+to main writes to it as it builds; every other run only reads, needs no password, and is given
+none. The secret is the authorization header's whole value (`Basic ` and the base64 of
+`user:password`), and only the step that starts Buck2's daemon has it. The daemon's build actions
+inherit its environment, so on main they could read it.
+
+Without the secret, or when the server doesn't answer the first question put to it, the jobs use
+GitHub's Actions cache as above, and the job summary says so. No run saves that cache while the
+shared one is in use, so GitHub's copy ages, and goes after a week unread. After the first
+question `buck2/cache_guard.py` watches: Buck2 fails a build whose found output it cannot fetch,
+and waits without end for a server that stops answering. The guard runs the command again, and if
+need be from the start without a cache.
+
+There is no upload limit, and builds do not fetch what nothing here reads
+(`materializations = deferred_skip_final_artifacts`): a test's binary is fetched when the test
+runs. A step that reads a build's output itself passes `--materializations all`, as
+`buck2/lint.py` does.
 
 A genrule's output is uploaded only with a label that prefers local execution
 (`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.
