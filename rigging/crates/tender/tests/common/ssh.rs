@@ -32,12 +32,13 @@ impl Sshd {
                     .success()
             );
         }
+        fs::copy(root.join("client.pub"), root.join("authorized_keys")).expect("authorize the client");
         let listener = TcpListener::bind("127.0.0.1:0").expect("loopback port");
         let port = listener.local_addr().expect("listen address").port();
         drop(listener);
         let user = String::from_utf8(Command::new("id").arg("-un").output().expect("fixture username").stdout).expect("username UTF8");
         let config = format!(
-            "ListenAddress 127.0.0.1\nPort {port}\nHostKey {}/host\nAuthorizedKeysFile {}/client.pub\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPidFile {}/pid\n",
+            "ListenAddress 127.0.0.1\nPort {port}\nHostKey {}/host\nAuthorizedKeysFile {}/authorized_keys\nSubsystem sftp internal-sftp\nStrictModes no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\nUsePAM no\nPidFile {}/pid\n",
             root.display(),
             root.display(),
             root.display()

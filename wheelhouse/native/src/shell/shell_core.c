@@ -1356,7 +1356,7 @@ wh_slot_host_placeholder_ui(Arena *arena, WH_Renderer *renderer, WH_ViewContext 
 }
 
 internal void
-wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
+wh_slot_host_content_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
 {
   if(ctx->status & WH_SlotStatus_Waiting)
   {
@@ -1378,6 +1378,16 @@ wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
     UI_TagF("bad_pop") UI_Rect(r2f32p(0, 0, dim_2f32(ctx->rect).x, thickness))
     { ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###slot_host_unverified"); }
   }
+}
+
+internal void
+wh_slot_host_ui(WH_Renderer *renderer, WH_ViewContext *ctx, RD_ViewState *vs)
+{
+  // A Slot that follows a selection has its item's header over its content.
+  UIShell_FollowFrame follow = {0};
+  B32 follows = uishell_follow_begin(&follow, ctx);
+  if(!follow.empty) { wh_slot_host_content_ui(renderer, ctx, vs); }
+  if(follows) { uishell_follow_end(&follow, ctx); }
 }
 
 internal void *
@@ -5729,11 +5739,15 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 // After the tab list renderer: section headers draw their lists with it.
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
+#include "uishell/uishell_follow.c"
+#include "uishell/uishell_inbox.c"
+#include "uishell/uishell_inbox_summary.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
 {
   rd_boundary_resize_show(scratch.arena, mount);
+  uishell_follow_make_room(mount, content_rect);
   RD_PanelTree panel_tree = mount->panel_tree;
   // Lazy measurement handles drags started by a View during this build and
   // keeps non-drag frames free of docking geometry work.
@@ -6469,7 +6483,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: panel not selected? -> darken
           //
-          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused)
+          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
           {
             // uishell: dim non-Active panels — a scrim fading the whole panel toward
             // the window background, so inactive content loses contrast and recedes
@@ -7332,6 +7346,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
   Rng2F32 panels_rect = rect;
   panels_rect.y1 -= footer_height;
+  panels_rect.y0 += uishell_inbox_summary_ui(panels_rect, split->owner_cfg);
   ws->sidebar->pin_before = 0;
   if(mount.arrangement->root != &rd_nil_arrangement_panel)
   {
@@ -12704,7 +12719,8 @@ rd_frame(void)
                                        !ws->query_is_active &&
                                        !ws->menu_bar_focused &&
                                        !ui_text_field_focus_in(ws->ui) &&
-                                       str8_match(focused_view->string, str8_lit("terminal"), 0));
+                                       str8_match(focused_view->string, str8_lit("terminal"), 0) &&
+                                       !uishell_follow_page_has_keys(uishell_regs()->view));
       B32 terminal_claims_keyboard_input = (terminal_input_is_focused &&
                                             !(event->modifiers & WM_Modifier_Super) &&
                                             (event->kind == WM_EventKind_Press ||

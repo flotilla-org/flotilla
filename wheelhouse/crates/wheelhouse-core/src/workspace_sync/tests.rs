@@ -16,7 +16,7 @@ fn text(tc: &TestCase) -> String {
 
 fn draw_content(tc: &TestCase) -> Content {
     let local = |recipe| Content::Local(recipe);
-    match tc.draw(gs::integers::<u8>().max_value(9)) {
+    match tc.draw(gs::integers::<u8>().max_value(11)) {
         0 => Content::ProviderFacet { entity: EntityRef::new(text(tc), "vessel", text(tc)), facet: text(tc) },
         1 => Content::HostDocument { relative_to: text(tc), key: text(tc) },
         2 => local(LocalRecipe::Command { line: CommandLine::Shell(text(tc)), cwd: tc.draw(gs::booleans()).then(|| text(tc)) }),
@@ -34,6 +34,8 @@ fn draw_content(tc: &TestCase) -> Content {
             thread: text(tc),
         }),
         8 => local(LocalRecipe::AgentBinding { scope: text(tc), name: text(tc), thread: text(tc) }),
+        9 => Content::Selection { of: text(tc) },
+        10 => local(LocalRecipe::Text { markdown: text(tc) }),
         _ => local(LocalRecipe::AgentBindingDocument { scope: text(tc), name: text(tc), thread: text(tc), key: text(tc) }),
     }
 }

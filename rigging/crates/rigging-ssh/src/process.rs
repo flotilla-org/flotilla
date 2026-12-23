@@ -1,18 +1,19 @@
 // Seeded from drydock-transport b076dbea: bounded diagnostics and reap-before-remove.
 use std::{
     collections::VecDeque,
-    io,
     sync::{Arc, Mutex},
 };
 #[cfg(all(test, target_os = "linux"))]
 use tokio::process::Command;
 // Setup cancellation and failure use the same reap-before-remove order as a
 // successful transport. Ownership transfers to the live monitor only on success.
+#[cfg(unix)]
 pub(crate) struct SetupGuard {
     pub(crate) child: Option<tokio::process::Child>,
     pub(crate) dir: Option<tempfile::TempDir>,
     pub(crate) stderr: Option<StderrTail>,
 }
+#[cfg(unix)]
 impl Drop for SetupGuard {
     fn drop(&mut self) {
         let stderr = self.stderr.take();
@@ -43,7 +44,7 @@ impl Drop for SetupGuard {
 const STDERR_TAIL_BYTES: usize = 8192;
 pub(crate) struct StderrTail {
     bytes: Arc<Mutex<VecDeque<u8>>>,
-    task: tokio::task::AbortHandle,
+    task: tokio::task::JoinHandle<()>,
 }
 impl StderrTail {
     pub(crate) fn drain<R: tokio::io::AsyncRead + Unpin + Send + 'static>(mut reader: R) -> Self {
@@ -62,7 +63,13 @@ impl StderrTail {
                 tail.extend(&chunk[..n]);
             }
         });
-        Self { bytes, task: task.abort_handle() }
+        Self { bytes, task }
+    }
+    /// Waits for the writer to close its end: everything it wrote is in.
+    pub(crate) async fn finished(&mut self) {
+        if !self.task.is_finished() {
+            let _ = (&mut self.task).await;
+        }
     }
     pub(crate) fn text(&self) -> String {
         let bytes: Vec<_> = self.bytes.lock().unwrap().iter().copied().collect();
@@ -73,24 +80,6 @@ impl Drop for StderrTail {
     fn drop(&mut self) {
         self.task.abort();
     }
-}
-
-pub(crate) fn validate_host_key(key: &str) -> io::Result<String> {
-    let mut fields = key.split_whitespace();
-    let kind = fields.next().unwrap_or_default();
-    let supported = matches!(kind, "ssh-ed25519" | "ssh-rsa" | "ecdsa-sha2-nistp256" | "ecdsa-sha2-nistp384" | "ecdsa-sha2-nistp521");
-    let blob = fields.next().unwrap_or_default();
-    if !supported
-        || blob.is_empty()
-        || !blob.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b))
-        || key.contains(['\n', '\r'])
-    {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "SSH reach requires a raw OpenSSH host public key, not known-hosts options or markers",
-        ));
-    }
-    Ok(format!("{kind} {blob}"))
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -136,12 +125,6 @@ mod tests {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(!std::path::Path::new(&format!("/proc/{pid}")).exists(), "child must be reaped before directory removal");
-    }
-
-    // Host-key comments do not participate in pinning or the known-hosts record.
-    #[test]
-    fn host_key_comments_are_normalized() {
-        assert_eq!(validate_host_key("ssh-ed25519 AAAA operator comment").unwrap(), "ssh-ed25519 AAAA");
     }
 
     // Long-lived SSH diagnostics must drain without pipe backpressure or disk

@@ -18,6 +18,7 @@ use crate::wait::{SlotWait, WaitReason};
 use crate::{
     automation::{workspace_node, Node},
     detail::DetailCard,
+    following::{FollowState, Following, Selected, Selection, Showing},
     host::PaneObservation,
     lifecycle::{self, Closed, EffectiveHome, Groups, Home, HomeEdit, Life},
     local_workspaces::{self, Published, Publisher},
@@ -464,6 +465,7 @@ pub struct Sidebar {
     /// Fact keys the configured placement reads, kept in subject records.
     placement_keys: BTreeSet<String>,
     pub managed: ManagedContent,
+    following: Following,
     /// When workspace content outside the records last changed: managed
     /// content's resolutions, or a workspace forgotten.
     content_changed: u64,
@@ -790,7 +792,9 @@ impl Sidebar {
     /// Full host topology, including selected workspace. Closing a workspace
     /// removes its local presentation, not the separately published entity.
     pub fn observe(&mut self, workspaces: Vec<Workspace>, panes: Vec<PaneObservation>) {
-        self.managed.retain_workspaces(&workspaces.iter().map(|w| w.id).collect::<Vec<_>>());
+        let open: Vec<_> = workspaces.iter().map(|w| w.id).collect();
+        self.managed.retain_workspaces(&open);
+        self.following.retain_workspaces(|id| open.contains(id));
         let mut changed = self.state.observe_workspaces(
             workspaces
                 .into_iter()
@@ -871,6 +875,7 @@ impl Sidebar {
     pub fn forget_workspace(&mut self, id: WorkspaceId) -> bool {
         let forgotten = self.workspaces.remove(&id).is_some();
         if forgotten {
+            self.following.retain_workspaces(|live| *live != id);
             self.content_changed = self.clock.tick();
             self.lives_changed = self.content_changed;
             self.records_changed = self.content_changed;
@@ -1835,13 +1840,96 @@ impl Sidebar {
     /// numbered user slot and no lower than `at_least`, so the host can keep
     /// it clear of keys it holds elsewhere. Returns the key.
     pub fn add_host_document_slot(&mut self, workspace: WorkspaceId, host: &str, key: &str, at_least: u64) -> Result<String, String> {
-        let record = self.workspace(workspace)?;
-        record.slot(host)?;
-        let taken = record.slots.get().keys().iter().filter_map(|k| k.strip_prefix(USER_PREFIX)?.parse::<u64>().ok()).max();
-        let slot = format!("{USER_PREFIX}{}", taken.map_or(0, |n| n.saturating_add(1)).max(at_least));
+        let slot = self.next_user_slot(workspace, host, at_least)?;
         let content = Content::HostDocument { relative_to: host.to_owned(), key: key.to_owned() };
         self.set_slot(workspace, &slot, ViewSpec { content, presentation: None, role: None }, RebindPolicy::Replace)?;
         Ok(slot)
+    }
+
+    /// Add the user's own slot showing what slot `of` has selected
+    /// ([`following`](crate::following)), keyed as
+    /// [`add_host_document_slot`](Self::add_host_document_slot)'s is.
+    pub fn add_selection_slot(&mut self, workspace: WorkspaceId, of: &str, at_least: u64) -> Result<String, String> {
+        let slot = self.next_user_slot(workspace, of, at_least)?;
+        let content = Content::Selection { of: of.to_owned() };
+        self.set_slot(workspace, &slot, ViewSpec { content, presentation: None, role: None }, RebindPolicy::Replace)?;
+        Ok(slot)
+    }
+
+    /// A key for a new slot of the user's, relative to the slot `beside`.
+    fn next_user_slot(&self, workspace: WorkspaceId, beside: &str, at_least: u64) -> Result<String, String> {
+        let record = self.workspace(workspace)?;
+        record.slot(beside)?;
+        let taken = record.slots.get().keys().iter().filter_map(|k| k.strip_prefix(USER_PREFIX)?.parse::<u64>().ok()).max();
+        Ok(format!("{USER_PREFIX}{}", taken.map_or(0, |n| n.saturating_add(1)).max(at_least)))
+    }
+
+    /// A View reports what it has selected, once each time that changes. A
+    /// View that closes reports nothing, so its follower keeps the item it
+    /// showed. Returns whether it changed.
+    pub fn select(&mut self, workspace: WorkspaceId, slot: &str, selection: Option<&Selection<'_>>) -> bool {
+        let changed = self.following.select(workspace, slot, selection);
+        if changed {
+            self.content_changed = self.clock.tick();
+        }
+        changed
+    }
+
+    /// Whether `slot`'s View has reported a selection: one that outlived the
+    /// core it told tells the next.
+    pub fn has_selection(&self, workspace: WorkspaceId, slot: &str) -> bool {
+        self.following.selected(workspace, slot).is_some()
+    }
+
+    /// The item a following slot shows, and how it stands; None for a slot
+    /// that follows no selection. Allocates nothing.
+    pub fn followed(&self, workspace: WorkspaceId, key: &str) -> Option<(FollowState, &str, Option<&Selected>)> {
+        let slots = self.workspaces.get(&workspace)?.record.slots.get();
+        let of = slots.followed(key)?;
+        let selected = self.following.selected(workspace, of);
+        let state = match selected {
+            _ if !slots.has(of) => FollowState::Closed,
+            Some(_) => FollowState::Showing,
+            None => FollowState::Nothing,
+        };
+        Some((state, of, selected))
+    }
+
+    /// The first thing an item selected in slot `of` is about that opens.
+    pub fn selection_opens(&self, workspace: WorkspaceId, of: &str) -> Option<&EntityRef> {
+        self.following.selected(workspace, of)?.opens(&self.managed).map(|(entity, _)| entity)
+    }
+
+    /// Bring the follower of slot `of` in front, or the followed View again,
+    /// where only one fits.
+    pub fn enter_selection(&mut self, workspace: WorkspaceId, of: &str, entered: bool) -> bool {
+        self.following.enter(workspace, of, entered)
+    }
+
+    /// Which of slot `of` and its follower show in `room`, when side by side
+    /// they need `least`.
+    pub fn following_shows(&self, workspace: WorkspaceId, of: &str, room: f32, least: f32) -> Showing {
+        self.following.showing(workspace, of, room, least)
+    }
+
+    /// The text typed for `item` and not sent.
+    pub fn draft(&self, item: &str) -> &str {
+        self.following.draft(item)
+    }
+
+    pub fn set_draft(&mut self, item: &str, text: &str) {
+        self.following.set_draft(item, text);
+    }
+
+    /// Where a slot's content comes from. A selection's follower reads what
+    /// the other slot has selected; one that follows a follower is held.
+    fn slot_source(&self, workspace: WorkspaceId, record: &WorkspaceRecord, slot: &SlotInfo) -> SlotSource {
+        match &slot.spec.content {
+            Content::Selection { of } if record.slots.get().followed(of).is_none() => {
+                self.following.selected(workspace, of).map_or(SlotSource::Held, |selected| selected.source(&self.managed))
+            }
+            _ => record.slot_source(slot, &self.managed),
+        }
     }
 
     /// Pin a host-relative document slot to the agent session its host shows
@@ -1917,7 +2005,7 @@ impl Sidebar {
     pub fn slot_label(&self, workspace: WorkspaceId, key: &str) -> Result<Option<String>, String> {
         Ok(match self.workspace(workspace)?.slot(key)?.spec.content {
             Content::ProviderFacet { entity, .. } => self.state.subject_label(&entity),
-            Content::Local(_) | Content::HostDocument { .. } => None,
+            Content::Local(_) | Content::HostDocument { .. } | Content::Selection { .. } => None,
         })
     }
 
@@ -1964,7 +2052,7 @@ impl Sidebar {
     pub fn plan_slot(&mut self, workspace: WorkspaceId, key: &str, applied: &str) -> Result<SlotPlan, String> {
         let record = self.workspace(workspace)?;
         let slot = record.slot(key)?;
-        let source = record.slot_source(&slot, &self.managed);
+        let source = self.slot_source(workspace, record, &slot);
         let saved = record.resolutions.get().get(key).cloned();
         let mut plan = self.managed.plan_slot(workspace, key, source, slot.rebind, applied);
         plan.saved = saved;
@@ -1975,7 +2063,7 @@ impl Sidebar {
     pub fn slot_wait(&self, workspace: WorkspaceId, key: &str) -> Result<SlotWait, String> {
         let record = self.workspace(workspace)?;
         let slot = record.slot(key)?;
-        Ok(match record.slot_source(&slot, &self.managed) {
+        Ok(match self.slot_source(workspace, record, &slot) {
             SlotSource::Provider { entity, slot } => self.state.slot_wait(&entity, &slot),
             _ => SlotWait { reason: WaitReason::NoRoute, host: None },
         })
@@ -2390,6 +2478,10 @@ impl Sidebar {
     /// The command that dismisses `entity`, if it is a failed convoy.
     pub fn convoy_dismissal(&self, entity: &EntityRef) -> Option<Vec<String>> {
         self.state.convoy_dismissal(entity)
+    }
+
+    pub fn subject_text(&self, entity: &EntityRef, key: &str) -> Option<String> {
+        self.state.subject_text(entity, key)
     }
 
     pub fn subject_url(&self, entity: &EntityRef) -> Option<String> {

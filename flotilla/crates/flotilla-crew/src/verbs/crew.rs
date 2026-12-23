@@ -144,7 +144,7 @@ fn pairs(list: &Option<String>, what: &str) -> Result<BTreeMap<String, String>, 
 
 /// Stalls the calling crew's work, asking its supervisor for a ruling.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.stall", subject = "convoy", effect = "write", crew(own))]
+#[verb(name = "convoy.stall", subject = "convoy", effect = "write", crew(own), crew_only)]
 struct Stall {
     #[param(options("infra", "scope", "decision", "access", "other"))]
     reason: String,
@@ -177,7 +177,7 @@ fn promising(operation: CrewPromiseOperation) -> Seated {
 
 /// Makes a promise the calling crew owes.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.promise", subject = "convoy", effect = "write", idempotent, crew(own))]
+#[verb(name = "convoy.promise", subject = "convoy", effect = "write", idempotent, crew(own), crew_only)]
 struct Promise {
     promise: String,
     /// The registered promise kind: pr, decision-ledger or report.
@@ -193,7 +193,7 @@ impl SeatVerb for Promise {
 
 /// Submits a deliverable to a promise the calling crew owes.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.submit", subject = "convoy", effect = "write", idempotent, crew(own))]
+#[verb(name = "convoy.submit", subject = "convoy", effect = "write", idempotent, crew(own), crew_only)]
 struct Submit {
     /// The promise; inferred when exactly one open promise of the kind is owed.
     promise: Option<String>,
@@ -217,7 +217,7 @@ impl SeatVerb for Submit {
 
 /// Retracts a promise the calling crew owes.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.retract", subject = "convoy", effect = "write", idempotent, crew(own))]
+#[verb(name = "convoy.retract", subject = "convoy", effect = "write", idempotent, crew(own), crew_only)]
 struct Retract {
     promise: String,
     #[param(text)]
@@ -233,7 +233,7 @@ impl SeatVerb for Retract {
 
 /// Hands work to another crew member of the calling crew's convoy.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.handoff", subject = "convoy", effect = "write", crew(own))]
+#[verb(name = "convoy.handoff", subject = "convoy", effect = "write", crew(own), crew_only)]
 struct Handoff {
     /// The crew member: its role, `vessel/role`, or its full address in this convoy.
     target: String,
@@ -265,7 +265,7 @@ impl SeatVerb for Handoff {
 
 /// Puts a file where the calling crew runs as an artifact of its convoy, read through its vessel.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "artifact.put", subject = "convoy", effect = "write", result = "artifact", crew(own), here)]
+#[verb(name = "artifact.put", subject = "convoy", effect = "write", result = "artifact", crew(own), crew_only, here)]
 struct PutArtifact {
     kind: String,
     /// What the artifact is about; a decision ledger is about its convoy.
@@ -292,7 +292,7 @@ impl SeatVerb for PutArtifact {
 
 /// The calling crew's convoy's artifacts.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "convoy.artifacts", subject = "convoy", effect = "read", idempotent, crew(own), here)]
+#[verb(name = "convoy.artifacts", subject = "convoy", effect = "read", idempotent, crew(own), crew_only, here)]
 struct Artifacts {
     kind: Option<String>,
     about: Option<String>,
@@ -307,7 +307,7 @@ impl SeatVerb for Artifacts {
 /// The artifacts of the calling crew's project, of one of its convoys when named. Read-only: a
 /// put stays in the crew's own convoy.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "project.artifacts", subject = "project", effect = "read", idempotent, crew(project), here)]
+#[verb(name = "project.artifacts", subject = "project", effect = "read", idempotent, crew(project), crew_only, here)]
 struct ListProjectArtifacts {
     /// Only this convoy's, by its record name.
     convoy: Option<String>,
@@ -323,7 +323,7 @@ impl ProjectArtifactCall for ListProjectArtifacts {
 
 /// Writes an artifact of the calling crew's project to a path where the crew runs.
 #[derive(Verb, serde::Deserialize)]
-#[verb(name = "project.artifact", subject = "project", effect = "read", idempotent, crew(project), here)]
+#[verb(name = "project.artifact", subject = "project", effect = "read", idempotent, crew(project), crew_only, here)]
 struct GetArtifact {
     /// The artifact, as `artifact/<name>` or its name.
     reference: String,

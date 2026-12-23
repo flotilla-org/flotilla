@@ -1,8 +1,8 @@
 // OpenSSH process/forward lifecycle seeded from drydock-transport b076dbea.
 use crate::{
-    SshListener, SshSession, Target, UnixForward, args,
-    process::{SetupGuard, StderrTail, validate_host_key},
-    validate_destination,
+    SshListener, SshSession, Target, UnixForward, args, invalid,
+    process::{SetupGuard, StderrTail},
+    target,
 };
 use async_trait::async_trait;
 use rigging_stream::ByteStream;
@@ -53,77 +53,11 @@ impl OpenSsh {
             })?;
         let control = dir.path().join("master");
         let mut command = Command::new("ssh");
-        let destination = match target {
-            Target::Ambient { destination } => {
-                validate_destination(&destination)?;
-                destination
-            }
-            Target::Pinned { host, port, user, host_key, identity_file } => {
-                validate_destination(&host)?;
-                validate_destination(&user)?;
-                if host.contains('@') || user.contains('@') || port == 0 {
-                    return Err(invalid("invalid pinned SSH destination"));
-                }
-                let host_key = validate_host_key(&host_key)?;
-                // OpenSSH ignores a nonexistent -i path and may try default
-                // identities instead. Fail fast here; this is not a TOCTOU
-                // guarantee, because ssh reopens the file. The caller must keep
-                // the configured identity path stable through authentication.
-                if !tokio::fs::metadata(&identity_file).await?.is_file() {
-                    return Err(invalid("SSH identity must be a regular file"));
-                }
-                let _identity = tokio::fs::File::open(&identity_file).await?;
-                let known_hosts = dir.path().join("known_hosts");
-                tokio::fs::write(&known_hosts, format!("rigging-target {host_key}\n")).await?;
-                command
-                    .args([
-                        "-F",
-                        "/dev/null",
-                        "-o",
-                        "IdentitiesOnly=yes",
-                        "-o",
-                        "IdentityAgent=none",
-                        "-o",
-                        "StrictHostKeyChecking=yes",
-                        "-o",
-                        "GlobalKnownHostsFile=/dev/null",
-                        "-o",
-                        "HostKeyAlias=rigging-target",
-                    ])
-                    .arg("-o")
-                    .arg(format!("UserKnownHostsFile={}", known_hosts.display()))
-                    .arg("-i")
-                    .arg(identity_file)
-                    .arg("-p")
-                    .arg(port.to_string())
-                    .arg("-l")
-                    .arg(user);
-                host
-            }
-        };
+        let (arguments, destination) = target::arguments(target, &dir.path().join("known_hosts")).await?;
+        command.args(arguments);
         command
-            .args([
-                "-T",
-                "-n",
-                "-N",
-                "-M",
-                "-o",
-                "ControlPersist=no",
-                "-o",
-                "ForkAfterAuthentication=no",
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ExitOnForwardFailure=yes",
-                "-o",
-                "LogLevel=ERROR",
-                "-o",
-                "ServerAliveInterval=15",
-                "-o",
-                "ServerAliveCountMax=3",
-            ])
-            .arg("-o")
-            .arg(format!("ConnectTimeout={}", timeout.as_secs().saturating_add(u64::from(timeout.subsec_nanos() != 0))))
+            .args(["-T", "-n", "-N", "-M", "-o", "ControlPersist=no", "-o", "ForkAfterAuthentication=no", "-o", "ExitOnForwardFailure=yes"])
+            .args(target::liveness(timeout))
             .arg("-S")
             .arg(&control)
             .arg(&destination)
@@ -381,7 +315,4 @@ fn socket_path(path: &Path) -> io::Result<&str> {
     path.to_str()
         .filter(|p| p.starts_with('/') && !p.contains([':', '\n', '\r', ' ', '\t', '\0']))
         .ok_or_else(|| invalid("SSH socket paths must be absolute without separators or whitespace"))
-}
-fn invalid(message: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidInput, message)
 }

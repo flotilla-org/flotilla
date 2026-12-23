@@ -20,7 +20,7 @@ pub mod wire;
 
 pub use catalogue::{Catalogue, Effect, Note, Param, Picks, Verb};
 pub use confirm::confirm_text;
-pub use legacy::{Applicability, applies};
+pub use legacy::{Applicability, applies, for_person};
 
 /// One row of a table, as its column names and JSON values. Dotted column
 /// names (`status.phase`) are single keys.

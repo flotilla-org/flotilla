@@ -16,43 +16,38 @@ use std::{
 
 use async_trait::async_trait;
 use rigging_stream::ByteStream;
+use tempfile::TempDir;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf},
     process::{Child, ChildStdin, ChildStdout, Command},
 };
 
-use crate::{SshListener, SshSession, Target, UnixForward, validate_destination};
+use crate::{SshListener, SshSession, Target, UnixForward, invalid, target};
 
 /// One destination, reached by a fresh `ssh` for each operation.
 pub struct OpenSsh {
+    arguments: Vec<OsString>,
     destination: String,
     timeout: Duration,
+    // Holds a pinned target's known hosts, which each `ssh` reads.
+    _directory: TempDir,
 }
 
 impl OpenSsh {
     /// Checks the target only: nothing connects until the first operation,
-    /// which authenticates within `timeout`. Only an operator's ssh_config
-    /// destination is supported; a pinned target is `Unsupported`.
+    /// which authenticates within `timeout`.
     pub async fn connect(target: Target, timeout: Duration) -> io::Result<Self> {
         if timeout.is_zero() {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "SSH timeout must be nonzero"));
+            return Err(invalid("SSH timeout must be nonzero"));
         }
-        match target {
-            Target::Ambient { destination } => {
-                validate_destination(&destination)?;
-                Ok(Self { destination, timeout })
-            }
-            Target::Pinned { .. } => Err(io::Error::new(io::ErrorKind::Unsupported, "pinned SSH targets are Unix-only")),
-        }
+        let directory = tempfile::Builder::new().prefix("rig-ssh-").tempdir()?;
+        let (arguments, destination) = target::arguments(target, &directory.path().join("known_hosts")).await?;
+        Ok(Self { arguments, destination, timeout, _directory: directory })
     }
 
     fn command(&self) -> Command {
         let mut command = Command::new("ssh");
-        command
-            .args(["-T", "-o", "BatchMode=yes", "-o", "LogLevel=ERROR", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=3"])
-            .arg("-o")
-            .arg(format!("ConnectTimeout={}", self.timeout.as_secs().saturating_add(u64::from(self.timeout.subsec_nanos() != 0))))
-            .kill_on_drop(true);
+        command.arg("-T").args(target::liveness(self.timeout)).args(&self.arguments).kill_on_drop(true);
         command
     }
 }

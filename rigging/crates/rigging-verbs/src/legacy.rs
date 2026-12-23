@@ -29,6 +29,12 @@ pub fn applies(verb: &Verb, row: &Fields) -> Applicability {
     }
 }
 
+/// Whether `verb` is one a person runs on the subject of `row`, whatever its `when` says. A
+/// condition on a column `row` lacks says nothing of it.
+pub fn for_person(verb: &Verb, row: &Fields) -> bool {
+    !verb.crew_only && verb.person_when.iter().all(|when| when.unread(row) || when.holds(row))
+}
+
 /// One condition of a verb's `when`.
 #[derive(Debug, Clone)]
 pub struct When {
@@ -50,6 +56,10 @@ impl When {
     /// Why the condition did not parse.
     pub fn error(&self) -> Option<&str> {
         self.comparison.as_ref().err().map(String::as_str)
+    }
+
+    fn unread(&self, row: &Fields) -> bool {
+        self.comparison.as_ref().is_ok_and(|comparison| !row.contains_key(&comparison.column))
     }
 
     pub fn holds(&self, row: &Fields) -> bool {

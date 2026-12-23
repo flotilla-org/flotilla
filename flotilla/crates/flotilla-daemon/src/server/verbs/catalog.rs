@@ -94,11 +94,12 @@ impl Catalog {
         for Registered { handler, presentation } in verbs {
             let declaration = handler.declaration();
             let mut problems = Vec::new();
-            let when = presentation
-                .when
-                .iter()
-                .filter_map(|text| Condition::parse(text).map_err(|error| problems.push(error)).ok())
-                .collect::<Vec<_>>();
+            let mut conditions = |texts: &[String]| {
+                let parsed = texts.iter().filter_map(|text| Condition::parse(text).map_err(|error| problems.push(error)).ok());
+                parsed.collect::<Vec<_>>()
+            };
+            let when = conditions(&presentation.when);
+            conditions(&presentation.person_when);
             match subjects.table(declaration.subject) {
                 Some(table) => {
                     let columns: BTreeSet<&str> = table.key.iter().chain(&table.columns).map(|column| column.name.as_str()).collect();
@@ -197,6 +198,14 @@ impl Catalog {
             "description",
             json!("how a crew caller may reach the verb's subjects: own, started, project, supervised (#4967); none: the user's alone"),
         );
+        layout.column("crew_only", ColumnType::Bool, true);
+        layout.property("description", json!("whether only a crew can run the verb: it acts as the crew that calls it"));
+        layout.column("person_when", ColumnType::Cbor, true);
+        layout.property("type", array());
+        layout.property(
+            "description",
+            json!("conditions as `when`'s that must also hold for a person to run the verb, of a row that has the column"),
+        );
         layout.column("source", ColumnType::Text, true);
         layout.column("broken", ColumnType::Text, false);
         layout.table("params", TableRole::Child, |layout| {
@@ -228,7 +237,7 @@ impl Catalog {
         let mut verbs = Vec::new();
         let mut params = Vec::new();
         for entry in self.entries.values() {
-            let VerbDeclaration { name, subject, effect, idempotent, result, crew, .. } = &entry.declaration;
+            let VerbDeclaration { name, subject, effect, idempotent, result, crew, crew_only, .. } = &entry.declaration;
             let presentation = &entry.presentation;
             verbs.push(Row::from([
                 ("name".into(), json!(name)),
@@ -245,6 +254,8 @@ impl Catalog {
                 ("reads".into(), json!(entry.reads())),
                 ("result_subject".into(), json!(result.map(Kind::as_str))),
                 ("crew".into(), json!(crew.iter().map(|grant| grant.as_str()).collect::<Vec<_>>())),
+                ("crew_only".into(), json!(crew_only)),
+                ("person_when".into(), json!(presentation.person_when)),
                 ("source".into(), json!("builtin")),
                 ("broken".into(), json!(entry.broken)),
             ]));

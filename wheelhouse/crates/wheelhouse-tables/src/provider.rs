@@ -27,7 +27,7 @@ use wheelhouse_core::MetadataPatch;
 
 use crate::subjects::{Subjects, TableId};
 use crate::watcher::{refusal, Came, Watcher};
-use crate::Wake;
+use crate::{Link, Wake};
 
 /// What a subscription to a daemon reached over ssh shows: Wheelhouse no
 /// longer reads one.
@@ -43,9 +43,11 @@ pub const NO_HOME: &str = "no home to find the local flotillad's socket in";
 /// and each table's watch has its own after them.
 const LISTING: u64 = 0;
 const FEED: u64 = 1;
+/// The one the server's root is read in, which says who is reading.
+const ROOT: u64 = 2;
 
 fn slot(table: TableId) -> u64 {
-    table.0 + FEED + 1
+    table.0 + ROOT + 1
 }
 
 /// How often the listing is read again while flotillad refuses a table, to
@@ -201,6 +203,9 @@ impl Following {
 }
 
 pub struct Provider {
+    endpoint: Endpoint,
+    /// Who flotillad says is reading, once it has.
+    reader: Option<String>,
     watcher: Watcher,
     subjects: Subjects,
     /// The listing last read.
@@ -220,10 +225,13 @@ impl Provider {
     /// Reads the flotillad at `endpoint`; `wake` is called from another
     /// thread whenever something comes.
     pub fn start(endpoint: Endpoint, wake: Wake) -> std::io::Result<Provider> {
-        let watcher = Watcher::start(Options::new(endpoint), wake)?;
+        let watcher = Watcher::start(Options::new(endpoint.clone()), wake)?;
         watcher.read(LISTING, "/tables");
+        watcher.read(ROOT, "/");
         let subjects = Subjects::new(&Listing::default());
         Ok(Provider {
+            endpoint,
+            reader: None,
             watcher,
             subjects,
             listing: None,
@@ -242,6 +250,12 @@ impl Provider {
         provider.watcher.follow(FEED, binding.control, api::EVENTS);
         provider.binding = Some(Following { publication: binding.publication, lost: None, current: false, state: None });
         Ok(provider)
+    }
+
+    /// The table a `flotilla:` link names, read here: `None` for any other
+    /// link, and until flotillad has said who is reading.
+    pub fn link(&self, link: &str) -> Option<Link> {
+        Link::subscribed(link, &self.endpoint, self.reader.as_deref()?)
     }
 
     /// Reads the flotillad `route` names.
@@ -266,6 +280,10 @@ impl Provider {
                         Ok(listing) => self.relist(listing),
                         Err(error) => eprintln!("flotillad's listing isn't one ({error}); its tables aren't read"),
                     }
+                }
+                (ROOT, Came::Read(body)) => {
+                    let root: serde_json::Value = serde_json::from_slice(&body).unwrap_or_default();
+                    self.reader = root.get("person").and_then(|person| person.as_str()).map(String::from);
                 }
                 (FEED, Came::Line(line)) => self.heard(&line),
                 (FEED, Came::Lost(why)) => {

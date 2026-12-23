@@ -214,11 +214,8 @@ asks for a Binding, and binding never starts anything on either side.
   into the application's stream.
 - **Links and routes.** A member's configured `route` is what this instance
   dials: with `route.socket` alone it is on this machine; with `route.ssh` the
-  daemon holds an SSH forward (`rigging-ssh`, the operator's ssh_config) to
-  that socket on the member's machine. OpenSSH for Windows has no
-  ControlMaster, so there each stream is its own `ssh -W` to that socket
-  instead (`ssh::SshDial`). The member at the far end must run on Unix:
-  OpenSSH for Windows' sshd cannot carry a stream to a named pipe. Either way the daemon holds a link
+  daemon runs `tender bridge` on the member's machine over SSH, which finds the
+  peer socket there itself (see [Over SSH](#over-ssh)). Either way the daemon holds a link
   there (see [Links and routes](#links-and-routes)), restored with backoff
   through a fresh SSH route. A member is followed over whatever route the
   links have learned to it: a link either end dialed, or a next hop that
@@ -255,8 +252,13 @@ tender publish <scope> <name> --label L --endpoint SOCKET [--display D] [--audie
                                                # or on Windows a pipe name
 tender withdraw <scope> <name>
 tender path <scope> <name>                     # computed, no daemon needed; warns if too long
-tender trust list | add <key> [--socket S [--ssh DEST]] | remove <fingerprint>
+tender trust list | add <key> [ROUTE] | remove <fingerprint>
+                                               # ROUTE: --socket S on this machine, or
+                                               # --ssh DEST [--remote-tender CMD]
+                                               # [--ssh-key FILE --ssh-host-key KEY]
 tender trust pair <ssh-destination> [--return DEST] [--expect-fingerprint FP] [--remote-tender CMD]
+tender authorized-key <public key> [--name WHOSE] [--tender PATH]
+tender bridge                                  # run by SSH, never by hand
 ```
 
 `tender trust pair` pairs the two instances over a working SSH destination,
@@ -271,6 +273,72 @@ to dial back. SSH carries the exchange; each side's trust is the other's key.
 The far side runs `tender` through a POSIX shell, as a Unix host's login
 shell is. From Windows each exchange is its own `ssh`, since OpenSSH for
 Windows keeps no master.
+
+### Over SSH
+
+There is one way to reach a member over SSH. The dialing daemon runs `ssh DEST
+tender bridge`, and that one command carries every stream: it greets with
+`tender-bridge/1`, then serves HTTP/2 over its stdio, where each `CONNECT` is
+one connection to that account's peer socket. It finds the socket through the
+runtime directory, takes no argument, and reads none of what it carries.
+Reaching the peer socket is not trust: every stream is still Tender's own
+signed handshake, and an instance outside the Trusted Group gets nowhere.
+
+An ordinary login runs the command. A key that can only open Tender has it
+forced, whatever is asked for. The dialing side cannot tell which, and has no
+setting for it.
+
+**A key that can only open Tender.** On the machine to be reached, as the
+account its Tender runs as, `tender authorized-key` prints the line for
+`~/.ssh/authorized_keys`. It changes no file:
+
+```text
+$ tender authorized-key "$(cat ada.pub)" --name "Ada's Mac"
+restrict,command="/home/fleet/.local/bin/tender bridge" ssh-ed25519 AAAA… Ada's Mac
+```
+
+sshd then refuses that key a shell, any other command, `scp`, `sftp`, a
+terminal, and TCP, socket, agent and X11 forwarding. The line names the
+`tender` on PATH, such as an installer's launcher, so it outlives an upgrade;
+`--tender` names another. With `TENDER_ROOT` set, the line carries it.
+
+sshd reads the line only as a connection starts. Removing it refuses the next
+connection and leaves one already open. `tender trust remove <fingerprint>` on
+the same machine closes that at once, so to shut a machine out, do both.
+
+**A route's own key.** `--ssh-key` and `--ssh-host-key` make a route depend on
+nothing in the person's ssh_config, agent or known hosts. Its destination is
+then `user@host` or `user@host:port`. Without them it is an ssh_config
+destination, as before. To join a machine by hand, with no login on the far
+side:
+
+```sh
+# On the joining machine: its two public keys go to the far side.
+ssh-keygen -t ed25519 -N '' -f ~/.ssh/tender && cat ~/.ssh/tender.pub
+tender identity
+# On the far side, as Tender's account.
+tender authorized-key 'ssh-ed25519 AAAA…' --name "Ada's Mac" >> ~/.ssh/authorized_keys
+tender trust add <joining key> --name ada
+tender identity; cat /etc/ssh/ssh_host_ed25519_key.pub
+# On the joining machine again.
+tender trust add <far key> --name fleet --ssh fleet@b0.example \
+    --ssh-key ~/.ssh/tender --ssh-host-key 'ssh-ed25519 AAAA…'
+```
+
+**What the far shell runs.** Without `--remote-tender` it is `tender` on the
+account's PATH, or in `~/.local/bin`, since a command over SSH does not get a
+login shell's PATH. `tender trust pair --remote-tender` keeps the command in the route.
+
+**Losing it.** `ssh` probes a silent connection every 15 seconds and gives up
+after about a minute; the link then closes and is dialed afresh. The far
+command ends with its connection. If the network goes without a word, it
+leaves within two minutes by its own probe, though sshd may keep the
+connection itself for longer.
+
+**An older far side.** A Tender without `bridge` is still reached by the
+forward it expects, when its route has the far socket, as `tender trust pair`
+records. The daemon logs that it did so. This is for one roll
+([#5377](https://github.com/flotilla-org/flotilla/issues/5377) removes it).
 
 Cleat needs no layout from Tender: `cleat attach --socket "$(tender path vessel/<id> cleat/default)"`.
 
@@ -294,23 +362,20 @@ The bounded, version-labelled handshake proves possession of both instance
 keys with fresh challenges. Every channel authenticates before processing a
 control request; callers cannot send a Session identity assertion to the host.
 
-`ssh::Forward::start(target, remote_socket)` holds a `rigging-ssh` session and
-its stream-local forward (`SshSession::forward_unix`), on Unix. The `rigging_ssh::Target`
-uses ordinary SSH account and ProxyJump configuration, or a pinned host key and
-identity. rigging-ssh runs batch authentication, keeps the forward in a private
-directory and never runs a remote command for it. `Forward::stop` closes only
-that SSH session. `ssh::SshDial::start(target, remote_socket)` is a dialer over
-SSH on either platform: through a held `Forward` on Unix, and on Windows a
-fresh `ssh -W` for each stream.
+`ssh::SshDial::start(target, tender)` is a dialer over SSH, the same on every
+platform: a `rigging_ssh::RemoteCommand` running `tender bridge`, with
+`bridge::Bridge` over its stdio. The `rigging_ssh::Target` uses ordinary SSH
+account and ProxyJump configuration, or a pinned host key and identity.
+Dropping it closes that SSH connection and every stream on it.
 
-`ssh::SshTender` implements `Tender` over that forward, or over any `Dial`
+`ssh::SshTender` implements `Tender` over any `Dial`
 (`SshTender::with_dial`). A dialer opens one fresh byte stream toward a named
 instance; it only carries bytes, so the handshake still authenticates whatever
-answers. `LocalDial` dials one Local Endpoint, such as a forward. Supply only the
+answers. `LocalDial` dials one Local Endpoint, such as a daemon's peer socket. Supply only the
 caller identities this client may use, and the pinned host fingerprint. Control records
 are capped at 64 KiB and the server admits at most 256 live channels; after an authorized Open response each connection becomes
 a raw bidirectional stream. Each accepted Binding connection authenticates and
-checks host authority anew. Stream-local SSH channels provide multiplexing and
+checks host authority anew. HTTP/2 over one SSH channel provides multiplexing and
 flow control; local byte pumps use bounded buffers and preserve directional EOF.
 No control/error bytes enter an ordinary bound application connection.
 A publisher receives each stream as an `Incoming`, with the caller and any
@@ -329,7 +394,7 @@ application's responsibility.
 
 After SSH loss, retained browse/watch metadata becomes Unavailable rather than
 Withdrawn. Watch retries its control subscription with backoff from 100 ms to
-eight seconds, and at once when `replace_route` supplies a restored forward;
+eight seconds, and at once when `replace_route` supplies a restored route;
 fresh connects use that route. Existing application
 streams are never migrated or replayed. A remote publisher holds a separate
 registration control channel: transient Accept failures retry with backoff from

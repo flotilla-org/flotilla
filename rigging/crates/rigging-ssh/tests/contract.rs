@@ -2,7 +2,7 @@
 //! Backend-independent contract scenarios, lifted from drydock#12's contract.rs.
 //! A future backend replaces only Fixture::session; assertions use the port.
 mod common;
-use rigging_ssh::{OpenSsh, SshSession, Target};
+use rigging_ssh::{OpenSsh, RemoteCommand, SshSession, Target};
 use rigging_stream::ByteStream;
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 use tokio::{
@@ -647,4 +647,57 @@ async fn session_drop_ends_held_forward_streams() {
     })
     .await
     .unwrap();
+}
+
+// One command's standard streams are one byte stream: the end of its input
+// still leaves its answer, and its status and stderr are there to read after.
+#[tokio::test]
+async fn remote_command_is_a_byte_stream() {
+    let f = Fixture::new().await;
+    let mut command = RemoteCommand::start(f.target.clone(), "cat; echo why >&2; exit 3", BUDGET).await.unwrap();
+    let payload = vec![0xA5; 300_000];
+    let (mut reader, mut writer) = tokio::io::split(&mut command);
+    let mut back = Vec::new();
+    tokio::time::timeout(BUDGET, async {
+        tokio::join!(
+            async {
+                writer.write_all(&payload).await.unwrap();
+                writer.shutdown().await.unwrap();
+            },
+            async { reader.read_to_end(&mut back).await.unwrap() }
+        )
+    })
+    .await
+    .unwrap();
+    assert!(back == payload);
+    let (status, stderr) = tokio::time::timeout(BUDGET, command.ended()).await.unwrap().unwrap();
+    assert_eq!((status.code(), stderr.as_str()), (Some(3), "why"));
+}
+
+// A destination that refuses reads as an end, and ssh's own words say why.
+#[tokio::test]
+async fn refused_remote_command_says_why() {
+    let f = Fixture::new().await;
+    std::fs::write(f.path("user_key.pub"), "").unwrap();
+    let mut command = RemoteCommand::start(f.target.clone(), "cat", BUDGET).await.unwrap();
+    assert_eq!(command.read(&mut [0]).await.unwrap(), 0);
+    let (status, stderr) = command.ended().await.unwrap();
+    assert_eq!(status.code(), Some(255));
+    assert!(stderr.contains("Permission denied"), "{stderr}");
+}
+
+// Dropping the stream closes the connection, so the command reads the end of
+// its input and leaves.
+#[tokio::test]
+async fn dropped_remote_command_leaves_the_far_side() {
+    let f = Fixture::new().await;
+    let left = f.path("left");
+    let listener = UnixListener::bind(&left).unwrap();
+    let script =
+        format!("echo up; cat >/dev/null; python3 -c 'import socket; socket.socket(socket.AF_UNIX).connect(\"{}\")'", left.display());
+    let mut command = RemoteCommand::start(f.target.clone(), &script, BUDGET).await.unwrap();
+    let mut up = [0; 3];
+    command.read_exact(&mut up).await.unwrap();
+    drop(command);
+    tokio::time::timeout(BUDGET, listener.accept()).await.expect("the command saw its input end").unwrap();
 }

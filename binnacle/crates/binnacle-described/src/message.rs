@@ -11,6 +11,7 @@ use binnacle_format::interval::Step;
 use binnacle_format::palette::{Color, Level};
 use serde_json::{Map, Value as Json};
 
+use crate::about::About;
 use crate::facet::{Facet, Relation};
 use crate::wire::Wire;
 
@@ -95,6 +96,8 @@ pub struct Schema {
     pub foreign_keys: Vec<ForeignKey>,
     /// What each row is about, if the table names it.
     pub subject: Option<Subject>,
+    /// What else each row is about, whose verbs it offers too.
+    pub about: Vec<About>,
     /// The ways its rows can be opened.
     pub facets: Vec<Facet>,
 }
@@ -449,17 +452,22 @@ impl Schema {
             .flatten()
             .filter_map(|facet| Facet::from_json(facet, &fields))
             .collect();
+        let about = (object.get("about").and_then(Json::as_array).into_iter())
+            .flatten()
+            .filter_map(|about| About::from_json(about, &fields))
+            .collect();
         Ok(Schema {
             fields,
             primary_key: names(object.get("primaryKey")),
             foreign_keys,
             subject,
+            about,
             facets,
         })
     }
 
     /// The schema as JSON, under the wire's names (`fields`, `primaryKey`,
-    /// `foreignKeys`, `subject`, `facets`), each field written from its properties, so those
+    /// `foreignKeys`, `subject`, `about`, `facets`), each field written from its properties, so those
     /// this crate does not model survive.
     pub fn to_json(&self) -> Json {
         let fields = (self.fields.iter())
@@ -492,6 +500,10 @@ impl Schema {
                 written["kind"] = Json::String(kind.clone());
             }
             object.insert("subject".into(), written);
+        }
+        if !self.about.is_empty() {
+            let about = self.about.iter().map(About::to_json).collect();
+            object.insert("about".into(), Json::Array(about));
         }
         if !self.facets.is_empty() {
             let facets = self.facets.iter().map(Facet::to_json).collect();

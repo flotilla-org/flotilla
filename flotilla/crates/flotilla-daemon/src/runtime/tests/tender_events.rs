@@ -69,11 +69,7 @@ async fn a_binding_of_another_homes_front_door_tells_that_home() {
     // Each trusts the other, as an operator joins two hosts: there's door admits its Trusted Group.
     for (truster, trusted, name) in [(&here, &there, "there"), (&there, &here, "here")] {
         let instance: Instance = serde_json::from_value(control(trusted, reqwest::Method::GET, IDENTITY, None).await).expect("identity");
-        let member = TrustedInstance {
-            key: instance.key,
-            name: name.to_owned(),
-            route: Some(PeerRoute { ssh: None, socket: instance.peer_socket }),
-        };
+        let member = TrustedInstance { key: instance.key, name: name.to_owned(), route: Some(PeerRoute::local(instance.peer_socket)) };
         control(truster, reqwest::Method::POST, TRUSTED, Some(serde_json::to_vec(&member).expect("member"))).await;
     }
 

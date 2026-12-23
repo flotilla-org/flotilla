@@ -62,8 +62,10 @@ of measurements. The table of what each look sets is `LOOKS` in
 | Card | `uishell_card` | Filled, rounded and padded; no border, and no focus ring around it |
 | Text box | `uishell_text_box_keys`, `uishell_text_box_build` | Wraps and grows to a limit, then scrolls; has a placeholder; takes the keys on a single click |
 | Primary button | `uishell_button_primary` | A pill with a label, or round with an arrow |
+| Plain button | `uishell_button_plain` | A pill in the pointer's wash, for what stands beside the primary one; ringed when it is chosen |
 | Quiet button | `uishell_button_quiet` | Text, with a wash under the pointer |
 | Chip | `uishell_chip` | What is chosen, with an arrow that opens its list |
+| Tab | `uishell_tab` | One of a row that narrows what is under it; the one on is washed |
 | Tile | `uishell_tile` | A larger button: a title, one line under it, and a selected state |
 | Setting | `uishell_setting`, `uishell_setting_text` | A row of a card: what a value is, what it is now and where that comes from; opened for its choices, or typed in place. The source goes under the value on a narrow card |
 | Choice | `uishell_choice` | One of an open setting's choices, with a note; dimmed, it can still be chosen unless `refused` |

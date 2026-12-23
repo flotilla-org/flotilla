@@ -3,6 +3,7 @@
 use crate::text;
 use std::time::Duration;
 
+use binnacle_described::{decode_json_line, DescribedSource, Scope, VerbTarget, Verbs};
 use flotilla_daemon_testkit::{
     daemon::{TableWatch, TestDaemon, NAMESPACE},
     front_door::invoke_verb,
@@ -36,6 +37,48 @@ async fn done(fleet: &TestDaemon, verb: &str, subject: &str, params: Value) -> V
     let outcome = invoke(fleet, verb, subject, params).await;
     assert_eq!(outcome["status"], json!("done"), "{verb} {subject}: {outcome}");
     outcome["result"].clone()
+}
+
+/// What a client reading `inbox` and the verbs catalogue by their descriptions runs `verb` on for
+/// `row`, and what the row gives it.
+async fn verb_target(fleet: &TestDaemon, row: &Row, verb: &str) -> Option<VerbTarget> {
+    let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let read = |table: &str, rows: &str| {
+        let path = format!("/tables/{table}/rows?namespace={NAMESPACE}{rows}");
+        let socket = &socket;
+        async move {
+            let (status, body) = get_page(socket, &path).await;
+            assert_eq!(status, hyper::StatusCode::OK, "{path}: {body}");
+            let messages = body.lines().map(|line| decode_json_line(line.as_bytes()).expect("a described message"));
+            messages.collect::<Vec<_>>()
+        }
+    };
+    let verbs = Verbs::new(Scope::new(NAMESPACE));
+    for table in ["verbs", "verbs_params"] {
+        read(table, "").await.into_iter().for_each(|message| verbs.receive(table, message));
+    }
+    let mut source = DescribedSource::new("inbox", Scope::new(NAMESPACE)).verbs(verbs);
+    let its = url::form_urlencoded::byte_serialize(format!("address == {}", row["address"]).as_bytes()).collect::<String>();
+    while source.poll_request().is_some() {}
+    for message in read("inbox", &format!("&where={its}")).await {
+        source.receive(message);
+        while source.poll_request().is_some() {}
+    }
+    source.verb_target(source.row_keys()[0], verb)
+}
+
+/// The verbs catalogue's rows, as a client reads them.
+async fn verbs(fleet: &TestDaemon) -> Vec<Row> {
+    let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let (status, body) = get_page(&socket, &format!("/tables/verbs/rows?namespace={NAMESPACE}")).await;
+    assert_eq!(status, hyper::StatusCode::OK, "{body}");
+    let messages = body.lines().map(|line| serde_json::from_str::<Value>(line).expect("a table message"));
+    let rows = messages.flat_map(|message| message["rows"].as_array().cloned().unwrap_or_default());
+    rows.map(|row| serde_json::from_value(row).expect("a row")).collect()
 }
 
 /// The next count of `watch`: the rows that match, and those in its scope.
@@ -81,7 +124,10 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
     counts(&mut waiting, 1).await;
     assert_eq!((text(&first, "kind"), text(&first, "waits_on")), ("stopped", "operator"), "{first:?}");
     assert!(text(&first, "subject").ends_with("/role:worker"), "it is about the crew: {first:?}");
-    assert!(!text(&first, "title").is_empty() && !text(&first, "title").contains('\n'), "{first:?}");
+    let title = text(&first, "title");
+    assert!(title.starts_with("First?") && !title.contains('\n'), "it says why the crew stopped: {first:?}");
+    let place = text(&first, "place");
+    assert!(!place.is_empty(), "a list names the crew that stopped: {first:?}");
     let evidence = first["evidence"].as_array().expect("evidence");
     let session = evidence.iter().find(|link| link["rel"] == "session").and_then(|link| link["address"].as_str()).expect("its session");
     let sessions = fleet.rows("agent_session", &format!("address == {}", json!(session))).await;
@@ -95,9 +141,10 @@ async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
             fleet.wait_row(state, "inbox", &its, |row| text(row, "state") == state).await
         }
     };
-    // The row's convoy and its subject's role are all the ruling needs.
-    let ruling = json!({ "role": "worker", "operation": "resume", "message": "Carry on." });
-    done(&fleet, "convoy.supervise", text(&first, "convoy"), ruling).await;
+    let target = verb_target(&fleet, &first, "convoy.supervise").await.expect("the row offers the ruling");
+    let mut ruling = json!({ "operation": "resume", "message": "Carry on." });
+    ruling.as_object_mut().expect("params").extend(target.fills.into_iter().map(|(name, value)| (name, value.into())));
+    done(&fleet, "convoy.supervise", &target.address, ruling).await;
     reaches(text(&first, "address").to_owned(), "over").await;
     counts(&mut waiting, 0).await;
 
@@ -138,6 +185,7 @@ async fn a_question_waits_until_it_is_answered() {
         async move { fleet.rows("inbox", &its).await.pop().expect("the message's row") }
     };
     let asked = row(&question).await;
+    assert_eq!(asked["to_person"], json!(true));
     let shown = ["kind", "title", "from", "to", "state"].map(|field| text(&asked, field).to_owned());
     assert_eq!(shown, ["question", "Which file?", seat.as_str(), "operator", "waiting"]);
     done(&fleet, "message.acknowledge", &question, json!({})).await;
@@ -160,7 +208,42 @@ async fn a_question_waits_until_it_is_answered() {
     fleet.wait_row("the answer's receipt", "inbox", &its, |row| text(row, "state") == "over").await;
     let theirs = format!("to == {} && state == \"waiting\"", json!(seat));
     let theirs: Vec<_> = fleet.rows("inbox", &theirs).await.iter().map(|row| text(row, "address").to_owned()).collect();
-    assert_eq!(theirs, [asked], "delivered to the agent, its question still waits on it");
+    assert_eq!(theirs, [asked.as_str()], "delivered to the agent, its question still waits on it");
+
+    let mut catalogue = rigging_verbs::Catalogue::new();
+    for verb in verbs(&fleet).await {
+        catalogue.upsert_verb(verb.into_iter().collect()).expect("a verb");
+    }
+    let offered = |row: Row| {
+        let row = row.into_iter().collect();
+        catalogue
+            .verbs_for("message")
+            .filter(|verb| rigging_verbs::for_person(verb, &row))
+            .map(|verb| verb.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(row(&question).await), ["message.acknowledge", "message.answer"]);
+    assert_eq!(offered(row(&asked).await), [""; 0], "only the agent can take what is sent to it");
+}
+
+// Behaviour: the verbs that act as the crew calling them are for no person, and the daemon refuses
+// a person one.
+#[tokio::test(start_paused = true)]
+async fn the_crews_own_verbs_are_for_no_person() {
+    let fleet = fleet().await;
+    let verbs = verbs(&fleet).await;
+    let crews: Vec<_> = verbs.iter().filter(|verb| verb["crew_only"] == json!(true)).map(|verb| text(verb, "name")).collect();
+    let own = ["artifact.put", "convoy.artifacts", "convoy.handoff", "convoy.promise", "convoy.retract", "convoy.stall", "convoy.submit"];
+    assert_eq!(crews, [&own[..], &["project.artifact", "project.artifacts"]].concat());
+
+    let convoy = start(&fleet, "crewed", "reporter ask=Which?").await;
+    worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;
+    let stopped = fleet.wait_row("the stop", "inbox", WAITING, |row| text(row, "kind") == "stopped").await;
+    let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project").to_string();
+    for (verb, subject) in [("convoy.artifacts", text(&stopped, "convoy")), ("project.artifacts", project.as_str())] {
+        let refused = invoke(&fleet, verb, subject, json!({})).await;
+        assert_eq!(refused["status"], json!("refused"), "{verb}: {refused}");
+    }
 }
 
 // Behaviour: a person rules on a promise by its verb, on the convoy a message row names: kept or
@@ -185,13 +268,18 @@ async fn a_person_rules_on_a_promise() {
 }
 
 // Behaviour: a read says which participant, message or subject it is about; one that would have to
-// look at every message is refused, saying what to name.
+// look at every message is refused, saying what to name. So the listing doesn't name the inbox among
+// the tables of subjects, which a surface reads whole.
 #[tokio::test(start_paused = true)]
 async fn a_read_that_names_no_key_is_refused() {
     let fleet = TestDaemon::builder().start().await;
     let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");
     let _serving = fleet.serve_socket(&socket);
+    let (_, listing) = get_page(&socket, "/tables").await;
+    let listing: Value = serde_json::from_str(&listing).expect("a listing");
+    let inbox = listing["kinds"].as_array().expect("kinds").iter().find(|kind| kind["root"] == "inbox").expect("the inbox is listed");
+    assert!(inbox.get("subjects").is_none() && inbox.get("facets").is_none(), "{inbox}");
     for served in ["", "where=state%3D%3D%22waiting%22", "sort=title&where=to%3D%3D%22operator%22"] {
         let (status, body) = get_page(&socket, &format!("/tables/inbox/rows?{served}")).await;
         assert_eq!(status, hyper::StatusCode::OK, "{served}: {body}");

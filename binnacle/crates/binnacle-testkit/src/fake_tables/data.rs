@@ -168,6 +168,7 @@ impl FakeTable {
             primary_key: vec!["id".into()],
             foreign_keys: Vec::new(),
             subject: None,
+            about: Vec::new(),
             facets: Vec::new(),
         };
         let rows = (0..rows as u64).map(generated_row).collect();

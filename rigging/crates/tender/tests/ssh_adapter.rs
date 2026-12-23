@@ -5,9 +5,9 @@ mod ssh_fixture;
 
 use std::{
     collections::BTreeSet,
-    fs::{self, Permissions},
+    fs::{self, DirBuilder, Permissions},
     io::ErrorKind,
-    os::unix::fs::PermissionsExt,
+    os::unix::fs::{DirBuilderExt, PermissionsExt},
     sync::{Arc, Barrier},
     thread,
     time::Duration,
@@ -18,7 +18,8 @@ use tempfile::Builder;
 use tender::{
     Availability, BindingState, Error, Fingerprint, Grant, Label, PublicationId, PublishRequest, Scope, Session, Tender, UnavailableReason,
     memory::MemoryTender,
-    ssh::{Forward, Identity, Server, SshTender},
+    paths,
+    ssh::{Identity, Server, SshDial, SshTender},
 };
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
@@ -425,7 +426,7 @@ fn server_refuses_a_shared_parent_directory() {
 // generation, so recovery is an explicit publish that returns a fresh Lease;
 // automatically republishing would leave the caller's Lease silently stale.
 #[tokio::test]
-async fn forward_carries_contract_and_reclaims_after_route_replacement() {
+async fn ssh_carries_contract_and_reclaims_after_route_replacement() {
     let sshd = ssh_fixture::Sshd::start().await;
     let host = Identity::generate();
     let caller = Identity::generate();
@@ -441,10 +442,14 @@ async fn forward_carries_contract_and_reclaims_after_route_replacement() {
         })
         .expect("host policy");
     let session = Session { caller: caller.fingerprint(), pinned_host: host.fingerprint(), via: None };
-    let endpoint = sshd.directory.path().join("server");
-    let _server = Server::bind(endpoint.clone(), host.clone(), policy.clone()).expect("server");
-    let mut forward = Forward::start(sshd.target.clone(), &endpoint).await.expect("SSH");
-    let adapter = SshTender::new(forward.socket().to_owned(), host.fingerprint(), vec![caller.clone()]).expect("adapter");
+    // The command there finds the listener by itself, as the account's daemon's.
+    let root = sshd.directory.path().join("tender");
+    let runtime = root.join("runtime");
+    DirBuilder::new().recursive(true).mode(0o700).create(&runtime).expect("runtime directory");
+    let _server = Server::bind(paths::peer_socket(&runtime), host.clone(), policy.clone()).expect("server");
+    let tender = format!("env TENDER_ROOT={} {}", root.display(), env!("CARGO_BIN_EXE_tender"));
+    let ssh = Arc::new(SshDial::start(sshd.target.clone(), Some(&tender)).await.expect("SSH"));
+    let adapter = SshTender::with_dial(ssh.clone(), host.fingerprint(), vec![caller.clone()]).expect("adapter");
     let mut first = adapter.publish(&session, request(caller.fingerprint())).await.expect("publisher");
     let mut client = adapter.connect(&session, &first.lease.id).await.expect("first client");
     let mut service = first.incoming.recv().await.expect("accepted raw channel").stream;
@@ -460,7 +465,8 @@ async fn forward_carries_contract_and_reclaims_after_route_replacement() {
     let mut response = Vec::new();
     client.read_to_end(&mut response).await.expect("response");
     assert_eq!(response, b"response");
-    forward.stop();
+    adapter.replace_route(root.join("nowhere"));
+    drop(ssh);
     assert!(timeout(Duration::from_secs(2), first.incoming.recv()).await.expect("publisher receiver closes").is_none());
     timeout(Duration::from_secs(2), async {
         while policy.browse(&session).await.expect("host state")[0].availability != Availability::Unavailable {
@@ -469,8 +475,7 @@ async fn forward_carries_contract_and_reclaims_after_route_replacement() {
     })
     .await
     .expect("reserved identity");
-    let restored = Forward::start(sshd.target.clone(), &endpoint).await.expect("restored SSH");
-    adapter.replace_route(restored.socket().to_owned());
+    adapter.replace_dial(Arc::new(SshDial::start(sshd.target.clone(), Some(&tender)).await.expect("restored SSH")));
     let mut next = adapter.publish(&session, request(caller.fingerprint())).await.expect("publish again");
     assert_eq!(next.lease.id, first.lease.id);
     assert_eq!(next.lease.generation, first.lease.generation + 1);

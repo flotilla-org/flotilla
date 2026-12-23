@@ -23,6 +23,7 @@ pub mod automation;
 pub mod detail;
 pub mod dock;
 mod facts;
+pub mod following;
 pub mod host;
 pub mod item_actions;
 pub mod lifecycle;

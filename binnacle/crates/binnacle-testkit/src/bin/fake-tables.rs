@@ -3,8 +3,10 @@
 //! ```text
 //! fake-tables [--fixture <path>]... [--generate <name>:<rows>]...
 //!             [--script <path>] [--listen <addr>] [--socket <path>]
-//!             [--page <rows>] [--heartbeat <ms>] [--stdin]
+//!             [--page <rows>] [--heartbeat <ms>] [--person <address>] [--stdin]
 //! ```
+//!
+//! With `--person` it says who is reading, as flotillad does at its root.
 //!
 //! With `--stdin` it also reads script steps from standard input, one JSON
 //! line each (blank and `#` lines skipped), and adds each to the script as
@@ -49,6 +51,10 @@ fn run() -> Result<(), String> {
             }
             #[cfg(unix)]
             "--socket" => fake.unix(value()?),
+            "--person" => {
+                let root = format!("{{\"person\":{:?}}}", value()?);
+                fake.route("GET", "/", move |_| (200, root.clone().into_bytes()))
+            }
             "--page" => fake.page(value()?.parse().map_err(|e| format!("--page: {e}"))?),
             "--heartbeat" => {
                 let ms = value()?.parse().map_err(|e| format!("--heartbeat: {e}"))?;
@@ -60,7 +66,7 @@ fn run() -> Result<(), String> {
             }
             "-h" | "--help" => {
                 println!(
-                    "fake-tables [--fixture <path>]... [--generate <name>:<rows>]... [--script <path>] [--listen <addr>] [--socket <path>] [--page <rows>] [--heartbeat <ms>] [--stdin]"
+                    "fake-tables [--fixture <path>]... [--generate <name>:<rows>]... [--script <path>] [--listen <addr>] [--socket <path>] [--page <rows>] [--heartbeat <ms>] [--person <address>] [--stdin]"
                 );
                 return Ok(());
             }

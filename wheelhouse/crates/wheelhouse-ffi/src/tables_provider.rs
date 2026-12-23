@@ -2,8 +2,9 @@
 //! Dashboard's entities read from a flotillad's described tables. The host
 //! gives each patch to its cores as it gives a subscription's.
 use super::*;
+use crate::tables::{handle, WheelhouseTable};
 use std::ffi::c_void;
-use wheelhouse_tables::{route, Provider};
+use wheelhouse_tables::{route, Link, Metrics, Provider, Table};
 
 /// A host's patch callback: one MetadataPatch as JSON, for `context`.
 /// Returns what the host's ingress apply returns.
@@ -142,6 +143,41 @@ pub unsafe extern "C" fn wheelhouse_tables_provider_status(provider: *const Whee
         Some(status) => string(status),
         None => ptr::null_mut(),
     }
+}
+
+/// 1 for a table link that names no server, which
+/// wheelhouse_tables_provider_open_table opens.
+///
+/// # Safety
+/// `link` is valid text for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_link_is_subscribed(link: Text) -> u32 {
+    // SAFETY: the caller's contract.
+    unsafe { link.borrow() }.is_ok_and(Link::names_subscribed) as u32
+}
+
+/// As wheelhouse_table_open, for a link that names no server: the table is
+/// read where the provider reads. NULL until its flotillad has said who is
+/// reading, which wakes the host, and for any other link.
+///
+/// # Safety
+/// `provider` is NULL or a live handle; `link` is valid text for the call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_tables_provider_open_table(
+    provider: *const WheelhouseTablesProvider,
+    link: Text,
+    line: f32,
+    digit: f32,
+    utc_offset: i32,
+    wake: Option<extern "C" fn()>,
+) -> *mut WheelhouseTable {
+    // SAFETY: the caller's contract.
+    let (Some(provider), Ok(link)) = (unsafe { provider.as_ref() }, unsafe { link.borrow() }) else {
+        return ptr::null_mut();
+    };
+    let wake = Box::new(move || wake.map_or((), |wake| wake()));
+    let link = provider.provider.link(link);
+    handle(link.and_then(|link| Table::open_described(&link, Metrics { line, digit }, utc_offset, wake)))
 }
 
 /// Opens again every table flotillad refused, and reads its listing again

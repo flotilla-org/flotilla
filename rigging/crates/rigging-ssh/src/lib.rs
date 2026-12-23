@@ -13,12 +13,20 @@ use std::{
 use tokio::io::AsyncRead;
 
 pub mod args;
+#[cfg(any(unix, windows))]
+mod command;
 #[cfg(unix)]
 mod openssh;
-#[cfg(unix)]
+#[cfg(any(unix, windows))]
 mod process;
+#[cfg(any(unix, windows))]
+mod target;
+#[cfg(any(unix, windows))]
+pub use command::RemoteCommand;
 #[cfg(unix)]
 pub use openssh::OpenSsh;
+#[cfg(any(unix, windows))]
+pub use target::validate_host_key;
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]
@@ -85,4 +93,9 @@ fn validate_destination(value: &str) -> io::Result<()> {
     } else {
         Ok(())
     }
+}
+
+#[cfg(any(unix, windows))]
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, message)
 }

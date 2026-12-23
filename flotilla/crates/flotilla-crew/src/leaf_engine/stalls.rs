@@ -2349,7 +2349,8 @@ impl ReconcilerWake {
         condition: &StalledCondition,
         person: Option<&str>,
     ) -> bool {
-        let reason = stall_supervision_brief(convoy, condition);
+        // A list of what waits on a person shows a message's first line: why the crew stopped.
+        let reason = format!("{}\n\n{}", condition.evidence.trim(), stall_supervision_brief(convoy, condition));
         match self.subscriptions.tell_person(tick.namespace, convoy, condition, person, reason).await {
             Ok(()) => {
                 self.subscriptions.person_told(tick.namespace, &convoy.metadata.name, condition).await;

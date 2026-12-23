@@ -65,6 +65,7 @@
 #include "uishell/uishell_terminal_glyph.h"
 #include "uishell/uishell_parts.h"
 #include "uishell/uishell_views.h"
+#include "uishell/uishell_follow.h"
 #include "uishell/uishell_overview_benchmark.h"
 #include "uishell/uishell_logical_state.h"
 

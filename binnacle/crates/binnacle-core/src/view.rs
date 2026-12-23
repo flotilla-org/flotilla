@@ -1468,7 +1468,9 @@ impl Grid {
         }
     }
 
-    pub(crate) fn latest_view(&self) -> &ViewSpec {
+    /// The View Spec asked for last, applied yet or not, without taking a
+    /// Snapshot.
+    pub fn latest_view(&self) -> &ViewSpec {
         self.view.requested.as_ref().unwrap_or(&self.view.applied)
     }
 

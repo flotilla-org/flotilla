@@ -160,6 +160,24 @@ impl Table {
                 schema["subject"]["kind"] = json!(kind.as_str());
             }
         }
+        let abouts: Vec<_> = this
+            .described
+            .iter()
+            .filter_map(|mark| {
+                let Described::About { column, kind, fills } = *mark else { return None };
+                let mut about = json!({"kind": kind.as_str(), "field": column});
+                if !fills.is_empty() {
+                    let fill = |(param, field, segment): &(&str, &str, flotilla_address::Kind)| {
+                        (param.to_string(), json!({"field": field, "segment": segment.as_str()}))
+                    };
+                    about["fills"] = Value::Object(fills.iter().map(fill).collect());
+                }
+                Some(about)
+            })
+            .collect();
+        if !abouts.is_empty() {
+            schema["about"] = json!(abouts);
+        }
         let facets: Vec<_> = this
             .described
             .iter()
@@ -288,6 +306,29 @@ mod tests {
         mixed.declare_subject(None, "address");
         assert_eq!(mixed.frictionless()["subject"], json!({"field": "address"}));
         assert!(std::panic::catch_unwind(|| sample(Some("name"))).is_err(), "a text key is no address");
+    }
+    // A table says what else its rows are about, and what they give those subjects' verbs.
+    #[test]
+    fn a_table_says_what_else_its_rows_are_about() {
+        use flotilla_address::Kind;
+        let mut layout = Layout::description("sample");
+        layout.key(|layout| layout.column("name", ColumnType::Text, true));
+        for column in ["convoy", "crew"] {
+            layout.column(column, ColumnType::Text, false);
+        }
+        let mut table = layout.finish().tables.remove(0);
+        assert!(table.frictionless().get("about").is_none());
+        table.described = vec![
+            Described::About { column: "convoy", kind: Kind::Convoy, fills: &[("role", "crew", Kind::Role)] },
+            Described::About { column: "crew", kind: Kind::Session, fills: &[] },
+        ];
+        assert_eq!(
+            table.frictionless()["about"],
+            json!([
+                {"kind": "convoy", "field": "convoy", "fills": {"role": {"field": "crew", "segment": "role"}}},
+                {"kind": "session", "field": "crew"},
+            ])
+        );
     }
     // ADR 0067: field types come from the descriptor, independent of source. Generate
     // every native type and both nullabilities; semantic extensions survive rendering.
