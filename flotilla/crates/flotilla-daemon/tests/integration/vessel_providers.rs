@@ -91,6 +91,10 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
     assert_eq!(daemon.counts().environments_destroyed, 1);
 }
 
+/// A command of each part of a look at a running vessel: reading its variables, and detecting its
+/// tools.
+const LOOKS: [&str; 2] = ["printf HOME", "git --version"];
+
 /// A crew aboard a vessel placed by `kind`, its first turn over and its session waiting.
 struct WaitingCrew {
     daemon: TestDaemon,
@@ -162,7 +166,7 @@ impl WaitingCrew {
 // vessel, whether it reads the vessel's variables or looks for a tool in it: the crew keeps its
 // session, and works as before once the next pass has looked again.
 async fn a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing(kind: &str) {
-    for naming in ["printf HOME", "git --version"] {
+    for naming in LOOKS {
         let crew = WaitingCrew::aboard(kind).await.restart_failing(naming, 1).await;
         crew.send_a_message().await;
         crew.assert_takes_the_message_once(naming).await;
@@ -173,18 +177,24 @@ async fn a_command_that_fails_once_as_the_daemon_restarts_costs_a_crew_nothing(k
 // failed passes the environment stands, its session lives, and a message sent meanwhile waits, to
 // be typed once when the vessel answers. The log names the command that failed.
 async fn a_crew_whose_vessel_cannot_be_looked_at_keeps_its_session_until_it_can(kind: &str) {
-    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
-    let _logs = tracing::dispatcher::set_default(&dispatch);
-    let crew = WaitingCrew::aboard(kind).await.restart_failing("printf HOME", u64::MAX).await;
-    crew.send_a_message().await;
-    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
-    let counts = crew.daemon.counts();
-    assert_eq!((counts.turns_received, counts.live_sessions, counts.environments_destroyed), (crew.turns, 1, 0), "{counts:?}");
-    assert_eq!(realised(&crew.daemon).await, crew.environment);
-    let error = "`printf HOME` exited with code 128: DeadlineExceeded";
-    assert!(logs.text().contains(error), "the failed command is logged: {}", logs.text());
-    assert!(crew.daemon.vendor().fail_commands(&crew.environment, "", 0));
-    crew.assert_takes_the_message_once("answered again").await;
+    for naming in LOOKS {
+        let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+        let _logs = tracing::dispatcher::set_default(&dispatch);
+        let crew = WaitingCrew::aboard(kind).await.restart_failing(naming, u64::MAX).await;
+        crew.send_a_message().await;
+        tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+        let counts = crew.daemon.counts();
+        assert_eq!(
+            (counts.turns_received, counts.live_sessions, counts.environments_destroyed),
+            (crew.turns, 1, 0),
+            "{naming}: {counts:?}"
+        );
+        assert_eq!(realised(&crew.daemon).await, crew.environment);
+        let error = format!("`{naming}` exited with code 128: DeadlineExceeded");
+        assert!(logs.text().contains(&error), "the failed command is logged: {}", logs.text());
+        assert!(crew.daemon.vendor().fail_commands(&crew.environment, "", 0));
+        crew.assert_takes_the_message_once(naming).await;
+    }
 }
 
 /// What `flotilla convoy explain` shows of the environment of `convoy`'s coder.
