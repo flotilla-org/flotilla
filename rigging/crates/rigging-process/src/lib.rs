@@ -1,6 +1,7 @@
 //! Generic command execution and host probes shared by programs and test doubles.
 //! This crate owns process supervision, channel labels, environment variables,
-//! bounded filesystem probes, scan caching and free-space measurement. Consumer
+//! bounded filesystem probes, scan caching, free-space measurement and what the
+//! system says about another running process. Consumer
 //! policy is injected through `CommandGuard`; no project-specific scripts run here.
 
 /// Grace allowed for Unix SIGTERM cleanup before timeout escalation to SIGKILL.
@@ -17,6 +18,7 @@ pub mod busy;
 pub mod lines;
 pub mod probe;
 pub mod rewrite;
+pub mod running;
 pub mod scan_cache;
 pub mod sibling;
 #[cfg(windows)]
