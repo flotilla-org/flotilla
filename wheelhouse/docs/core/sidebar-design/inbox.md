@@ -36,11 +36,11 @@ The buttons and forms are built from the catalogue
   it is *about*, with the parameters the row fills. A stopped crew's row so
   offers what can be done with its convoy, with the crew filled in. That
   is Binnacle's (`binnacle-described`'s `about.rs`) and holds for any table.
-- What needs at most one text goes under the reply box, the likeliest last.
-  **More…** has every verb, each with a form of its described parameters.
 - A verb only a crew can run is left out, and so is one a person runs on
   other rows than this. The catalogue says which: `crew_only` and
   `person_when` (`flotilla/docs/tables.md`).
+- What needs at most one text goes under the reply box, the likeliest last.
+  **More…** has every verb, each with a form of its described parameters.
 - A verb that only reads, or that takes a set of rows, is left out: the page
   has nowhere to show the one's answer, and one row to give the other.
 
@@ -50,7 +50,7 @@ its refusal is shown beside the buttons, and what was typed is kept.
 ## The summary
 
 At the head of the sidebar: **Inbox**, how many wait, and the first of them,
-each as its `brief` field: a stopped crew by its name. There is no number
+each as the line the list shows, its `caption`. There is no number
 when nothing waits. Choosing one opens the workspace at that item.
 
 Its lower edge drags to list more or fewer, down to the one line, and

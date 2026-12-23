@@ -50,9 +50,6 @@ use crate::{
 
 pub const INBOX: &str = "inbox";
 
-/// The kind of a message telling of a crew or convoy that stopped.
-const STOPPED: &str = "stopped";
-
 /// Changes a slow watcher may fall behind by before it reads again.
 const CHANGES: usize = 1024;
 
@@ -91,22 +88,19 @@ struct InboxRow {
     kind: String,
     /// Its first line.
     title: String,
-    /// What a line of its own in a short list says: the crew or convoy that stopped, by name, or
-    /// else its title.
-    brief: String,
     /// What people call the convoy it is about, with the crew's role in a convoy of several, or
     /// else the name of what it is about: as it was when the message last changed.
     place: Option<String>,
     /// What it is about, such as the crew that stopped.
     subject: Option<Address>,
-    /// Whether it is in a person's inbox, so that a person can take it.
-    to_person: bool,
     convoy: Option<Address>,
     sender: Address,
     receiver: Address,
     /// Who it is from and to: a person by their name, any other by its role's address.
     from: String,
     to: String,
+    /// Whether it is in a person's inbox, so that a person can take it.
+    to_person: bool,
     /// Whom it waits on, while it waits.
     waits_on: Option<String>,
     /// What settles it: `nothing` but a receipt, `a reply`, or an outcome.
@@ -169,13 +163,13 @@ struct Entry {
     message: Arc<Resource<Message>>,
     state: State,
     kind: &'static str,
-    to_person: bool,
     subject: Option<Address>,
     convoy: Option<Address>,
     /// Its `place` column.
     called: Option<String>,
     from: String,
     to: String,
+    to_person: bool,
     evidence: Option<Value>,
     /// The records of the convoy whose stall it tells of.
     stalled: Vec<String>,
@@ -212,16 +206,12 @@ impl Entry {
     fn row(&self) -> Row {
         let spec = self.message.spec();
         let body = body(spec);
-        let title = title(&body);
-        let stopped = self.called.as_ref().filter(|_| self.kind == STOPPED);
         let row = InboxRow {
             home: self.place.id.0.clone(),
             address: self.address.clone(),
             state: STATES[self.state as usize].to_owned(),
             kind: self.kind.to_owned(),
-            to_person: self.to_person,
-            brief: stopped.map_or_else(|| title.clone(), |place| format!("{place} stopped")),
-            title,
+            title: title(&body),
             place: self.called.clone(),
             subject: self.subject.clone(),
             convoy: self.convoy.clone(),
@@ -229,6 +219,7 @@ impl Entry {
             receiver: spec.inbox.clone(),
             from: self.from.clone(),
             to: self.to.clone(),
+            to_person: self.to_person,
             waits_on: (self.state == State::Waiting).then(|| self.to.clone()),
             expects: match &spec.expectation {
                 Expectation::Nothing => "nothing".to_owned(),
@@ -293,7 +284,6 @@ impl Judge<'_> {
         let stalled = stall.as_ref().map(convoy_records).unwrap_or_default();
         Ok(Some(Entry {
             state: self.state(&message, &found.home, tells.as_ref())?,
-            to_person: self.people.contains(&spec.inbox),
             kind: self.kind(&found.name, spec, stall.is_some()),
             evidence: stall.as_ref().map(|stall| self.evidence(stall)).transpose()?,
             place: Arc::new(Place { at: Reverse(found.created_at.nanos()), id: (found.home.to_string(), found.name) }),
@@ -303,6 +293,7 @@ impl Judge<'_> {
             convoy,
             from: party(&spec.sender),
             to: party(&spec.inbox),
+            to_person: self.people.contains(&spec.inbox),
             stalled,
             message,
         }))
@@ -336,7 +327,7 @@ impl Judge<'_> {
         let to_person = self.people.contains(&spec.inbox);
         let undelivered = flotilla_inbox::undelivered_to(name, spec).is_some();
         match &spec.expectation {
-            _ if stalled => STOPPED,
+            _ if stalled => "stopped",
             Expectation::Reply => "question",
             _ if !to_person => "message",
             _ if undelivered => "fault",
@@ -682,7 +673,6 @@ fn placed(values: &[Value]) -> Option<(usize, Place)> {
 
 #[async_trait]
 impl KeyedTable for InboxView {
-            Described::Role { column: "at", role: "past" },
     fn description(&self) -> TableSet {
         let mut set = <InboxRow as Describe>::table_set();
         let table = &mut set.tables[0];
@@ -690,9 +680,9 @@ impl KeyedTable for InboxView {
         table.declare_subject(Some(AddressKind::Message), "address");
         table.described.extend([
             Described::Role { column: "title", role: "caption" },
-            Described::Role { column: "brief", role: "brief" },
             Described::Role { column: "place", role: "place" },
             Described::Role { column: "body", role: "body" },
+            Described::Role { column: "at", role: "past" },
             Described::Role { column: "evidence", role: "links" },
             Described::Role { column: "state", role: "badge" },
             Described::Role { column: "kind", role: "badge" },

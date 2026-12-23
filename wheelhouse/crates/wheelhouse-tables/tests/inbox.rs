@@ -21,7 +21,6 @@ fn letter(id: &str, state: &str, day: u32) -> Row {
         ("id", text(id)),
         ("address", text(&format!("letter:{id}"))),
         ("title", text(&format!("About {id}"))),
-        ("brief", text(&format!("{id} in brief"))),
         ("kind", text("complaint")),
         ("state", text(state)),
         ("to", text("person:me")),
@@ -42,11 +41,11 @@ fn letters(rows: Vec<Row>) -> FakeTable {
             {"name": "id", "type": "string"},
             {"name": "address", "type": "string"},
             {"name": "title", "type": "string", "roles": ["caption"]},
-            {"name": "brief", "type": "string", "roles": ["brief"]},
             {"name": "kind", "type": "string", "roles": ["badge"]},
             {"name": "state", "type": "string", "roles": ["badge"], "whereOperators": ["=="], "sortable": true},
             {"name": "to", "type": "string", "whereOperators": ["=="]},
-            {"name": "at", "type": "datetime", "roles": ["time"], "sortable": true},
+            {"name": "at", "type": "datetime", "roles": ["time", "past"], "sortable": true},
+            {"name": "due", "type": "datetime", "roles": ["time"], "title": "Due"},
             {"name": "body", "type": "string", "roles": ["body"]},
             {"name": "place", "type": "string", "roles": ["place"]},
             {"name": "ship", "type": "string"},
@@ -171,6 +170,23 @@ fn a_list_shows_two_lines_of_each_row_a_tab_keeps() {
     assert_eq!(host.table.tab(&host.grid), Some(1));
     assert_eq!(titles(&mut host), ["About c", "About a", "About b"]);
     assert!(rows(&mut host)[2].0.starts_with("Complaint · Shut · Boathouse\t"), "{:?}", rows(&mut host));
+}
+
+#[test]
+fn a_time_its_table_says_is_past_never_reads_as_ahead() {
+    let mut late = letter("late", "open", 1);
+    late.extend(["at", "due"].map(|name| (name.to_owned(), text("9999-01-01T00:00:00Z"))));
+    let fake = serve(vec![late]);
+    let mut host = open(&fake);
+    host.until("the row", |h| rows(h).len() == 1);
+    assert_eq!(rows(&mut host)[0].0.split_once('\t').unwrap().1, "just now");
+
+    let mut table = Host::open(&fake, "letters");
+    let row = table.focus_first();
+    let cols: Vec<_> = table.grid.snapshot().strip(Axis::Cols).iter().filter_map(|col| col.key).collect();
+    let due = cols.into_iter().find(|&col| table.table.header(Axis::Cols, col, 0) == "Due").expect("its due date");
+    let due = table.table.cell(row, due).text;
+    assert!(!due.is_empty() && due != "just now", "one still to come: {due}");
 }
 
 #[test]
@@ -335,7 +351,7 @@ fn a_summary_is_a_live_count_and_the_first_lines() {
     let mut host = open(&fake);
     host.until("the rows", |h| h.table.total() == 3 && h.table.lines(2).len() == 2);
     let lines: Vec<_> = host.table.lines(2).iter().map(|line| (line.address.clone(), line.text.clone())).collect();
-    assert_eq!(lines, [("letter:b".to_owned(), "b in brief".to_owned()), ("letter:c".to_owned(), "c in brief".to_owned())]);
+    assert_eq!(lines, [("letter:b".to_owned(), "About b".to_owned()), ("letter:c".to_owned(), "About c".to_owned())]);
     fake.push(Step::Delete { table: "letters".into(), key: vec![text("b")] });
     host.until("one fewer, counted and listed", |h| h.table.total() == 2 && h.table.lines(5).len() == 2);
 }

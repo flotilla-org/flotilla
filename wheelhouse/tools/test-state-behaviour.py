@@ -111,8 +111,8 @@ def described(fields, key, kind, facets=(), parent=None, titles={}):
 
 
 def inbox_schema():
-    roles = {'title': ['caption'], 'brief': ['brief'], 'kind': ['badge'], 'body': ['body'], 'at': ['time']}
-    schema = described([(name, roles.get(name, [])) for name in ('address', 'to', 'state', 'title', 'brief', 'kind', 'body', 'at')],
+    roles = {'title': ['caption'], 'kind': ['badge'], 'body': ['body'], 'at': ['time', 'past']}
+    schema = described([(name, roles.get(name, [])) for name in ('address', 'to', 'state', 'title', 'kind', 'body', 'at')],
                        ['address'], 'message')
     for field in schema['fields']:
         field['sortable'] = field['name'] in ('state', 'at')
@@ -124,7 +124,7 @@ def inbox_schema():
 
 
 def inbox_row(name, to, state, title, at):
-    return {'address': f'message:{name}', 'to': to, 'state': state, 'title': title, 'brief': title, 'kind': 'question',
+    return {'address': f'message:{name}', 'to': to, 'state': state, 'title': title, 'kind': 'question',
             'body': f'{title}\n\nThe rest of {name}.', 'at': at}
 
 

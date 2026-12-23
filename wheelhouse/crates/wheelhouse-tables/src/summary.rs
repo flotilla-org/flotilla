@@ -5,7 +5,7 @@ use binnacle_core::Axis;
 
 use crate::{Kind, Table};
 
-/// A row as one line: its subject's address, and its `brief` field.
+/// A row as one line: its subject's address, and its `caption`, as the list shows it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Line {
     pub address: String,
@@ -39,8 +39,8 @@ impl Table {
                     line.address.clear();
                     line.address.push_str(d.source.row_subject(row).unwrap_or_default());
                     line.text.clear();
-                    if let Some(brief) = d.with_role("brief").next() {
-                        d.cell_into(row, brief.key(), &mut line.text);
+                    if let Some(caption) = d.with_role("caption").next() {
+                        d.cell_into(row, caption.key(), &mut line.text);
                     }
                 }
             }
