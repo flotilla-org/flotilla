@@ -89,6 +89,11 @@ pub trait Machine: Send + Sync + 'static {
     /// not be asked. An agent mid-upgrade has no socket for a moment, so the
     /// process decides, not the socket.
     async fn running(&self, id: &str, c: &Credentials) -> Result<bool>;
+    /// The end of the agent's log, for the error when it fails to start; `None`
+    /// where the machine does not read it.
+    async fn log_end(&self, _id: &str, _: &Credentials) -> Option<String> {
+        None
+    }
     /// How long to wait between looks at an agent that is starting.
     fn startup_poll(&self) -> Duration {
         Duration::from_millis(50)
@@ -242,13 +247,18 @@ impl<M: Machine> Vessels<M> {
                 }
                 // A machine that cannot be asked is asked again until the deadline.
                 if let Ok(false) = self.machine.running(id, c).await {
-                    return Err(unavailable(format!("agent exited during startup; see {LOG} in the vessel's directory")));
+                    return Err("agent exited during startup".to_owned());
                 }
                 tokio::time::sleep(self.machine.startup_poll()).await;
             }
         })
         .await;
-        ready.unwrap_or_else(|_| Err(unavailable(format!("agent did not answer hello within {STARTUP:?}"))))
+        let Err(failure) = ready.unwrap_or_else(|_| Err(format!("agent did not answer hello within {STARTUP:?}"))) else { return Ok(()) };
+        Err(unavailable(match self.machine.log_end(id, c).await.as_deref().map(str::trim_end) {
+            None => format!("{failure}; see {LOG} in the vessel's directory"),
+            Some("") => format!("{failure}; its {LOG} is empty"),
+            Some(end) => format!("{failure}; its {LOG} ends:\n{end}"),
+        }))
     }
 }
 

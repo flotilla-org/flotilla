@@ -147,6 +147,7 @@ no build reports `missing_tool`.
   applicable.
 
 Each agent's output is appended to `agent.log` in its directory, unrotated.
+An agent that fails to start is reported with the end of that log.
 Process tracking reads procfs, so the module is ready only on Linux (elsewhere
 it reports `missing_tool`). Nothing is held in memory: environments are found by their directories, so they
 survive a restart of the host, and agents keep running meanwhile. An agent that
