@@ -7,8 +7,9 @@
 // NULL/empty paths fail. Other pointers must be valid for their lengths;
 // the error buffer may be NULL only when its capacity is zero.
 // wake runs on the transport thread; it must only signal the UI event loop.
-// poll and stop run exclusively on the UI thread. poll borrows patch bytes
-// for each callback; return 1=applied, 0=invalid, 2=temporarily unavailable.
+// poll and stop run exclusively on the UI thread. Requests wait for the first
+// poll, so don't poll before there is something to apply them to. poll borrows
+// patch bytes for each callback; return 1=applied, 0=invalid, 2=temporarily unavailable.
 // stop joins the worker and invalidates the handle. NULL is accepted.
 typedef struct WheelhouseIngress WheelhouseIngress;
 extern WheelhouseIngress *wheelhouse_ingress_start(const uint8_t *, size_t, void (*)(void), uint8_t *, size_t);
