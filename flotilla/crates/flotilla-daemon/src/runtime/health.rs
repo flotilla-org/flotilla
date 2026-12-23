@@ -398,7 +398,8 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     if let Some(condition) = daemon_forgejo_credential_condition(daemon, namespace).await {
         conditions.push(condition);
     }
-    if credentials_changed(host.status.as_ref(), &held_credentials, &conditions) {
+    let reported = memory.published.as_ref().map_or(&[][..], |published| &published.conditions);
+    if credentials_changed(host.status.as_ref(), &held_credentials, reported, &conditions) {
         retry_refused_clones(daemon).await;
     }
     let report = HeartbeatReport {
@@ -426,22 +427,25 @@ pub(super) async fn apply_host_heartbeat_with_credentials(
     Ok(())
 }
 
-/// Whether the host's credentials changed for the better since `published`, its last published
-/// status: it holds one it did not, or one that could not be used now can. Judged against the
-/// stored status, a change made while the daemon was down counts too.
-fn credentials_changed(published: Option<&HostStatus>, held: &BTreeSet<String>, conditions: &[HostCondition]) -> bool {
-    let Some(published) = published else { return false };
-    let gained = published.held_credentials().is_ok_and(|before| !held.is_subset(&before));
+/// Whether the host's credentials changed for the better: it holds one that `published`, its stored
+/// status, does not, so a change made while the daemon was down counts too, or one that could not be
+/// used now can. The second is judged against the conditions this process `reported` last: a process
+/// that has not tried a credential yet reports no failure of it.
+fn credentials_changed(
+    published: Option<&HostStatus>,
+    held: &BTreeSet<String>,
+    reported: &[HostCondition],
+    conditions: &[HostCondition],
+) -> bool {
+    let gained = published.and_then(|status| status.held_credentials().ok()).is_some_and(|before| !held.is_subset(&before));
     let failing = |conditions: &[HostCondition]| {
         conditions
             .iter()
-            .filter(|condition| {
-                condition.condition_type.starts_with(OBSERVATION_CREDENTIAL_CONDITION) && condition.value == ConditionValue::False
-            })
             .map(|condition| condition.condition_type.clone())
+            .filter(|condition| condition.starts_with(OBSERVATION_CREDENTIAL_CONDITION))
             .collect::<BTreeSet<_>>()
     };
-    gained || !failing(&published.conditions).is_subset(&failing(conditions))
+    gained || !failing(reported).is_subset(&failing(conditions))
 }
 
 /// Requests the next launch of each clone here whose remote refused this host: its credentials
@@ -451,8 +455,11 @@ async fn retry_refused_clones(daemon: &Arc<InProcessDaemon>) {
     let retried = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || -> Result<(), String> {
         let clones = reads.clones()?;
         for (clone, launch) in clone_records::newest_launches(clones.here()?) {
-            if launch.refused {
-                clones.renew(&clone)?;
+            if !launch.refused {
+                continue;
+            }
+            if let Err(error) = clones.renew(&clone) {
+                warn!(%clone, %error, "a refused clone could not be tried again on changed credentials");
             }
         }
         Ok(())
@@ -460,7 +467,7 @@ async fn retry_refused_clones(daemon: &Arc<InProcessDaemon>) {
     .await
     .unwrap_or_else(|error| Err(error.to_string()));
     if let Err(error) = retried {
-        warn!(%error, "refused clones could not be tried again on changed credentials");
+        warn!(%error, "refused clones could not be read to try them again on changed credentials");
     }
 }
 

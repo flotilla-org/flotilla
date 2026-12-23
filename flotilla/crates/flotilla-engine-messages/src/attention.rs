@@ -118,7 +118,7 @@ pub(crate) fn convoy_of(address: &Address) -> Option<Address> {
 /// Where an answer to the message `spec` goes (#5060): back to its sender, unless the sender is
 /// one of `roles`, which hears no replies. A stall the stall-judge told a person of is the stalled
 /// seat's question, so the answer goes to that seat, the convoy role it is about. Any other fleet
-/// role's message, or a stall about no seat, is refused, saying why.
+/// role's message, or one about no seat (a convoy that failed has none left), is refused, saying why.
 pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address, String> {
     let Some(role) = roles.role_of(&spec.sender) else { return Ok(spec.sender.clone()) };
     if role != STALL_JUDGE.name {
@@ -130,7 +130,7 @@ pub fn answer_receiver(roles: &FleetRoles, spec: &MessageSpec) -> Result<Address
         .map(|subject| &subject.address)
         .filter(|seat| seat.kind() == Kind::Role && seat.parent().is_some_and(|convoy| convoy.kind() == Kind::Convoy))
         .cloned()
-        .ok_or_else(|| "it is a stall about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
+        .ok_or_else(|| "it is about no seat, so no crew hears its answer; acknowledge it instead".to_owned())
 }
 
 #[cfg(test)]

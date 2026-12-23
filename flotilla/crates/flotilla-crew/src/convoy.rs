@@ -316,21 +316,27 @@ impl ConvoyReconciler {
     /// to stall. It is told before the launch ends, so a crash between the two tells it again, which
     /// changes nothing. A seat a supervisor failed was a ruling, and a standing role's own hold says
     /// when its launches keep failing.
-    async fn tell_vessel_failed(&self, obj: &ResourceObject<Convoy>, status: &ConvoyStatus, reason: &str) -> Result<(), ResourceError> {
+    async fn tell_vessel_failed(&self, obj: &ResourceObject<Convoy>, status: &ConvoyStatus, reason: &str) {
         let Some(attentions) = self.attentions.as_ref().filter(|_| !flotilla_resources::convoy::reconcile::is_standing(obj)) else {
-            return Ok(());
+            return;
         };
-        let failed = self.launch_vessels(obj).await?.into_iter().find(|vessel| {
+        // The convoy ends all the same, whatever cannot be read or told: its slot is not held for a message.
+        let vessels = match self.launch_vessels(obj).await {
+            Ok(vessels) => vessels,
+            Err(error) => {
+                tracing::warn!(convoy = %obj.metadata.name, %error, "a failed convoy's vessels could not be read to tell a person");
+                return;
+            }
+        };
+        let failed = vessels.into_iter().find(|vessel| {
             vessel.phase() == VesselPhase::Failed && status.work.get(vessel.work()).is_some_and(|work| work.phase == WorkPhase::Failed)
         });
-        let Some(vessel) = failed else { return Ok(()) };
+        let Some(vessel) = failed else { return };
         let fact = Fact::VesselFailed { convoy: obj.metadata.name.clone(), vessel: vessel.work().to_owned() };
         let reason = format!("{} failed: {reason}", obj.metadata.name);
-        // The convoy ends all the same: its slot is not held for a message.
         if let Err(error) = attentions.raise(&obj.metadata.namespace, &Attention::new(fact, reason, vessel.since)).await {
             tracing::warn!(convoy = %obj.metadata.name, %error, "a failed convoy could not be told to a person");
         }
-        Ok(())
     }
 
     /// An ended launch's teardown: once the checkouts held for it are released, its prepared
@@ -505,7 +511,7 @@ impl ConvoyReconciler {
             if status.finished_at.is_none() {
                 // The view derived the failure from a failed work; the launch has not ended yet.
                 let reason = status.message.clone().unwrap_or_else(|| failed_work_reason(status));
-                self.tell_vessel_failed(obj, status, &reason).await?;
+                self.tell_vessel_failed(obj, status, &reason).await;
                 engine.fail(obj, CONVOY_CONTROLLER, &reason).await.map_err(ResourceError::other)?;
                 return Ok(ConvoyPass::default());
             }

@@ -3131,7 +3131,7 @@ impl AdmissionReadContext<'_> {
 
     /// The refused clones still standing of the repositories `workflow`'s vessels work in, by the
     /// environment each is in: its host cannot make a checkout of one.
-    fn refused_clones(
+    async fn refused_clones(
         &self,
         repositories: &[ConvoyRepositorySpec],
         workflow: &WorkflowTemplateSpec,
@@ -3140,11 +3140,18 @@ impl AdmissionReadContext<'_> {
             workflow.vessels.is_empty()
                 || workflow.vessels.iter().any(|vessel| vessel.repository_refs.as_ref().is_none_or(|refs| refs.contains(key)))
         });
-        let mut refused = BTreeMap::new();
-        for repository in needed.collect::<BTreeSet<_>>() {
-            refused.extend(clone_records::standing_refusals(self.runtime.lifecycle_reads.clones()?.of_repository(repository)?));
-        }
-        Ok(refused)
+        let needed = needed.cloned().collect::<BTreeSet<_>>();
+        let reads = Arc::clone(self.runtime.lifecycle_reads);
+        tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
+            let clones = reads.clones()?;
+            let mut refused = BTreeMap::new();
+            for repository in needed {
+                refused.extend(clone_records::standing_refusals(clones.of_repository(&repository)?));
+            }
+            Ok(refused)
+        }))
+        .await
+        .map_err(|error| format!("read refused clones: {error}"))?
     }
 
     async fn decide_capability_placement_once(
@@ -3197,7 +3204,7 @@ impl AdmissionReadContext<'_> {
         }
         // Routing takes the records of another home as hints, and refuses on none of them.
         let refused_clones =
-            if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow)? } else { BTreeMap::new() };
+            if purpose == PlacementPurpose::Admission { self.refused_clones(repositories, workflow).await? } else { BTreeMap::new() };
         let mut candidates = Vec::new();
         let mut rejected = Vec::new();
         let composed_images = tokio::sync::OnceCell::new();
