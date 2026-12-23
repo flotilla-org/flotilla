@@ -301,6 +301,11 @@ impl<'a> RequestDispatcher<'a> {
                 if name.split_once('/').is_some_and(|(namespace, _)| namespace != caller.namespace) {
                     return Err(DispatcherError::new(DispatcherErrorClass::Forbidden, "crew artifact reads cannot cross namespaces"));
                 }
+            } else if self.caller.via.is_some() {
+                return Err(DispatcherError::new(
+                    DispatcherErrorClass::Forbidden,
+                    "a path names a file on this home, not on the caller's machine; read the artifact's content instead",
+                ));
             }
             let blobs = self.remote_command_router.blob_store()?;
             let reads = self.daemon.resource_reads();
@@ -333,12 +338,6 @@ impl<'a> RequestDispatcher<'a> {
                     .map_err(|error| format!("artifact environment {}: {error}", session.launch.environment))?;
                 (runner, absolute_crew_path(&destination_path, &session.launch.cwd))
             } else {
-                if self.caller.via.is_some() {
-                    return Err(DispatcherError::new(
-                        DispatcherErrorClass::Forbidden,
-                        "a path names a file on this home, not on the caller's machine; read the artifact's content instead",
-                    ));
-                }
                 if !self.authenticated_user {
                     self.daemon.principal_for_surface(self.session_id)?.ok_or_else(|| {
                         DispatcherError::new(DispatcherErrorClass::Forbidden, "artifact get requires a connected operator principal")
