@@ -12,7 +12,8 @@ The full Linux tests run once per staging batch (flotilla/docs/staging-lane.md):
   `Staging-Batch:` trailer), never against the previous push: that may be a batch that failed,
   whose changes this one still carries. A batch that names `targets` is main alone, asked whether
   those fail there too: it runs only them. A batch of no pull request is main's own tree: nothing.
-- **A push to `main`** skips Test when its tree is identical to a batch whose Test passed.
+- **A push to `main`** skips Test when its tree is identical to a batch whose Test passed. Otherwise
+  it is measured from what `main` held before the push: a stack lands as one push of several commits.
 - Anything else, and any question that cannot be answered, runs Test.
 
 `gate` writes `base` and `test` to $GITHUB_OUTPUT. When Test is skipped it leaves a notice titled
@@ -93,7 +94,7 @@ def passed_batch(repository, commit):
     return None
 
 
-def decide(event, ref, repository, pull=None, base_ref="main"):
+def decide(event, ref, repository, pull=None, base_ref="main", before=None):
     """(the commit to compare with, why Test is skipped or None)."""
     if event == "pull_request":
         base = git("merge-base", f"origin/{base_ref}", "HEAD")
@@ -114,6 +115,8 @@ def decide(event, ref, repository, pull=None, base_ref="main"):
             return base, "the batch holds no pull request: it is main's own tree"
         return base, None
     base = git("rev-parse", "HEAD^")
+    if before and subprocess.run(["git", "merge-base", "--is-ancestor", before, "HEAD^"], stderr=subprocess.DEVNULL).returncode == 0:
+        base = before
     if event == "push" and ref == MAIN:
         try:
             batch = passed_batch(repository, "HEAD")
@@ -127,7 +130,7 @@ def decide(event, ref, repository, pull=None, base_ref="main"):
 
 def gate(_args):
     env = os.environ
-    base, skipped = decide(env["EVENT"], env["REF"], env["GITHUB_REPOSITORY"], env.get("PR"), env.get("BASE_REF") or "main")
+    base, skipped = decide(env["EVENT"], env["REF"], env["GITHUB_REPOSITORY"], env.get("PR"), env.get("BASE_REF") or "main", env.get("BEFORE"))
     if skipped:
         print(f"::notice title={CHECK} skipped on purpose::{skipped}")
     output(base=base, test="false" if skipped else "true")

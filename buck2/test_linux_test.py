@@ -38,6 +38,15 @@ class Decide(unittest.TestCase):
                 base, skipped = self.decide("push", linux_test.STAGING, contents=contents)
                 self.assertEqual((base, skipped is None), ("main-then", runs))
 
+    # A push to main that skips nothing is measured from what main held before it, which may be
+    # several commits back; from the last commit's parent when that is not known.
+    def test_main_is_measured_from_before_the_push(self):
+        for before, ancestor, base in (("before", 0, "before"), ("0" * 40, 128, "parent"), (None, 0, "parent"), ("rewritten", 1, "parent")):
+            with self.subTest(before=before), patch.object(linux_test, "git", lambda *_args: "parent"), \
+                    patch.object(linux_test, "passed_batch", lambda *_args: None), \
+                    patch.object(linux_test.subprocess, "run", lambda *_args, **_kwargs: subprocess.CompletedProcess([], ancestor)):
+                self.assertEqual(linux_test.decide("push", linux_test.MAIN, "o/r", before=before), (base, None))
+
     # Main skips them only for the tree of a batch whose newest Test passed, never for main tested
     # alone (some targets or none), and runs them when it cannot tell.
     def test_main_skips_only_a_tree_that_passed(self):

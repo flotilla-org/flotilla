@@ -7,7 +7,7 @@ from pathlib import Path
 import random
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from scripts.tests import staging_rehearsal
 from scripts.tests.staging_rehearsal import MAIN, STAGING, Rehearsal
@@ -81,6 +81,21 @@ class FourBatches(Rehearsed):
                          [("batch", [1], False), ("batch", [], False), ("batch", [1, 2], True)])
         self.assertEqual([r["held"] for r in self.lane.records() if r["kind"] == "hold"], [[], []])
         self.assertEqual(self.comments(1), [])
+
+
+class WithAStack(unittest.TestCase):
+    # A stack in a batch (#5214): Buck puts a failure down to the one layer whose own change can cause
+    # it, not to the stack. The layers below land as one push of two commits, and main's Test covers
+    # both; the next push has the batch's tree and starts none.
+    def test_only_the_layer_to_blame_is_held(self):
+        lane = Rehearsal(stacks=True)
+        self.addCleanup(lane.__exit__)
+        staging_rehearsal.stack(lane)
+        self.assertEqual([[p["number"] for p in r["pulls"]] for r in lane.records() if r["kind"] == "batch"], [[1, 2, 3, 4], [1, 2, 4]])
+        self.assertEqual([lane.github.pull(n)["state"] for n in (1, 2, 3, 4)], ["merged", "merged", "open", "merged"])
+        self.assertEqual([c["number"] for c in lane.github.state["comments"]], [3])
+        self.assertEqual([(r["conclusion"], r.get("tested")) for r in lane.actions.all_runs(MAIN)],
+                         [("success", {"1": ["root//alpha:check", "root//beta:check"]}), ("skipped", None)])
 
 
 class HoldingAndResuming(Rehearsed):
@@ -170,6 +185,39 @@ class HoldingAndResuming(Rehearsed):
         self.lane.lane()
         self.lane.lane()
         self.assertEqual((set(self.lane.items()), self.comments(2)), ({1, 2}, []))
+
+
+class Narrowed(unittest.TestCase):
+    # Whatever stacks a failed batch holds and whoever is to blame, the lane gets on: it holds one of
+    # those to blame, or the next batch is smaller and still holds one. What it says the next batch
+    # keeps can land: no layer above one that goes, none that lands only with one that goes; and
+    # nobody goes who could stay. Draws stacks of one to four layers, some landing only with the next.
+    def test_every_split_leaves_a_smaller_batch_that_can_land(self):
+        draw, forge = random.Random(5214), Mock()
+        for _ in range(3000):
+            pulls = []
+            for stack in range(draw.randint(1, 3)):
+                size = draw.randint(1, 4)
+                for position in range(size):
+                    alone = {} if size == 1 else {"stack": stack}
+                    needs = {"needs_above": True} if position < size - 1 and draw.random() < 0.4 else {}
+                    pulls.append({"number": len(pulls) + 1, "head": "h", **alone, **needs})
+            numbers = [p["number"] for p in pulls]
+            blamed = sorted(draw.sample(numbers, draw.randint(1, len(numbers))))
+            holds, entry = {}, {}
+            drive.put_on({"base": "main"}, forge, {"commit": "c", "pulls": pulls}, holds, entry, blamed, [], "")
+            if "suspect" in entry:
+                self.assertIn(entry["suspect"], blamed)
+                self.assertEqual(list(holds["suspects"]), [str(entry["suspect"])])
+                if len(blamed) > 1:
+                    self.assertTrue(all(p.get("needs_above") for p in pulls if blamed[0] <= p["number"] < blamed[-1]), (pulls, blamed))
+                continue
+            kept = holds["narrow"]["pulls"]
+            self.assertTrue(set(kept) & set(blamed) and set(kept) < set(numbers), (pulls, blamed, kept))
+            for below, above in zip(pulls, pulls[1:]):
+                if "stack" in below and below["stack"] == above.get("stack"):
+                    self.assertFalse(above["number"] in kept and below["number"] not in kept, (pulls, blamed, kept))
+                    self.assertFalse(below.get("needs_above") and below["number"] in kept and above["number"] not in kept, (pulls, blamed, kept))
 
 
 class MainAsked(unittest.TestCase):

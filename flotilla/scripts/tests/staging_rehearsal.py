@@ -4,6 +4,9 @@ Buck repository, the real `flotilla-fake-forge` for its pull requests and issues
 
     FAKE_FORGE=<flotilla-fake-forge> python3 -m scripts.tests.staging_rehearsal [SCENARIO...]
 
+The fake forge is a Forgejo, which has no stacks: the scenario with a `gh stack` in it has the
+stand-in GitHub (github_stand_in.py) for its pull requests instead.
+
 Three things are stood in for, each at the edge of the process that calls it:
 
 - GitHub Actions (`Actions`): for each push to `staging` or `main` it runs the steps of buck2.yml's
@@ -31,6 +34,8 @@ import textwrap
 import threading
 import time
 import urllib.request
+
+from scripts.tests.github_stand_in import GitHub
 
 FLOTILLA = Path(__file__).resolve().parents[2]
 TREE = FLOTILLA.parent
@@ -96,7 +101,9 @@ runs = [json.loads(p.read_text()) for p in sorted(state.glob("run-*.json"))]
 if args[:2] == ["run", "download"]:
     shutil.copytree(state / "artifacts" / args[2] / args[args.index("-n") + 1], args[args.index("-D") + 1], dirs_exist_ok=True)
     sys.exit()
-assert args[0] == "api", args
+def stand_in():
+    os.execv(sys.executable, [sys.executable, os.environ["REHEARSAL_GITHUB"], *args])
+if args[0] == "pr": stand_in()
 path = args[-1]
 if "POST" in args:
     run = next(r for r in runs if r["id"] == int(re.search(r"/actions/runs/(\d+)/rerun-failed-jobs$", path)[1]))
@@ -113,7 +120,7 @@ elif found := re.search(r"/actions/runs/(\d+)/artifacts\?", path):
 elif found := re.search(r"/commits/(\w+)/check-runs\?check_name=Test&filter=latest", path):
     answer = {"check_runs": [{"id": r["id"], "name": "Test", "conclusion": r["conclusion"]} for r in runs if r["head_sha"] == found[1]]}
 else:
-    sys.exit(f"the stand-in gh does not serve {args}")
+    stand_in()
 print(json.dumps([answer] if "--slurp" in args else answer))
 '''
 BUILD_GENERATION = r'''#!/usr/bin/env python3
@@ -174,10 +181,10 @@ class Actions(threading.Thread):
             while not self.stopping:
                 tip = self.rehearsal.origin("rev-parse", STAGING)
                 if tip != self.seen:
-                    self.seen = tip
-                    self.start_run(STAGING, tip)
+                    before, self.seen = self.seen, tip
+                    self.start_run(STAGING, before, tip)
                 elif self.queue:
-                    self.start_run(MAIN, self.queue[0])
+                    self.start_run(MAIN, *self.queue[0])
                     self.queue.pop(0)
                 for request in self.state.glob("rerun-*"):
                     request.unlink()
@@ -188,9 +195,9 @@ class Actions(threading.Thread):
             self.failure = error
             raise
 
-    def start_run(self, ref, sha):
+    def start_run(self, ref, before, sha):
         self.runs += 1
-        self.attempt({"id": self.runs, "head_sha": sha, "ref": ref, "run_attempt": 1, "status": "in_progress", "conclusion": None,
+        self.attempt({"id": self.runs, "before": before, "head_sha": sha, "ref": ref, "run_attempt": 1, "status": "in_progress", "conclusion": None,
                       "html_url": f"https://github.com/{REPOSITORY}/actions/runs/{self.runs}"})
 
     def attempt(self, run):
@@ -201,7 +208,7 @@ class Actions(threading.Thread):
         with tempfile.TemporaryDirectory(dir=self.rehearsal.root) as directory:
             clone, temp = Path(directory, "clone"), Path(directory, "temp")
             temp.mkdir()
-            environment = {**self.rehearsal.environment, "EVENT": "push", "REF": run["ref"], "PR": "", "BASE_REF": "", "GITHUB_REPOSITORY": REPOSITORY,
+            environment = {**self.rehearsal.environment, "EVENT": "push", "REF": run["ref"], "PR": "", "BASE_REF": "", "BEFORE": run["before"], "GITHUB_REPOSITORY": REPOSITORY,
                            "RUNNER_TEMP": str(temp), "GITHUB_ENV": str(temp / "env"), "GITHUB_STEP_SUMMARY": str(temp / "summary"), "CI": "true",
                            "GITHUB_RUN_ATTEMPT": str(run["run_attempt"])}
             subprocess.run(["git", "clone", "-q", self.rehearsal.origin_path, clone], check=True, env=environment)
@@ -258,7 +265,7 @@ class Actions(threading.Thread):
 
 
 class Rehearsal:
-    def __init__(self, echo=False):
+    def __init__(self, echo=False, stacks=False):
         self.temporary = tempfile.TemporaryDirectory(prefix="lane-")
         self.root = Path(self.temporary.name)
         self.echo, self.transcript, self.merged = echo, [], set()
@@ -280,20 +287,26 @@ class Rehearsal:
         self.environment = {**{k: v for k, v in os.environ.items() if not k.startswith(("GIT_", "GITHUB_", "GH_", "BUCK"))},
                             "PATH": f"{bin_path}:{os.environ['PATH']}", "HOME": str(self.root / "home"), "GIT_CONFIG_GLOBAL": str(gitconfig),
                             "GIT_CONFIG_NOSYSTEM": "1", "PYTHONDONTWRITEBYTECODE": "1", "REHEARSAL_ACTIONS": str(self.root / "actions"),
-                            "REHEARSAL_MEETING": str(self.meeting), "REHEARSAL_ORIGIN": str(self.origin_path)}
+                            "REHEARSAL_MEETING": str(self.meeting), "REHEARSAL_ORIGIN": str(self.origin_path),
+                            "REHEARSAL_ROOT": str(self.root), "REHEARSAL_GITHUB": str(Path(__file__).with_name("github_stand_in.py"))}
         subprocess.run(["git", "init", "-q", "--bare", self.origin_path], check=True, env=self.environment)
         self.origin("config", "uploadpack.allowAnySHA1InWant", "true")
         subprocess.run(["git", "clone", "-q", self.origin_path, self.work], check=True, env=self.environment, capture_output=True)
         self.seed()
-        self.forge = self.start_forge()
+        self.forge = None if stacks else self.start_forge()
+        self.github = GitHub(self.root) if stacks else None
         self.actions = Actions(self)
         self.actions.start()
         (self.root / "publish.json").write_text(json.dumps({"channel": {"mode": "rehearsal"}, "hosts": ["b3", "b5"]}))
         self.config = {"repository": REPOSITORY, "branch": "staging", "base": "main", "promote": True, "work": str(self.root),
-                       "forge": {"kind": "forgejo", "api": f"http://127.0.0.1:{self.port}/rehearsal/api/v1", "repository": REPOSITORY,
-                                 "token_file": str(self.root / "token")},
                        "publish": str(self.root / "publish.json"), "state_dir": str(self.root / "state"),
                        "decisions": str(self.root / "decisions.md"), "tests": {"minutes": 1, "poll_seconds": 0.1}}
+        if self.forge:
+            self.config["forge"] = {"kind": "forgejo", "api": f"http://127.0.0.1:{self.port}/rehearsal/api/v1", "repository": REPOSITORY,
+                                    "token_file": str(self.root / "token")}
+        else:
+            self.github.git("config", "user.name", "GitHub")
+            self.github.git("config", "user.email", "github@example.invalid")
         (self.root / "state" / "tested").write_text(self.origin("rev-parse", STAGING) + "\n")
 
     def __enter__(self):
@@ -302,8 +315,9 @@ class Rehearsal:
     def __exit__(self, *_):
         self.actions.stopping = True
         self.actions.join(60)
-        self.forge.send_signal(signal.SIGTERM)
-        self.forge.wait(30)
+        if self.forge:
+            self.forge.send_signal(signal.SIGTERM)
+            self.forge.wait(30)
         self.temporary.cleanup()
 
     def say(self, line):
@@ -390,6 +404,23 @@ class Rehearsal:
         self.say(f"forge: #{number} {title} is open and green at {head[:12]}")
         return number
 
+    def open_stack(self, *layers):
+        """Opens and links one pull request per (title, files), each on the one before, on GitHub."""
+        self.git("checkout", "-q", "--detach", "origin/main")
+        base, numbers = "main", []
+        for title, files in layers:
+            branch = title.replace(" ", "-")
+            head = self.commit(title, files)
+            self.git("push", "-q", "origin", f"HEAD:refs/heads/{branch}")
+            numbers.append(self.github.open(branch, base))
+            self.github.check(numbers[-1])
+            self.say(f"github: #{numbers[-1]} {title} is open on {base}, its Test skipped on purpose, at {head[:12]}")
+            base = branch
+        if len(numbers) > 1:
+            self.github.link(*numbers)
+        self.github.save()
+        return numbers
+
     def push_main(self, message, files):
         """A push to main past the lane, by hand."""
         self.git("fetch", "-q", "origin")
@@ -411,7 +442,10 @@ class Rehearsal:
         if done.returncode != 0 or self.actions.failure:
             raise AssertionError(f"the pass failed ({done.returncode}): {done.stderr}\n{self.actions.failure!r}")
         new = self.records()[before:]
-        for promotion in (r for r in new if r["kind"] == "promotion"):
+        if self.github:  # it merged for itself
+            pushed, self.github = len(self.github.state["pushes"]), GitHub(self.root)
+            self.actions.queue += self.github.state["pushes"][pushed:]
+        for promotion in (r for r in new if r["kind"] == "promotion" and self.forge):
             for pull in promotion["pulls"]:
                 if pull["merged"]:
                     self.squash(pull["number"], pull["head"])
@@ -424,11 +458,12 @@ class Rehearsal:
     def squash(self, number, head):
         self.git("fetch", "-q", "origin")
         self.git("checkout", "-q", "--detach", "origin/main")
+        before = self.git("rev-parse", "HEAD")
         self.git("merge", "-q", "--squash", head)
         self.git("commit", "-q", "-m", f"squashed #{number}")
         self.git("push", "-q", "origin", "HEAD:main")
         self.merged.add(number)
-        self.actions.queue.append(self.git("rev-parse", "HEAD"))
+        self.actions.queue.append((before, self.git("rev-parse", "HEAD")))
 
     def records(self):
         path = self.root / "state" / "batches.jsonl"
@@ -482,19 +517,28 @@ def main_broken(lane):
     lane.lane()
 
 
-SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken)}
+def stack(lane):
+    """A batch with a stack whose top layer fails, and a pull request beside it: only that layer is
+    held. The two below it land in one push, which main tests whole; the push after it is the batch."""
+    lane.open_stack(("alpha two", {"alpha/value": "good two\n"}), ("beta two", {"beta/value": "good two\n"}), ("gamma breaks", {"gamma/value": "bad\n"}))
+    lane.open_stack(("delta two", {"delta/value": "good two\n"}))
+    lane.lane()
+    lane.lane()
+
+
+SCENARIOS = {scenario.__name__: scenario for scenario in (passes, real_failure, fails_once, main_broken, stack)}
 
 
 def show(name):
-    with Rehearsal() as lane:
+    with Rehearsal(stacks=name == "stack") as lane:
         SCENARIOS[name](lane)
-        issues = [item for item in lane.items().values() if item["title"].startswith("Unreliable")]
+        issues = [item for item in lane.items().values() if item["title"].startswith("Unreliable")] if lane.forge else []
         for issue in issues:
             lane.say(f"forge: issue #{issue['number']} {issue['title']}\n" + textwrap.indent(issue["body"], "    "))
         return f"== {name}: {SCENARIOS[name].__doc__}\n" + "\n".join(lane.transcript)
 
 
 if __name__ == "__main__":
-    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+    with concurrent.futures.ThreadPoolExecutor(5) as pool:
         for text in pool.map(show, sys.argv[1:] or SCENARIOS):
             print(text, end="\n\n", flush=True)

@@ -162,9 +162,10 @@ def skipped_on_purpose(repository, runs, check):
     return any(notice.get("title") == f"{check['name']} skipped on purpose" for notice in notices)
 
 
-def green(repository, sha, required=()):
+def green(repository, sha, required=(), covered=False):
     """Whether a commit's checks are green: the checks the base branch's rules require, or with
-    none required, every check run."""
+    none required, every check run. A required check that was skipped counts if it was skipped on
+    purpose, or if the commit is `covered`: a layer above it in its stack ran the check."""
     try:
         runs = gh_json(f"repos/{repository}/commits/{sha}/check-runs?per_page=100")
     except (subprocess.CalledProcessError, ValueError, KeyError) as error:
@@ -181,7 +182,7 @@ def green(repository, sha, required=()):
         accepted = GREEN
         for check in [r for r in runs if r["conclusion"] == "skipped"]:
             try:
-                meant = skipped_on_purpose(repository, every, check)
+                meant = covered or skipped_on_purpose(repository, every, check)
             except (subprocess.CalledProcessError, ValueError, KeyError) as error:
                 return False, f"why {check['name']} was skipped could not be read ({type(error).__name__})"
             if not meant:
@@ -231,13 +232,8 @@ class GitHub:
         state = "merged" if p.get("merged") else p["state"]
         return {**github_pull(p), "state": state, "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
-    def green(self, sha):
-        return green(self.repository, sha, self.required)
-
-    def full_run(self, sha):
-        """Whether every required check ran at this commit, rather than being skipped."""
-        newest = newest_runs(gh_json(f"repos/{self.repository}/commits/{sha}/check-runs?per_page=100"))
-        return all(name in newest and newest[name]["conclusion"] != "skipped" for name in self.required)
+    def green(self, sha, covered=False):
+        return green(self.repository, sha, self.required, covered)
 
     def merge(self, number, head):
         result = run(["gh", "pr", "merge", str(number), "--squash", "--match-head-commit", head, "-R", self.repository],
@@ -344,7 +340,7 @@ class Forgejo:
         state = "merged" if p.get("merged") else p["state"]
         return {**github_pull(p), "state": state, "merge_commit": p.get("merge_commit_sha") if p.get("merged") else None}
 
-    def green(self, sha):
+    def green(self, sha, covered=False):
         try:
             status, combined = self.request("GET", f"/commits/{sha}/status?limit=50&page=1")
         except (subprocess.CalledProcessError, ValueError) as error:
@@ -555,8 +551,9 @@ def in_batch_order(pulls, base):
     return sorted(units, key=lambda unit: min(p["number"] for p in unit))
 
 
-def not_ready(forge, pull, holds):
-    """Why a pull request cannot enter the next batch, or None. Releases one whose head changed."""
+def not_ready(forge, pull, holds, top):
+    """Why a pull request cannot enter the next batch, or None. Releases one whose head changed. A
+    layer below the top one that lacks nothing but a check CI skipped is marked `needs_above`."""
     suspects, narrow, number = holds.setdefault("suspects", {}), holds.get("narrow"), str(pull["number"])
     if pull["draft"]:
         return "it is a draft"
@@ -570,6 +567,8 @@ def not_ready(forge, pull, holds):
     if narrow is not None and pull["number"] not in narrow["pulls"]:
         return f"held while staging batch {narrow['batch'][:12]}'s failure is narrowed down"
     ok, why = forge.green(pull["head"])
+    if not ok and not top and forge.green(pull["head"], covered=True)[0]:
+        pull["needs_above"] = ok = True
     return None if ok else why
 
 
@@ -587,7 +586,7 @@ NEEDS_ABOVE = "a required check was skipped on it, so it lands only with a layer
 def may_stop(layers):
     """Splits a stack's layers into those that may land without the rest, and those that may not.
     CI may skip a required check on a layer with others above it (`needs_above`), which only a full
-    run on one of those makes up for."""
+    run on one of those makes up for. A check skipped on purpose is made up for by the batch itself."""
     count = len(layers)
     while count and layers[count - 1].get("needs_above"):
         count -= 1
@@ -595,7 +594,8 @@ def may_stop(layers):
 
 
 def batch_entry(pull):
-    return {k: pull[k] for k in ("number", "head", "title", "needs_above") if k in pull}
+    stack = {"stack": pull["stack"]["number"]} if pull["stack"] else {}
+    return {**{k: pull[k] for k in ("number", "head", "title", "needs_above") if k in pull}, **stack}
 
 
 def merge_unit(checkout, unit):
@@ -639,13 +639,7 @@ def make_batch(checkout, config, forge, holds):
     for unit in in_batch_order(forge.open_pulls(), base):
         ready = unit
         for index, pull in enumerate(unit):
-            why = broken_link(unit[index - 1] if index else None, pull, base) or not_ready(forge, pull, holds)
-            if not why and pull is not unit[-1]:
-                try:
-                    if not forge.full_run(pull["head"]):
-                        pull["needs_above"] = True
-                except (subprocess.CalledProcessError, ValueError, KeyError) as error:
-                    why = f"check runs could not be read ({type(error).__name__})"
+            why = broken_link(unit[index - 1] if index else None, pull, base) or not_ready(forge, pull, holds, top=pull is unit[-1])
             if why:
                 leave_out(unit, index, why)
                 ready = unit[:index]
@@ -1004,7 +998,7 @@ def not_mergeable(forge, tested, current, base):
         return "it became a draft"
     if current["base"] != base:
         return f"it is based on {current['base']}, not on {base}"
-    ok, reason = forge.green(tested["head"])
+    ok, reason = forge.green(tested["head"], covered=tested.get("needs_above", False))
     return None if ok else reason
 
 
@@ -1131,8 +1125,7 @@ def hold(config, state, forge, record, holds, tree):
     """A failed batch merges nothing: it names the one pull request to blame, narrows the next batch
     to half of several, or, with none, has the base alone tested."""
     commit, base = record["commit"], config["base"]
-    heads = {p["number"]: p["head"] for p in record["pulls"]}
-    numbers = list(heads)
+    numbers = [p["number"] for p in record["pulls"]]
     entry = {"kind": "hold", "time": now_text(), "commit": commit, "held": numbers,
              "reason": record.get("reason") or {h: r for h, r in record.get("hosts", {}).items() if not r["passed"]}}
     line = f"staging batch {commit[:12]} "
@@ -1153,7 +1146,8 @@ def hold(config, state, forge, record, holds, tree):
         elif not blamed:
             holds.pop("narrow", None)
             entry["held"] = []
-            holds["ask_base"] = {"batch": commit, "tree": tree, "pulls": [{"number": n, "head": heads[n]} for n in numbers], "targets": targets}
+            holds["ask_base"] = {"batch": commit, "tree": tree, "targets": targets,
+                                 "pulls": [{k: v for k, v in p.items() if k != "title"} for p in record["pulls"]]}
             line += f"({numbered(numbers)}) failed{why}, which none of them can affect: merged nothing; testing {base} alone next"
         else:
             line += put_on(config, forge, record, holds, entry, blamed, targets, why)
@@ -1162,28 +1156,47 @@ def hold(config, state, forge, record, holds, tree):
     return entry
 
 
+def landable(pulls, dropped):
+    """Which of a batch's pull requests the next one can hold without the `dropped` ones: no layer
+    above one of those, and none that lands only with a layer that goes."""
+    kept, cut = [], set()
+    for pull in pulls:
+        if pull["number"] in dropped or pull.get("stack") in cut:
+            cut |= {pull["stack"]} if "stack" in pull else set()
+        else:
+            kept.append(pull["number"])
+    for pull, above in reversed(list(zip(pulls, pulls[1:]))):
+        if pull.get("needs_above") and pull["number"] in kept and above["number"] not in kept:
+            kept.remove(pull["number"])
+    return kept
+
+
 def put_on(config, forge, record, holds, entry, blamed, targets, why):
-    """Holds the one pull request a failure can be put down to, or splits several. Returns what it
-    did, for the decision's line."""
-    commit, base = record["commit"], config["base"]
-    heads = {p["number"]: p["head"] for p in record["pulls"]}
-    others = [n for n in heads if n not in blamed]
+    """Holds the one pull request a failure can be put down to, or splits several. Layers that land
+    only together cannot be split: their top one is held, whose head moves when a lower one is mended.
+    Returns what it did, for the decision's line."""
+    commit, base, pulls = record["commit"], config["base"], record["pulls"]
+    heads = {p["number"]: p["head"] for p in pulls}
     entry["held"] = blamed
-    if len(blamed) == 1:
-        suspect = blamed[0]
+    # How many of them, from the first, a smaller batch can hold without the rest.
+    stops = [count for count in range(1, len(blamed)) if set(blamed[:count]) <= set(landable(pulls, blamed[count:]))]
+    if not stops:
+        suspect = blamed[-1]
+        only = f"#{suspect}" + (f" and the layers below it ({numbered(blamed[:-1])})" if len(blamed) > 1 else "")
+        others = landable(pulls, [suspect])
         holds.pop("narrow", None)
         holds.setdefault("suspects", {})[str(suspect)] = {"head": heads[suspect], "batch": commit, **({"targets": targets} if targets else {})}
         entry["suspect"] = suspect
         if targets:
-            said = (f"Staging batch {commit} failed{why} twice, and of its pull requests only this one (at {heads[suspect]}) can affect "
+            said = (f"Staging batch {commit} failed{why} twice, and of its pull requests only {only} (at {heads[suspect]}) can affect "
                     f"{'that target' if len(targets) == 1 else 'those targets'}: {record['tests']['url']}")
         else:
-            said = f"Staging batch {commit} held only this pull request (at {heads[suspect]}) on {base} and failed: {record.get('reason') or 'its trial on the lane hosts'}"
-        comment(forge, suspect, f"{said}\n\nThe staging lane holds it out of its batches until its head changes. Nothing was merged.")
-        return (f"failed{why}: #{suspect} is the suspect, held until its head changes; merged nothing"
+            said = f"Staging batch {commit} held only {only} (at {heads[suspect]}) on {base} and failed: {record.get('reason') or 'its trial on the lane hosts'}"
+        comment(forge, suspect, f"{said}\n\nThe staging lane holds #{suspect} out of its batches until its head changes. Nothing was merged.")
+        return (f"failed{why}{f' with only {only}' if len(blamed) > 1 else ''}: #{suspect} is the suspect, held until its head changes; merged nothing"
                 + (f"; the next batch keeps {numbered(others)}" if others else ""))
-    half = blamed[: len(blamed) // 2]
-    holds["narrow"] = {"batch": commit, "pulls": sorted(half + others)}
+    half = max((s for s in stops if s <= len(blamed) // 2), default=min(stops))
+    holds["narrow"] = {"batch": commit, "pulls": landable(pulls, blamed[half:])}
     entry["next"] = holds["narrow"]["pulls"]
     return (f"failed{why}, which {numbered(blamed)} can affect" if targets else f"failed{why} holding {numbered(blamed)}") \
         + f": merged nothing; the next batch narrows to {numbered(entry['next'])}"

@@ -53,7 +53,7 @@ jobs:
           # branch.
           fetch-depth: 0
       # The commit a change is measured from (a pull request's merge base with
-      # main, the main commit a staging batch names, a push's predecessor), and
+      # main, the main commit a staging batch names, what a push found there), and
       # whether the Linux tests run. A pull request leaves them to its batch
       # unless labelled ci:full; main skips them when its tree is a batch's that
       # passed. Skipping leaves a notice titled "Test skipped on purpose" on
@@ -65,6 +65,7 @@ jobs:
           REF: ${{ github.ref }}
           PR: ${{ github.event.pull_request.number }}
           BASE_REF: ${{ github.base_ref }}
+          BEFORE: ${{ github.event.before }}
           GH_TOKEN: ${{ github.token }}
         run: python3 buck2/linux_test.py gate
       - id: gate

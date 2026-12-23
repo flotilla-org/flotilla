@@ -193,6 +193,7 @@ def targets():
         cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_drive"],
         srcs = [
             "scripts/staging-lane/drive",
+            "scripts/tests/github_stand_in.py",
             "scripts/tests/staging_rehearsal.py",
             "scripts/tests/test_staging_drive.py",
             "//:.github/workflows/buck2.yml",

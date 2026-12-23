@@ -131,18 +131,21 @@ in the place of its lowest number:
   required checks, not a draft, not held, and with a branch that contains the head of the
   layer below. The first that is not ready is left out, and so is every layer above it,
   with a reason that names it. One batch tests the layers it takes together.
-- **Skipped checks.** A layer on which CI skipped a required check lands only together
-  with a layer above it that has a full run, or as the top of its stack.
+- **Skipped checks.** A `Test` [skipped on purpose](#the-linux-tests) counts as on any pull
+  request: the batch runs it. A layer on which CI skipped a required check without that
+  notice lands only together with a layer above it that lacks nothing.
 - **Merging.** The layers land in one operation with GitHub's asynchronous merge
   (`PUT /repos/{owner}/{repo}/pulls/{number}/merge-async`), squashed, one commit each, all
   or none. The call names the top layer's tested head. That pins the lower ones too: GitHub
   refuses a layer whose head does not descend from the head below it. GitHub then rebases
   the layers left above and bases the lowest on `main`; they enter a later batch once their
   checks pass on the new heads.
-- **A failing batch.** Layers stand bottom first in a batch, so its first half never holds
-  a layer without those below it. The half moves to the nearest place where a batch can
-  stop when it would end at a layer that lands only with one above it. A failing batch
-  that is nothing but such layers and the one above them holds that top layer.
+- **A failing batch.** Failed tests are put down to the layers that can affect them, each by
+  its own changes. A held layer keeps those above it out; those below it stay in the next
+  batch. Layers stand bottom first in a batch, so the first half of those to blame never
+  holds a layer without the ones below it. The half moves to the nearest place where a batch can
+  stop when it would end at a layer that lands only with one above it. When those to blame
+  land only together, their top one is held.
 - **A refused stack.** When GitHub refuses the merge for the branches themselves (a layer
   that must be rebased, or a conflict), the driver comments on the layer GitHub named, or on
   the top one, and holds it until its head changes. The layers below land in a later batch.
@@ -164,7 +167,7 @@ The full Linux tests, buck2.yml's `Test` job, run once per batch:
 | --- | --- |
 | a pull request | skipped, unless it is labelled `ci:full` (read when the run starts: after labelling, push again or re-run all jobs). Its other jobs run as before, and its crew runs the tests of the packages it changed |
 | a push to `staging` | builds every target and tests what the batch changes. It compares with the `main` commit in the batch's own `Staging-Batch:` trailer, not with the previous push, which may be a batch that failed. No other job runs there |
-| a push to `main` | skipped when the tree is identical to a batch whose `Test` passed; otherwise runs, against the previous commit |
+| a push to `main` | skipped when the tree is identical to a batch whose `Test` passed; otherwise runs, against what `main` held before the push |
 
 `buck2/linux_test.py` makes these decisions in the workflow's select job, and runs
 `Test` whenever it cannot answer. GitHub counts a skipped job as a passing required
@@ -174,8 +177,8 @@ failed, with the same `skipped` conclusion, so a skip on purpose leaves a notice
 `Test` as green only with that notice; a `Test` that has no check run yet has not
 started.
 
-GitHub squashes a batch's pull requests onto `main` one push at a time, and only the
-last push has the batch's tree. The pushes before it have trees nobody tested, so they
+GitHub squashes a batch's pull requests onto `main` one push at a time (the layers of a
+stack together in one push), and only the last push has the batch's tree. The pushes before it have trees nobody tested, so they
 run `Test`. A batch of one runs it nowhere but on `staging`.
 
 The driver merges, so merge nothing by hand past it: a hand merge gives `main` a tree

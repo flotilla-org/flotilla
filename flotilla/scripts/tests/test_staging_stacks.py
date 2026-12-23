@@ -272,7 +272,7 @@ class StacksTest(Lane):
 class ReadyLayersTest(Lane):
     def test_a_batch_takes_the_ready_layers_from_the_bottom_up(self):
         """#5214: a stack enters a batch as far as its layers are ready, and a layer CI skipped a
-        required check on is never the highest to land while a layer above it stays behind. Covers
+        required check on, not on purpose, is never the highest to land. Covers
         every combination of a ready, skipped, red and draft layer over three layers, and a branch that
         lost the head below it."""
         loader = importlib.machinery.SourceFileLoader("staging_drive", str(DRIVE))
@@ -294,11 +294,8 @@ class ReadyLayersTest(Lane):
             def open_pulls(self):
                 return [{**drive.github_pull(p), "draft": self.states[p["head"]["sha"]] == "draft"} for p in shown]
 
-            def green(self, sha):
-                return self.states[sha] != "red", "checks not green: Test"
-
-            def full_run(self, sha):
-                return self.states[sha] != "skipped"
+            def green(self, sha, covered=False):
+                return self.states[sha] != "red" and (covered or self.states[sha] != "skipped"), "checks not green: Test"
 
         def taken(states):
             _, included, left_out = drive.make_batch(self.work, self.config, Forge(states), {"suspects": {}})
@@ -308,7 +305,7 @@ class ReadyLayersTest(Lane):
         for states in itertools.product(("ready", "skipped", "red", "draft"), repeat=3):
             with self.subTest(states=states):
                 ready = list(itertools.takewhile(lambda s: s in ("ready", "skipped"), states))
-                while len(ready) < 3 and ready and ready[-1] == "skipped":
+                while ready and ready[-1] == "skipped":
                     ready.pop()
                 self.assertEqual(taken(states), numbers[:len(ready)])
 
