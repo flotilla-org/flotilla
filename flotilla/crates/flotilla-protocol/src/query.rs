@@ -149,6 +149,22 @@ pub struct PersonInboxItem {
     pub body: String,
 }
 
+impl PersonInboxItem {
+    /// The message a row of the `inbox` table is.
+    pub fn of_row(row: &crate::table::Row) -> Option<Self> {
+        let text = |column: &str| row.get(column)?.as_str().map(str::to_owned);
+        let address: flotilla_address::Address = text("address")?.parse().ok()?;
+        Some(Self {
+            message: address.name().to_owned(),
+            inbox: text("receiver")?,
+            sender: text("sender")?,
+            home: text("home")?,
+            expects: text("expects")?,
+            body: text("body")?,
+        })
+    }
+}
+
 /// The person consumer's pending messages across its role inboxes (#3938).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PersonInboxResponse {

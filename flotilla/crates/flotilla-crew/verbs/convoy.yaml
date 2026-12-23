@@ -33,6 +33,17 @@
   params:
     vessel:
       pick_where: convoy == row.subject
+- verb: convoy.supervise
+  label: Rule on a stalled crew
+  help: Resume the crew member that stopped, fail its work, or escalate it
+  picks: one
+  params:
+    vessel:
+      pick_where: convoy == row.subject
+- verb: convoy.promise_verdict
+  label: Rule on a promise
+  help: Keep or retract a promise in its crew's place, saying why
+  picks: one
 - verb: convoy.wait
   label: Wait for convoys
   help: Wait until a convoy ends, asks a question or changes, and read its report

@@ -174,6 +174,11 @@ async fn each_question_to_a_person_pushes_once_and_the_answer_page_answers_it() 
     assert_eq!(pushes[1]["message"], "Which branch should this land on?\nmain or next.");
     assert_eq!(pushes[1]["click"], format!("https://flotilla.work/{}", address(&replacement)));
 
+    // Acknowledged, the question still waits for its answer: the page still shows it, and nothing is
+    // pushed again.
+    let taken = fleet.execute(CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: address(&replacement) }).await;
+    assert!(matches!(taken, CommandValue::Ok), "{taken:?}");
+
     // The page shows the question; an answer posted to it is the Message's answer, delivered to the crew.
     let sockets = tempfile::Builder::new().prefix("pp-").tempdir_in("/tmp").expect("socket directory");
     let socket = sockets.path().join("main.sock");

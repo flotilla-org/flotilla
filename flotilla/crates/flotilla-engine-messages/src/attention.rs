@@ -113,16 +113,6 @@ pub(crate) fn convoy_of(address: &Address) -> Option<Address> {
     Some(at)
 }
 
-/// Whose message a person reads `spec` as: its sender's, or, for one a fleet role sends about a
-/// convoy, that of the seat, vessel or convoy it is about.
-pub fn spoken_for(spec: &MessageSpec) -> &Address {
-    let subject = spec.subject().map(|subject| &subject.address).filter(|subject| convoy_of(subject).is_some());
-    match convoy_of(&spec.sender) {
-        Some(_) => &spec.sender,
-        None => subject.unwrap_or(&spec.sender),
-    }
-}
-
 /// Where an answer to the message `spec` goes (#5060): back to its sender, unless the sender is
 /// one of `roles`, which hears no replies. A stall the stall-judge told a person of is the stalled
 /// seat's question, so the answer goes to that seat, the convoy role it is about. Any other fleet

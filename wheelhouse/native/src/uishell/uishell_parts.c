@@ -119,6 +119,10 @@ uishell_look_from_font(FNT_Tag font, F32 size)
   l.on_primary = uishell_look_luminance(l.text) > uishell_look_luminance(l.background) ? l.text : l.background;
   l.primary = l.accent;
   for(U32 i = 0; i < 10 && uishell_look_contrast(l.on_primary, l.primary) < 4.5f; i += 1) { l.primary = mix_4f32(l.primary, v4f32(0, 0, 0, 1), 0.15f); }
+  // The theme's own red may be too dark or too light to read as text here.
+  l.refusal = uishell_look_theme_color(str8_lit("bad"), str8_lit("text"));
+  for(U32 i = 0; i < 10 && uishell_look_contrast(l.refusal, l.surface) < 4.5f; i += 1) { l.refusal = uishell_look_mix_seen(l.refusal, l.text, 0.15f); }
+  l.focus = l.text;
   return l;
 }
 
@@ -142,6 +146,131 @@ uishell_page(UIShell_Look *l, Rng2F32 rect, F32 dock_h)
   page.dock = r2f32p(x0, rect.y1 - dock_h, x0 + column_w, rect.y1);
   page.column = r2f32p(x0, rect.y0 + margin, x0 + column_w, Max(rect.y0 + margin, page.dock.y0 - (dock_h > 0 ? 0 : margin)));
   return page;
+}
+
+// A ring around `box` while Tab or the arrow keys have it.
+internal void
+uishell_focus_ring(UIShell_Look *l, UI_Box *box)
+{
+  if((box->flags & UI_BoxFlag_FocusHot) && !(box->flags & UI_BoxFlag_FocusHotDisabled))
+  {
+    box->flags |= UI_BoxFlag_DrawBorder;
+    box->border_color = l->focus;
+    // A border, unlike a fill, is not drawn at a radius past half its height.
+    for EachIndex(c, Corner_COUNT) { box->corner_radii[c] = ui_corner_radius_fit(r2f32p(0, 0, box->fixed_size.x, box->fixed_size.y), box->corner_radii[c]); }
+  }
+}
+
+// Which way `evt` steps between a page's boxes: Tab as a key, or as the
+// command it is bound to; 0 for any other event.
+internal S32
+uishell_tab_step(UI_Event *evt)
+{
+  if(evt->kind == UI_EventKind_Press && evt->key == WM_Key_Tab) { return evt->modifiers & WM_Modifier_Shift ? -1 : 1; }
+  if(evt->kind == UI_EventKind_Navigate && evt->flags == UI_EventFlag_Secondary && evt->delta_unit == UI_EventDeltaUnit_Char) { return evt->delta_2s32.y; }
+  return 0;
+}
+
+// The page itself, filling a pane of `dim`: it scrolls when what is on it is
+// taller, and Tab and the arrow keys go through its boxes. Build its parts
+// in it, then uishell_page_end.
+internal UI_Box *
+uishell_page_begin(UIShell_Look *l, Vec2F32 dim, String8 id)
+{
+  UI_Box *root = &ui_nil_box;
+  UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) UI_BackgroundColor(l->background) UI_Focus(UI_FocusKind_On) UI_ChildLayoutAxis(Axis2_Y)
+  {
+    root = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|UI_BoxFlag_Scroll|UI_BoxFlag_ViewScrollY|UI_BoxFlag_ViewClampY|
+                                     UI_BoxFlag_AllowOverflowY|UI_BoxFlag_DefaultFocusNav|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder,
+                                     "###%S_page", id);
+  }
+  // Each box shows whether it has the page's focus, not the page's own.
+  ui_push_focus_hot(UI_FocusKind_Null);
+  ui_push_focus_active(UI_FocusKind_Null);
+  return root;
+}
+
+internal B32
+uishell_page_box_is_field(UI_Box *box)
+{
+  return (box->flags & UI_BoxFlag_Clickable) == UI_BoxFlag_MouseClickable;
+}
+
+// The box after or before `from` that the keyboard can reach, or `from`.
+internal UI_Box *
+uishell_page_step(UI_Box *root, UI_Key from, S32 step)
+{
+  UI_Box *found = &ui_nil_box, *last = &ui_nil_box;
+  B32 passed = 0;
+  for(UI_Box *b = root; !ui_box_is_nil(b); b = ui_box_rec_df_pre(b, root).next)
+  {
+    if(b == root || !(b->flags & UI_BoxFlag_Clickable) || (b->flags & UI_BoxFlag_FocusNavSkip)) { continue; }
+    if(ui_key_match(b->key, from))
+    {
+      if(step < 0) { found = last; break; }
+      passed = 1;
+    }
+    else if(passed) { found = b; break; }
+    last = b;
+  }
+  return ui_box_is_nil(found) ? ui_box_from_key(from) : found;
+}
+
+// Gives the keys to the box with `key`, as Tab reaching it would.
+internal void
+uishell_page_focus(UIShell_PageFocus *focus, UI_Key key)
+{
+  focus->next = key;
+  rd_request_frame();
+}
+
+// Ends a page `height` tall: a text box the keyboard reaches takes the keys,
+// and what it reaches scrolls into sight.
+internal void
+uishell_page_end(UIShell_Look *l, UI_Box *root, UIShell_PageFocus *focus, F32 height)
+{
+  UI_Parent(root) UI_PrefWidth(ui_px(1, 1)) UI_PrefHeight(ui_px(height, 1)) { ui_spacer(ui_px(height, 1)); }
+  ui_pop_focus_active();
+  ui_pop_focus_hot();
+  if(focus->step)
+  {
+    uishell_page_focus(focus, uishell_page_step(root, focus->left, focus->step)->key);
+    focus->step = 0;
+  }
+  if(!ui_box_is_nil(ui_box_from_key(focus->next)))
+  {
+    root->default_nav_focus_next_hot_key = focus->next;
+    root->default_nav_focus_next_active_key = ui_key_zero();
+    MemoryZeroStruct(&focus->hot);
+    MemoryZeroStruct(&focus->next);
+  }
+  UI_Key active = root->default_nav_focus_next_active_key;
+  if(!ui_key_match(active, ui_key_zero())) { root->default_nav_focus_next_hot_key = active; }
+  UI_Key hot = root->default_nav_focus_next_hot_key;
+  UI_Box *box = ui_box_from_key(hot);
+  B32 reached = !ui_key_match(hot, focus->hot), accept = 0;
+  UI_Focus(UI_FocusKind_On)
+  {
+    accept = !ui_box_is_nil(box) && uishell_page_box_is_field(box) && ui_key_match(active, ui_key_zero()) &&
+             (reached || (ui_is_focus_active() && ui_slot_press(UI_EventActionSlot_Accept)));
+  }
+  if(accept)
+  {
+    root->default_nav_focus_next_active_key = hot;
+    rd_request_frame();
+  }
+  if(reached && !ui_box_is_nil(box) && box->fixed_size.y > 0)
+  {
+    F32 y0 = 0;
+    for(UI_Box *b = box; b != root && !ui_box_is_nil(b); b = b->parent) { y0 += b->fixed_position.y; }
+    F32 y1 = y0 + box->fixed_size.y + l->space_m, view = root->fixed_size.y;
+    y0 -= l->space_m;
+    if(y0 < root->view_off_target.y) { root->view_off_target.y = Max(y0, 0); }
+    else if(y1 > root->view_off_target.y + view) { root->view_off_target.y = y1 - view; }
+    rd_request_frame();
+  }
+  focus->hot = hot;
+  ui_signal_from_box(root);
 }
 
 ////////////////////////////////
@@ -382,6 +511,11 @@ uishell_text_box_keys(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxParams
       if(p->take_key && p->take_key(p->user, t, evt, &edited))
       {
       }
+      else if(p->page && uishell_tab_step(evt))
+      {
+        p->page->left = key;
+        p->page->step = uishell_tab_step(evt);
+      }
       else if(newline)
       {
         UI_Event insert = {.kind = UI_EventKind_Text, .string = str8_lit("\n")};
@@ -489,13 +623,14 @@ uishell_text_box_build(UIShell_Look *l, UIShell_TextBox *t, UIShell_TextBoxFrame
     field = ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_Clip|UI_BoxFlag_ClipToRect|UI_BoxFlag_MouseClickable|
                                   UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, key);
   }
+  if(p->page && !f->active) { uishell_focus_ring(l, field); }
   F32 scroll = t->first_line*line_h;
   UIShell_TextBoxDraw *d = push_array(ui_build_arena(), UIShell_TextBoxDraw, 1);
   d->selection = push_array(ui_build_arena(), Rng2F32, lines.count);
   U64 lo = Min(cursor, mark), hi = Max(cursor, mark);
   UI_Parent(field) UI_Focus(UI_FocusKind_Null) UI_TextPadding(0) UI_PrefHeight(ui_px(line_h, 1))
   {
-    if(text.size == 0 && !f->active)
+    if(text.size == 0 && (!f->active || p->page))
     {
       UI_Rect(r2f32p(0, 0, text_w, line_h)) UI_TextColor(l->muted)
       {
@@ -608,6 +743,7 @@ uishell_button_primary(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id,
       button = ui_build_box_from_stringf(flags, "%S###%S_button", label, id);
     }
   }
+  uishell_focus_ring(l, button);
   return ui_clicked(ui_signal_from_box(button)) && !muted;
 }
 
@@ -621,7 +757,54 @@ uishell_button_quiet(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id)
     button = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
                                        UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "%S###%S_button", label, id);
   }
+  uishell_focus_ring(l, button);
   return ui_clicked(ui_signal_from_box(button));
+}
+
+// Wrapped text at `at`, `w` wide; returns its height, and where its last
+// line ends, for a link to follow it.
+internal F32
+uishell_text(UIShell_Look *l, UI_Box *parent, Vec2F32 at, F32 w, String8 text, Vec4F32 color, String8 id, Vec2F32 *end_out)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_TextLines lines = uishell_text_lines(scratch.arena, text, l->font, l->size, w);
+  UI_Parent(parent) UI_TextColor(color) UI_TextPadding(0)
+  {
+    for(U64 i = 0; i < lines.count; i += 1)
+    {
+      String8 line = str8_substr(text, lines.v[i]);
+      UI_Rect(r2f32p(at.x, at.y + i*l->line, at.x + w, at.y + (i + 1)*l->line))
+      {
+        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText|UI_BoxFlag_DisableTextTrunc, "###%S_line_%llu", id, (unsigned long long)i);
+        ui_box_equip_display_string(box, line);
+      }
+      if(end_out) { *end_out = v2f32(at.x + fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, line).x, at.y + i*l->line); }
+    }
+  }
+  F32 height = lines.count*l->line;
+  scratch_end(scratch);
+  return height;
+}
+
+// A link: text that acts, after a line of text that ends at `end` when it
+// fits before `x1`, else under it from `x0`. Returns whether it was clicked,
+// and moves `y`, that text's foot, past it.
+internal B32
+uishell_link(UIShell_Look *l, UI_Box *parent, Vec2F32 end, F32 x0, F32 x1, F32 *y, String8 label, String8 id)
+{
+  F32 w = floor_f32(fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, label).x + 2*l->space_xs), x = end.x + l->space_xs;
+  if(x + w > x1) { x = x0 - l->space_xs; end.y = *y; }
+  *y = Max(*y, end.y + l->line);
+  UI_Box *link = &ui_nil_box;
+  UI_Parent(parent) UI_Rect(r2f32p(x, end.y, x + w, end.y + l->line)) UI_CornerRadius(l->radius_small) UI_TextAlignment(UI_TextAlign_Center)
+    UI_TextColor(l->text) UI_TextPadding(0)
+  {
+    ui_set_next_border_color(l->muted);
+    link = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawText|UI_BoxFlag_DrawSideBottom|UI_BoxFlag_DrawHotEffects|
+                                     UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "%S###%S_link", label, id);
+  }
+  uishell_focus_ring(l, link);
+  return ui_clicked(ui_signal_from_box(link));
 }
 
 internal F32
@@ -650,6 +833,7 @@ uishell_chip(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 open)
       ui_build_box_from_stringf(UI_BoxFlag_DrawText, "%S###%S_chip_arrow", rd_icon_kind_text_table[RD_IconKind_DownCaret], id);
     }
   }
+  uishell_focus_ring(l, chip);
   return ui_clicked(ui_signal_from_box(chip));
 }
 
@@ -662,7 +846,22 @@ uishell_tile_height(UIShell_Look *l)
   return 2*l->line + 2*l->space_m;
 }
 
-// A larger button: a title and one line under it. Selected, it is ringed.
+// As wide as a tile needs to be to show both in full.
+internal F32
+uishell_tile_width(UIShell_Look *l, String8 title, String8 line)
+{
+  F32 title_w = fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, title).x, line_w = fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, line).x;
+  return ceil_f32(Max(title_w, line_w) + 2*l->space_m);
+}
+
+internal F32
+uishell_tile_short_height(UIShell_Look *l)
+{
+  return l->line + 2*l->space_s;
+}
+
+// A larger button: a title and one line under it, or with no line only as
+// tall as its title needs (uishell_tile_short_height). Selected, it is ringed.
 internal B32
 uishell_tile(UIShell_Look *l, Rng2F32 rect, String8 title, String8 line, String8 id, B32 selected)
 {
@@ -676,10 +875,11 @@ uishell_tile(UIShell_Look *l, Rng2F32 rect, String8 title, String8 line, String8
   }
   UI_Parent(tile) UI_PrefWidth(ui_pct(1, 0)) UI_PrefHeight(ui_px(l->line, 1)) UI_TextPadding(l->space_m)
   {
-    ui_spacer(ui_px(l->space_m, 1));
+    ui_spacer(ui_px(line.size ? l->space_m : l->space_s, 1));
     ui_label(title);
-    UI_TextColor(l->muted) ui_label(line);
+    if(line.size) UI_TextColor(l->muted) { ui_label(line); }
   }
+  uishell_focus_ring(l, tile);
   return ui_clicked(ui_signal_from_box(tile));
 }
 
@@ -759,5 +959,152 @@ uishell_menu_row(UIShell_Look *l, UI_Box *menu, F32 *y, UIShell_MenuRow *row, St
     ui_spacer(ui_px(l->space_xs, 1));
   }
   *y += l->row_h;
+  uishell_focus_ring(l, item);
   return ui_clicked(ui_signal_from_box(item));
+}
+
+////////////////////////////////
+//~ Settings: a list of values a person can change, on a card
+
+// Where a setting's value and source go in a list `w` wide: the source is
+// under the value when there is no room beside it.
+typedef struct UIShell_SettingColumns UIShell_SettingColumns;
+struct UIShell_SettingColumns
+{
+  F32 value_x;
+  F32 source_x;
+  B32 stacked;
+};
+
+internal UIShell_SettingColumns
+uishell_setting_columns(UIShell_Look *l, F32 w)
+{
+  UIShell_SettingColumns c = {0};
+  c.stacked = w < l->px*32;
+  c.value_x = floor_f32(l->px*(c.stacked ? 7.5f : 10.f));
+  c.source_x = c.stacked ? c.value_x : floor_f32(c.value_x + (w - c.value_x)*0.42f);
+  return c;
+}
+
+internal void
+uishell_setting_texts(UIShell_Look *l, UI_Box *row, F32 w, UIShell_Setting *setting, F32 value_h, String8 id)
+{
+  UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  F32 y = l->space_xs;
+  UI_Parent(row) UI_TextPadding(0)
+  {
+    UI_Rect(r2f32p(l->space_s, y, c.value_x - l->space_xs, y + l->line)) UI_TextColor(l->muted)
+    { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_label", id), setting->label); }
+    if(setting->value.size)
+    {
+      UI_Rect(r2f32p(c.value_x, y, c.stacked ? w - l->space_s : c.source_x - l->space_s, y + l->line)) UI_TextColor(setting->own ? l->text : l->muted)
+      { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_setting_value", id), setting->value); }
+    }
+  }
+  if(c.stacked) { y += value_h; }
+  if(setting->source.size)
+  { uishell_text(l, row, v2f32(c.source_x, y), w - l->space_s - c.source_x, setting->source, l->muted, id, 0); }
+}
+
+// How tall a setting is with a value `value_h` tall.
+internal F32
+uishell_setting_height(UIShell_Look *l, F32 w, UIShell_Setting *setting, F32 value_h)
+{
+  Temp scratch = scratch_begin(0, 0);
+  UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  F32 source_h = setting->source.size ? uishell_text_lines(scratch.arena, setting->source, l->font, l->size, w - l->space_s - c.source_x).count*l->line : 0;
+  scratch_end(scratch);
+  return 2*l->space_xs + (c.stacked ? value_h + source_h : Max(value_h, source_h));
+}
+
+// A setting at `*y`, which it moves past: returns whether it was clicked, to
+// open its choices.
+internal B32
+uishell_setting(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Setting *setting, String8 id, B32 open)
+{
+  F32 w = list->fixed_size.x - 2*l->space_xs, h = uishell_setting_height(l, w, setting, l->line);
+  UI_Box *row = &ui_nil_box;
+  UI_Parent(list) UI_Rect(r2f32p(l->space_xs, *y, l->space_xs + w, *y + h)) UI_CornerRadius(l->radius_small)
+    UI_BackgroundColor(open ? l->hover : v4f32(0, 0, 0, 0))
+  {
+    row = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawActiveEffects|
+                                    UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###%S_setting", id);
+  }
+  uishell_setting_texts(l, row, w, setting, l->line, id);
+  *y += h;
+  uishell_focus_ring(l, row);
+  return ui_clicked(ui_signal_from_box(row));
+}
+
+// A setting typed in place at `*y`, which it moves past: `field` is its text
+// box's frame, taken at uishell_setting_text_width.
+internal F32
+uishell_setting_text_width(UIShell_Look *l, F32 list_w)
+{
+  F32 w = list_w - 2*l->space_xs;
+  UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  return (c.stacked ? w - l->space_s : c.source_x - l->space_s) - c.value_x - 2*l->space_xs;
+}
+
+internal void
+uishell_setting_text(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Setting *setting, UIShell_TextBox *text, UIShell_TextBoxFrame *field, String8 id)
+{
+  F32 w = list->fixed_size.x - 2*l->space_xs, box_h = field->height + l->space_xs, h = uishell_setting_height(l, w, setting, box_h);
+  UIShell_SettingColumns c = uishell_setting_columns(l, w);
+  UI_Box *row = &ui_nil_box, *box = &ui_nil_box;
+  UI_Parent(list) UI_Rect(r2f32p(l->space_xs, *y, l->space_xs + w, *y + h))
+  { row = ui_build_box_from_stringf(UI_BoxFlag_Floating, "###%S_setting", id); }
+  F32 x = c.value_x - l->space_xs;
+  UI_Parent(row) UI_Rect(r2f32p(x, l->space_xs/2, x + field->p.width + 2*l->space_xs, l->space_xs/2 + box_h + l->space_xs)) UI_CornerRadius(l->radius_small)
+    UI_BackgroundColor(l->hover)
+  { box = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawBackground, "###%S_setting_box", id); }
+  uishell_setting_texts(l, row, w, setting, box_h, id);
+  UI_Parent(box) { uishell_text_box_build(l, text, field, r2f32p(l->space_xs, l->space_xs, l->space_xs + field->p.width, l->space_xs + field->height)); }
+  *y += h;
+}
+
+// One of an open setting's choices at `*y`, which it moves past: returns
+// whether it was chosen. A note too long to sit beside its label wraps under it.
+internal F32
+uishell_choice_height(UIShell_Look *l, F32 list_w, UIShell_Choice *choice, B32 *under_out)
+{
+  Temp scratch = scratch_begin(0, 0);
+  F32 w = list_w - 2*l->space_xs, x = uishell_setting_columns(l, w).value_x, room = w - x - 2*l->space_s;
+  F32 label_w = fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, choice->label).x;
+  F32 note_w = fnt_dim_from_tag_size_string(l->font, l->size, 0, 0, choice->note).x;
+  B32 under = choice->note.size && label_w + l->space_l + note_w > room;
+  U64 lines = under ? 1 + uishell_text_lines(scratch.arena, choice->note, l->font, l->size, room).count : 1;
+  scratch_end(scratch);
+  if(under_out) { *under_out = under; }
+  return lines*l->line + 2*l->space_xs;
+}
+
+internal B32
+uishell_choice(UIShell_Look *l, UI_Box *list, F32 *y, UIShell_Choice *choice, String8 id)
+{
+  B32 under = 0;
+  F32 w = list->fixed_size.x - 2*l->space_xs, x = uishell_setting_columns(l, w).value_x, h = uishell_choice_height(l, list->fixed_size.x, choice, &under);
+  F32 x0 = l->space_xs + x - l->space_s, room = w - x - 2*l->space_s;
+  UI_Box *row = &ui_nil_box;
+  UI_Parent(list) UI_Rect(r2f32p(x0, *y, l->space_xs + w, *y + h)) UI_CornerRadius(l->radius_small)
+    UI_BackgroundColor(choice->selected ? l->selection : v4f32(0, 0, 0, 0))
+  {
+    // One that can't be chosen is still reached, so its reason can be read.
+    row = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|(choice->refused ? 0 : UI_BoxFlag_DrawHotEffects)|
+                                    UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "###%S_choice", id);
+  }
+  UI_Parent(row) UI_TextPadding(0)
+  {
+    UI_Rect(r2f32p(l->space_s, l->space_xs, l->space_s + room, l->space_xs + l->line)) UI_TextColor(choice->dimmed ? l->muted : l->text)
+    { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_choice_label", id), choice->label); }
+    if(choice->note.size && !under)
+    {
+      UI_Rect(r2f32p(l->space_s, l->space_xs, l->space_s + room, l->space_xs + l->line)) UI_TextColor(l->muted) UI_TextAlignment(UI_TextAlign_Right)
+      { ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_DrawText, "###%S_choice_note", id), choice->note); }
+    }
+  }
+  if(under) { uishell_text(l, row, v2f32(l->space_s, l->space_xs + l->line), room, choice->note, l->muted, id, 0); }
+  *y += h;
+  uishell_focus_ring(l, row);
+  return ui_clicked(ui_signal_from_box(row)) && !choice->refused;
 }

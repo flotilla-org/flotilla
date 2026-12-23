@@ -551,7 +551,7 @@ impl Connection {
             params.extend(lists.into_iter().filter_map(|(name, list)| Some((name.to_owned(), list?.join(",")))));
             params.extend(subscribe.namespace.map(|namespace| ("namespace".to_owned(), namespace)));
             params.extend(subscribe.count.map(|count| ("count".to_owned(), count)));
-            let query = Query::parse(&params, &description.table)?;
+            let query = Query::parse(&source.ordered(params), &description.table)?;
             let resume = subscribe.cursor.map(|cursor| Resume { incarnation: cursor.incarnation, sequence: cursor.sequence });
             let messages = source.messages(description, query, resume).await?;
             Ok(messages.map(body_of).boxed())

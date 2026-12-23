@@ -12,7 +12,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use crate::item_actions::{Best, Opening};
-use crate::picker::{self, Choices, ConvoyStart};
+use crate::picker::{self, ConvoyStart};
 use crate::wait::{SlotWait, WaitReason};
 
 use crate::{
@@ -144,7 +144,7 @@ pub enum Intent {
     /// Start a convoy from the picker in `workspace`, an open subjectless
     /// one: run `flotilla convoy start` with the name Wheelhouse gives the
     /// convoy, and name the workspace for it. The workspace waits for the
-    /// convoy (picker.rs; flotilla#4962).
+    /// convoy (picker.rs).
     StartConvoy {
         workspace: WorkspaceId,
         start: ConvoyStart,
@@ -415,14 +415,12 @@ enum Pending {
     Materialize(EntityRef, MaterializeLatentRequest),
 }
 
-/// A convoy a picker started: its address, what to remember once flotilla
-/// publishes it, and the name to take back if flotilla refuses it.
+/// A convoy a picker started: its address, the start to remember once
+/// flotilla publishes it, and the name to take back if flotilla refuses it.
 #[derive(Debug, Clone)]
 struct Starting {
     address: String,
-    origin: picker::Origin,
-    kind: picker::Kind,
-    choices: Choices,
+    start: ConvoyStart,
     user_name: Option<String>,
 }
 
@@ -935,18 +933,18 @@ impl Sidebar {
         if home.group.as_deref() == Some(groups.default_group()) {
             home.group = None;
         }
-        let name = match name.filter(|name| !name.is_empty()) {
-            Some(name) => name,
-            None => {
-                let names: Vec<String> = self.workspaces.keys().filter_map(|id| self.resolved_name(*id)).collect();
-                lifecycle::default_name(names.iter().map(String::as_str))
-            }
-        };
+        let name = name.filter(|name| !name.is_empty()).unwrap_or_else(|| self.unused_name());
         self.ensure_workspace(id);
         let entry = self.workspaces.get_mut(&id).expect("just registered");
         entry.record.life.follow(&mut self.clock, |life| *life = Life { kept: Some(false), home });
         entry.record.set_name(&mut self.clock, Some(name.clone()));
         Ok(vec![HostEffect::OpenWorkspace { workspace: id, name }])
+    }
+
+    /// What a new workspace is called when nothing names it.
+    pub fn unused_name(&self) -> String {
+        let names: Vec<String> = self.workspaces.keys().filter_map(|id| self.resolved_name(*id)).collect();
+        lifecycle::default_name(names.iter().map(String::as_str))
     }
 
     fn close_workspace(&mut self, id: WorkspaceId, keep: bool) -> Result<Vec<HostEffect>, String> {
@@ -1061,24 +1059,18 @@ impl Sidebar {
         if !order.contains(&id) {
             return Err(format!("workspace {id} is not open"));
         }
-        let origin = self.picker_origin(id)?;
         let name = start.name(&id.to_bytes());
-        let label = start.title.clone().filter(|title| !title.trim().is_empty()).unwrap_or_else(|| format!("Starting {name}"));
+        let label = start.title().map_or_else(|| format!("Starting {name}"), str::to_owned);
         let user_name = self.workspace(id)?.overlay(None).name;
         self.with_workspace(id, |record, clock, _, _| Ok::<_, String>(record.set_name(clock, Some(label))))?;
         // Remembered only once flotilla publishes it: a refused start's
         // choices would refuse the next one too.
-        let starting = Starting {
-            address: start.address(&name),
-            origin,
-            kind: picker::Kind::Workflow(start.workflow.clone()),
-            choices: start.choices.clone(),
-            user_name,
-        };
+        let argv = start.argv(&name);
+        let starting = Starting { address: start.address(&name), start, user_name };
         self.starting.insert(id, starting);
         self.start_refusals.remove(&id);
         self.invalidate();
-        Ok(vec![HostEffect::RunCommand { argv: start.argv(&name) }])
+        Ok(vec![HostEffect::RunCommand { argv }])
     }
 
     /// Flotilla refused the start the picker in `workspace` made: it stops
@@ -1111,17 +1103,19 @@ impl Sidebar {
         })
     }
 
+    /// What people call where the picker in `workspace` was opened: its
+    /// project's name, or its group's.
+    pub fn picker_place(&self, origin: &picker::Origin) -> String {
+        match origin {
+            picker::Origin::Project(project) => project.clone(),
+            picker::Origin::Group(group) => self.locals.group(group).map(|(_, group)| group.label.clone()).unwrap_or_default(),
+            picker::Origin::Outside => String::new(),
+        }
+    }
+
     /// What the picker remembers.
     pub fn picker_memory(&self) -> &picker::Memory {
         &self.picker
-    }
-
-    /// Remembers that the picker in `workspace` started a local `kind`.
-    pub fn picker_started_local(&mut self, workspace: WorkspaceId, kind: picker::Kind) -> Result<(), String> {
-        let origin = self.picker_origin(workspace)?;
-        self.picker.started(&origin, &kind, None);
-        self.invalidate();
-        Ok(())
     }
 
     /// The address of the convoy the picker in `workspace` started, while
@@ -1142,7 +1136,7 @@ impl Sidebar {
         let convoy = self.state.published_entity("convoy", address).ok_or_else(|| format!("{address} isn't published yet"))?;
         let mut effects = self.close_workspace(id, false)?;
         if let Some(starting) = self.starting.remove(&id) {
-            self.picker.started(&starting.origin, &starting.kind, Some(&starting.choices));
+            self.picker.started(&starting.start);
         }
         self.start_refusals.remove(&id);
         effects.retain(|effect| !matches!(effect, HostEffect::ShowWorkspace { .. }));

@@ -13,7 +13,7 @@ use flotilla_protocol::{
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
 use serde_json::Value;
 
-use super::{answer, convoy, entries, given, ArtifactCall, ConvoyCommands};
+use super::{answer, convoy, entries, given, vessel_name, ArtifactCall, ConvoyCommands};
 
 pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyCommands>) -> Result<(), Duplicate> {
     let run = || Commands(Arc::clone(&commands));
@@ -30,6 +30,7 @@ pub(super) fn register(registry: &mut VerbRegistry, commands: Arc<dyn ConvoyComm
     registry.register(Read::<Capabilities>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Contacts>(run(), std::marker::PhantomData))?;
     registry.register(Read::<Supervise>(run(), std::marker::PhantomData))?;
+    registry.register(Read::<PromiseVerdict>(run(), std::marker::PhantomData))?;
     registry.register(Read::<ExplainProject>(run(), std::marker::PhantomData))?;
     registry.register(Read::<DispatchBoard>(run(), std::marker::PhantomData))?;
     registry.register(Read::<DispatchQueue>(run(), std::marker::PhantomData))?;
@@ -395,7 +396,9 @@ impl SubjectCommand for Contacts {
 #[derive(Verb, serde::Deserialize)]
 #[verb(name = "convoy.supervise", subject = "convoy", effect = "write", crew(supervised))]
 struct Supervise {
-    /// The stalled member's work vessel, by name; or give `vessel_ref`.
+    /// The stalled member's vessel, as its address or its name in the convoy; inferred when exactly
+    /// one open stall is about the role.
+    #[param(subject = "vessel")]
     vessel: Option<String>,
     /// The stalled member's vessel by its resource name, as `crew fail --vessel-ref` names it.
     vessel_ref: Option<String>,
@@ -415,7 +418,8 @@ impl NativeVerb for Read<Supervise> {
         let operation = serde_json::from_value::<CrewSupervisionAction>(Value::String(params.operation.clone()))
             .map_err(|e| Failure::Refused(e.to_string()))?;
         let vessel = match (given(&params.vessel), given(&params.vessel_ref)) {
-            (Some(vessel), None) => vessel,
+            (Some(vessel), None) => vessel_name(&call.subjects[0].address, &vessel)?,
+            (None, None) => self.stalled_vessel(namespace.as_deref(), &name, &params.role).await?,
             (None, Some(vessel_ref)) => {
                 // The member's vessel name, as its convoy's crew list reads it.
                 let context = CrewCommandContext {
@@ -430,7 +434,7 @@ impl NativeVerb for Read<Supervise> {
                     _ => return Err(Failure::Refused(format!("vessel `{vessel_ref}` is not a vessel of `{name}`"))),
                 }
             }
-            _ => return Err(Failure::Refused("name the member's vessel by `vessel` or `vessel_ref`, one of them".into())),
+            _ => return Err(Failure::Refused("name the member's vessel by `vessel` or `vessel_ref`, not both".into())),
         };
         let action = CommandAction::CrewSupervise {
             namespace,
@@ -443,6 +447,46 @@ impl NativeVerb for Read<Supervise> {
             actor_crew_id: call.caller.crew.as_ref().map(|crew| crew.crew_id.clone()),
         };
         json(answer(self.0 .0.run(call.caller, action).await)?)
+    }
+}
+
+impl Read<Supervise> {
+    /// The vessel of the one open stall about `role` in convoy `name`.
+    async fn stalled_vessel(&self, namespace: Option<&str>, name: &str, role: &str) -> Result<String, Failure> {
+        let reads = self.0 .0.wait_reads().await.map_err(Failure::Failed)?;
+        let namespace = namespace.ok_or_else(|| Failure::Failed("the convoy's namespace is not known".into()))?;
+        let convoy = reads.convoys.get(namespace, name).await.map_err(|error| Failure::Refused(error.to_string()))?;
+        let stalls = convoy.status.iter().flat_map(|status| &status.stalls).filter_map(|stall| stall.seat());
+        let vessels: Vec<&str> = stalls.filter(|(_, stalled)| *stalled == role).map(|(vessel, _)| vessel).collect();
+        match vessels.as_slice() {
+            [vessel] => Ok((*vessel).to_owned()),
+            [] => Err(Failure::Refused(format!("no open stall of `{name}` is about `{role}`; name its vessel"))),
+            _ => Err(Failure::Refused(format!("`{role}` is stalled in several vessels ({}); name one", vessels.join(", ")))),
+        }
+    }
+}
+
+/// Rules on a promise of the convoy in its crew's place: keep it as met, or retract it.
+#[derive(Verb, serde::Deserialize)]
+#[verb(name = "convoy.promise_verdict", subject = "convoy", effect = "write")]
+struct PromiseVerdict {
+    /// The promise, by the name the convoy lists it under.
+    promise: String,
+    #[param(options("keep", "retract"))]
+    ruling: String,
+    #[param(text)]
+    reason: String,
+}
+
+impl SubjectCommand for PromiseVerdict {
+    fn action(&self, call: &Call<'_>) -> Result<CommandAction, Failure> {
+        let keep = match self.ruling.as_str() {
+            "keep" => true,
+            "retract" => false,
+            other => return Err(Failure::Refused(format!("ruling `{other}` is not keep or retract"))),
+        };
+        let (_, convoy) = convoy(call)?;
+        Ok(CommandAction::ConvoyPromiseVerdict { convoy, promise: self.promise.clone(), keep, reason: self.reason.clone() })
     }
 }
 

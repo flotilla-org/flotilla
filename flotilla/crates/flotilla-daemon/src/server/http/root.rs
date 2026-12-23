@@ -8,6 +8,7 @@ use axum::{
     Extension,
 };
 use flotilla_core::in_process::DEFAULT_PROVISIONING_NAMESPACE;
+use flotilla_engine_messages::PERSON;
 use flotilla_resources::{FleetDesignation, ResourceError, FLEET_DESIGNATION_NAME};
 use serde::Serialize;
 
@@ -40,6 +41,9 @@ impl Link {
 struct Root {
     #[serde(skip_serializing_if = "Option::is_none")]
     fleet: Option<String>,
+    /// The person this caller acts as, as the `inbox` table names them; none for any other caller.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    person: Option<&'static str>,
     build_id: String,
     versions: std::collections::BTreeMap<&'static str, flotilla_protocol::versions::VersionRange>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -116,6 +120,7 @@ pub(super) async fn handle(
     let encoding = if matches!(chosen, ROOT_CBOR | "application/cbor") { Encoding::Cbor } else { Encoding::Json };
     let root = Root {
         fleet,
+        person: caller.refusal_unless_user().is_none().then_some(PERSON),
         build_id: flotilla_daemon_api::build_info::build_id().to_owned(),
         versions: flotilla_protocol::versions::all(),
         link_prefix,
