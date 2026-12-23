@@ -156,8 +156,26 @@ impl Playback {
     }
 
     async fn start_daemon(&mut self) {
-        self.delivery = tokio::spawn(self.crew.restarted_delivery().run(Arc::default()));
+        self.start(self.crew.restarted_delivery()).await;
+    }
+
+    async fn start(&mut self, delivery: MessageDelivery) {
+        self.delivery = tokio::spawn(delivery.run(Arc::default()));
         self.settle().await;
+    }
+
+    /// Gives the vessel, as `state` reaches it, an agent that cannot follow a file.
+    async fn blind(&self, state: &ControllerRuntimeState) {
+        let environment = self.crew.profile.host_direct_environment_name();
+        let runner = self.crew.daemon.command_runner_for_environment_ref(&environment).expect("the host's runner");
+        let vessel = TestInteriorEnvironment {
+            id: EnvironmentId::new(&environment),
+            image: ImageId::new("test"),
+            runner,
+            env_vars: Default::default(),
+            destroyed: Default::default(),
+        };
+        state.register_provisioned_environment(environment, Arc::new(vessel)).await;
     }
 
     /// The crew's next launch, on the same host over the same home, in a pool session of its own.
@@ -485,6 +503,35 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
             assert!(!crew.crew.delivered(name).await, "{case}: {name} is not known received");
             let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("{case}: the operator is told of {name}"));
             assert!(told.contains(UNRECORDED), "{case}: {told}");
+        }
+    }
+}
+
+// The agent takes each up at once; its launch then ends, with its daemon running or after a restart.
+#[tokio::test(start_paused = true)]
+async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again() {
+    for restart in [false, true] {
+        let mut crew = Playback::of("idle").await;
+        crew.blind(&crew.crew.state).await;
+        for name in ["first", "second"] {
+            crew.send(name, name).await;
+        }
+        if restart {
+            crew.stop_daemon().await;
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let delivery = crew.crew.restarted_delivery();
+            crew.blind(&delivery.state).await;
+            crew.start(delivery).await;
+        }
+        engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
+        crew.settle().await;
+        crew.relaunch();
+        crew.settle().await;
+        assert_eq!(crew.typed().await.len(), 2, "restart {restart}: neither is typed again");
+        for name in ["first", "second"] {
+            assert!(!crew.crew.delivered(name).await, "restart {restart}: {name} is not known received");
+            let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("restart {restart}: the operator is told of {name}"));
+            assert!(told.contains("cannot follow a file"), "{told}");
         }
     }
 }

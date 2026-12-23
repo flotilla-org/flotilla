@@ -7,7 +7,7 @@ use std::{
     collections::BTreeMap,
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc, Mutex, PoisonError, Weak,
+        Arc, Mutex, OnceLock, PoisonError, Weak,
     },
 };
 
@@ -153,11 +153,27 @@ impl Transcript {
 }
 
 /// Why what `launch`'s transcript does not show cannot be told from what it does not say, where its
-/// harness is one whose transcript tells of prompts: it ran a version whose log is not recorded.
-pub(super) fn unconfirmable(launch: &TerminalRecord) -> Option<String> {
+/// harness is one whose transcript tells of prompts: it ran a version whose log is not recorded, or
+/// its vessel's agent cannot follow a file.
+pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Option<String> {
+    if let Some(why) = unrecorded(launch) {
+        return Some(why);
+    }
+    let transcript = Transcript::of(state, launch)?.ok()?;
+    let source = crew_source(state, &transcript.launch).await;
+    matches!(source, Ok(None)).then(|| cannot_confirm(launch, CANNOT_FOLLOW)).flatten()
+}
+
+const CANNOT_FOLLOW: Waiting = "its vessel's agent cannot follow a file";
+
+/// Why `launch`'s transcript cannot be relied on, as its record says.
+fn unrecorded(launch: &TerminalRecord) -> Option<String> {
+    flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter).filter(|logs| logs.records_prompts())?;
+    cannot_confirm(launch, CrewLaunch::terminal(launch).err()?)
+}
+
+fn cannot_confirm(launch: &TerminalRecord, why: Waiting) -> Option<String> {
     let agent = launch.agent()?;
-    flotilla_protocol::agent_choice::session_logs(&agent.adapter).filter(|logs| logs.records_prompts())?;
-    let why = CrewLaunch::terminal(launch).err()?;
     let version = agent.version.as_deref().unwrap_or("of an unknown version");
     Some(format!("it runs {} {version} and receipt cannot be confirmed: {why}", agent.adapter))
 }
@@ -193,8 +209,10 @@ pub(super) async fn typings(state: &Arc<ControllerRuntimeState>, launch: &Termin
 /// One turn typed into one launch, and what the launch's transcript has said of it since.
 pub(super) struct TypedPrompt {
     transcript: Result<Transcript, Waiting>,
-    /// [`unconfirmable`], of its launch.
-    pub(super) unconfirmable: Option<String>,
+    /// [`unconfirmable`], of its launch: known once the turn is about to be typed.
+    unconfirmable: OnceLock<String>,
+    /// Why, where its vessel's agent turns out not to follow a file.
+    blind: Option<String>,
     text: String,
     /// Wakes delivery as the prompt's standing changes, or its last reading ends.
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -229,7 +247,8 @@ impl TypedPrompt {
     ) -> Option<Arc<Self>> {
         Some(Arc::new(Self {
             transcript: Transcript::of(state, launch)?,
-            unconfirmable: unconfirmable(launch),
+            unconfirmable: unrecorded(launch).map(OnceLock::from).unwrap_or_default(),
+            blind: cannot_confirm(launch, CANNOT_FOLLOW),
             text: text.to_owned(),
             wake,
             reading: Default::default(),
@@ -240,13 +259,17 @@ impl TypedPrompt {
         }))
     }
 
+    pub(super) fn unconfirmable(&self) -> Option<&str> {
+        self.unconfirmable.get().map(String::as_str)
+    }
+
     pub(super) fn standing(&self) -> Standing {
         *self.standing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Whether the transcript, followed up to now, shows the harness has nothing of the prompt.
     pub(super) fn lost(&self) -> bool {
-        self.unconfirmable.is_none() && self.current.load(Ordering::SeqCst) && self.standing() == Standing::Unseen
+        self.unconfirmable().is_none() && self.current.load(Ordering::SeqCst) && self.standing() == Standing::Unseen
     }
 
     /// The turn is typed next: only what the home's transcripts hold beyond where they end now is of
@@ -255,7 +278,12 @@ impl TypedPrompt {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
         let Ok(transcript) = &self.transcript else { return Ok(()) };
-        let Some(source) = crew_source(&transcript.state, &transcript.launch).await? else { return Ok(()) };
+        let Some(source) = crew_source(&transcript.state, &transcript.launch).await? else {
+            if let Some(why) = &self.blind {
+                self.unconfirmable.get_or_init(|| why.clone());
+            }
+            return Ok(());
+        };
         let files = transcripts(source.files.as_ref(), &source.home, source.log.files()).await.map_err(|error| error.to_string())?;
         reading.transcript.from = files.into_iter().flatten().map(|(_, _, file)| (file.path, file.len)).collect();
         Ok(())
@@ -267,7 +295,7 @@ impl TypedPrompt {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading { taken_at: Some(at), ..Default::default() };
         match self.catch_up(&mut reading).await {
-            Ok(read) => read && self.unconfirmable.is_none() && self.standing() == Standing::Unseen,
+            Ok(read) => read && self.unconfirmable().is_none() && self.standing() == Standing::Unseen,
             Err(error) => {
                 debug!(%error, "whether a turn typed before was taken up could not be read");
                 false

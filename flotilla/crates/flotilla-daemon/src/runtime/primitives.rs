@@ -1181,7 +1181,7 @@ impl MessageDelivery {
             .filter(|turn| !turn.confirmed && !turn.waiting && (turn.prompt.is_none() || turn.submitted_at <= shown))
             .filter(|turn| turn.members.iter().any(|message| self.held.is_held(message)))
         {
-            let why = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable.clone());
+            let why = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
             let (since, _) = held.entry(turn.consumer.id.to_string()).or_insert((turn.submitted_at, why));
             *since = (*since).min(turn.submitted_at);
         }
@@ -1329,7 +1329,7 @@ impl MessageDelivery {
                 self.held_turns.push(turn);
                 continue;
             }
-            let unconfirmable = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable.clone());
+            let unconfirmable = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable().map(str::to_owned));
             // A log that is never shipped never closes.
             let unclosed = unclosed && unconfirmable.is_none();
             let took_up = if turn.confirmed { Ok(true) } else { self.took_up(&turn).map(|took_up| took_up && !unclosed) };
@@ -1377,20 +1377,27 @@ impl MessageDelivery {
 
     /// The launch an earlier daemon may have typed a message to `holder` admitted at `admitted` into,
     /// and why that launch cannot confirm it: `holder`'s own, or an earlier one of its crew.
-    fn doubted(&self, holder: &TerminalRecord, admitted: chrono::DateTime<Utc>, own: bool) -> Result<Option<(String, String)>, String> {
+    async fn doubted(
+        &self,
+        holder: &TerminalRecord,
+        admitted: chrono::DateTime<Utc>,
+        own: bool,
+    ) -> Result<Option<(String, String)>, String> {
         if admitted >= self.started_at {
             return Ok(None);
         }
         if own {
-            let why = unconfirmable(holder).filter(|_| holder.requested_at < self.started_at);
-            return Ok(why.map(|why| (holder.name.clone(), why)));
+            return Ok(unconfirmable(&self.state, holder).await.map(|why| (holder.name.clone(), why)));
         }
         let Some(session) = &holder.agent_session else { return Ok(None) };
         let reads = self.state.daemon.lifecycle_reads();
         for earlier in self.primitives.crewmates(session)? {
             let Some(launch) = reads.terminals()?.get(&earlier, None)? else { continue };
             let ran = launch.requested_at < holder.requested_at && launch.ended_at().is_some_and(|ended| admitted < ended);
-            if let Some(why) = unconfirmable(&launch).filter(|_| ran) {
+            if !ran {
+                continue;
+            }
+            if let Some(why) = unconfirmable(&self.state, &launch).await {
                 return Ok(Some((launch.name, why)));
             }
         }
@@ -1407,7 +1414,7 @@ impl MessageDelivery {
     ) -> Result<BTreeSet<String>, String> {
         let mut closed = BTreeSet::new();
         for (message, admitted) in messages {
-            if let Some((launch, why)) = self.doubted(holder, *admitted, own)? {
+            if let Some((launch, why)) = self.doubted(holder, *admitted, own).await? {
                 let detail = format!("it may have been typed into {launch} before the daemon restarted; {why}");
                 self.primitives.close_unconfirmed(&self.namespace, message, &detail).await?;
                 closed.insert(message.clone());
@@ -1548,7 +1555,7 @@ impl MessageDelivery {
         // A turn an earlier daemon typed is offered again as it was, so its key tells the pool.
         let mut untyped = None;
         if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
-            if !self.untyped.contains(&launch.name) {
+            if launch.requested_at < self.started_at && !self.untyped.contains(&launch.name) {
                 match typings(&self.state, launch, &texts).instrument(info_span!("message_delivery.typings")).await? {
                     Typings::Together(together) => {
                         members = together.iter().map(|index| members[*index].clone()).collect();
