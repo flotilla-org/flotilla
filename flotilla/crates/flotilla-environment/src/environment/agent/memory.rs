@@ -7,7 +7,7 @@ use super::{
     AgentConnector, EntryKind,
 };
 use async_trait::async_trait;
-use flotilla_provider_runtime::atomic_write::{write_atomic, Durability};
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use std::{
     collections::BTreeMap,
     io,
@@ -244,8 +244,7 @@ impl AgentClient for Agent {
         }
         let mut bytes = Vec::new();
         content.read_to_end(&mut bytes).await?;
-        let (path, mode) = (path.to_owned(), options.mode.unwrap_or(0o600));
-        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes, Some(mode), Durability::Unsynced)).await?
+        write_atomic_async(path, bytes, Some(options.mode.unwrap_or(0o600)), Durability::Unsynced).await
     }
     async fn symlink(&self, path: &Path, target: &Path, options: &FileOptions) -> io::Result<()> {
         self.live()?;

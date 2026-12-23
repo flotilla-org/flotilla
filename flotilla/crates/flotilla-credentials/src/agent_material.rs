@@ -10,7 +10,7 @@ use flotilla_environment::environment::runner::{CONTAINED_CODEX_AUTH_FILE, HARNE
 use flotilla_environment::environment::ProvisionedMount;
 use flotilla_environment::environment::ProvisionedMountMode;
 use flotilla_environment::environment::{EntryKind, VesselAgent};
-use flotilla_provider_runtime::atomic_write::{write_atomic, Durability};
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use futures::future::BoxFuture;
@@ -596,11 +596,8 @@ async fn install_read_only_copy(contents: &[u8], destination: &Path) -> Result<b
     if fs::read(destination).await.is_ok_and(|delivered| delivered == contents) {
         return Ok(false);
     }
-    let (path, contents) = (destination.to_owned(), contents.to_vec());
-    tokio::task::spawn_blocking(move || write_atomic(&path, &contents, Some(CODEX_AUTH_MODE), Durability::File))
+    write_atomic_async(destination, contents, Some(CODEX_AUTH_MODE), Durability::File)
         .await
-        .map_err(std::io::Error::from)
-        .flatten()
         .map_err(|error| format!("install Codex credential copy {}: {error}", destination.display()))?;
     Ok(true)
 }

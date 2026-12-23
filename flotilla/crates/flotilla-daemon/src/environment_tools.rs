@@ -18,7 +18,7 @@ use flotilla_environment::environment::{contained_daemon_socket_path, DAEMON_SOC
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandRunner;
-use rigging_process::atomic_write::{write_atomic, Durability};
+use rigging_process::atomic_write::{write_atomic, write_atomic_async, Durability};
 use tokio::sync::OnceCell;
 
 /// A registered provider key. The private representation keeps factory contracts
@@ -327,11 +327,8 @@ async fn ensure_flotilla_launcher(path: &Path) -> Result<(), String> {
                 .await
                 .map_err(|error| format!("create flotilla CLI launcher directory {}: {error}", parent.display()))?;
         }
-        let destination = path.to_owned();
-        tokio::task::spawn_blocking(move || write_atomic(&destination, FLOTILLA_LAUNCHER.as_bytes(), Some(0o755), Durability::Unsynced))
+        write_atomic_async(path, FLOTILLA_LAUNCHER, Some(0o755), Durability::Unsynced)
             .await
-            .map_err(std::io::Error::from)
-            .flatten()
             .map_err(|error| format!("publish flotilla CLI launcher at {}: {error}", path.display()))?;
     }
     #[cfg(unix)]

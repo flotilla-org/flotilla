@@ -34,7 +34,7 @@ use std::{
 
 use async_trait::async_trait;
 
-use atomic_write::{Durability, write_atomic};
+use atomic_write::{Durability, write_atomic_async};
 
 /// Identifies the logical channel an interaction belongs to.
 /// Within a replay round, interactions on the same channel are FIFO-ordered,
@@ -913,7 +913,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
         }
-        replace_file(path, content, None, Durability::Unsynced).await
+        write_atomic_async(path, content, None, Durability::Unsynced).await.map_err(|error| format!("write {}: {error}", path.display()))
     }
 
     #[cfg(unix)]
@@ -925,7 +925,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await.map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
         }
-        replace_file(path, content, Some(mode), Durability::File).await
+        write_atomic_async(path, content, Some(mode), Durability::File).await.map_err(|error| format!("write {}: {error}", path.display()))
     }
 
     #[cfg(not(unix))]
@@ -939,15 +939,6 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         tracing::warn!(mode, path = %path.display(), "writing with inherited ACLs; requested POSIX file permissions are not enforced");
         self.write_file(path, content).await
     }
-}
-
-async fn replace_file(path: &Path, content: &str, mode: Option<u32>, durability: Durability) -> Result<(), String> {
-    let (destination, content) = (path.to_owned(), content.to_owned());
-    tokio::task::spawn_blocking(move || write_atomic(&destination, content.as_bytes(), mode, durability))
-        .await
-        .map_err(std::io::Error::from)
-        .flatten()
-        .map_err(|error| format!("write {}: {error}", path.display()))
 }
 
 #[macro_export]

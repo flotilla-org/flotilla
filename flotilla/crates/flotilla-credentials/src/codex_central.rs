@@ -22,7 +22,7 @@ use std::{
 use async_trait::async_trait;
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use chrono::{DateTime, Utc};
-use flotilla_provider_runtime::atomic_write::{write_atomic, Durability};
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_provider_runtime::HttpClient;
@@ -479,11 +479,8 @@ async fn write_auth_atomic(path: &Path, auth: &Value) -> Result<(), CodexRefresh
     let mut contents = serde_json::to_vec_pretty(auth).map_err(|error| CodexRefreshFailure::Local(format!("encode auth.json: {error}")))?;
     contents.push(b'\n');
     // Never group or other readable, even briefly: the file holds the freshly rotated OAuth tokens.
-    let destination = path.to_owned();
-    tokio::task::spawn_blocking(move || write_atomic(&destination, &contents, Some(0o600), Durability::File))
+    write_atomic_async(path, contents, Some(0o600), Durability::File)
         .await
-        .map_err(std::io::Error::from)
-        .flatten()
         .map_err(|error| CodexRefreshFailure::Local(format!("write auth.json at {}: {error}", path.display())))
 }
 
