@@ -4,15 +4,15 @@ load(":targets.bzl", "targets")
 
 export_file(
     name = "prism-overview.Cargo.toml",
-    src = "tools/prism-overview/Cargo.toml",
+    src = "crates/prism-overview/Cargo.toml",
     mode = "reference",
 )
 
 rust_library(
     name = "prism-overview",
-    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**", "tools/prism-overview/tests/**", "tools/prism-overview/benches/**"]),
+    srcs = glob(["crates/prism-overview/**"], exclude = ["crates/prism-overview/target/**", "crates/prism-overview/**/node_modules/**", "crates/prism-overview/tests/**", "crates/prism-overview/benches/**"]),
     crate = "prism_overview",
-    crate_root = "tools/prism-overview/src/lib.rs",
+    crate_root = "crates/prism-overview/src/lib.rs",
     edition = "2021",
     features = [],
     env = {
@@ -51,9 +51,9 @@ rust_library(
 
 rust_test(
     name = "prism-overview-unittest",
-    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
+    srcs = glob(["crates/prism-overview/**"], exclude = ["crates/prism-overview/target/**", "crates/prism-overview/**/node_modules/**"]),
     crate = "prism_overview",
-    crate_root = "tools/prism-overview/src/lib.rs",
+    crate_root = "crates/prism-overview/src/lib.rs",
     edition = "2021",
     features = [],
     env = {
@@ -87,7 +87,7 @@ rust_test(
     named_deps = {},
     incremental_enabled = incremental(),
     run_env = {
-        "CARGO_MANIFEST_DIR": "wheelhouse/tools/prism-overview",
+        "CARGO_MANIFEST_DIR": "wheelhouse/crates/prism-overview",
         "INSTA_WORKSPACE_ROOT": ".",
         "RUST_MIN_STACK": "8388608",
         "SHELL": "/bin/bash",
@@ -98,9 +98,9 @@ rust_test(
 
 rustfmt_check(
     name = "prism-overview-rustfmt",
-    srcs = glob(["tools/prism-overview/**"], exclude = ["tools/prism-overview/target/**", "tools/prism-overview/**/node_modules/**"]),
+    srcs = glob(["crates/prism-overview/**"], exclude = ["crates/prism-overview/target/**", "crates/prism-overview/**/node_modules/**"]),
     roots = {
-        "2021": ["tools/prism-overview/src/lib.rs"],
+        "2021": ["crates/prism-overview/src/lib.rs"],
     },
     config = "rustfmt.toml",
 )

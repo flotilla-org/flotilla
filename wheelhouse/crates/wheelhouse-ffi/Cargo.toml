@@ -32,7 +32,7 @@ tender-types.workspace = true
 serde_json = {workspace = true, optional = true}
 
 [target.'cfg(target_os = "macos")'.dependencies]
-prism-overview = { path = "../../tools/prism-overview", optional = true }
+prism-overview = { path = "../prism-overview", optional = true }
 
 [dev-dependencies]
 wheelhouse-testkit.workspace = true
