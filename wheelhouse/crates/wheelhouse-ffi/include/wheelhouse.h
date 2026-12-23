@@ -4313,6 +4313,10 @@ uint32_t wheelhouse_picker_command(WheelhouseCore *h,
                                    WheelhouseText message,
                                    WheelhouseText *out);
 
+// What a new workspace is called when nothing names it, for one a picker
+// made something in. Borrowed until the next picker call.
+uint32_t wheelhouse_picker_unused_name(WheelhouseCore *h, WheelhouseText *out);
+
 // Start a convoy from the picker in `workspace` (Intent::StartConvoy) with
 // `message` its crew's brief, running `flotilla convoy start`:
 // WHEELHOUSE_INTENT_ACCEPTED, _REFUSED (no message, flotilla would refuse

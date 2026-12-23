@@ -123,6 +123,7 @@ pub(crate) struct Pickers {
     open: BTreeMap<WorkspaceId, Picker>,
     previews: Option<PickerPreviews>,
     command: String,
+    unused_name: String,
 }
 
 struct Picker {
@@ -392,6 +393,20 @@ pub unsafe extern "C" fn wheelhouse_picker_command(
         h.pickers.command = command;
         if let Some(out) = out.as_mut() {
             *out = Text::borrowed(&h.pickers.command);
+        }
+        Ok(true)
+    })
+    .unwrap_or(false) as u32
+}
+
+/// What a new workspace is called when nothing names it, for one a picker
+/// made something in. Borrowed until the next picker call.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_picker_unused_name(h: *mut WheelhouseCore, out: *mut Text) -> u32 {
+    run(h, ptr::null_mut(), |h| {
+        h.pickers.unused_name = h.sidebar.unused_name();
+        if let Some(out) = out.as_mut() {
+            *out = Text::borrowed(&h.pickers.unused_name);
         }
         Ok(true)
     })

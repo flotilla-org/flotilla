@@ -95,8 +95,9 @@ uishell_picker_make(UIShell_SidebarState *state, CFG_Node *window, CFG_Node *own
 {
   if(str8_match(rd_label_from_cfg(owner), uishell_picker_name, 0))
   {
-    String8 name = make == UIShell_PickerMake_Terminal ? str8_lit("Terminal") : str8_zero();
-    uishell_store_apply_name(state, owner, str8_lit("label"), name, 0, 0, 0);
+    WheelhouseText name = uishell_sidebar_text(str8_lit("Terminal"));
+    if(make == UIShell_PickerMake_Workspace) { wheelhouse_picker_unused_name(state->core, &name); }
+    uishell_store_apply_name(state, owner, str8_lit("label"), uishell_sidebar_string(name), 0, 0, 0);
   }
   Temp scratch = scratch_begin(0, 0);
   if(make == UIShell_PickerMake_Workspace) { uishell_default_workspace_panels(window, owner); }

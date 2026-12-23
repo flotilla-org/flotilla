@@ -73,6 +73,16 @@ uishell_picker_diagnostics(CFG_Node *window)
   ws->root_controlled_split_selected_workspace_id = before;
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "what the picker made stays when left");
+
+  //- An empty workspace loses the picker's name for a new workspace's.
+  picker = uishell_picker_open(window, str8_zero(), str8_zero());
+  id = uishell_workspace_id_from_cfg(picker);
+  entry = uishell_picker_find(window->id, id);
+  if(entry) { entry->make = UIShell_PickerMake_Workspace; }
+  uishell_picker_tick();
+  String8 named = rd_label_from_cfg(uishell_workspace_node_from_id(window, id));
+  PickerCheck(str8_match(str8_prefix(named, 9), str8_lit("Workspace"), 0), "an empty workspace is named as a new one is");
+  ws->root_controlled_split_selected_workspace_id = before;
   fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted keeping a draft, makes a terminal in place)\n", ok ? "passed" : "FAILED");
   return ok;
 }
