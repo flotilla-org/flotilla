@@ -15,11 +15,13 @@ pub mod available_space;
 pub mod busy;
 pub mod lines;
 pub mod probe;
+pub mod rewrite;
 pub mod scan_cache;
 pub mod sibling;
 #[cfg(windows)]
 pub use account::{current_user_sid, owner_sid};
 pub use lines::CommandLines;
+pub use rewrite::{CommandAttempt, CommandRewrite, RefusableCall};
 pub use sibling::resolve_sibling_binary;
 
 use std::{
