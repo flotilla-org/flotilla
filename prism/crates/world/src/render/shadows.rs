@@ -274,6 +274,10 @@ impl Renderer {
         if !self.resize_facing(d, !mesh.pairs.is_empty()) && !changed {
             return;
         }
+        self.refresh_sampling(d);
+    }
+
+    pub(super) fn refresh_sampling(&mut self, d: &Device) {
         self.shadows.release();
         for slot in &mut self.extra_pairs {
             slot.invalidate_tables();
@@ -288,6 +292,9 @@ impl Renderer {
             #[cfg(feature = "equipment")]
             &self.receivers,
         );
+        if let Some(resolver) = &mut self.surfels {
+            resolver.refresh_lighting(d, &entries);
+        }
         let passes = [
             &mut self.facing,
             &mut self.surface,
