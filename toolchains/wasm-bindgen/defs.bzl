@@ -11,9 +11,9 @@ gives `:web-core-wasm32`, the crate configured for toolchains//wasm32 (its
 `wasm-pack build --target web --no-pack` wrote: <out_name>.js, its .d.ts and
 <out_name>_bg.wasm.
 
-wasm-pack also ran binaryen's wasm-opt on a --release build; this does not
-(the module is a debug build, as the rest of the tree's are), so the module
-is larger and slower but its bindings are the same.
+wasm-pack also ran binaryen's wasm-opt on a --release build; this does not, so
+the module is larger but its bindings are the same. rustc optimizes it
+(toolchains/BUCK) and keeps the debug assertions.
 """
 
 _BINDGEN = "toolchains//wasm-bindgen:dist[wasm-bindgen]"
