@@ -10,7 +10,7 @@ use std::{
 
 use bytes::Bytes;
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-use flotilla_dummy_fleet::catalog::{DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
+use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FEEDER_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
 use flotilla_resources::{FulfilmentKind, Host, ResourceObject};
 use futures::stream::BoxStream;
@@ -306,4 +306,28 @@ async fn memory_files_that_could_not_be_read_are_not_said_to_be_restored() {
     let (second, _) = role.launched(&role.new).await;
     logged(&logs, &["memory files could not be read", &second]).await;
     assert_eq!(lines(&logs, &["memory files are restored", &second]), 0, "{}", logs.text());
+}
+
+// Behaviour: a session that cannot be reached delays only its own messages. One crew's environment is
+// gone as it and a healthy crew are each sent a message: the healthy one receives its own, and the
+// dead one is found ended by the same daemon.
+#[tokio::test(start_paused = true)]
+async fn a_session_whose_environment_is_gone_holds_up_no_other_sessions_messages() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::INFO);
+    let _logs = tracing::dispatcher::set_default(&dispatch);
+    let role = Move::ready(FEEDER, "stall_rate = 1.0").await;
+    let old = &role.old.fleet;
+    let healthy = old.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let stopped = |row: &Row| text(row, "convoy") == healthy && text(row, "activity_cause") == "Stop";
+    let reachable = old.wait_row("the healthy crew's turn stopped", "agent_session", "", stopped).await;
+    let (dead, _) = role.launched(old).await;
+    let crew = old.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == dead);
+    let environment = format!("env-{}", text(&crew.expect("the crew's session"), "vessel").replace([':', '/', '#'], "-"));
+    assert!(old.vendor().vanish(&environment), "{environment} was there");
+    role.send("to-the-dead").await;
+    role.send_to(&healthy, "to-the-healthy").await;
+
+    assert_eq!(role.received("to-the-healthy").await, text(&reachable, "resource.name"));
+    old.wait_logged("agent_session", &dead, "Ended").await;
+    assert_eq!(lines(&logs, &["message delivery pass failed"]), 0, "{}", logs.text());
 }

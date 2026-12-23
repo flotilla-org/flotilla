@@ -557,7 +557,7 @@ impl MessageDelivery {
         // session's retry.
         let due = admitted || collected || timed || retry;
         if due {
-            self.start_turns().await?;
+            self.start_turns().await;
         }
         if touched(&self.kinds.routing) {
             self.follow_routing().await;
@@ -593,7 +593,7 @@ impl MessageDelivery {
             self.open.refresh_off_thread(&self.primitives).instrument(info_span!("message_delivery.follow_open")).await?;
         }
         if due || changed || freed {
-            self.start_turns().await?;
+            self.start_turns().await;
         }
         if self.open.open().next().is_none() {
             self.sweep_due = None;
@@ -945,8 +945,9 @@ impl MessageDelivery {
     /// flight: the holders of the inboxes [`OpenMessages`] holds pending messages in, never every
     /// holder. Each start reads its own session's inboxes and messages, so the starts are prepared
     /// concurrently, at most [`TURN_STARTS`] at once; each is then started in turn, at most one
-    /// turn in flight per session, its messages in admission order.
-    async fn start_turns(&mut self) -> Result<(), String> {
+    /// turn in flight per session, its messages in admission order. One that cannot be started defers
+    /// its own session alone.
+    async fn start_turns(&mut self) {
         use futures::StreamExt;
         let span = info_span!("message_delivery.start_turns", due = tracing::field::Empty, started = tracing::field::Empty);
         self.state.daemon.reached().at_least(&self.written.tokens()).await;
@@ -986,20 +987,24 @@ impl MessageDelivery {
             }
             drop(preparing);
             let mut started = 0_usize;
-            let mut failed = None;
             for (name, prepared) in prepared {
-                match prepared {
-                    Ok(Some(prepared)) => match self.start_prepared(&name, prepared).await {
-                        Ok(true) => started += 1,
-                        Ok(false) => {}
-                        Err(error) => failed = failed.or(Some(error)),
-                    },
-                    Ok(None) => {}
-                    Err(error) => failed = failed.or(Some(error)),
+                let start = match prepared {
+                    Ok(Some(prepared)) => self.start_prepared(&name, prepared).await,
+                    Ok(None) => Ok(false),
+                    Err(error) => Err(error),
+                };
+                match start {
+                    Ok(true) => started += 1,
+                    Ok(false) => {}
+                    Err(error) => {
+                        warn!(session = %name, %error, "a session cannot be given its turn; its messages wait, and only its own");
+                        if let Some(key) = self.holders.get(&name).map(|holder| holder.launch.delivery_key().to_owned()) {
+                            self.defer(&key, &error);
+                        }
+                    }
                 }
             }
             tracing::Span::current().record("started", started);
-            failed.map_or(Ok(()), Err)
         }
         .instrument(span)
         .await
