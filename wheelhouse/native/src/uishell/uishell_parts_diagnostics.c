@@ -222,8 +222,11 @@ typedef struct UIShell_LookDiagPanel UIShell_LookDiagPanel;
 struct UIShell_LookDiagPanel
 {
   Rng2F32 rect;
+  // Read back from one picture, so they compare with each other: backends
+  // differ in how they encode it.
   Vec4F32 corner;
   Vec4F32 middle;
+  Vec4F32 outside;
 };
 
 // The workspace's panel area as the next frame draws it, with `panel`'s
@@ -243,8 +246,9 @@ uishell_look_diag_panel(Temp scratch, RD_WindowState *ws, CFG_Node *owner, RD_Pa
   DR_BucketScope(bucket) { uishell_rt_diag_draw_boxes(ui_state->root); }
   R_Readback rb = r_pass_list_readback(scratch.arena, size, &bucket->passes);
   if(rb.data.size < (U64)size.x*size.y*4) { return result; }
-  Vec2F32 at[] = {add_2f32(result.rect.p0, v2f32(2, 2)), center_2f32(result.rect)};
-  Vec4F32 *out[] = {&result.corner, &result.middle};
+  Vec2F32 at[] = {add_2f32(result.rect.p0, v2f32(2, 2)), center_2f32(result.rect),
+    v2f32(Max(0, result.rect.x0 - 2), center_2f32(result.rect).y)};
+  Vec4F32 *out[] = {&result.corner, &result.middle, &result.outside};
   for EachElement(i, at)
   {
     U8 *p = rb.data.str + ((U64)at[i].y*size.x + (U64)at[i].x)*4;
@@ -283,11 +287,9 @@ uishell_look_diagnostics(RD_WindowState *ws)
 
     RD_PanelAddress right = rd_fixture_split(left, Dir2_Right);
     rd_fixture_view(right, str8_lit("text"), str8_zero(), 1);
-    UIShell_Look look = {0};
-    UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12) { look = uishell_look(); }
     UIShell_LookDiagPanel a = uishell_look_diag_panel(scratch, ws, owner, left, content), b = uishell_look_diag_panel(scratch, ws, owner, right, content);
     PartsCheck(rd_panel_inset_px(12) > 0 && b.rect.x0 - a.rect.x1 == 2*rd_panel_inset_px(12), "Cards: panels stand the look's gap apart");
-    PartsCheck(length_3f32(sub_3f32(a.corner.xyz, look.ground.xyz)) < 0.02f && uishell_parts_diag_same_color(a.middle, content),
+    PartsCheck(length_3f32(sub_3f32(a.corner.xyz, a.outside.xyz)) < 0.02f && uishell_parts_diag_same_color(a.middle, content),
                "Cards: the ground shows through a panel's corner, over its content");
 
     uishell_look_diag_set(str8_lit("panel_gap"), str8_lit("0"));
