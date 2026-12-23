@@ -29,12 +29,21 @@ struct Playback {
     events: VecDeque<Event>,
     /// How far virtual time is from the recording's.
     shift: TimeDelta,
+    /// How far the vessel's clock is behind the daemon's.
+    behind: TimeDelta,
+    /// Whether the lines are written as no version recorded writes them.
+    reshaped: bool,
     hooks: flotilla_agent::SharedAgentStateStore,
     delivery: tokio::task::JoinHandle<()>,
 }
 
 impl Playback {
     async fn of(scenario: &str) -> Self {
+        Self::of_version(scenario, None).await
+    }
+
+    /// Plays `scenario` as Claude Code `version` would, or the version it was recorded from.
+    async fn of_version(scenario: &str, version: Option<&str>) -> Self {
         let fixture: Value =
             serde_json::from_str(include_str!("../../../../../flotilla-connector-claude-code/tests/fixtures/prompts-2.1.354.json"))
                 .expect("the recording");
@@ -67,13 +76,14 @@ impl Playback {
         let home = TempDir::new().expect("a harness home");
         let agent = flotilla_resources::terminal_records::AgentLaunch {
             home: Some(home.path().to_string_lossy().into_owned()),
-            version: fixture["version"].as_str().map(str::to_owned),
+            version: version.or(fixture["version"].as_str()).map(str::to_owned),
             ..agent_launch("claude-code")
         };
         let crew = engine_crew_running(&agent, pool.clone()).await;
         let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
         let shift = crew.now() - events[0].at;
-        Self { crew, pool, home, agent, events, shift, hooks: flotilla_agent::shared_in_memory_agent_state_store(), delivery }
+        let hooks = flotilla_agent::shared_in_memory_agent_state_store();
+        Self { crew, pool, home, agent, events, shift, behind: TimeDelta::zero(), reshaped: false, hooks, delivery }
     }
 
     /// Plays on through the next event that is `what`.
@@ -110,8 +120,11 @@ impl Playback {
         for time in ["/timestamp", "/attachment/timestamp"] {
             if let Some(at) = line.pointer_mut(time) {
                 let recorded: DateTime<Utc> = at.as_str().expect("a time").parse().expect("a time");
-                *at = (recorded + self.shift).to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
+                *at = (recorded + self.shift - self.behind).to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
             }
+        }
+        if self.reshaped {
+            line["type"] = json!({ "kind": line["type"] });
         }
         let project = self.home.path().join("projects/-workspace");
         fs::create_dir_all(&project).expect("the project directory");
@@ -155,6 +168,20 @@ impl Playback {
         next
     }
 
+    /// What the operator is told of message `name`, which they sent, once it is closed unconfirmed.
+    async fn told_unconfirmed(&self, name: &str) -> Option<String> {
+        let message = self.crew.primitives.view_to(NAMESPACE, &self.crew.receiver(), name).await.expect("message view")?;
+        assert_eq!(message.object.status?.phase, MessagePhase::DeadLettered, "{name}");
+        let mut notices = Vec::new();
+        for inbox in self.crew.primitives.person_inboxes(NAMESPACE).await.expect("the persons' inboxes") {
+            notices.extend(self.crew.primitives.pending_in(&inbox).expect("a person's messages"));
+        }
+        let about = |message: &flotilla_state_machines::machines::message::MessageSpec| {
+            message.subject().is_some_and(|subject| subject.address.name() == name)
+        };
+        notices.into_iter().find(|(_, notice)| about(notice.spec())).map(|(_, notice)| format!("{:?}", notice.spec().body.value()))
+    }
+
     async fn received_by(&self, name: &str) -> Option<String> {
         let message = self.crew.primitives.view_to(NAMESPACE, &self.crew.receiver(), name).await.expect("message view")?;
         message.object.status?.resolved_receiver.map(|receiver| receiver.crew_id)
@@ -175,18 +202,22 @@ impl Drop for Playback {
     }
 }
 
-// The first prompt creates the transcript; the second finds one that holds its text already.
+// The first prompt creates the transcript; the second finds one that holds its text already. An SSH
+// or cloud vessel's clock may be behind the daemon's.
 #[tokio::test(start_paused = true)]
 async fn a_message_to_an_idle_crew_is_received_at_once_by_its_own_prompt() {
-    let mut crew = Playback::of("idle").await;
-    crew.play_through("SessionStart").await;
-    for name in ["first", "same-text-again"] {
-        crew.send(name, "Idle message 1.").await;
-        assert!(!crew.crew.delivered(name).await, "{name}: nothing is recorded of it yet");
-        assert_eq!(crew.crew.session_status().delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
-        crew.play_through("UserPromptSubmit").await;
-        assert!(crew.crew.delivered(name).await, "{name} is received");
-        crew.play_through("Stop").await;
+    for behind in [TimeDelta::zero(), TimeDelta::hours(1)] {
+        let mut crew = Playback::of("idle").await;
+        crew.behind = behind;
+        crew.play_through("SessionStart").await;
+        for name in ["first", "same-text-again"] {
+            crew.send(name, "Idle message 1.").await;
+            assert!(!crew.crew.delivered(name).await, "{name}: nothing is recorded of it yet");
+            assert_eq!(crew.crew.session_status().delivery_unconfirmed_since, None, "a turn just typed is not shown as unconfirmed");
+            crew.play_through("UserPromptSubmit").await;
+            assert!(crew.crew.delivered(name).await, "{name} is received, its vessel's clock {behind} behind");
+            crew.play_through("Stop").await;
+        }
     }
 }
 
@@ -385,4 +416,69 @@ async fn a_message_is_not_received_by_an_earlier_ones_equal_prompt() {
     crew.send("again", "Waiting message 1.").await;
     crew.play_through("attachment").await;
     assert_eq!((crew.crew.delivered("first").await, crew.crew.delivered("again").await), (true, false));
+}
+
+const UNRECORDED: &str = "2.99.0";
+
+#[tokio::test(start_paused = true)]
+async fn an_unrecorded_version_whose_transcript_reads_as_the_latest_confirms_what_it_takes_up() {
+    let mut crew = Playback::of_version("absorbed_mid_turn", Some(UNRECORDED)).await;
+    crew.play_through("PreToolUse").await;
+    crew.send("first", "Waiting message 1.").await;
+    crew.play_through("enqueue").await;
+    crew.send("second", "Waiting message 2.").await;
+    crew.play_through("attachment").await;
+    engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
+    crew.settle().await;
+    crew.relaunch();
+    crew.settle().await;
+    assert_eq!(crew.received_by("first").await, Some(crew.crew.launch.clone()));
+    assert!(!crew.crew.delivered("second").await, "it was last seen queued");
+    let told = crew.told_unconfirmed("second").await.expect("the operator is told");
+    assert!(told.contains(UNRECORDED), "{told}");
+    assert_eq!(crew.typed().await.len(), 2, "the next launch is typed neither");
+}
+
+// The launch takes both up. It ends with its daemon running, or in a roll that first stops the
+// daemon, whose successor finds it running or ended.
+#[tokio::test(start_paused = true)]
+async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_message_again() {
+    for (roll, ends_meanwhile) in [(false, false), (true, false), (true, true)] {
+        let case = format!("roll {roll}, ends meanwhile {ends_meanwhile}");
+        let mut crew = Playback::of_version("absorbed_mid_turn", Some(UNRECORDED)).await;
+        crew.reshaped = true;
+        crew.play_through("PreToolUse").await;
+        crew.send("first", "Waiting message 1.").await;
+        crew.play_through("enqueue").await;
+        crew.send("second", "Waiting message 2.").await;
+        crew.play_through("Stop").await;
+        tokio::time::sleep(2 * HOLD).await;
+        assert_eq!(crew.typed().await.len(), 2, "{case}: not typed again while it runs");
+        let status = crew.crew.session_status();
+        assert!(status.delivery_unconfirmed_since.is_some(), "{case}");
+        assert!(status.message.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
+        if roll {
+            crew.stop_daemon().await;
+        }
+        if ends_meanwhile {
+            engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "rolled");
+        }
+        if roll {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            crew.start_daemon().await;
+        }
+        if !ends_meanwhile {
+            engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
+        }
+        crew.settle().await;
+        crew.relaunch();
+        crew.settle().await;
+        crew.send("new", "A message sent since.").await;
+        assert_eq!(crew.typed().await.len(), 3, "{case}: the next launch is typed only what it was never typed");
+        for name in ["first", "second"] {
+            assert!(!crew.crew.delivered(name).await, "{case}: {name} is not known received");
+            let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("{case}: the operator is told of {name}"));
+            assert!(told.contains(UNRECORDED), "{case}: {told}");
+        }
+    }
 }

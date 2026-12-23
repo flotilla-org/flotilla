@@ -20,10 +20,13 @@ pub fn condition(status: &TerminalSessionStatus) -> Option<ExplainedTerminalCond
         _ => status
             .delivery_unconfirmed_since
             .map(|since| ExplainedTerminalCondition::DeliveryUnconfirmed {
-                message: format!(
-                    "a turn typed at {} is held; it is not retyped until the agent's record confirms it or the hold runs out",
-                    since.to_rfc3339()
-                ),
+                message: match &status.message {
+                    Some(why) => format!("a turn typed at {} is held and is not retyped: {why}", since.to_rfc3339()),
+                    None => format!(
+                        "a turn typed at {} is held; it is not retyped until the agent's record confirms it or the hold runs out",
+                        since.to_rfc3339()
+                    ),
+                },
             })
             // The environment it runs in, or waits on, cannot serve it.
             .or_else(|| {

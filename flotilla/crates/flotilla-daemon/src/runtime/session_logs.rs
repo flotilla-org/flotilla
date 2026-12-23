@@ -174,10 +174,27 @@ impl CrewLaunch {
 
     /// An agent's terminal launch, when it is a crew's.
     pub(super) fn terminal(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let (home, log) = ran(agent)?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+    }
+
+    /// [`Self::terminal`], its log read as the newest recorded version writes it where its own
+    /// version's is not recorded: for a reader that knows what it looks for, never to ship.
+    pub(super) fn terminal_as_latest(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?.into();
+        let log = ran(agent).map(|(_, log)| log).or_else(|why| {
+            let logs = agent.and_then(|agent| flotilla_protocol::agent_choice::session_logs(&agent.adapter));
+            logs.map(|logs| logs.latest()).ok_or(why)
+        })?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+    }
+
+    fn crew(record: &TerminalRecord) -> Result<(String, String, Option<&AgentLaunch>), Waiting> {
         let vessel = record.vessel.clone().ok_or(NO_VESSEL)?;
         let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
-        let (home, log) = ran(record.facts.as_ref().and_then(|facts| facts.agent.as_ref()))?;
-        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+        Ok((vessel, agent_session, record.facts.as_ref().and_then(|facts| facts.agent.as_ref())))
     }
 
     pub(super) fn log(&self) -> &'static dyn SessionLog {

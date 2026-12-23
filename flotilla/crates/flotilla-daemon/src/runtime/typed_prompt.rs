@@ -3,15 +3,18 @@
 //! The transcript is found and read as session log shipping does: through the vessel's agent while
 //! the launch runs, or, once its vessel is gone, from the log shipped to the fleet stores.
 
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc, Mutex, PoisonError, Weak,
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex, PoisonError, Weak,
+    },
 };
 
 use chrono::{DateTime, Utc};
 use flotilla_agent_connector::{PromptFate, PromptRecord, ThreadId};
 use flotilla_resources::terminal_records::TerminalRecord;
-use flotilla_session_log_shipper::{ByteSource, Follow, SourceFile};
+use flotilla_session_log_shipper::{transcripts, ByteSource, Follow, SourceFile};
 use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
@@ -42,6 +45,8 @@ pub(super) struct Transcript {
 #[derive(Default)]
 struct Reading {
     file: Option<ReadFile>,
+    /// Where each transcript already there is read from; any other, from its start.
+    from: BTreeMap<String, u64>,
 }
 
 struct ReadFile {
@@ -49,8 +54,6 @@ struct ReadFile {
     /// Where the unfinished last line starts.
     line: u64,
     unfinished: Vec<u8>,
-    /// Whether the file is read from its start.
-    whole: bool,
 }
 
 impl ReadFile {
@@ -60,17 +63,18 @@ impl ReadFile {
 }
 
 impl Reading {
-    /// The file at `path`, read from its start where it is not the one being read.
+    /// The file at `path`, now the one being read.
     fn file(&mut self, path: &str) -> &mut ReadFile {
         if self.file.as_ref().is_none_or(|file| file.path != path) {
-            self.file = Some(ReadFile { path: path.to_owned(), line: 0, unfinished: Vec::new(), whole: true });
+            let line = self.from.get(path).copied().unwrap_or(0);
+            self.file = Some(ReadFile { path: path.to_owned(), line, unfinished: Vec::new() });
         }
         self.file.as_mut().expect("the file being read")
     }
 
     /// Takes `bytes` of the transcript at `path` from offset `start`, but for those read already,
-    /// and shows `see` each prompt its finished lines record, with whether the file is read whole.
-    fn take(&mut self, launch: &CrewLaunch, path: &str, start: u64, bytes: &[u8], see: &mut (dyn FnMut(PromptRecord, bool) + Send)) {
+    /// and shows `see` each prompt its finished lines record.
+    fn take(&mut self, launch: &CrewLaunch, path: &str, start: u64, bytes: &[u8], see: &mut (dyn FnMut(PromptRecord) + Send)) {
         let file = self.file(path);
         if start > file.end() {
             file.line = start;
@@ -82,7 +86,7 @@ impl Reading {
         let lines: Vec<u8> = file.unfinished.drain(..finished).collect();
         file.line += finished as u64;
         for record in lines.split(|byte| *byte == b'\n').filter_map(|line| launch.log().prompt(line)) {
-            see(record, file.whole);
+            see(record);
         }
     }
 }
@@ -94,7 +98,7 @@ impl Transcript {
         let adapter = &launch.agent()?.adapter;
         flotilla_protocol::agent_choice::session_logs(adapter).filter(|logs| logs.records_prompts())?;
         let agent_session = launch.agent_session.clone()?;
-        Some(CrewLaunch::terminal(launch).map(|launch| Self { state: Arc::clone(state), launch, agent_session }))
+        Some(CrewLaunch::terminal_as_latest(launch).map(|launch| Self { state: Arc::clone(state), launch, agent_session }))
     }
 
     /// The harness and thread the session's hooks last named.
@@ -115,7 +119,7 @@ impl Transcript {
     }
 
     /// Reads on to where the transcript ends now: whether there is one.
-    async fn catch_up(&self, reading: &mut Reading, see: &mut (dyn FnMut(PromptRecord, bool) + Send)) -> Result<bool, String> {
+    async fn catch_up(&self, reading: &mut Reading, see: &mut (dyn FnMut(PromptRecord) + Send)) -> Result<bool, String> {
         let Some((_, follow, file)) = self.find().await? else { return Ok(false) };
         loop {
             let from = reading.file(&file.path).end();
@@ -132,7 +136,7 @@ impl Transcript {
     }
 
     /// Reads the thread's log as the first fleet store that holds it has it.
-    async fn shipped(&self, reading: &mut Reading, see: &mut (dyn FnMut(PromptRecord, bool) + Send)) -> Result<(), String> {
+    async fn shipped(&self, reading: &mut Reading, see: &mut (dyn FnMut(PromptRecord) + Send)) -> Result<(), String> {
         let Some((harness, thread)) = self.identity()? else { return Ok(()) };
         let key = stream_key(&harness, thread.as_str())?;
         for (_, store) in self.state.session_log_stores.get().into_iter().flatten() {
@@ -146,6 +150,16 @@ impl Transcript {
         }
         Ok(())
     }
+}
+
+/// Why what `launch`'s transcript does not show cannot be told from what it does not say, where its
+/// harness is one whose transcript tells of prompts: it ran a version whose log is not recorded.
+pub(super) fn unconfirmable(launch: &TerminalRecord) -> Option<String> {
+    let agent = launch.agent()?;
+    flotilla_protocol::agent_choice::session_logs(&agent.adapter).filter(|logs| logs.records_prompts())?;
+    let why = CrewLaunch::terminal(launch).err()?;
+    let version = agent.version.as_deref().unwrap_or("of an unknown version");
+    Some(format!("it runs {} {version} and receipt cannot be confirmed: {why}", agent.adapter))
 }
 
 /// What a launch's transcript says of messages due to it that an earlier daemon may have typed.
@@ -163,7 +177,7 @@ pub(super) async fn typings(state: &Arc<ControllerRuntimeState>, launch: &Termin
     let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(Typings::Unknown) };
     let mut together = None;
     let read = transcript
-        .catch_up(&mut Reading::default(), &mut |record, _| {
+        .catch_up(&mut Reading::default(), &mut |record| {
             if together.is_none() {
                 together = record.joins(texts);
             }
@@ -179,6 +193,8 @@ pub(super) async fn typings(state: &Arc<ControllerRuntimeState>, launch: &Termin
 /// One turn typed into one launch, and what the launch's transcript has said of it since.
 pub(super) struct TypedPrompt {
     transcript: Result<Transcript, Waiting>,
+    /// [`unconfirmable`], of its launch.
+    pub(super) unconfirmable: Option<String>,
     text: String,
     /// Wakes delivery as the prompt's standing changes, or its last reading ends.
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -195,8 +211,9 @@ pub(super) struct TypedPrompt {
 #[derive(Default)]
 struct PromptReading {
     transcript: Reading,
-    /// When the prompt was typed: a file read whole may hold an older one of the same text.
-    typed_at: Option<DateTime<Utc>>,
+    /// For a prompt an earlier daemon typed, when the pool took it, if it says: the transcript may
+    /// hold an older one of the same text. Both times are the vessel's clock's.
+    taken_at: Option<Option<DateTime<Utc>>>,
     /// Whether the prompt was seen queued: one taken from the queue before that is another's.
     queued: bool,
 }
@@ -212,6 +229,7 @@ impl TypedPrompt {
     ) -> Option<Arc<Self>> {
         Some(Arc::new(Self {
             transcript: Transcript::of(state, launch)?,
+            unconfirmable: unconfirmable(launch),
             text: text.to_owned(),
             wake,
             reading: Default::default(),
@@ -226,34 +244,30 @@ impl TypedPrompt {
         *self.standing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether the transcript, followed up to now, holds nothing of the prompt.
+    /// Whether the transcript, followed up to now, shows the harness has nothing of the prompt.
     pub(super) fn lost(&self) -> bool {
-        self.current.load(Ordering::SeqCst) && self.standing() == Standing::Unseen
+        self.unconfirmable.is_none() && self.current.load(Ordering::SeqCst) && self.standing() == Standing::Unseen
     }
 
-    /// The turn is typed next: only what the transcript records from here on is of it.
-    pub(super) async fn typing(&self, now: DateTime<Utc>) {
+    /// The turn is typed next: only what the home's transcripts hold beyond where they end now is of
+    /// it.
+    pub(super) async fn typing(&self) -> Result<(), String> {
         let mut reading = self.reading.lock().await;
-        *reading = PromptReading { typed_at: Some(now), ..Default::default() };
-        let Ok(transcript) = &self.transcript else { return };
-        match transcript.find().await {
-            Ok(Some((_, _, file))) => {
-                reading.transcript.file = Some(ReadFile { path: file.path, line: file.len, unfinished: Vec::new(), whole: false });
-            }
-            Ok(None) => {}
-            Err(error) => {
-                debug!(session = %transcript.agent_session, %error, "the transcript could not be read as a turn was typed");
-            }
-        }
+        *reading = PromptReading::default();
+        let Ok(transcript) = &self.transcript else { return Ok(()) };
+        let Some(source) = crew_source(&transcript.state, &transcript.launch).await? else { return Ok(()) };
+        let files = transcripts(source.files.as_ref(), &source.home, source.log.files()).await.map_err(|error| error.to_string())?;
+        reading.transcript.from = files.into_iter().flatten().map(|(_, _, file)| (file.path, file.len)).collect();
+        Ok(())
     }
 
     /// The turn was typed `at` a time before, by the vessel's clock. Whether the transcript shows
     /// it lost: read to its end since then, it holds nothing of it.
     pub(super) async fn typed_before(&self, at: Option<DateTime<Utc>>) -> bool {
         let mut reading = self.reading.lock().await;
-        *reading = PromptReading { typed_at: at, ..Default::default() };
+        *reading = PromptReading { taken_at: Some(at), ..Default::default() };
         match self.catch_up(&mut reading).await {
-            Ok(read) => read && self.standing() == Standing::Unseen,
+            Ok(read) => read && self.unconfirmable.is_none() && self.standing() == Standing::Unseen,
             Err(error) => {
                 debug!(%error, "whether a turn typed before was taken up could not be read");
                 false
@@ -307,8 +321,8 @@ impl TypedPrompt {
                 return;
             }
             debug!(session = %transcript.agent_session, ?live, "an ended launch's transcript is not in its vessel; reading its shipped log");
-            let PromptReading { transcript: read, typed_at, queued } = &mut *reading;
-            if let Err(error) = transcript.shipped(read, &mut |record, whole| prompt.see(&record, whole, *typed_at, queued)).await {
+            let PromptReading { transcript: read, taken_at, queued } = &mut *reading;
+            if let Err(error) = transcript.shipped(read, &mut |record| prompt.see(&record, *taken_at, queued)).await {
                 debug!(session = %transcript.agent_session, %error, "an ended launch's shipped log could not be read");
             }
         }));
@@ -317,14 +331,14 @@ impl TypedPrompt {
 
     async fn catch_up(&self, reading: &mut PromptReading) -> Result<bool, String> {
         let transcript = self.transcript.as_ref().map_err(|why| (*why).to_owned())?;
-        let PromptReading { transcript: read, typed_at, queued } = reading;
-        transcript.catch_up(read, &mut |record, whole| self.see(&record, whole, *typed_at, queued)).await
+        let PromptReading { transcript: read, taken_at, queued } = reading;
+        transcript.catch_up(read, &mut |record| self.see(&record, *taken_at, queued)).await
     }
 
     /// Judges the prompt by `record`, and wakes delivery where that changes its standing.
-    fn see(&self, record: &PromptRecord, whole: bool, typed_at: Option<DateTime<Utc>>, queued: &mut bool) {
+    fn see(&self, record: &PromptRecord, taken_at: Option<Option<DateTime<Utc>>>, queued: &mut bool) {
         let before = self.standing();
-        let older = whole && (typed_at.is_none() || record.at < typed_at);
+        let older = taken_at.is_some_and(|taken_at| taken_at.is_none() || record.at < taken_at);
         if before == Standing::TakenUp || older || !record.is(&self.text) {
             return;
         }
@@ -364,8 +378,8 @@ async fn followed(prompt: &Weak<TypedPrompt>) -> Result<(), String> {
         let Some(prompt) = prompt.upgrade() else { return Ok(()) };
         let Ok(transcript) = &prompt.transcript else { return Ok(()) };
         let mut reading = prompt.reading.lock().await;
-        let PromptReading { transcript: read, typed_at, queued } = &mut *reading;
-        read.take(&transcript.launch, &path, at, &bytes, &mut |record, whole| prompt.see(&record, whole, *typed_at, queued));
+        let PromptReading { transcript: read, taken_at, queued } = &mut *reading;
+        read.take(&transcript.launch, &path, at, &bytes, &mut |record| prompt.see(&record, *taken_at, queued));
         at += bytes.len() as u64;
         if prompt.standing() == Standing::TakenUp {
             return Ok(());

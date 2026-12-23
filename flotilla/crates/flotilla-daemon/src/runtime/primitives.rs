@@ -50,6 +50,7 @@ use flotilla_protocol::LifecycleReading;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Sender, Subject},
     lifecycle_reads::ChangeCursor,
+    terminal_records::TerminalRecord,
     DeliveryRefusals, TerminalSessionSource,
 };
 use flotilla_schema::Timestamp;
@@ -68,7 +69,7 @@ use super::{
     session_logs::{LogEnd, Shipments},
     state::ControllerRuntimeState,
     terminal::{submit, submit_and_confirm, EngineTurn, PendingTerminalDelivery, TerminalControllerRuntime},
-    typed_prompt::{typings, Standing, TypedPrompt, Typings},
+    typed_prompt::{typings, unconfirmable, Standing, TypedPrompt, Typings},
 };
 
 /// The wait before retrying a failed pass, or reopening a failed watch.
@@ -166,6 +167,8 @@ pub(super) struct MessageDelivery {
     held: TurnHolds,
     /// The launches whose transcripts hold no turn an earlier daemon typed of the messages still due.
     untyped: BTreeSet<String>,
+    /// When it started: a message older than that may have been typed by an earlier daemon.
+    started_at: chrono::DateTime<Utc>,
     /// The turns those messages were typed in, until the agent's record confirms one (#3108).
     held_turns: Vec<InFlight>,
     /// What its passes wrote, receipts and delivers among them: a turn starts on reads at least
@@ -332,6 +335,8 @@ impl MessageDelivery {
         };
         state.daemon.crew_progress().on_turn_evidence(Arc::downgrade(&evidence));
         let logs = Arc::clone(state.session_logs.get_or_init(Arc::default));
+        // As a message records when it was admitted.
+        let started_at = to_the_millisecond(state.daemon.clock().now());
         Self {
             state,
             primitives,
@@ -350,6 +355,7 @@ impl MessageDelivery {
             refusing: None,
             held: TurnHolds::default(),
             untyped: BTreeSet::new(),
+            started_at,
             held_turns: Vec::new(),
             written: flotilla_schema::reads::Written::new(),
             holding,
@@ -1166,7 +1172,7 @@ impl MessageDelivery {
     /// Shows on each launch's observation when the turn it holds unconfirmed was submitted, and
     /// clears it once no turn is held there: the session view explains the hold (#3108).
     fn show_held_turns(&mut self) {
-        let mut held = BTreeMap::<String, chrono::DateTime<Utc>>::new();
+        let mut held = BTreeMap::<String, (chrono::DateTime<Utc>, Option<String>)>::new();
         // A transcript's line follows its turn's typing by a moment, which is not yet a hold to show.
         let shown = self.state.daemon.clock().now() - DELIVERY_CONFIRMATION_GRACE;
         for turn in self
@@ -1175,7 +1181,8 @@ impl MessageDelivery {
             .filter(|turn| !turn.confirmed && !turn.waiting && (turn.prompt.is_none() || turn.submitted_at <= shown))
             .filter(|turn| turn.members.iter().any(|message| self.held.is_held(message)))
         {
-            let since = held.entry(turn.consumer.id.to_string()).or_insert(turn.submitted_at);
+            let why = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable.clone());
+            let (since, _) = held.entry(turn.consumer.id.to_string()).or_insert((turn.submitted_at, why));
             *since = (*since).min(turn.submitted_at);
         }
         let reads = self.state.daemon.lifecycle_reads();
@@ -1190,13 +1197,19 @@ impl MessageDelivery {
         // is observed again only while its turn is held: clearing the hold forgets it again.
         for launch in self.showing_held.iter().filter(|launch| !held.contains_key(*launch)) {
             let observations = terminals.observations();
-            observations.amend(launch, |observation| observation.delivery_unconfirmed_since = None);
+            observations.amend(launch, |observation| {
+                observation.delivery_unconfirmed_since = None;
+                observation.delivery_unconfirmable = None;
+            });
             if observations.get(launch).is_some_and(|observation| observation == Default::default()) {
                 observations.forget(launch);
             }
         }
-        for (launch, since) in &held {
-            terminals.observations().update(launch, |observation| observation.delivery_unconfirmed_since = Some(*since));
+        for (launch, (since, why)) in &held {
+            terminals.observations().update(launch, |observation| {
+                observation.delivery_unconfirmed_since = Some(*since);
+                observation.delivery_unconfirmable.clone_from(why);
+            });
         }
         self.showing_held = held.into_keys().collect();
     }
@@ -1298,7 +1311,8 @@ impl MessageDelivery {
 
     /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession
     /// can still take a receipt (#5189): one it took up is received, and one it did not is held no
-    /// longer, so its messages go to the next launch, as do those of one it took up whose log never
+    /// longer, so its messages go to the next launch, unless its launch's transcript cannot tell that
+    /// ([`Self::close_unconfirmed`]), as do those of one it took up whose log never
     /// closed: the next launch may not find them there. A turn stays held only while its transcript
     /// is read to its end, or when its evidence could not be read or its receipt not written: that is
     /// tried again before the session ends. Whether it freed any.
@@ -1315,7 +1329,18 @@ impl MessageDelivery {
                 self.held_turns.push(turn);
                 continue;
             }
+            let unconfirmable = turn.prompt.as_ref().and_then(|prompt| prompt.unconfirmable.clone());
+            // A log that is never shipped never closes.
+            let unclosed = unclosed && unconfirmable.is_none();
             let took_up = if turn.confirmed { Ok(true) } else { self.took_up(&turn).map(|took_up| took_up && !unclosed) };
+            if let (Ok(false), Some(why)) = (&took_up, &unconfirmable) {
+                turn.members = self.close_unconfirmed(launch, why, std::mem::take(&mut turn.members)).await;
+                if !turn.members.is_empty() {
+                    self.held.hold_open(turn.members.iter().cloned());
+                    self.held_turns.push(turn);
+                }
+                continue;
+            }
             match took_up {
                 Ok(true) => self.record_turn(turn).await,
                 Ok(false) => {
@@ -1331,6 +1356,64 @@ impl MessageDelivery {
         }
         self.watch_evidence();
         freed
+    }
+
+    /// Closes `messages`, typed into `launch` and not known to be taken up, as unconfirmed for `why`:
+    /// no launch is typed them again, and a person is told, who can look and send them again. Those
+    /// that could not be closed.
+    async fn close_unconfirmed(&mut self, launch: &str, why: &str, messages: Vec<String>) -> Vec<String> {
+        let mut open = Vec::new();
+        for message in messages {
+            match self.primitives.close_unconfirmed(&self.namespace, &message, &format!("it was typed into {launch}; {why}")).await {
+                Ok(()) => self.held.release(&message),
+                Err(error) => {
+                    warn!(message_id = %message, %launch, %error, "a message whose receipt cannot be confirmed was not closed; that is tried again");
+                    open.push(message);
+                }
+            }
+        }
+        open
+    }
+
+    /// The launch an earlier daemon may have typed a message to `holder` admitted at `admitted` into,
+    /// and why that launch cannot confirm it: `holder`'s own, or an earlier one of its crew.
+    fn doubted(&self, holder: &TerminalRecord, admitted: chrono::DateTime<Utc>, own: bool) -> Result<Option<(String, String)>, String> {
+        if admitted >= self.started_at {
+            return Ok(None);
+        }
+        if own {
+            let why = unconfirmable(holder).filter(|_| holder.requested_at < self.started_at);
+            return Ok(why.map(|why| (holder.name.clone(), why)));
+        }
+        let Some(session) = &holder.agent_session else { return Ok(None) };
+        let reads = self.state.daemon.lifecycle_reads();
+        for earlier in self.primitives.crewmates(session)? {
+            let Some(launch) = reads.terminals()?.get(&earlier, None)? else { continue };
+            let ran = launch.requested_at < holder.requested_at && launch.ended_at().is_some_and(|ended| admitted < ended);
+            if let Some(why) = unconfirmable(&launch).filter(|_| ran) {
+                return Ok(Some((launch.name, why)));
+            }
+        }
+        Ok(None)
+    }
+
+    /// Closes those of the due `messages`, each with when it was admitted, that an earlier daemon
+    /// may have typed into a launch that cannot confirm them: which it closed.
+    async fn close_doubted(
+        &self,
+        holder: &TerminalRecord,
+        own: bool,
+        messages: &[(String, chrono::DateTime<Utc>)],
+    ) -> Result<BTreeSet<String>, String> {
+        let mut closed = BTreeSet::new();
+        for (message, admitted) in messages {
+            if let Some((launch, why)) = self.doubted(holder, *admitted, own)? {
+                let detail = format!("it may have been typed into {launch} before the daemon restarted; {why}");
+                self.primitives.close_unconfirmed(&self.namespace, message, &detail).await?;
+                closed.insert(message.clone());
+            }
+        }
+        Ok(closed)
     }
 
     /// A due operator or supervisor turn supersedes this session's held
@@ -1436,11 +1519,16 @@ impl MessageDelivery {
                     loaded.push((message, resource));
                 }
             }
+            if let HeldLaunch::Terminal { launch, .. } = &holder.launch {
+                let closed = self.close_doubted(launch, false, &admitted(&loaded)).await?;
+                loaded.retain(|(message, _)| !closed.contains(message));
+            }
             let headers = self.headers(&loaded, &roles, &mut records).await?;
             Ok::<_, String>((roles, loaded, headers))
         }
         .instrument(info_span!("message_delivery.frame"))
         .await?;
+        let admitted = admitted(&loaded);
         let mut members = Vec::new();
         let mut texts = Vec::new();
         let mut due = Vec::new();
@@ -1467,10 +1555,19 @@ impl MessageDelivery {
                         texts = together.iter().map(|index| texts[*index].clone()).collect();
                         due.retain(|(message, _)| members.contains(message));
                     }
-                    Typings::None => untyped = Some(launch.name.clone()),
-                    Typings::Unknown => {}
+                    none => {
+                        let closed = self.close_doubted(launch, true, &admitted).await?;
+                        let mut kept = members.iter().map(|message| !closed.contains(message));
+                        texts.retain(|_| kept.next().expect("a text for each member"));
+                        members.retain(|message| !closed.contains(message));
+                        due.retain(|(message, _)| !closed.contains(message));
+                        untyped = matches!(none, Typings::None).then(|| launch.name.clone());
+                    }
                 }
             }
+        }
+        if members.is_empty() {
+            return Ok(None);
         }
         let channel = async {
             Ok::<_, String>(match &holder.launch {
@@ -1598,6 +1695,16 @@ pub(super) fn turn_key(members: &[String]) -> String {
     format!("turn:{:x}", digest.finalize())
 }
 
+/// `at` as the store keeps a time.
+fn to_the_millisecond(at: chrono::DateTime<Utc>) -> chrono::DateTime<Utc> {
+    chrono::DateTime::from_timestamp_millis(at.timestamp_millis()).unwrap_or(at)
+}
+
+/// Each of `messages`, with when it was admitted: a pending message's state is as old as it is.
+fn admitted(messages: &[(String, Resource<Message>)]) -> Vec<(String, chrono::DateTime<Utc>)> {
+    messages.iter().map(|(message, resource)| (message.clone(), flotilla_engine_messages::view::since(resource))).collect()
+}
+
 /// A turn to type.
 pub(super) struct Typed<'a> {
     pub(super) text: &'a str,
@@ -1627,7 +1734,7 @@ pub(super) async fn type_turn(
 ) -> Result<TerminalDeliveryOutcome, String> {
     let Typed { text, messages, prompt } = turn;
     if let Some(prompt) = prompt {
-        prompt.typing(now).await;
+        prompt.typing().await?;
     }
     let identity = turn_key(messages);
     let mut key = identity.clone();

@@ -306,7 +306,7 @@ impl TerminalRecord {
                 started_at: self.started_at(),
                 stopped_at: self.ended_at(),
                 inner_command_status: self.exited().then_some(crate::InnerCommandStatus::Exited),
-                message: self.reading.reason().filter(|_| !self.is_running()),
+                message: if self.is_running() { observation.delivery_unconfirmable } else { self.reading.reason() },
                 crew: self.agent().map(|agent| CrewSessionStatus {
                     id: self.name.clone(),
                     adapter: agent.adapter.clone(),
@@ -433,6 +433,8 @@ pub struct TerminalObservation {
     pub daemon_unreachable: Option<String>,
     /// When the turn this home typed and holds unconfirmed was submitted (#3108).
     pub delivery_unconfirmed_since: Option<DateTime<Utc>>,
+    /// Why that turn's receipt cannot be confirmed at all, when it cannot.
+    pub delivery_unconfirmable: Option<String>,
     /// The turns this home offered in a row that the terminal refused untyped (#4795).
     pub delivery_refusals: Option<crate::DeliveryRefusals>,
 }
