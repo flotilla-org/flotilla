@@ -31,7 +31,7 @@ use super::ConvoyCommands;
 use crate::children::{report_text, ArtifactBodies, ChildState, QuestionMessages, REPORT_INLINE_LIMIT};
 
 /// How long a wait waits when it names no timeout.
-const DEFAULT_WAIT: Duration = Duration::from_secs(60);
+const DEFAULT_WAIT: Duration = Duration::from_secs(50);
 /// The longest a wait waits: past it, the caller calls again.
 const LONGEST_WAIT: Duration = Duration::from_secs(180);
 
@@ -45,7 +45,7 @@ pub struct WaitReads {
     pub questions: Arc<dyn QuestionMessages>,
 }
 
-/// Waits for the convoys named, at most `timeout` (default 60 seconds, at most 180), and answers
+/// Waits for the convoys named, at most `timeout` (default 50 seconds, at most 180), and answers
 /// with each one's phase, the unanswered question it asks, why its placement is refused, why it
 /// failed, and its kept report inline up to 16 KiB. It answers early when one of them has ended,
 /// asks a question or changes. A convoy whose home does not answer is answered from the copy held
@@ -54,7 +54,7 @@ pub struct WaitReads {
 #[verb(name = "convoy.wait", subject = "convoy", effect = "read", idempotent, set, here, crew(own, started, supervised))]
 pub(super) struct Wait {
     /// How long to wait at most: a duration such as `90s`, `2m` or `1m 30s`, or a plain number of
-    /// seconds; 60 seconds unless given. One wait is never longer than 180 seconds: a longer
+    /// seconds; 50 seconds unless given. One wait is never longer than 180 seconds: a longer
     /// timeout is cut to that, and the answer's `timeout_cut` says so. Call again to keep waiting.
     // Text, as the CLI sends every parameter and the verb route does not convert it to a declared
     // type.

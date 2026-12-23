@@ -169,6 +169,7 @@ async fn a_wait_answers_at_the_childs_landing_with_its_report() {
 
 // Behaviour (#4969): a wait on a convoy that asks a question answers at once with it; a wait on
 // a convoy that does not change answers at its timeout with where the convoy stands, without error.
+// One that names no timeout answers within the 60 seconds a harness commonly gives a tool call.
 #[tokio::test(start_paused = true)]
 async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
     let fleet = fleet().await;
@@ -201,6 +202,11 @@ async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
     let answer = timed_out.expect("a wait that ran to its timeout");
     assert!(answer["error"].is_null() && answer["question"].is_null(), "the current state, without error: {answer}");
     assert!(!["Landed", "Failed", "Abandoned"].contains(&answer["phase"].as_str().unwrap_or_default()), "{answer}");
+
+    let quiet = [quiet.as_str()];
+    let unnamed = invoke_verb_on(&fleet.socket, "convoy.wait", &quiet, json!({}));
+    let (status, answer) = tokio::time::timeout(Duration::from_secs(55), unnamed).await.expect("answered with time to spare");
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "{answer}");
 }
 
 // Behaviour (#5060): an outside caller answers a started convoy's question with `message.answer`
@@ -417,4 +423,56 @@ async fn a_wait_that_answers_failed_says_why() {
         let why = answer["message"].as_str().unwrap_or_default();
         assert!(why.contains("dummy vendor refuses to provision"), "the reason its work failed: {answer}");
     }
+}
+
+// Behaviour: with the MCP tools alone, a harness on the host calling as the user finds the tables
+// and a table's columns, lists its convoys and the messages waiting for the person, and answers
+// one by the address in its row, unchanged; answered, it is listed no more.
+#[tokio::test(start_paused = true)]
+async fn an_outside_harness_lists_its_messages_and_answers_one_through_mcp() {
+    use flotilla_mcp::{
+        daemon::SocketVerbs,
+        server::{Caller, Server},
+        tools::Context,
+    };
+    let fleet = fleet().await;
+    let asking = fleet.start("asking", "reporter ask=Which-file?").await;
+    let server = Server::new(SocketVerbs::new(fleet.socket.clone(), Default::default()), Context::default(), Caller::User);
+    let call = async |tool: &str, arguments: Value| {
+        let params = json!({"name": tool, "arguments": arguments});
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params}).to_string();
+        let answer = server.answer(&line).await.expect("answered");
+        assert_eq!(answer["result"]["isError"], json!(false), "{tool} {arguments}: {answer}");
+        answer["result"]["structuredContent"].clone()
+    };
+
+    let listed = call("table_read", json!({})).await;
+    let tables = listed["kinds"].as_array().expect("kinds").iter().flat_map(|kind| kind["tables"].as_array().expect("tables"));
+    let tables = tables.collect::<Vec<_>>();
+    assert!(tables.contains(&&json!("message")) && tables.contains(&&json!("convoys")), "{listed}");
+    let described = call("table_read", json!({"table": "message", "describe": true})).await;
+    let field = |name: &str| described["fields"].as_array().expect("fields").iter().find(|field| field["name"] == name).cloned();
+    assert_eq!(field("inbox").expect("an inbox column")["type"], "address", "{described}");
+
+    let convoys = call("table_read", json!({"table": "convoys", "columns": ["address", "status.phase"]})).await;
+    assert!(convoys["rows"].as_array().expect("rows").iter().any(|row| row["address"] == json!(asking)), "{asking}: {convoys}");
+
+    let inbox = "fleet:lab/role:operator";
+    let open = json!({
+        "table": "message",
+        "where": ["state == \"Pending\"", format!("inbox == \"{inbox}\"")],
+        "columns": ["address", "sender", "body"],
+    });
+    fleet
+        .fleet
+        .wait_row("the child's question told to the person", "message", &format!("inbox == \"{inbox}\""), |row| row["state"] == "Pending")
+        .await;
+    let messages = call("table_read", open.clone()).await;
+    assert_eq!(messages["more"], json!(false), "{messages}");
+    let [message] = messages["rows"].as_array().expect("rows").as_slice() else { panic!("one open message: {messages}") };
+    assert!(message["body"]["tx"].as_str().is_some_and(|body| body.contains("Which file?")), "{message}");
+    let answered = call("message_answer", json!({"subject": message["address"], "text": "Look in main.rs."})).await;
+    assert!(answered["outcomes"][0]["result"]["reply"].is_string(), "{answered}");
+    let left = call("table_read", open).await;
+    assert_eq!(left["rows"], json!([]), "answered, it waits no more");
 }
