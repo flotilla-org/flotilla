@@ -210,6 +210,7 @@ impl Column {
 /// What a source did with a message.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[allow(clippy::large_enum_variant)]
 pub enum Received {
     /// Applied: the Grid needs these Change Notices, in order.
     Applied(Vec<(Axis, ChangeNotice)>),
@@ -380,6 +381,16 @@ pub struct DescribedSource {
 enum RelationRead {
     Marked(Relation),
     Key(usize),
+}
+
+/// What a verb runs on for one row ([`DescribedSource::verb_target`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VerbTarget {
+    pub address: String,
+    /// It is something else the row is about, not its own subject.
+    pub about: bool,
+    /// The parameters the row gives the verb, by name.
+    pub fills: Vec<(String, String)>,
 }
 
 /// A verb's run waiting on its subjects' outcomes.
@@ -824,7 +835,8 @@ impl DescribedSource {
     /// `view`, else of its kind's root table in `listing` (which names
     /// kinds capitalised, `Convoy` for `convoy`), within this
     /// source's namespace and narrowed by its `where_` as a scope clause,
-    /// [`ROW_SUBJECT`] bound to its `subject`, in this source's zone.
+    /// [`ROW_SUBJECT`] bound to what its action runs on, its `subject` or
+    /// what that row is about, in this source's zone.
     /// `None` when there is no such table, or the clause names
     /// [`ROW_SUBJECT`] and `pick` has no subject.
     pub fn picker(&self, pick: &PickSubject, listing: &Listing) -> Option<DescribedSource> {
@@ -838,7 +850,11 @@ impl DescribedSource {
             scope = scope.with_where(clause);
         }
         if pick.needs_subject() {
-            scope = scope.with_binding(ROW_SUBJECT, pick.subject.as_deref()?);
+            let own = pick.subject.as_deref()?;
+            let row = (self.row_keys.iter()).find(|&&row| self.row_subject(row) == Some(own));
+            let target = row.and_then(|&row| self.verb_target(row, &pick.action));
+            let subject = target.map_or_else(|| own.to_owned(), |target| target.address);
+            scope = scope.with_binding(ROW_SUBJECT, &subject);
         }
         let mut source = DescribedSource::new(table, scope);
         source.zone = self.zone.clone();
@@ -854,11 +870,60 @@ impl DescribedSource {
         self.raw[*self.row_at.get(&row)?].get(field)?.as_str()
     }
 
-    /// Runs verb `action` on the subjects of `rows` with `values`, as
-    /// `ActionInvoked` asks: an `InvokeVerb` request for the host, a new
-    /// invocation id each time. A verb that writes marks each of its
-    /// targets Pending until its subject's outcome comes. A row with no
-    /// subject is left out, and with none left nothing is sent. `false`
+    /// What verb `name` runs on for row `row`: its own subject where that is
+    /// of the verb's kind, else the first of what the schema's `about` says
+    /// the row is about that is. `None` where the row has neither, or lacks
+    /// a parameter it should give that the verb requires.
+    pub fn verb_target(&self, row: Key, name: &str) -> Option<VerbTarget> {
+        let verbs = self.verbs.as_ref()?;
+        verbs.read(|catalogue, _| {
+            let verb = catalogue.verb(name)?;
+            self.target(catalogue, verb, row)
+        })?
+    }
+
+    fn target(
+        &self,
+        catalogue: &rigging_verbs::Catalogue,
+        verb: &rigging_verbs::Verb,
+        row: Key,
+    ) -> Option<VerbTarget> {
+        if self.row_subject_kind(row) == Some(verb.subject.as_str()) {
+            return Some(VerbTarget {
+                address: self.row_subject(row)?.to_owned(),
+                about: false,
+                fills: Vec::new(),
+            });
+        }
+        let raw = self.raw_row(row)?;
+        let text = |field: &str| raw.get(field).and_then(Wire::as_str);
+        let (about, address) = (self.schema.as_ref()?.about.iter())
+            .filter(|about| about.kind == verb.subject)
+            .find_map(|about| Some((about, text(&about.field)?)))?;
+        let mut fills = Vec::new();
+        for param in catalogue.params(&verb.name) {
+            let Some(fill) = about.fills.get(&param.name) else {
+                continue;
+            };
+            match text(&fill.field).and_then(|held| fill.read(held, address)) {
+                Some(value) => fills.push((param.name.clone(), value)),
+                None if param.required => return None,
+                None => {}
+            }
+        }
+        Some(VerbTarget {
+            address: address.to_owned(),
+            about: true,
+            fills,
+        })
+    }
+
+    /// Runs verb `action` on what `rows` give it
+    /// ([`DescribedSource::verb_target`]) with `values`, as
+    /// `ActionInvoked` asks: an `InvokeVerb` request for the host, one for
+    /// each set of parameters the rows give, a new invocation id each time. A verb that writes marks each of its
+    /// targets Pending until its subject's outcome comes. A row with nothing
+    /// for it to run on is left out, and with none left nothing is sent. `false`
     /// where `action` is no verb, for the host to run.
     pub fn invoke(
         &mut self,
@@ -873,35 +938,45 @@ impl DescribedSource {
         else {
             return false;
         };
-        let waiting: Vec<(String, Key)> = (rows.iter())
-            .filter_map(|&row| Some((self.row_subject(row)?.to_string(), row)))
-            .collect();
-        if waiting.is_empty() {
-            return true;
-        }
-        if verb.effect != rigging_verbs::Effect::Read {
-            for &(_, row) in &waiting {
-                grid.set_action_mark(row, Some(ActionMark::Pending { progress: None }));
+        // What the rows give the verb, and the subjects of those that give it.
+        type Run = (Vec<(String, String)>, Vec<(String, Key)>);
+        let mut runs: Vec<Run> = Vec::new();
+        for &row in rows {
+            let Some(target) = self.verb_target(row, action) else {
+                continue;
+            };
+            let on = (target.address, row);
+            match runs.iter_mut().find(|(fills, _)| *fills == target.fills) {
+                Some((_, waiting)) => waiting.push(on),
+                None => runs.push((target.fills, vec![on])),
             }
         }
-        let invocation = rigging_verbs::wire::new_invocation_id((self.random)());
-        let params = (values.iter())
-            .map(|(name, value)| (name.clone(), param_json(value)))
-            .collect();
-        self.requests
-            .push_back(HostRequest::InvokeVerb(VerbRequest {
-                name: verb.name.clone(),
-                invocation: invocation.clone(),
-                subjects: waiting.iter().map(|(subject, _)| subject.clone()).collect(),
-                params,
-            }));
-        self.running.push(Running {
-            invocation,
-            verb: verb.name,
-            opens: verb.result_subject.is_some(),
-            command: None,
-            waiting,
-        });
+        for (fills, waiting) in runs {
+            if verb.effect != rigging_verbs::Effect::Read {
+                for &(_, row) in &waiting {
+                    grid.set_action_mark(row, Some(ActionMark::Pending { progress: None }));
+                }
+            }
+            let invocation = rigging_verbs::wire::new_invocation_id((self.random)());
+            let given = (values.iter()).map(|(name, value)| (name.clone(), param_json(value)));
+            let params = (fills.into_iter().map(|(name, value)| (name, value.into())))
+                .chain(given)
+                .collect();
+            self.requests
+                .push_back(HostRequest::InvokeVerb(VerbRequest {
+                    name: verb.name.clone(),
+                    invocation: invocation.clone(),
+                    subjects: waiting.iter().map(|(subject, _)| subject.clone()).collect(),
+                    params,
+                }));
+            self.running.push(Running {
+                invocation,
+                verb: verb.name.clone(),
+                opens: verb.result_subject.is_some(),
+                command: None,
+                waiting,
+            });
+        }
         true
     }
 
@@ -1205,19 +1280,34 @@ impl DescribedSource {
     }
 
     /// An Invoke Row Action for each verb of the subject kind the schema
-    /// names, or of every kind where each row's is its address's.
+    /// names, or of every kind where each row's is its address's; then for
+    /// each verb of what else the rows are about, without the parameters
+    /// the row gives it.
     fn verb_actions(&self) -> Vec<RowAction> {
         let Some(verbs) = &self.verbs else {
             return Vec::new();
         };
-        let kind = self.subject().and_then(|(kind, _)| kind);
+        let own = self.subject().and_then(|(kind, _)| kind);
+        let abouts = self.schema.iter().flat_map(|schema| &schema.about);
         (verbs.read(|catalogue, kinds| {
-            let kinds =
-                kind.map_or_else(|| kinds.iter().map(String::as_str).collect(), |k| vec![k]);
-            (kinds.into_iter())
+            let kinds = own.map_or_else(|| kinds.iter().map(String::as_str).collect(), |k| vec![k]);
+            let mut actions: Vec<_> = (kinds.iter())
                 .flat_map(|kind| catalogue.verbs_for(kind))
                 .map(|verb| verb_action(catalogue, verb))
-                .collect()
+                .collect();
+            for about in abouts.filter(|about| !kinds.contains(&about.kind.as_str())) {
+                for verb in catalogue.verbs_for(&about.kind) {
+                    if actions.iter().any(|action| action.id == verb.name) {
+                        continue;
+                    }
+                    let mut action = verb_action(catalogue, verb).default_action(false);
+                    action
+                        .params
+                        .retain(|param| !about.fills.contains_key(&param.name));
+                    actions.push(action);
+                }
+            }
+            actions
         }))
         .unwrap_or_default()
     }
@@ -1918,7 +2008,8 @@ pub fn typed(field: &Field, wire: &Wire) -> Value {
             None => invalid(ValueType::DateTime),
         },
         (FieldType::Datetime, _) => invalid(ValueType::DateTime),
-        (FieldType::Object, Wire::Map(_)) | (FieldType::Array, Wire::Array(_)) => {
+        // Flotilla describes a column of any nested value as an object.
+        (FieldType::Object | FieldType::Array, Wire::Map(_) | Wire::Array(_)) => {
             Value::Nested(wire.to_json())
         }
         (FieldType::Object | FieldType::Array, _) => invalid(ValueType::Nested),
@@ -2118,7 +2209,8 @@ impl PumpSource for DescribedSource {
     /// Each presentation of the row's Facets: available if one of its
     /// routes can be reached, else greyed with the first reason the row
     /// gives; then each verb of its subject kind, greyed with the first
-    /// condition of its `when` the row fails.
+    /// condition of its `when` the row fails; then each verb of what else
+    /// it is about, whose conditions only the server can read.
     fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
         let mut actions: Vec<_> = (self.row_facet_groups(row).into_iter())
             .map(|(id, group)| {
@@ -2153,6 +2245,20 @@ impl PumpSource for DescribedSource {
                     .collect::<Vec<_>>()
             });
             actions.extend(verbs.unwrap_or_default());
+        }
+        let about = self.verbs.as_ref().and_then(|verbs| {
+            verbs.read(|catalogue, _| {
+                (self.schema.iter().flat_map(|schema| &schema.about))
+                    .flat_map(|about| catalogue.verbs_for(&about.kind))
+                    .filter(|verb| (self.target(catalogue, verb, row)).is_some_and(|on| on.about))
+                    .map(|verb| (verb.name.clone(), Availability::Available))
+                    .collect::<Vec<_>>()
+            })
+        });
+        for (name, availability) in about.unwrap_or_default() {
+            if !actions.iter().any(|(id, _)| *id == name) {
+                actions.push((name, availability));
+            }
         }
         actions
     }

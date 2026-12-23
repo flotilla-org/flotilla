@@ -5740,6 +5740,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_sidebar.c"
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
+#include "uishell/uishell_inbox.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
@@ -6481,7 +6482,7 @@ rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_Win
           //////////////////////////
           //- rjf: panel not selected? -> darken
           //
-          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused)
+          if(build_panel && !is_preview && rd_dock_host_kind_from_panel_owner(panel->address.owner) != RD_DockHostKind_Sidebar) if(panel != panel_tree.focused && !uishell_follow_shows(panel->selected_tab, panel_tree.focused->selected_tab))
           {
             // uishell: dim non-Active panels — a scrim fading the whole panel toward
             // the window background, so inactive content loses contrast and recedes
@@ -12713,7 +12714,8 @@ rd_frame(void)
                                        !ws->query_is_active &&
                                        !ws->menu_bar_focused &&
                                        !ui_text_field_focus_in(ws->ui) &&
-                                       str8_match(focused_view->string, str8_lit("terminal"), 0));
+                                       str8_match(focused_view->string, str8_lit("terminal"), 0) &&
+                                       !uishell_follow_page_has_keys(uishell_regs()->view));
       B32 terminal_claims_keyboard_input = (terminal_input_is_focused &&
                                             !(event->modifiers & WM_Modifier_Super) &&
                                             (event->kind == WM_EventKind_Press ||

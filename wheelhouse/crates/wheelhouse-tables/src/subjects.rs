@@ -30,6 +30,8 @@ pub const KEY_PARENT: &str = "subject.parent";
 pub const KEY_STATE: &str = "subject.state";
 /// The row's `badge`-role values, in the description's order.
 pub const KEY_BADGES: &str = "card.badges";
+/// The row's `inbox`-role value: the participant messages to it are sent to.
+pub const KEY_INBOX: &str = "subject.inbox";
 /// The role of the subjects a parent opens as its members.
 const AGENT_ROLE: &str = "agent";
 /// A session's states once its launch has stopped for good.
@@ -93,6 +95,7 @@ struct Read {
     subject: Option<Subject>,
     label: Option<String>,
     state: Option<String>,
+    inbox: Option<String>,
     badges: Vec<String>,
     /// A change request's readiness, from a row that observes it.
     readiness: Option<&'static str>,
@@ -377,6 +380,7 @@ impl Subjects {
             identity,
             label: subject.as_ref().and_then(|_| fields("caption").find_map(shown)),
             state: subject.as_ref().and_then(|_| fields("state").find_map(compared)),
+            inbox: subject.as_ref().and_then(|_| fields("inbox").find_map(compared)),
             badges: subject.as_ref().map(|_| fields("badge").filter_map(shown).collect()).unwrap_or_default(),
             readiness: (subject.is_some() && table.name == CHANGE_REQUESTS)
                 .then(|| readiness::of_row(|name| source.cell(key, source.column_key(name)?))),
@@ -433,6 +437,9 @@ impl Subjects {
         }
         if let Some(state) = rows.iter().find_map(|r| r.state.as_deref()) {
             facts.insert(KEY_STATE.into(), text(state));
+        }
+        if let Some(inbox) = rows.iter().find_map(|r| r.inbox.as_deref()) {
+            facts.insert(KEY_INBOX.into(), text(inbox));
         }
         for (fact, value) in rows.iter().flat_map(|r| &r.convoy) {
             facts.entry((*fact).into()).or_insert_with(|| text(value));

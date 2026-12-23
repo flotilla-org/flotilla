@@ -1,0 +1,43 @@
+# The inbox
+
+What is waiting on someone is flotilla's `inbox` table
+(`flotilla/docs/tables.md`). Wheelhouse shows it and works nothing out about
+it: which rows wait, how many there are, what each is about and what can be
+done with it all come from the table and the verbs catalogue. No message kind
+and no verb's name is in Wheelhouse.
+
+## The workspace
+
+**Open Inbox** opens a **Workspace** with two Views: the table as a list, and
+beside it a View that follows what is selected
+([following-panels.md](following-panels.md)). There is one per participant
+and window; opening it again selects it. An agent's row in the sidebar has
+**Open its inbox**, which is the same workspace over that agent's inbox.
+
+The saved link is `flotilla:/tables/inbox?…`. It names no daemon and no
+reader: `reader=to` has whoever is here filled in when the table is opened,
+so a saved workspace is right on another device.
+
+### The list
+
+A table's link can ask for the list layout (`rows=list`). Each row is two
+lines: the fields with the `badge` and `place` roles and its age, then its
+`caption`. The tabs are filters over the fields the server says can be
+filtered, so **Set aside** and **Everything** are the same rows read again.
+
+### What can be done
+
+The buttons and forms are built from the catalogue
+(`wheelhouse-tables/src/acts.rs`):
+
+- A row offers its own verbs, and the verbs of the subjects its schema says
+  it is *about*, with the parameters the row fills. A stopped crew's row so
+  offers what can be done with its convoy, with the crew filled in. That
+  is Binnacle's (`binnacle-described`'s `about.rs`) and holds for any table.
+- What needs at most one text goes under the reply box, the likeliest last.
+  **More…** has every verb, each with a form of its described parameters.
+- A verb that only reads, or that takes a set of rows, is left out: the page
+  has nowhere to show the one's answer, and one row to give the other.
+
+Whether a verb can be run on what a row is about is for the server to say;
+its refusal is shown beside the buttons, and what was typed is kept.

@@ -4,7 +4,10 @@
 // Panels that follow another panel's selection. The rules and their state
 // are the core's (docs/core/sidebar-design/following-panels.md); this
 // reports a table's selection to it, and draws the followed item's header
-// over whatever Renderer shows its content.
+// over whatever Renderer shows its content, and what can be done with it
+// under.
+
+#include "uishell/uishell_acts.c"
 
 // The least width of a View and its follower side by side, in ems: a list's
 // row and a column of text beside it.
@@ -62,6 +65,19 @@ uishell_follow_state(RD_ViewAddress view)
   return state;
 }
 
+internal B32
+uishell_follow_page_has_keys(RD_ViewAddress view)
+{
+  return uishell_store_setting(rd_cfg_from_view(view), str8_lit("follows")).size != 0 && uishell_follow_state(view)->page_has_keys;
+}
+
+internal B32
+uishell_follow_shows(RD_ViewAddress view, RD_ViewAddress followed)
+{
+  String8 key = uishell_store_setting(rd_cfg_from_view(view), str8_lit("follows"));
+  return key.size != 0 && str8_match(key, uishell_follow_slot(followed).key, 0);
+}
+
 // The View in `slot`'s workspace that follows it, or nil.
 internal RD_ViewAddress
 uishell_follow_follower(UIShell_FollowSlot *slot)
@@ -100,7 +116,8 @@ uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table)
   WheelhouseTableSelection row = {0};
   B32 some = wheelhouse_table_selection(table, &row);
   // A table can outlive the core it told.
-  if(!changed && (!some || wheelhouse_selection_known(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key)))) { return; }
+  B32 entering = some && uishell_store_setting(rd_cfg_from_view(view), str8_lit("enter")).size != 0;
+  if(!changed && !entering && (!some || wheelhouse_selection_known(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key)))) { return; }
   Temp scratch = scratch_begin(0, 0);
   WheelhouseSelection selection = {row.item, row.title, 0, row.about_count, row.text};
   if(row.about_count)
@@ -116,6 +133,12 @@ uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table)
   B32 ok = wheelhouse_select(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), some ? &selection : 0, &error);
   uishell_sidebar_result(slot.sidebar, ok, error);
   rd_view_setting_set(view, str8_lit("selected"), some ? uishell_sidebar_string(row.item) : str8_zero());
+  CFG_Node *cfg = rd_cfg_from_view(view);
+  if(some && uishell_store_setting(cfg, str8_lit("enter")).size)
+  {
+    uishell_store_drop_setting(cfg, str8_lit("enter"));
+    wheelhouse_selection_enter(slot.sidebar->core, slot.workspace, uishell_sidebar_text(slot.key), 1);
+  }
   scratch_end(scratch);
   rd_request_frame();
 }
@@ -242,7 +265,11 @@ uishell_follow_open(UIShell_FollowSlot *slot, WheelhouseFollowed *followed, RD_V
     UIShell_SidebarIntent intent = {.some = 1, .kind = WHEELHOUSE_INTENT_ACTIVATE, .entity = uishell_sidebar_card_entity_copy(scratch.arena, followed->opens)};
     char *error = 0;
     B32 ok = uishell_sidebar_intend(slot->sidebar, intent, &error);
-    uishell_sidebar_result(slot->sidebar, ok, error);
+    if(uishell_sidebar_result(slot->sidebar, ok, error))
+    {
+      UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, rd_window_from_cfg(slot->owner));
+      uishell_sidebar_effects(slot->sidebar, &split);
+    }
   }
   else
   {
@@ -262,6 +289,14 @@ uishell_follow_open(UIShell_FollowSlot *slot, WheelhouseFollowed *followed, RD_V
   scratch_end(scratch);
 }
 
+internal F32
+uishell_panel_menu_clear(RD_ViewAddress view, UI_Box *page)
+{
+  UI_Box *menu = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(rd_panel_from_view(view)), "button"));
+  B32 over = !ui_box_is_nil(menu) && menu->rect.y1 > page->rect.y0;
+  return over ? menu->rect.x0 - page->rect.x0 : dim_2f32(page->rect).x;
+}
+
 // The title, "‹ List" where the list isn't beside it, and Open. Returns its
 // height.
 internal F32
@@ -271,9 +306,7 @@ uishell_follow_header(UIShell_FollowFrame *f, UIShell_Look *l, UIShell_FollowSlo
   CFG_Node *list = rd_cfg_from_view(uishell_store_slot_view(slot->owner, uishell_sidebar_string(followed->of), RD_ViewInstance_Current));
   B32 alone = uishell_store_setting(list, str8_lit("fills_room")).size != 0, back = 0, open = 0;
   if(f->empty && !alone) { return 0; }
-  // A panel without tabs floats its menu over this corner.
-  UI_Box *menu = ui_box_from_key(ui_key_from_stringf(rd_panel_menu_key(rd_panel_from_view(view)), "button"));
-  if(!ui_box_is_nil(menu) && menu->rect.y1 > f->page->rect.y0) { x1 = Min(x1, menu->rect.x0 - f->page->rect.x0 - l->space_xs); }
+  x1 = Min(x1, uishell_panel_menu_clear(view, f->page) - l->space_xs);
   UI_Parent(f->page)
   {
     if(alone)
@@ -314,7 +347,8 @@ uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx)
   UIShell_FollowSlot slot = uishell_follow_slot(view);
   WheelhouseFollowed followed = {0};
   if(!uishell_follow_read(&slot, &followed)) { return 0; }
-  UIShell_Look look = uishell_look(), *l = &look;
+  f->look = uishell_look();
+  UIShell_Look *l = &f->look;
   Vec2F32 dim = dim_2f32(ctx->rect);
   f->state = uishell_follow_state(view);
   f->rect = ctx->rect;
@@ -323,6 +357,7 @@ uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx)
 
   UI_Key hot = f->state->focus.hot;
   f->content_has_keys = ui_key_match(hot, ui_key_zero()) || ui_key_match(hot, f->stop);
+  f->state->page_has_keys = !f->content_has_keys;
   // Built first, it draws over the content, so it has no fill.
   UI_FixedWidth(dim.x) UI_FixedHeight(dim.y) UI_Focus(f->content_has_keys ? UI_FocusKind_Off : UI_FocusKind_On)
   {
@@ -331,29 +366,50 @@ uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx)
   }
   ui_push_focus_hot(UI_FocusKind_Null);
   ui_push_focus_active(UI_FocusKind_Null);
-  F32 top = uishell_follow_header(f, l, &slot, &followed, view), bottom = dim.y;
-  Rng2F32 content = r2f32p(0, top, dim.x, Max(bottom, top + 1));
+  RD_ViewAddress list = uishell_store_slot_view(slot.owner, uishell_sidebar_string(followed.of), RD_ViewInstance_Current);
+  F32 top = uishell_follow_header(f, l, &slot, &followed, view);
+  F32 acts_h = uishell_acts_begin(&f->acts, &f->state->acts, l, f->page, &f->state->focus, slot.sidebar->core, uishell_sidebar_string(followed.item),
+                                  uishell_table_from_view(list), dim.x);
+  F32 bottom = Max(top + 1, dim.y - acts_h);
+  Rng2F32 content = r2f32p(0, top, dim.x, bottom);
   UI_Parent(f->page) UI_Rect(content)
   {
     ui_build_box_from_key(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, f->stop);
-    if(f->empty) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
+    WheelhouseTable *table = uishell_table_from_view(list);
+    if(f->empty && (table == 0 || wheelhouse_table_list_empty(table).len == 0)) UI_TextAlignment(UI_TextAlign_Center) UI_TextColor(l->muted)
     {
       ui_build_box_from_string(UI_BoxFlag_Floating|UI_BoxFlag_DrawText,
                                followed.state == WHEELHOUSE_FOLLOW_CLOSED ? str8_lit("The panel this followed is closed.") : str8_lit("Choose something from the list."));
     }
   }
+  uishell_acts_end(&f->acts, r2f32p(0, bottom, dim.x, dim.y));
   if(f->state->entered)
   {
     f->state->entered = 0;
-    uishell_page_focus(&f->state->focus, f->stop);
+    // To what one writes in, as a terminal's content keeps every key once in it.
+    uishell_page_focus(&f->state->focus, ui_key_match(f->acts.first, ui_key_zero()) ? f->stop : f->acts.first);
   }
   // A press in the content takes the keys there; it stays the content's.
   for(UI_Event *evt = 0; ui_next_event(&evt);)
   {
-    if(evt->kind == UI_EventKind_Press && evt->key == WM_Key_LeftMouseButton && contains_2f32(content, sub_2f32(evt->pos, f->page->rect.p0)))
-    { uishell_page_focus(&f->state->focus, f->stop); }
+    Vec2F32 at = sub_2f32(evt->pos, f->page->rect.p0);
+    if(evt->kind == UI_EventKind_Press && evt->key == WM_Key_LeftMouseButton && contains_2f32(content, at) && !contains_2f32(f->acts.menu, at))
+    {
+      f->state->acts.more = 0;
+      uishell_page_focus(&f->state->focus, f->stop);
+    }
   }
+  // Escape in a text box takes the keys from it before it sees the press.
+  B32 writing = !ui_key_match(f->page->default_nav_focus_next_active_key, ui_key_zero());
+  if(f->state->writing && !writing && ui_key_match(f->state->focus.next, ui_key_zero()) && f->state->focus.step == 0)
+  {
+    if(!uishell_acts_back(&f->acts)) { uishell_page_focus(&f->state->focus, f->stop); uishell_follow_leave(&slot, &followed); }
+    rd_request_frame();
+  }
+  // An arrow past the last of the page's boxes stays there.
+  if(ui_key_match(f->page->default_nav_focus_next_hot_key, ui_key_zero())) { f->page->default_nav_focus_next_hot_key = f->state->focus.hot; }
   uishell_page_end(l, f->page, &f->state->focus, 0);
+  f->state->writing = !ui_key_match(f->page->default_nav_focus_next_active_key, ui_key_zero());
 
   ctx->rect = r2f32p(0, 0, dim.x, dim_2f32(content).y);
   UI_Box *body = &ui_nil_box;
@@ -385,7 +441,7 @@ uishell_follow_end(UIShell_FollowFrame *f, WH_ViewContext *ctx)
     {
       UIShell_FollowSlot slot = uishell_follow_slot(ctx->settings.view);
       WheelhouseFollowed followed = {0};
-      if(uishell_follow_read(&slot, &followed)) { uishell_follow_leave(&slot, &followed); }
+      if(!uishell_acts_back(&f->acts) && uishell_follow_read(&slot, &followed)) { uishell_follow_leave(&slot, &followed); }
       ui_eat_event(evt);
     }
   }

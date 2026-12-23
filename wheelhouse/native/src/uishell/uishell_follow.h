@@ -6,6 +6,8 @@
 #ifndef UISHELL_FOLLOW_H
 #define UISHELL_FOLLOW_H
 
+#include "uishell/uishell_acts.h"
+
 // What a following View keeps between items: its Renderer's own state goes
 // with the item it shows.
 typedef struct UIShell_FollowState UIShell_FollowState;
@@ -17,6 +19,11 @@ struct UIShell_FollowState
   UIShell_PageFocus focus;
   // The user came in from the list: the first control gets the keys.
   B32 entered;
+  // The buttons and boxes around the content have the keys, not the content.
+  B32 page_has_keys;
+  // A text box had the keys, as of the last frame.
+  B32 writing;
+  UIShell_ActsState acts;
 };
 
 // A following View's frame: its header, and the content's place under it.
@@ -28,15 +35,24 @@ struct UIShell_FollowFrame
   UI_Box *page;
   // The page's stop for the content, which has the keys while it is there.
   UI_Key stop;
+  UIShell_Look look;
+  UIShell_Acts acts;
   B32 content_has_keys;
   // Nothing is selected: the content isn't drawn.
   B32 empty;
 };
 
+// `view`'s table, 0 where it shows none: told what came where the View wasn't
+// drawn, as behind the one that follows it (uishell_table.c).
+internal WheelhouseTable *uishell_table_from_view(RD_ViewAddress view);
+
 internal B32 uishell_follow_begin(UIShell_FollowFrame *f, WH_ViewContext *ctx);
 internal void uishell_follow_end(UIShell_FollowFrame *f, WH_ViewContext *ctx);
 // The user's own slot beside `view`, showing what it has selected.
 internal void uishell_follow_beside(RD_ViewAddress view);
+// Whether `view` shows what `followed` has selected: what one reads while the
+// keys stay in the list, so it isn't dimmed as another inactive panel is.
+internal B32 uishell_follow_shows(RD_ViewAddress view, RD_ViewAddress followed);
 // Tells the core what `view`'s table has selected, when that changed.
 internal void uishell_follow_report(RD_ViewAddress view, WheelhouseTable *table);
 // Puts the keys in the View that follows `view`, and it in front where only
@@ -45,6 +61,12 @@ internal B32 uishell_follow_enter(RD_ViewAddress view);
 // As uishell_follow_enter, only where one of the two shows: a click there
 // opens the item.
 internal void uishell_follow_clicked(RD_ViewAddress view);
+// Whether what surrounds the content `view` follows with has the keys, so a
+// terminal there gets none.
+internal B32 uishell_follow_page_has_keys(RD_ViewAddress view);
+// How far along its top `page` is clear of the menu a panel without tabs floats
+// over that corner, in the page's coordinates.
+internal F32 uishell_panel_menu_clear(RD_ViewAddress view, UI_Box *page);
 // Gives the room of a View and its follower to one of them where both don't
 // fit.
 internal void uishell_follow_make_room(UIShell_WorkspaceMount *mount, Rng2F32 area);

@@ -184,6 +184,7 @@ fn table(fields: &[(String, Kind)], primary_key: &[String]) -> Message {
             primary_key: primary_key.to_vec(),
             foreign_keys: Vec::new(),
             subject: None,
+            about: Vec::new(),
             facets: Vec::new(),
         },
         incarnation: Some("durable".into()),
@@ -194,6 +195,7 @@ fn table(fields: &[(String, Kind)], primary_key: &[String]) -> Message {
 
 /// One step of a stream.
 #[derive(Debug)]
+#[allow(clippy::large_enum_variant)]
 enum Step {
     Message(Message),
     /// The stream ends; a fresh one follows.

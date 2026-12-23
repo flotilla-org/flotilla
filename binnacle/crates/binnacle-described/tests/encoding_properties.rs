@@ -5,8 +5,9 @@
 use std::collections::BTreeMap;
 
 use binnacle_described::{
-    Endpoint, Facet, Field, ForeignKey, Message, Relation, RowsMessage, Schema, Subject,
-    TableMessage, Wire, decode_cbor_item, decode_json_line, encode_cbor_item, encode_json_line,
+    About, Endpoint, Facet, Field, Fill, ForeignKey, Message, Relation, RowsMessage, Schema,
+    Subject, TableMessage, Wire, decode_cbor_item, decode_json_line, encode_cbor_item,
+    encode_json_line,
 };
 use hegel::generators as gs;
 use hegel::{Generator, TestCase};
@@ -123,6 +124,25 @@ fn field(tc: &TestCase, name: String) -> Field {
 }
 
 #[hegel::composite]
+fn about(tc: &TestCase, names: Vec<String>) -> About {
+    let name = || gs::sampled_from(names.clone());
+    let filled = tc.draw(gs::vecs(gs::sampled_from(vec!["role", "vessel"])).max_size(2));
+    About {
+        kind: tc.draw(gs::text().min_size(1).max_size(4)),
+        field: tc.draw(name()),
+        fills: (filled.into_iter())
+            .map(|param| {
+                let fill = Fill {
+                    field: tc.draw(name()),
+                    segment: tc.draw(gs::text().min_size(1).max_size(4)),
+                };
+                (param.to_owned(), fill)
+            })
+            .collect(),
+    }
+}
+
+#[hegel::composite]
 fn message(tc: &TestCase, cbor: bool) -> Message {
     let key = || gs::vecs(scalar(cbor)).min_size(1).max_size(2);
     let sequence = || gs::optional(gs::integers::<u64>());
@@ -155,12 +175,17 @@ fn message(tc: &TestCase, cbor: bool) -> Message {
                 true => Vec::new(),
                 false => tc.draw(gs::vecs(facet(names.clone())).max_size(2)),
             };
+            let about = match names.is_empty() {
+                true => Vec::new(),
+                false => tc.draw(gs::vecs(about(names.clone())).max_size(2)),
+            };
             Message::Table(TableMessage {
                 schema: Schema {
                     fields,
                     primary_key: names.into_iter().take(1).collect(),
                     foreign_keys,
                     subject,
+                    about,
                     facets,
                 },
                 incarnation: tc.draw(gs::optional(gs::sampled_from(vec!["durable".to_owned()]))),
@@ -266,6 +291,7 @@ fn messages_are_written_under_the_wires_own_names() {
             primary_key: vec!["id".into()],
             foreign_keys: Vec::new(),
             subject: None,
+            about: Vec::new(),
             facets: Vec::new(),
         },
         incarnation: Some("durable".into()),

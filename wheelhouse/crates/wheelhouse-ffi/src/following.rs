@@ -131,6 +131,13 @@ pub unsafe extern "C" fn wheelhouse_followed(h: *mut WheelhouseCore, workspace: 
     }
 }
 
+/// What is typed for `item` and not sent, borrowed until the next call that
+/// changes the core.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_draft(h: *mut WheelhouseCore, item: Text) -> Text {
+    run(h, ptr::null_mut(), |h| Ok(Text::borrowed(h.sidebar.draft(item.borrow()?)))).unwrap_or(Text::borrowed(""))
+}
+
 /// Keep `text` as what is typed for `item`; empty drops it.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_draft_set(h: *mut WheelhouseCore, item: Text, text: Text, error_out: *mut *mut c_char) -> u32 {

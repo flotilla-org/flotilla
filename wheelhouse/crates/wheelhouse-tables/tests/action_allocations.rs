@@ -13,6 +13,7 @@ use std::time::Duration;
 use binnacle_core::{Action, Viewport};
 use binnacle_testkit::fake_tables::Step;
 use served::{convoy, convoys, server, Host};
+use wheelhouse_tables::Link;
 
 struct Counting;
 
@@ -113,4 +114,50 @@ fn a_busy_frames_cost_does_not_grow() {
     // cost one more than another; it never climbs.
     let (first, last) = busy.split_at(busy.len() / 2);
     assert!(last.iter().max() <= first.iter().max(), "a busy frame's cost grew: {busy:?}");
+}
+
+/// What a list's page and the buttons under its item read each frame.
+fn list_frame(host: &mut Host) {
+    frame(host);
+    host.table.settling();
+    host.table.poll_selection(&mut host.grid);
+    host.table.tab(&host.grid);
+    let _ = host.table.acts().buttons.len();
+}
+
+#[test]
+fn an_idle_frame_of_a_list_and_what_can_be_done_with_its_item_allocates_nothing() {
+    let fake = server(convoys());
+    let url = format!(
+        "{}/tables/convoys?namespace=flotilla&rows=list&tab=status.phase:All:&tab=status.phase:Running:Running",
+        fake.url().unwrap()
+    );
+    let mut host = Host::open_link(&Link::parse(&url).unwrap());
+    host.focus_first();
+    host.until("its item's verbs", |host| {
+        host.table.poll_selection(&mut host.grid);
+        !host.table.acts().acts.is_empty()
+    });
+    fake.push(Step::Upsert { table: "convoys".into(), row: convoy("a", "Running", "Settled") });
+    host.until("the settling change", |host| {
+        host.table.poll_selection(&mut host.grid);
+        host.table.selected().is_some_and(|item| item.text.contains("Settled"))
+    });
+    for _ in 0..3 {
+        list_frame(&mut host);
+    }
+    let idle: Vec<u64> = (0..200).map(|_| allocations(|| list_frame(&mut host))).collect();
+    assert!(idle.iter().all(|&n| n == 0), "an idle frame allocated: {idle:?}");
+    let before = host.table.revision();
+    fake.push(Step::Upsert { table: "convoys".into(), row: convoy("a", "another phase", "") });
+    let busy = loop {
+        host.wait();
+        let cost = allocations(|| list_frame(&mut host));
+        if host.table.revision() != before {
+            break cost;
+        }
+    };
+    eprintln!("a list: idle frames 0 allocations, one that took in a row {busy}");
+    let after = (0..20).map(|_| allocations(|| list_frame(&mut host))).max();
+    assert_eq!(after, Some(0), "a changed row costs one frame");
 }

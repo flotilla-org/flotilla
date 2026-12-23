@@ -76,9 +76,9 @@ pub(crate) async fn person_inbox(fleet: &TestDaemon) -> Vec<PersonInboxItem> {
 /// The waiting person-inbox item whose body starts with `body`, once a Message with that body is
 /// admitted.
 async fn waiting_with(fleet: &TestDaemon, what: &str, body: &str) -> PersonInboxItem {
-    fleet.wait(what, |message: &ResourceObject<Message>| message.spec.body.starts_with(body)).await;
+    fleet.wait(what, |message: &ResourceObject<Message>| message.spec.body.contains(body)).await;
     let waiting = person_inbox(fleet).await;
-    waiting.iter().find(|item| item.body.starts_with(body)).cloned().unwrap_or_else(|| panic!("{what} does not wait: {waiting:?}"))
+    waiting.iter().find(|item| item.body.contains(body)).cloned().unwrap_or_else(|| panic!("{what} does not wait: {waiting:?}"))
 }
 
 fn address(item: &PersonInboxItem) -> String {

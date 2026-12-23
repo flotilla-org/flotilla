@@ -1,0 +1,317 @@
+//! A list of two-line rows and what can be done with the one selected
+//! (docs/core/sidebar-design/inbox.md). The messages, their kinds and their
+//! verbs are made up: nothing here is Flotilla's.
+#[path = "support/served.rs"]
+mod served;
+
+use std::sync::mpsc;
+use std::sync::Mutex;
+use std::time::Duration;
+
+use binnacle_core::{Action, Axis, FocusStep};
+use binnacle_described::{Row, Schema, Wire};
+use binnacle_described_http::Endpoint;
+use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
+use serde_json::{json, Value as Json};
+use served::{text, verb, verbs, verbs_params, Host};
+use wheelhouse_tables::{inbox, Acting, Link, Provider};
+
+fn letter(id: &str, state: &str, day: u32) -> Row {
+    [
+        ("id", text(id)),
+        ("address", text(&format!("letter:{id}"))),
+        ("title", text(&format!("About {id}"))),
+        ("brief", text(&format!("{id} in brief"))),
+        ("kind", text("complaint")),
+        ("state", text(state)),
+        ("to", text("person:me")),
+        ("at", text(&format!("2020-01-{day:02}T00:00:00Z"))),
+        ("body", text(&format!("# {id}\n\nIt *leaks*."))),
+        ("place", text("Boathouse")),
+        ("ship", text("fleet:f/ship:s")),
+        ("sailor", text(if id == "none" { "" } else { "fleet:f/ship:s/hand:h" })),
+        ("links", Wire::Array(vec![Wire::Map([("address".to_owned(), text("fleet:f/ship:s"))].into())])),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
+fn letters(rows: Vec<Row>) -> FakeTable {
+    let schema = Schema::from_json(&json!({
+        "fields": [
+            {"name": "id", "type": "string"},
+            {"name": "address", "type": "string"},
+            {"name": "title", "type": "string", "roles": ["caption"]},
+            {"name": "brief", "type": "string", "roles": ["brief"]},
+            {"name": "kind", "type": "string", "roles": ["badge"]},
+            {"name": "state", "type": "string", "roles": ["badge"], "whereOperators": ["=="], "sortable": true},
+            {"name": "to", "type": "string", "whereOperators": ["=="]},
+            {"name": "at", "type": "datetime", "roles": ["time"], "sortable": true},
+            {"name": "body", "type": "string", "roles": ["body"]},
+            {"name": "place", "type": "string", "roles": ["place"]},
+            {"name": "ship", "type": "string"},
+            {"name": "sailor", "type": "string"},
+            {"name": "links", "type": "object", "roles": ["links"]},
+        ],
+        "primaryKey": ["id"],
+        "about": [{"kind": "ship", "field": "ship", "fills": {"hand": {"field": "sailor", "segment": "hand"}}}],
+    }))
+    .unwrap();
+    FakeTable::new("letters", schema).with_rows(rows).with_subject("letter", "address")
+}
+
+fn param(verb: &str, name: &str, label: &str, ty: &str, required: bool, options: Option<&[&str]>) -> Row {
+    [
+        ("verb", text(verb)),
+        ("name", text(name)),
+        ("label", text(label)),
+        ("type", text(ty)),
+        ("required", Wire::Bool(required)),
+        ("options", options.map_or(Wire::Null, |options| Wire::Array(options.iter().map(|option| text(option)).collect()))),
+    ]
+    .map(|(name, value)| (name.to_owned(), value))
+    .into()
+}
+
+fn serve(rows: Vec<Row>) -> Running {
+    fake(rows).start().expect("the fake starts")
+}
+
+fn fake(rows: Vec<Row>) -> FakeTables {
+    let mut scuttle = verb("ship.scuttle", "ship", "Scuttle", "destructive");
+    scuttle.insert("confirm".into(), text("Really?"));
+    let verbs = verbs().with_rows(vec![
+        verb("letter.bin", "letter", "Bin", "write"),
+        verb("letter.reply", "letter", "Reply", "write"),
+        verb("letter.weigh", "letter", "Weigh", "read"),
+        verb("ship.berth", "ship", "Berth", "write"),
+        verb("ship.order", "ship", "Order", "write"),
+        verb("ship.paint", "ship", "Paint", "write"),
+        scuttle,
+    ]);
+    let params = verbs_params().with_rows(vec![
+        param("letter.reply", "words", "What to say", "text", true, None),
+        param("ship.berth", "length", "Length", "integer", true, None),
+        param("ship.berth", "covered", "Covered", "bool", false, None),
+        param("ship.order", "hand", "Hand", "string", true, None),
+        param("ship.order", "to", "To", "enum", true, Some(&["row", "rest"])),
+        param("ship.order", "words", "Orders", "text", false, None),
+    ]);
+    let done = |request: &Request| {
+        let run: Json = serde_json::from_slice(&request.body).unwrap();
+        let outcomes = json!([{"subject": run["subjects"][0], "status": "done"}]);
+        (200, serde_json::to_vec(&json!({"invocation": run["invocation"], "outcomes": outcomes})).unwrap())
+    };
+    FakeTables::new()
+        .table(letters(rows))
+        .table(verbs)
+        .table(params)
+        .heartbeat(Duration::from_secs(3600))
+        .route("GET", "/", |_| (200, br#"{"person":"person:me"}"#.to_vec()))
+        .route("POST", "/verbs/letter.reply", done)
+        .route("POST", "/verbs/ship.order", done)
+        .route("POST", "/verbs/ship.berth", done)
+}
+
+const TABS: &str = "rows=list&sort=state,-at&tab=state:To%20do:open&tab=state:All:&tab=state:Over:shut";
+
+fn open(fake: &Running) -> Host {
+    let url = format!("{}/tables/letters?namespace=flotilla&{TABS}", fake.url().unwrap());
+    Host::open_link(&Link::parse(&url).unwrap())
+}
+
+/// Each row's two lines, in the order shown.
+fn rows(host: &mut Host) -> Vec<(String, String)> {
+    let shown: Vec<_> = host.grid.snapshot().strip(Axis::Rows).iter().filter_map(|row| Some((row.key?, row.position))).collect();
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let cols: Vec<_> = host.grid.snapshot().strip(Axis::Cols).iter().filter_map(|col| col.key).collect();
+    assert_eq!(cols.len(), 1, "a list has one column");
+    shown.iter().map(|&(row, at)| (host.table.header(Axis::Rows, row, at), host.table.cell(row, cols[0]).text)).collect()
+}
+
+fn titles(host: &mut Host) -> Vec<String> {
+    rows(host).into_iter().map(|(_, title)| title).collect()
+}
+
+/// `serve` of one letter, selected, its verbs read.
+fn selected(id: &str) -> (Running, Host) {
+    let fake = serve(vec![letter(id, "open", 1)]);
+    let mut host = open(&fake);
+    host.table.select(&format!("letter:{id}"));
+    host.until("the letter", |h| h.table.poll_selection(&mut h.grid));
+    host.until("its verbs and what they ask", |h| h.table.acts().acts.iter().any(|act| !act.fields.is_empty()));
+    (fake, host)
+}
+
+fn posted(host: &mut Host, fake: &Running) -> (String, Json, Json) {
+    host.until("the answer", |h| h.table.acting(&mut h.grid) == Acting::Idle);
+    let requests = fake.requests();
+    let run = requests.iter().rfind(|request| request.method == "POST").expect("a verb ran");
+    let body: Json = serde_json::from_slice(&run.body).unwrap();
+    (run.path().to_owned(), body["subjects"].clone(), body["params"].clone())
+}
+
+#[test]
+fn a_list_shows_two_lines_of_each_row_a_tab_keeps() {
+    let fake = serve(vec![letter("a", "open", 1), letter("b", "shut", 2), letter("c", "open", 3)]);
+    let mut host = open(&fake);
+    host.until("the rows", |h| rows(h).len() == 2);
+    assert_eq!(host.table.tab(&host.grid), Some(0));
+    let shown = rows(&mut host);
+    assert_eq!(shown.iter().map(|(_, title)| title.as_str()).collect::<Vec<_>>(), ["About c", "About a"]);
+    let (lead, trail) = shown[0].0.split_once('\t').unwrap();
+    assert_eq!(lead, "Complaint · Boathouse", "every row of the tab is open");
+    assert!(!trail.is_empty());
+
+    host.table.set_tab(&mut host.grid, 1);
+    host.until("every row", |h| rows(h).len() == 3);
+    assert_eq!(host.table.tab(&host.grid), Some(1));
+    assert_eq!(titles(&mut host), ["About c", "About a", "About b"]);
+    assert!(rows(&mut host)[2].0.starts_with("Complaint · Shut · Boathouse\t"), "{:?}", rows(&mut host));
+}
+
+#[test]
+fn an_item_is_its_body_and_what_its_row_links_to() {
+    let (_fake, host) = selected("a");
+    let item = host.table.selected().unwrap();
+    assert_eq!(item.text, "# a\n\nIt *leaks*.");
+    assert_eq!(item.about, [("ship".to_owned(), "fleet:f/ship:s".to_owned())]);
+}
+
+#[test]
+fn what_fits_under_a_text_box_is_a_button() {
+    let (_fake, mut host) = selected("a");
+    let acts = host.table.acts().clone();
+    let verbs: Vec<_> = acts.acts.iter().map(|act| act.label.as_str()).collect();
+    assert_eq!(verbs, ["Bin", "Reply", "Berth", "Order", "Paint", "Scuttle"], "a read has nowhere to answer");
+    let buttons: Vec<_> = acts.buttons.iter().map(|button| (button.label.as_str(), button.needs_text)).collect();
+    assert_eq!(buttons, [("Bin", false), ("Reply", true), ("Rest", false), ("Row", false)]);
+    assert_eq!(acts.text.as_deref(), Some("Orders"));
+    assert_eq!(acts.acts[5].confirm, "Really?");
+
+    // What names no hand for the order can't be ordered.
+    let (_fake, mut host) = selected("none");
+    let labels: Vec<_> = host.table.acts().buttons.iter().map(|button| button.label.clone()).collect();
+    assert_eq!(labels, ["Bin", "Reply"]);
+}
+
+#[hegel::test(test_cases = 6)]
+fn a_button_sends_the_text_and_what_the_row_gives(tc: hegel::TestCase) {
+    let (fake, mut host) = selected("a");
+    let (button, words) = (tc.draw(hegel::generators::sampled_from(vec![1, 2, 3])), "Now\nplease");
+    assert!(host.table.press(&mut host.grid, 1, " ").is_err(), "a reply needs words");
+    host.table.press(&mut host.grid, button, words).unwrap();
+    assert_eq!(host.table.acting(&mut host.grid), Acting::Pending);
+    let to = if button == 2 { "rest" } else { "row" };
+    let expected = match button {
+        1 => ("/verbs/letter.reply", json!(["letter:a"]), json!({"words": words})),
+        _ => ("/verbs/ship.order", json!(["fleet:f/ship:s"]), json!({"hand": "h", "to": to, "words": words})),
+    };
+    let (path, subjects, params) = posted(&mut host, &fake);
+    assert_eq!((path.as_str(), subjects, params), expected);
+}
+
+#[test]
+fn a_form_sends_each_field_as_its_type() {
+    let (fake, mut host) = selected("a");
+    let refused = |host: &mut Host, given: [&str; 2]| host.table.run_act(&mut host.grid, 2, &given).unwrap_err();
+    let names: Vec<_> = host.table.acts().acts[2].fields.iter().map(|field| field.name.clone()).collect();
+    assert_eq!(names, ["covered", "length"]);
+    assert_eq!(refused(&mut host, ["", ""]), "Length is needed");
+    assert_eq!(refused(&mut host, ["", "long"]), "Length is not a number");
+    host.table.run_act(&mut host.grid, 2, &["true", "12"]).unwrap();
+    assert_eq!(posted(&mut host, &fake).2, json!({"covered": true, "length": 12}));
+}
+
+#[test]
+fn a_failed_act_says_why() {
+    let (_fake, mut host) = selected("a");
+    // No route answers it.
+    host.table.press(&mut host.grid, 0, "").unwrap();
+    host.until("the failure", |h| matches!(h.table.acting(&mut h.grid), Acting::Failed(why) if !why.is_empty()));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_that_names_no_server_waits_for_who_is_reading() {
+    let theirs = Row::from([("to".to_owned(), text("person:them"))]);
+    let theirs = letter("theirs", "open", 2).into_iter().chain(theirs).collect();
+    let dir = std::env::temp_dir().join(format!("wh-inbox-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let socket = dir.join("flotilla.sock");
+    let _fake = fake(vec![letter("a", "open", 1), theirs]).unix(&socket).start().expect("the fake starts");
+    let (wake, woken) = mpsc::channel();
+    let wake = Mutex::new(wake);
+    let mut provider = Provider::start(Endpoint::Unix(socket), Box::new(move || wake.lock().unwrap().send(()).unwrap_or(()))).unwrap();
+    let link = "flotilla:/tables/letters?namespace=flotilla&rows=list&reader=to";
+    assert!(Link::parse(link).is_none() && provider.link(link).is_none());
+    while provider.link(link).is_none() {
+        woken.recv_timeout(Duration::from_secs(10)).expect("who is reading");
+        provider.poll();
+    }
+    let mut host = Host::open_link(&provider.link(link).unwrap());
+    host.until("the rows", |h| !rows(h).is_empty());
+    assert_eq!(titles(&mut host), ["About a"]);
+    assert!(provider.link("http://127.0.0.1:1/tables/letters").is_none(), "one that names its server is read there");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[hegel::test]
+fn an_inbox_is_the_readers_or_a_named_participants(tc: hegel::TestCase) {
+    let endpoint = Endpoint::Tcp("http://h:1".into());
+    let name = tc.draw(hegel::generators::text());
+    let own = Link::subscribed(&inbox::link(""), &endpoint, &name).unwrap();
+    let to = format!("to == {}", json!(name));
+    assert_eq!((own.table.as_str(), own.wheres.as_slice()), ("inbox", [to.clone()].as_slice()));
+    if !name.is_empty() {
+        let theirs = Link::subscribed(&inbox::link(&name), &endpoint, "person:other").unwrap();
+        assert_eq!(theirs.wheres, [to]);
+        assert_eq!(theirs.list.unwrap().tabs.len(), own.list.unwrap().tabs.len());
+    }
+}
+
+#[test]
+fn moving_down_the_list_selects_the_next() {
+    let fake = serve(vec![letter("a", "open", 2), letter("b", "open", 1)]);
+    let mut host = open(&fake);
+    host.table.select("letter:a");
+    host.until("the first", |h| h.table.poll_selection(&mut h.grid));
+    host.grid.action(Action::MoveFocus { axis: Axis::Rows, by: FocusStep::Item, forward: true, extend: false });
+    host.until("the next", |h| h.table.poll_selection(&mut h.grid));
+    assert_eq!(host.table.selected().unwrap().title, "About b");
+    fake.push(Step::Delete { table: "letters".into(), key: vec![text("a")] });
+    host.until("one row", |h| rows(h).len() == 1);
+    assert!(!host.table.poll_selection(&mut host.grid), "another's leaving changes nothing");
+}
+
+#[test]
+fn a_tab_without_the_item_shows_none() {
+    let (_fake, mut host) = selected("a");
+    let away = host.table.as_list().unwrap().tabs.iter().position(|tab| tab.value.as_deref() == Some("shut")).unwrap();
+    host.table.set_tab(&mut host.grid, away);
+    host.until("nothing", |h| h.table.poll_selection(&mut h.grid));
+    assert!(host.table.selected().is_none() && rows(&mut host).is_empty());
+}
+
+#[test]
+fn an_item_can_be_selected_by_its_address_one_after_another() {
+    let fake = serve(vec![letter("a", "open", 1), letter("b", "open", 3), letter("c", "open", 2)]);
+    let mut host = open(&fake);
+    for id in ["c", "a"] {
+        let address = format!("letter:{id}");
+        host.table.select(&address);
+        host.table.set_tab(&mut host.grid, 0);
+        host.until("the item", |h| {
+            h.table.poll_selection(&mut h.grid);
+            h.table.selected().is_some_and(|item| item.address == address)
+        });
+    }
+}
+
+#[test]
+fn a_crew_members_session_has_an_inbox() {
+    assert!(inbox::has_one("session", "host:h/convoy:c%231/role:coder/session:s%232"));
+    assert!(!inbox::has_one("convoy", "project:p/convoy:c%231") && !inbox::has_one("session", "host:h/session:s"));
+}

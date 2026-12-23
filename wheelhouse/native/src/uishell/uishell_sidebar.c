@@ -1014,6 +1014,9 @@ uishell_sidebar_copy_url_intent(UIShell_SidebarNode node)
   return (UIShell_SidebarIntent){.some = 1, .kind = WHEELHOUSE_INTENT_COPY_SUBJECT_URL, .entity = node.entity};
 }
 
+// Inboxes (uishell_inbox.c).
+internal void uishell_inbox_open_of(UIShell_SidebarState *state, CFG_Node *window, WheelhouseEntity entity, String8 label);
+
 // A failed convoy whose home is known offers Dismiss (the node's `dismissible`),
 // which abandons it there. Flotilla publishes it abandoned, and it leaves.
 internal UIShell_SidebarIntent
@@ -2656,6 +2659,7 @@ uishell_sidebar_row_menu_width(UIShell_SidebarNode node, UIShell_SidebarCloseKin
   U64 count = 1;
   String8 names[16];
   count += uishell_sidebar_layout_labels(ui_build_arena(), uishell_sidebar_node_workspace(node), labels+count, names, ArrayCount(names));
+  if(wheelhouse_has_inbox(node.entity.kind, node.entity.id)) { labels[count++] = str8_lit("Open its inbox"); }
   if(close == UIShell_SidebarCloseKind_RemovePin)
   {
     labels[count++] = str8_lit("Go to source"); labels[count++] = str8_lit("Show as card"); labels[count++] = str8_lit("Remove pin");
@@ -2810,6 +2814,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
   B32 ended = str8_match(uishell_sidebar_node_status(state, node), str8_lit("ended"), StringMatchFlag_CaseInsensitive);
   UIShell_SidebarCloseKind close_kind = uishell_sidebar_close_kind(node);
   B32 dismissible = !node.is_section && node.dismissible;
+  B32 has_inbox = !node.is_section && wheelhouse_has_inbox(node.entity.kind, node.entity.id);
   B32 can_activate = !node.is_section && (node.openable || node.state == WHEELHOUSE_LIVE || copy_url.some);
   // A summary shows or hides again what its level's filter matches
   // (sidebar-rules.md, decision 12). It is no subject: nothing to drag,
@@ -2946,7 +2951,7 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
     }
     if(ui_right_clicked(sig)) { uishell_sidebar_menu_open_at_pointer(menu_key, sig.box); }
   }
-  else if(close_kind != UIShell_SidebarCloseKind_None || dismissible)
+  else if(close_kind != UIShell_SidebarCloseKind_None || dismissible || has_inbox)
   {
     // A row's ⋯ opens this too; inline action chips have only this menu. It
     // leads with the close the core chooses (detach keeps the layout).
@@ -2957,6 +2962,11 @@ uishell_sidebar_entry_signal(UIShell_SidebarState *state, RD_WindowState *ws,
       { uishell_sidebar_close_workspace(ws, node, close_kind); ui_ctx_menu_close(); }
       if(dismissible && ui_clicked(ui_button(str8_lit("Dismiss"))))
       { action = uishell_sidebar_dismiss_intent(node); ui_ctx_menu_close(); }
+      if(has_inbox && ui_clicked(ui_button(str8_lit("Open its inbox"))))
+      {
+        uishell_inbox_open_of(state, cfg_node_from_id(ws->cfg_id), node.entity, full_label);
+        ui_ctx_menu_close();
+      }
       uishell_sidebar_discard_button(ws, node, close_kind);
       uishell_sidebar_layout_buttons(node);
       if(ordered) { uishell_sidebar_order_reset_button(state, loop); }
@@ -5021,7 +5031,7 @@ uishell_sidebar_render(Rng2F32 rect, UIShell_ControlledSplit *split, UIShell_Sid
             B32 header_menu = local_header || project_header;
             UI_Key menu_key = ui_key_from_stringf(r.row->key, local_header ? "group_menu" : project_header ? "project_menu" :
                                                   uishell_sidebar_is_subject(node) ? "subject_menu" : "workspace_menu");
-            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || (!node.is_section && node.dismissible));
+            r.menu = project ? header_menu : (close != UIShell_SidebarCloseKind_None || uishell_sidebar_is_subject(node) || (!node.is_section && (node.dismissible || wheelhouse_has_inbox(node.entity.kind, node.entity.id))));
             // ⋯ stays while either of the row's menus is open: the row's
             // own (⋯, a right-click on the row) or its label's.
             r.menu_open = r.menu && (ui_ctx_menu_is_open(menu_key) || (!ui_box_is_nil(r.entry_sig.box) &&

@@ -98,6 +98,7 @@ fn convoys() -> FakeTable {
         primary_key: vec!["name".into()],
         foreign_keys: Vec::new(),
         subject: None,
+        about: Vec::new(),
         facets: Vec::new(),
     };
     FakeTable::new("convoys", schema).with_rows(vec![
@@ -125,6 +126,7 @@ fn convoys_log() -> FakeTable {
         primary_key: vec!["convoy".into(), "at".into()],
         foreign_keys: Vec::new(),
         subject: None,
+        about: Vec::new(),
         facets: Vec::new(),
     };
     FakeTable::new("convoys.log", schema).with_rows(vec![

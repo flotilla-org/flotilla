@@ -12,6 +12,7 @@
 //! comes back [`Received::Unhandled`]. [`encode_json_line`] and
 //! [`encode_cbor_item`] write messages, as a server (or a fake one) does.
 
+mod about;
 mod clause;
 mod facet;
 mod keys;
@@ -23,6 +24,7 @@ mod source;
 mod verbs;
 mod wire;
 
+pub use about::{About, Fill};
 pub use facet::{Endpoint, Facet, Relation};
 pub use listing::{ListedKind, Listing};
 pub use message::{
@@ -33,7 +35,7 @@ pub use message::{
 pub use scope::{CommandRequest, HostRequest, ROW_CAP, Scope, VerbRequest, WatchRequest};
 pub use source::{
     Column, DescribedSource, Opening, PresentationRoutes, Received, ReceivedAll, Reference,
-    Related, RowFacet, Status, Unhandled, Values, group_by_presentation, typed,
+    Related, RowFacet, Status, Unhandled, Values, VerbTarget, group_by_presentation, typed,
 };
 pub use verbs::Verbs;
 pub use wire::{Wire, deterministic_cbor};

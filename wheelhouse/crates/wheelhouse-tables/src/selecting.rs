@@ -3,7 +3,8 @@
 //! item with a title and what it is about.
 use std::fmt::Write;
 
-use binnacle_core::{Axis, Grid, Key, ParamValue};
+use binnacle_core::{Axis, Grid, Key, Located, ParamValue};
+use binnacle_memory::PumpSource;
 
 use crate::{Kind, Table};
 
@@ -15,8 +16,19 @@ pub struct Item {
     pub title: String,
     /// The subjects it is about, kind then address, the best to show first.
     pub about: Vec<(String, String)>,
-    /// Its fields, as Markdown.
+    /// What it says, else its fields, as Markdown.
     pub text: String,
+}
+
+/// Whether the rows are those of the tab last chosen: until they are, the
+/// item stays.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Narrowing {
+    #[default]
+    Done,
+    /// Its rows have not been asked for.
+    Chosen,
+    Loading,
 }
 
 /// A selection as last reported.
@@ -36,6 +48,7 @@ pub(crate) struct Selecting {
     pub(crate) acted: Option<Key>,
     /// The item to select once its row is held.
     wanted: Option<String>,
+    pub(crate) narrowing: Narrowing,
 }
 
 impl Table {
@@ -59,10 +72,17 @@ impl Table {
     /// frame. While nothing did, it compares two numbers.
     pub fn poll_selection(&mut self, grid: &mut Grid) -> bool {
         let at = self.selecting.fell_to.or(self.selecting.row);
-        if self.selecting.revision == self.revision && at == self.selecting.focused {
+        if self.selecting.revision == self.revision && at == self.selecting.focused && self.selecting.narrowing == Narrowing::Done {
             return false;
         }
         self.selecting.revision = self.revision;
+        let synced = matches!(&self.kind, Kind::Described(d) if d.source.status().synced);
+        if self.selecting.narrowing == Narrowing::Chosen && !synced {
+            self.selecting.narrowing = Narrowing::Loading;
+        }
+        // They can all come between two calls.
+        let left = self.selecting.row.filter(|&row| !self.shows(row));
+        let loaded = synced && (self.selecting.narrowing == Narrowing::Loading || left.is_some());
         if let Some(row) = self.selecting.wanted.as_deref().and_then(|address| self.row_of(address)) {
             self.selecting.wanted = None;
             if let Some(&col) = self.window(Axis::Cols, 0..1).0.first() {
@@ -70,9 +90,14 @@ impl Table {
                 self.selecting.focused = Some(row);
             }
         }
-        let focused = self.selecting.focused.filter(|&row| self.holds(row));
-        if let Some(left) = self.selecting.row.filter(|&row| !self.holds(row)) {
-            let acted = self.selecting.acted == Some(left);
+        let focused = self.selecting.focused.filter(|&row| self.shows(row));
+        if let Some(left) = left {
+            let narrowed = self.selecting.narrowing != Narrowing::Done;
+            if narrowed && !loaded {
+                return false;
+            }
+            // A row the chosen tab leaves out was left by the user.
+            let acted = narrowed || self.selecting.acted == Some(left);
             // Focus falls to the row now in its place, or the last, once the
             // Grid has read which that is.
             if focused.is_none() && !(acted && self.is_empty()) {
@@ -84,6 +109,9 @@ impl Table {
             }
         }
         self.selecting.fell_to = None;
+        if loaded {
+            self.selecting.narrowing = Narrowing::Done;
+        }
         let mut item = std::mem::take(&mut self.selecting.item);
         let before = self.selecting.row.map(|_| item.clone());
         if let Some(row) = focused {
@@ -121,12 +149,20 @@ impl Table {
 
     /// The selected row left and focus has not said where it fell: the next
     /// pump does.
-    pub fn settling(&self) -> bool {
-        !self.is_empty() && self.selecting.focused.is_some_and(|row| !self.holds(row))
+    pub fn settling(&mut self) -> bool {
+        !self.is_empty() && self.selecting.focused.is_some_and(|row| !self.shows(row))
     }
 
-    fn is_empty(&self) -> bool {
-        matches!(&self.kind, Kind::Described(d) if d.source.row_count() == 0)
+    pub(crate) fn is_empty(&mut self) -> bool {
+        matches!(&mut self.kind, Kind::Described(d) if d.source.count(Axis::Rows) == 0)
+    }
+
+    /// Whether row `row` is held and no filter hides it.
+    fn shows(&mut self, row: Key) -> bool {
+        match &mut self.kind {
+            Kind::Described(d) => matches!(d.source.locate(Axis::Rows, row), Located::Found(_)),
+            _ => self.holds(row),
+        }
     }
 
     fn holds(&self, row: Key) -> bool {
@@ -139,7 +175,7 @@ impl Table {
         }
     }
 
-    fn row_of(&self, address: &str) -> Option<Key> {
+    pub(crate) fn row_of(&self, address: &str) -> Option<Key> {
         match &self.kind {
             Kind::Described(d) => d.source.row_keys().iter().copied().find(|&row| d.source.row_subject(row) == Some(address)),
             _ => address.strip_prefix("row:")?.parse().ok().map(Key).filter(|&row| self.holds(row)),

@@ -670,6 +670,7 @@ fn a_table_with_no_primary_key_takes_upserts_and_deletes_by_place() {
         primary_key: Vec::new(),
         foreign_keys: Vec::new(),
         subject: None,
+        about: Vec::new(),
         facets: Vec::new(),
     };
     let notes = FakeTable::new("notes", schema).with_rows(vec![
@@ -867,6 +868,7 @@ fn a_mixed_subject_is_described_without_a_kind_and_each_rows_kind_is_its_address
         primary_key: vec!["id".into()],
         foreign_keys: Vec::new(),
         subject: None,
+        about: Vec::new(),
         facets: Vec::new(),
     };
     let row = |id: i64, subject: &str| {

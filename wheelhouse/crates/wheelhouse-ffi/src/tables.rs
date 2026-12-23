@@ -4,7 +4,8 @@
 //! read live from a server by its link (#529), or one of given cells, as a
 //! Rich Text table Embed shows (#561).
 use super::*;
-use binnacle_core::{Axis, Compared, ConditionState, Key, TextQuery, Viewport};
+use crate::acts::ActViews;
+use binnacle_core::{Axis, Compared, ConditionState, Grid, Key, TextQuery, Viewport};
 use binnacle_ffi::BinnacleGrid;
 use binnacle_group::items::ItemSource;
 use binnacle_memory::column_filter::compare;
@@ -38,7 +39,7 @@ pub struct WheelhouseTableFind {
 
 /// A table and the Grid over it.
 pub struct WheelhouseTable {
-    table: Table,
+    pub(crate) table: Table,
     grid: *mut BinnacleGrid,
     /// The text the last wheelhouse_table_cell or wheelhouse_table_header
     /// returned.
@@ -50,6 +51,8 @@ pub struct WheelhouseTable {
     window: Window,
     /// What the last wheelhouse_table_selection read.
     about: Vec<WheelhouseTableSubject>,
+    /// What the last wheelhouse_table_acts read.
+    pub(crate) acts: ActViews,
 }
 
 /// A subject a row names: its kind and its address.
@@ -183,7 +186,7 @@ impl Window {
 }
 
 /// Non-NULL even when empty, as the header's empty arrays are.
-fn nonnull<T>(items: &[T]) -> *const T {
+pub(crate) fn nonnull<T>(items: &[T]) -> *const T {
     if items.is_empty() {
         ptr::NonNull::dangling().as_ptr()
     } else {
@@ -224,6 +227,24 @@ pub unsafe extern "C" fn wheelhouse_table_title(name: Text, out: *mut u8, cap: u
     len
 }
 
+/// A handle for the host on an opened table; NULL for none.
+pub(crate) fn handle(opened: Option<(Table, Grid)>) -> *mut WheelhouseTable {
+    let Some((table, grid)) = opened else {
+        return ptr::null_mut();
+    };
+    let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
+    Box::into_raw(Box::new(WheelhouseTable {
+        table,
+        grid,
+        text: String::new(),
+        menu: None,
+        chips: Vec::new(),
+        window: Window::default(),
+        about: Vec::new(),
+        acts: ActViews::default(),
+    }))
+}
+
 /// Opens the table name names, sized for text line pixels high whose
 /// digits are digit pixels wide: a canned table's name, or a described
 /// table's link (http://host:port/tables/{table}?namespace=…, or
@@ -249,19 +270,7 @@ pub unsafe extern "C" fn wheelhouse_table_open(
         Some(link) => Table::open_described(&link, metrics, utc_offset, Box::new(move || wake.map_or((), |wake| wake()))),
         None => Table::open(&name, metrics),
     };
-    let Some((table, grid)) = opened else {
-        return ptr::null_mut();
-    };
-    let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable {
-        table,
-        grid,
-        text: String::new(),
-        menu: None,
-        chips: Vec::new(),
-        window: Window::default(),
-        about: Vec::new(),
-    }))
+    handle(opened)
 }
 
 /// Opens a table of row_count rows of column_count plain-text cells, row by
@@ -298,19 +307,7 @@ pub unsafe extern "C" fn wheelhouse_table_open_cells(
             Ok(Table::from_cells(header, rows, right, Metrics { line, digit }))
         })
     };
-    let Some((table, grid)) = opened else {
-        return ptr::null_mut();
-    };
-    let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable {
-        table,
-        grid,
-        text: String::new(),
-        menu: None,
-        chips: Vec::new(),
-        window: Window::default(),
-        about: Vec::new(),
-    }))
+    handle(opened)
 }
 
 /// Opens a debug table of core's workspace subjects (wheelhouse#975), a row
@@ -323,19 +320,7 @@ pub unsafe extern "C" fn wheelhouse_table_open_subjects(core: *mut WheelhouseCor
     // SAFETY: the caller's contract.
     let opened =
         unsafe { run(core, ptr::null_mut(), |h| Ok(Table::from_items(h.sidebar.subjects().description(), Metrics { line, digit }))) };
-    let Some((table, grid)) = opened else {
-        return ptr::null_mut();
-    };
-    let grid = Box::into_raw(BinnacleGrid::from_grid(grid));
-    Box::into_raw(Box::new(WheelhouseTable {
-        table,
-        grid,
-        text: String::new(),
-        menu: None,
-        chips: Vec::new(),
-        window: Window::default(),
-        about: Vec::new(),
-    }))
+    handle(opened)
 }
 
 /// Brings a subjects table up to core's subjects, before
@@ -714,7 +699,7 @@ pub struct WheelhouseTableChip {
 }
 
 /// The table and its Grid, for the menu's calls.
-unsafe fn table_and_grid<'a>(table: *mut WheelhouseTable) -> Option<(&'a mut WheelhouseTable, &'a mut binnacle_core::Grid)> {
+pub(crate) unsafe fn table_and_grid<'a>(table: *mut WheelhouseTable) -> Option<(&'a mut WheelhouseTable, &'a mut binnacle_core::Grid)> {
     // SAFETY: the caller's contract.
     let t = unsafe { table.as_mut() }?;
     // SAFETY: the handle owns its Grid until wheelhouse_table_free.

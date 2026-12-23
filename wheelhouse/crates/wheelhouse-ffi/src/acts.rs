@@ -1,0 +1,309 @@
+//! A table as a list with something to do about what is selected in it
+//! (docs/core/sidebar-design/inbox.md): its tabs, and the selected row's
+//! verbs as buttons and forms.
+use super::*;
+use crate::tables::{nonnull, table_and_grid, WheelhouseTable};
+use wheelhouse_tables::{inbox, Acting, Acts, FieldKind, KEY_INBOX};
+
+/// Text of several lines.
+pub const WHEELHOUSE_FIELD_TEXT: u32 = 0;
+pub const WHEELHOUSE_FIELD_LINE: u32 = 1;
+pub const WHEELHOUSE_FIELD_NUMBER: u32 = 2;
+/// One of its options.
+pub const WHEELHOUSE_FIELD_CHOICE: u32 = 3;
+
+/// Nothing was run on the selected row, or what was is done.
+pub const WHEELHOUSE_ACTING_IDLE: u32 = 0;
+pub const WHEELHOUSE_ACTING_PENDING: u32 = 1;
+pub const WHEELHOUSE_ACTING_FAILED: u32 = 2;
+/// The row left.
+pub const WHEELHOUSE_ACTING_GONE: u32 = 3;
+
+/// Something an act asks for.
+#[repr(C)]
+pub struct WheelhouseActField {
+    pub name: Text,
+    pub label: Text,
+    /// WHEELHOUSE_FIELD_*.
+    pub kind: u32,
+    pub required: u32,
+    pub default_text: Text,
+    pub options: *const Text,
+    pub options_len: usize,
+}
+
+/// A verb of the selected row, or of what it is about.
+#[repr(C)]
+pub struct WheelhouseAct {
+    pub verb: Text,
+    pub label: Text,
+    pub help: Text,
+    /// What to ask before it runs, if anything.
+    pub confirm: Text,
+    /// Why it can't run on this row; empty when it can.
+    pub unavailable: Text,
+    pub fields: *const WheelhouseActField,
+    pub fields_len: usize,
+}
+
+/// An act run with the text box's text.
+#[repr(C)]
+pub struct WheelhouseActButton {
+    pub label: Text,
+    /// It sends the text.
+    pub takes_text: u32,
+    /// It can't run without text.
+    pub needs_text: u32,
+}
+
+/// What can be done with the selected row, borrowed from the table until the
+/// next wheelhouse_table_acts on it.
+#[repr(C)]
+pub struct WheelhouseTableActs {
+    pub acts: *const WheelhouseAct,
+    pub acts_len: usize,
+    /// Those that fit under one text box, the likeliest last.
+    pub buttons: *const WheelhouseActButton,
+    pub buttons_len: usize,
+    /// 1 when an act can do more than its button, or has none.
+    pub more: u32,
+    /// 1 when a button takes text, which `text` asks for.
+    pub has_text: u32,
+    pub text: Text,
+    /// WHEELHOUSE_ACTING_*: the last one run, and why it failed.
+    pub acting: u32,
+    pub reason: Text,
+}
+
+/// The acts as last read, in buffers used again.
+#[derive(Default)]
+pub(crate) struct ActViews {
+    options: Vec<Text>,
+    fields: Vec<WheelhouseActField>,
+    acts: Vec<WheelhouseAct>,
+    buttons: Vec<WheelhouseActButton>,
+}
+
+impl ActViews {
+    fn fill(&mut self, from: &Acts) {
+        self.options.clear();
+        self.fields.clear();
+        self.acts.clear();
+        self.buttons.clear();
+        let fields = || from.acts.iter().flat_map(|act| &act.fields);
+        self.options.extend(fields().flat_map(|field| &field.options).map(|option| Text::borrowed(option)));
+        // The vectors are whole before anything points into them.
+        let mut at = 0;
+        for field in fields() {
+            let options = &self.options[at..at + field.options.len()];
+            at += options.len();
+            self.fields.push(WheelhouseActField {
+                name: Text::borrowed(&field.name),
+                label: Text::borrowed(&field.label),
+                kind: match field.kind {
+                    FieldKind::Text => WHEELHOUSE_FIELD_TEXT,
+                    FieldKind::Line => WHEELHOUSE_FIELD_LINE,
+                    FieldKind::Number => WHEELHOUSE_FIELD_NUMBER,
+                    FieldKind::Choice => WHEELHOUSE_FIELD_CHOICE,
+                },
+                required: field.required as u32,
+                default_text: Text::borrowed(&field.default),
+                options: nonnull(options),
+                options_len: options.len(),
+            });
+        }
+        let mut at = 0;
+        for act in &from.acts {
+            let fields = &self.fields[at..at + act.fields.len()];
+            at += fields.len();
+            self.acts.push(WheelhouseAct {
+                verb: Text::borrowed(&act.verb),
+                label: Text::borrowed(&act.label),
+                help: Text::borrowed(&act.help),
+                confirm: Text::borrowed(&act.confirm),
+                unavailable: Text::borrowed(&act.unavailable),
+                fields: nonnull(fields),
+                fields_len: fields.len(),
+            });
+        }
+        let buttons = from.buttons.iter();
+        self.buttons.extend(buttons.map(|button| WheelhouseActButton {
+            label: Text::borrowed(&button.label),
+            takes_text: button.text.is_some() as u32,
+            needs_text: button.needs_text as u32,
+        }));
+    }
+}
+
+/// Whether the table is laid out as a list: its row headers are each row's
+/// first line, a tab between its start and its end, and its one column its
+/// second.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_is_list(table: *const WheelhouseTable) -> u32 {
+    // SAFETY: the caller's contract.
+    unsafe { table.as_ref() }.is_some_and(|t| t.table.as_list().is_some()) as u32
+}
+
+/// What to say in a list that shows no rows, valid until the next call on
+/// table; empty while it shows some.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_list_empty(table: *mut WheelhouseTable) -> Text {
+    // SAFETY: the caller's contract.
+    let message = unsafe { table_and_grid(table) }.map_or("", |(t, grid)| t.table.empty_message(grid));
+    Text::borrowed(message)
+}
+
+/// The label of a list's tab, valid until wheelhouse_table_free; a NULL data
+/// past the last.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_tab(table: *const WheelhouseTable, index: usize) -> Text {
+    // SAFETY: the caller's contract.
+    let tab = unsafe { table.as_ref() }.and_then(|t| t.table.as_list()?.tabs.get(index));
+    tab.map_or(Text { data: ptr::null(), len: 0 }, |tab| Text::borrowed(&tab.label))
+}
+
+/// 1 when tab index is what the rows are filtered to.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_tab_is(table: *mut WheelhouseTable, index: usize) -> u32 {
+    // SAFETY: the caller's contract.
+    unsafe { table_and_grid(table) }.is_some_and(|(t, grid)| t.table.tab(grid) == Some(index)) as u32
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_tab_set(table: *mut WheelhouseTable, index: usize) {
+    // SAFETY: the caller's contract.
+    if let Some((t, grid)) = unsafe { table_and_grid(table) } {
+        t.table.set_tab(grid, index);
+    }
+}
+
+/// What can be done with the selected row. Read each frame it is shown: an
+/// idle one allocates nothing. 0, writing nothing, when no row is selected.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_acts(table: *mut WheelhouseTable, out: *mut WheelhouseTableActs) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some((t, grid)), false) = (unsafe { table_and_grid(table) }, out.is_null()) else {
+        return 0;
+    };
+    if t.table.selected_row().is_none() {
+        return 0;
+    }
+    let acts = t.table.acts();
+    t.acts.fill(acts);
+    let (has_text, text) = (acts.text.is_some() as u32, Text::borrowed(acts.text.as_deref().unwrap_or("")));
+    let has_more = acts.more as u32;
+    let acting = t.table.acting(grid);
+    let reason = if let Acting::Failed(reason) = acting { reason } else { "" };
+    let acting = standing(acting);
+    let views = &t.acts;
+    let acts = WheelhouseTableActs {
+        acts: nonnull(&views.acts),
+        acts_len: views.acts.len(),
+        buttons: nonnull(&views.buttons),
+        buttons_len: views.buttons.len(),
+        more: has_more,
+        has_text,
+        text,
+        acting,
+        reason: Text::borrowed(reason),
+    };
+    // SAFETY: the caller's contract.
+    unsafe { out.write(acts) };
+    1
+}
+
+fn standing(acting: Acting<'_>) -> u32 {
+    match acting {
+        Acting::Idle => WHEELHOUSE_ACTING_IDLE,
+        Acting::Pending => WHEELHOUSE_ACTING_PENDING,
+        Acting::Failed(_) => WHEELHOUSE_ACTING_FAILED,
+    }
+}
+
+/// WHEELHOUSE_ACTING_*: how the last act on the row whose subject has address
+/// item stands.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_acting(table: *mut WheelhouseTable, item: Text) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Some((t, grid)), Ok(item)) = (unsafe { table_and_grid(table) }, unsafe { item.borrow() }) else {
+        return WHEELHOUSE_ACTING_GONE;
+    };
+    t.table.acting_on(grid, item).map_or(WHEELHOUSE_ACTING_GONE, standing)
+}
+
+/// Runs button index of the selected row's acts with text. The row says how
+/// it goes (WheelhouseTableActs' acting).
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_act_press(
+    table: *mut WheelhouseTable,
+    index: usize,
+    text: Text,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let pressed = unsafe {
+        pure(error_out, || {
+            let (t, grid) = table_and_grid(table).ok_or("no table")?;
+            t.table.press(grid, index, text.borrow()?)
+        })
+    };
+    pressed.is_some() as u32
+}
+
+/// Runs act index of the selected row's with a text for each of its fields,
+/// in order; the error says which can't be sent as it is.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_act_run(
+    table: *mut WheelhouseTable,
+    index: usize,
+    given: *const Text,
+    given_len: usize,
+    error_out: *mut *mut c_char,
+) -> u32 {
+    // SAFETY: the caller's contract.
+    let ran = unsafe {
+        pure(error_out, || {
+            let (t, grid) = table_and_grid(table).ok_or("no table")?;
+            let given = slice(given, given_len)?.iter().map(|text| text.borrow()).collect::<Result<Vec<_>, _>>()?;
+            t.table.run_act(grid, index, &given)
+        })
+    };
+    ran.is_some() as u32
+}
+
+/// 1 when an entity has an inbox: messages can be sent to it.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_has_inbox(kind: Text, id: Text) -> u32 {
+    // SAFETY: the caller's contract.
+    let (Ok(kind), Ok(id)) = (unsafe { kind.borrow() }, unsafe { id.borrow() }) else {
+        return 0;
+    };
+    inbox::has_one(kind, id) as u32
+}
+
+/// Whose inbox entity's is, the address wheelhouse_inbox_link takes. Free it
+/// with wheelhouse_string_free; NULL, with error_out set, while its tables
+/// don't say.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_inbox_participant(
+    h: *mut WheelhouseCore,
+    entity: EntityView,
+    error_out: *mut *mut c_char,
+) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    let participant = unsafe {
+        run(h, error_out, |h| {
+            let entity = entity.read()?;
+            h.sidebar.subject_text(&entity, KEY_INBOX).ok_or_else(|| "nothing says where messages to it are sent yet".to_owned())
+        })
+    };
+    participant.map_or(ptr::null_mut(), string)
+}
+
+/// The table link of the inbox of the participant at address, or of whoever
+/// is reading when empty. Free it with wheelhouse_string_free.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_inbox_link(address: Text) -> *mut c_char {
+    // SAFETY: the caller's contract.
+    unsafe { address.borrow() }.map_or(ptr::null_mut(), |address| string(inbox::link(address)))
+}

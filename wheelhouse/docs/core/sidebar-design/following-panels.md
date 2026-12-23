@@ -37,12 +37,13 @@ workspace of its own.
 
 ## When the followed View goes
 
-- **Its selection is empty**: the follower says to choose something.
+- **It has nothing selected**: the follower says to choose something, unless
+  there is nothing to choose.
 - **It closes**: it reports nothing, so the follower keeps the item it had,
   and its header says its list is closed. Bringing the Slot back brings the
   relationship back, as its key is the same.
-- **It is itself a follower**: a follower has no selection to give, so
-  following one is refused.
+- **It is itself a follower**: it has no selection to give, so what follows
+  it shows nothing.
 
 An item that leaves the list by someone else's doing stays shown until the
 user moves on, so nothing typed for it is taken away. After an action here,
@@ -64,4 +65,7 @@ panels keep their saved sizes, and both show again when there is room.
 ## Keys
 
 In the followed View the arrows move the selection and Enter goes into the
-follower. There Tab moves between its controls and Escape goes back.
+follower: to the box to write in where it has one, else to its content. Tab
+moves between its controls and its content, though a terminal, once in it,
+keeps every key. Escape closes an open menu or form, then goes back to the
+followed View.

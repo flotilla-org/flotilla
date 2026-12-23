@@ -4950,6 +4950,12 @@ impl ControllerState {
 
     /// Resolve the producer's forge relationship at action time, so changed
     /// identity and forge templates never leave stale row URLs behind.
+    /// The text `subject`'s provider gives for `key`.
+    pub fn subject_text(&self, subject: &EntityRef, key: &str) -> Option<String> {
+        let facts = self.metadata.resolved(&EntityId::Entity(subject.clone()), self.now());
+        metadata_entry_text(&facts, key).map(str::to_owned)
+    }
+
     pub fn subject_url(&self, subject: &EntityRef) -> Option<String> {
         let template_key = match subject.kind.as_str() {
             "cr" => "flotilla.forge.change_request_url_template",

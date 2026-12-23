@@ -761,6 +761,39 @@ uishell_button_quiet(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id)
   return ui_clicked(ui_signal_from_box(button));
 }
 
+// A plain button: a pill in the pointer's wash, for what stands beside the
+// primary one; chosen, it is ringed. Muted, it shows and does nothing.
+internal B32
+uishell_button_plain(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 chosen, B32 muted)
+{
+  UI_Box *button = &ui_nil_box;
+  UI_Rect(rect) UI_CornerRadius(ui_corner_radius_fit(rect, l->radius_pill)) UI_TextAlignment(UI_TextAlign_Center)
+    UI_BackgroundColor(chosen ? l->selection : l->hover) UI_TextColor(muted ? l->muted : l->text)
+  {
+    ui_set_next_border_color(l->accent);
+    button = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
+                                       UI_BoxFlag_DrawActiveEffects|(chosen ? UI_BoxFlag_DrawBorder : 0)|UI_BoxFlag_DisableFocusOverlay|
+                                       UI_BoxFlag_DisableFocusBorder, "%S###%S_button", label, id);
+  }
+  uishell_focus_ring(l, button);
+  return ui_clicked(ui_signal_from_box(button)) && !muted;
+}
+
+// One of a row of tabs over what they narrow: the one on is washed.
+internal B32
+uishell_tab(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 on)
+{
+  UI_Box *tab = &ui_nil_box;
+  UI_Rect(rect) UI_CornerRadius(ui_corner_radius_fit(rect, l->radius_pill)) UI_TextAlignment(UI_TextAlign_Center)
+    UI_BackgroundColor(on ? l->hover : v4f32(0, 0, 0, 0)) UI_TextColor(on ? l->text : l->muted)
+  {
+    tab = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawText|UI_BoxFlag_DrawHotEffects|
+                                    UI_BoxFlag_DrawActiveEffects|UI_BoxFlag_DisableFocusOverlay|UI_BoxFlag_DisableFocusBorder, "%S###%S_tab", label, id);
+  }
+  uishell_focus_ring(l, tab);
+  return ui_clicked(ui_signal_from_box(tab));
+}
+
 // Wrapped text at `at`, `w` wide; returns its height, and where its last
 // line ends, for a link to follow it.
 internal F32
@@ -906,11 +939,11 @@ internal UI_Box *
 uishell_menu(UIShell_Look *l, UI_Box *parent, Rng2F32 rect, String8 id)
 {
   UI_Box *menu = &ui_nil_box;
-  UI_Parent(parent) UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_TagF("floating") UI_BackgroundColor(l->raised)
+  UI_Parent(parent) UI_Rect(rect) UI_CornerRadius(l->radius_card) UI_TagF("floating") UI_BackgroundColor(l->raised) UI_ChildLayoutAxis(Axis2_Y)
   {
     ui_set_next_border_color(l->raised_rule);
     menu = ui_build_box_from_stringf(UI_BoxFlag_Floating|UI_BoxFlag_Clickable|UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
-                                     UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Clip, "###%S_menu", id);
+                                     UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Clip|UI_BoxFlag_FocusNavSkip, "###%S_menu", id);
   }
   return menu;
 }

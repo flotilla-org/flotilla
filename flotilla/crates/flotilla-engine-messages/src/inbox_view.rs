@@ -50,6 +50,9 @@ use crate::{
 
 pub const INBOX: &str = "inbox";
 
+/// The kind of a message telling of a crew or convoy that stopped.
+const STOPPED: &str = "stopped";
+
 /// Changes a slow watcher may fall behind by before it reads again.
 const CHANGES: usize = 1024;
 
@@ -88,6 +91,12 @@ struct InboxRow {
     kind: String,
     /// Its first line.
     title: String,
+    /// What a line of its own in a short list says: the crew or convoy that stopped, by name, or
+    /// else its title.
+    brief: String,
+    /// What people call the convoy it is about, with the crew's role in a convoy of several, or
+    /// else the name of what it is about: as it was when the message last changed.
+    place: Option<String>,
     /// What it is about, such as the crew that stopped.
     subject: Option<Address>,
     convoy: Option<Address>,
@@ -160,6 +169,8 @@ struct Entry {
     kind: &'static str,
     subject: Option<Address>,
     convoy: Option<Address>,
+    /// Its `place` column.
+    called: Option<String>,
     from: String,
     to: String,
     evidence: Option<Value>,
@@ -170,7 +181,8 @@ struct Entry {
 impl Entry {
     /// Whether it serves the row `other` does: a message never changes what it says.
     fn serves(&self, other: &Entry) -> bool {
-        (self.state, self.kind, &self.from, &self.to, &self.evidence) == (other.state, other.kind, &other.from, &other.to, &other.evidence)
+        (self.state, self.kind, &self.called) == (other.state, other.kind, &other.called)
+            && (&self.from, &self.to, &self.evidence) == (&other.from, &other.to, &other.evidence)
     }
 
     /// Its value of an index's column.
@@ -197,12 +209,16 @@ impl Entry {
     fn row(&self) -> Row {
         let spec = self.message.spec();
         let body = body(spec);
+        let title = title(&body);
+        let stopped = self.called.as_ref().filter(|_| self.kind == STOPPED);
         let row = InboxRow {
             home: self.place.id.0.clone(),
             address: self.address.clone(),
             state: STATES[self.state as usize].to_owned(),
             kind: self.kind.to_owned(),
-            title: title(&body),
+            brief: stopped.map_or_else(|| title.clone(), |place| format!("{place} stopped")),
+            title,
+            place: self.called.clone(),
             subject: self.subject.clone(),
             convoy: self.convoy.clone(),
             sender: spec.sender.clone(),
@@ -277,6 +293,7 @@ impl Judge<'_> {
             evidence: stall.as_ref().map(|stall| self.evidence(stall)).transpose()?,
             place: Arc::new(Place { at: Reverse(found.created_at.nanos()), id: (found.home.to_string(), found.name) }),
             address,
+            called: self.called(subject.as_ref(), convoy.as_ref()),
             subject,
             convoy,
             from: party(&spec.sender),
@@ -314,7 +331,7 @@ impl Judge<'_> {
         let to_person = self.people.contains(&spec.inbox);
         let undelivered = flotilla_inbox::undelivered_to(name, spec).is_some();
         match &spec.expectation {
-            _ if stalled => "stopped",
+            _ if stalled => STOPPED,
             Expectation::Reply => "question",
             _ if !to_person => "message",
             _ if undelivered => "fault",
@@ -327,16 +344,29 @@ impl Judge<'_> {
         }
     }
 
+    /// The newest launch of `convoy` any home holds.
+    fn launch(&self, convoy: &Address) -> Option<Found<Resource<Convoy>>> {
+        let names = convoy_records(convoy);
+        names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name)).max_by_key(|launch| launch.created_at)
+    }
+
+    fn called(&self, subject: Option<&Address>, convoy: Option<&Address>) -> Option<String> {
+        let Some(convoy) = convoy else { return subject.map(|subject| subject.name().to_owned()) };
+        let launch = self.launch(convoy);
+        let spec = launch.as_ref().map(|launch| launch.value.spec());
+        let name = spec
+            .and_then(|spec| spec.title.as_ref().or(spec.role.as_ref()))
+            .map_or_else(|| convoy.name().to_owned(), |name| name.to_string());
+        let crew = subject.filter(|subject| subject.kind() == AddressKind::Role && spec.is_some_and(|spec| spec.seats.iter().count() > 1));
+        Some(crew.map_or(name.clone(), |crew| format!("{name}, {}", crew.name())))
+    }
+
     /// What to look at of the crew stopped at `stall`: its session, its convoy and what that works
     /// on, each read by its key.
     fn evidence(&self, stall: &Address) -> Result<Value, String> {
         let mut links = Vec::new();
         let mut link = |rel: &str, address: Address| links.push(json!({"rel": rel, "address": address.to_string()}));
-        let names = convoy_of(stall).map(|convoy| convoy_records(&convoy)).unwrap_or_default();
-        let Some(launch) = names.iter().flat_map(|name| self.read.named::<Resource<Convoy>>(name)).max_by_key(|launch| launch.created_at)
-        else {
-            return Ok(json!([]));
-        };
+        let Some(launch) = convoy_of(stall).and_then(|convoy| self.launch(&convoy)) else { return Ok(json!([])) };
         if stall.kind() == AddressKind::Role {
             let convoy = ConvoyId::new(launch.name.as_str(), launch.home.as_ref());
             let sessions =
@@ -654,8 +684,13 @@ impl KeyedTable for InboxView {
         table.declare_subject(Some(AddressKind::Message), "address");
         table.described.extend([
             Described::Role { column: "title", role: "caption" },
+            Described::Role { column: "brief", role: "brief" },
+            Described::Role { column: "place", role: "place" },
+            Described::Role { column: "body", role: "body" },
+            Described::Role { column: "evidence", role: "links" },
             Described::Role { column: "state", role: "badge" },
             Described::Role { column: "kind", role: "badge" },
+            Described::About { column: "convoy", kind: AddressKind::Convoy, fills: &[("role", "subject", AddressKind::Role)] },
         ]);
         set
     }

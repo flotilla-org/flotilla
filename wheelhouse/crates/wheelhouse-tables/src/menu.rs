@@ -110,7 +110,7 @@ impl Table {
     }
 
     /// The conditions on column `key` the rows' latest request holds.
-    fn column(grid: &Grid, key: Key) -> Column {
+    pub(crate) fn column(grid: &Grid, key: Key) -> Column {
         let latest = grid.conditions(Axis::Rows);
         let requested = latest.iter().filter(|(_, state)| *state != ConditionState::Removing).map(|(c, _)| c);
         Column::of(requested, Axis::Rows, key)

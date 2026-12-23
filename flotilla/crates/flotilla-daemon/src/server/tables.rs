@@ -921,12 +921,16 @@ impl TableSource {
             let names: Vec<_> = derived.set.tables.iter().map(|table| table.name.clone()).collect();
             json!({"kind":derived.set.kind,"root":names[0],"tables":names})
         }));
-        let described =
-            catalog.memory.iter().map(|memory| memory.description()).chain(catalog.keyed.iter().map(|keyed| keyed.description()));
-        kinds.extend(described.map(|set| {
+        kinds.extend(catalog.memory.iter().map(|memory| {
+            let set = memory.description();
             let table = &set.tables[0];
             let subjects: Vec<_> = table.subject.iter().map(|_| table.name.clone()).collect();
             json!({"kind":set.kind,"root":table.name,"tables":[table.name],"subjects":subjects})
+        }));
+        // A surface reads its subject tables whole, which a keyed table can't be.
+        kinds.extend(catalog.keyed.iter().map(|keyed| {
+            let set = keyed.description();
+            json!({"kind":set.kind,"root":set.tables[0].name,"tables":[set.tables[0].name]})
         }));
         if catalog.queries.is_some() {
             kinds.extend(query::list());

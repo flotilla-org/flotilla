@@ -2480,6 +2480,10 @@ impl Sidebar {
         self.state.convoy_dismissal(entity)
     }
 
+    pub fn subject_text(&self, entity: &EntityRef, key: &str) -> Option<String> {
+        self.state.subject_text(entity, key)
+    }
+
     pub fn subject_url(&self, entity: &EntityRef) -> Option<String> {
         self.state.subject_url(entity)
     }

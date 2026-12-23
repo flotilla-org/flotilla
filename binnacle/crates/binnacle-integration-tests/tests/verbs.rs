@@ -99,6 +99,41 @@ fn vessels() -> FakeTable {
         .with_subject("vessel", "address")
 }
 
+/// Notes of their own kind, each about a convoy and, but for `loose`, a
+/// crew member of it.
+fn notes() -> FakeTable {
+    let schema = Schema::from_json(&json!({
+        "fields": [
+            {"name": "name", "type": "string"},
+            {"name": "address", "type": "string"},
+            {"name": "convoy", "type": "string"},
+            {"name": "subject", "type": "string"},
+        ],
+        "primaryKey": ["name"],
+        "about": [{"kind": "convoy", "field": "convoy",
+                   "fills": {"role": {"field": "subject", "segment": "role"}}}],
+    }))
+    .unwrap();
+    let rows = [
+        ("coder", "convoy:a", "convoy:a/role:co%2Fder"),
+        ("tester", "convoy:a", "convoy:a/role:tester"),
+        ("again", "convoy:c", "convoy:c/role:tester"),
+        ("elsewhere", "convoy:a", "convoy:ab/role:tester"),
+        ("loose", "convoy:a", "convoy:a"),
+    ]
+    .map(|(name, convoy, subject)| {
+        Row::from([
+            ("name".into(), text(name)),
+            ("address".into(), text(&format!("note:{name}"))),
+            ("convoy".into(), text(convoy)),
+            ("subject".into(), text(subject)),
+        ])
+    });
+    FakeTable::new("notes", schema)
+        .with_rows(rows.into())
+        .with_subject("note", "address")
+}
+
 fn invocation(request: &Request) -> Invocation {
     serde_json::from_slice(&request.body).unwrap()
 }
@@ -149,7 +184,9 @@ fn server(table: FakeTable) -> Running {
         })
         .route("POST", "/verbs/convoy.assign", |request| {
             let invocation = invocation(request);
-            let outcomes = [json!({"subject": invocation.subjects[0], "status": "done"})];
+            let outcomes: Vec<_> = (invocation.subjects.iter())
+                .map(|subject| json!({"subject": subject, "status": "done"}))
+                .collect();
             answer(
                 200,
                 json!({"invocation": invocation.invocation, "outcomes": outcomes}),
@@ -579,5 +616,92 @@ fn a_subject_param_picks_from_the_invoking_convoys_vessels_and_sends_the_pick() 
     assert_eq!(
         invocation(&posted).params,
         *json!({"vessel": "vessel:v2"}).as_object().unwrap()
+    );
+}
+
+/// Adds verb `convoy.assign`, which requires a role and picks a vessel, to
+/// the server, and waits for all of it.
+fn assign_to_a_role(host: &mut Host, s: &mut Scenario<Table>, verbs: &Verbs) {
+    let fake = host.fake.as_ref().unwrap();
+    fake.push(Step::Upsert {
+        table: "verbs".into(),
+        row: catalogue_row(json!({"name": "convoy.assign", "subject": "convoy",
+            "label": "Assign", "default": true, "effect": "write", "idempotent": true,
+            "picks": "each", "when": [], "reads": [], "source": "builtin"})),
+    });
+    for (name, ty, pick) in [
+        ("role", "string", None),
+        ("vessel", "vessel", Some("convoy == row.subject")),
+    ] {
+        fake.push(Step::Upsert {
+            table: "verbs_params".into(),
+            row: catalogue_row(json!({"verb": "convoy.assign", "name": name,
+                "label": name, "type": ty, "required": true, "default": null,
+                "options": null, "pick_view": null, "pick_where": pick})),
+        });
+    }
+    host.run(s, verbs, |_, _| {
+        verbs.catalogue(|catalogue| catalogue.params("convoy.assign").count()) == Some(2)
+    });
+}
+
+#[test]
+fn a_row_offers_the_verbs_of_what_it_is_about_where_it_gives_what_they_need() {
+    let (mut host, mut s, verbs) = synced(notes());
+    assign_to_a_role(&mut host, &mut s, &verbs);
+    assert_eq!(
+        menu(&mut s, "coder"),
+        ["Abandon", "Assign", "Look", "Split"]
+    );
+    for lacking in ["loose", "elsewhere"] {
+        assert_eq!(menu(&mut s, lacking), ["Abandon", "Look", "Split"]);
+    }
+    menu(&mut s, "coder");
+    s.input(|g| {
+        g.choose_row_action(1);
+        g.pick_subject(0);
+    });
+    let effects = s.effects();
+    let Some(Effect::PickSubject(pick)) = effects.last() else {
+        panic!("the one parameter asked for is the vessel: {effects:?}")
+    };
+    let listing = fetch(&host.addr, "/tables", &[]).unwrap().body;
+    let listing = Listing::from_json_bytes(&listing).unwrap();
+    let mut picker = scenario(s.source.0.picker(pick, &listing).expect("a picker"));
+    let transport = Blocking::new(Options::new(Endpoint::Tcp(host.url.clone()))).unwrap();
+    until_synced(&mut picker, &transport);
+    assert_eq!(column_down(&mut picker, "name"), ["v1", "v2"]);
+}
+
+#[test]
+fn a_verb_runs_on_what_the_rows_are_about_with_what_each_gives() {
+    let (mut host, mut s, verbs) = synced(notes());
+    assign_to_a_role(&mut host, &mut s, &verbs);
+    let rows = ["coder", "tester", "again", "loose"].map(|name| key(&s, name));
+    let vessel = [("vessel".to_owned(), ParamValue::Text("v1".into()))];
+    assert!((s.source.0).invoke(&mut s.grid, "convoy.assign", &rows, &vessel));
+    assert_eq!(mark(&mut s, "loose"), None, "it gives no role");
+    host.run(&mut s, &verbs, |_, s| {
+        ["coder", "tester", "again"]
+            .iter()
+            .all(|name| mark(s, name).is_none())
+    });
+    let mut posted: Vec<_> = (host.requests().iter().filter(|r| r.method == "POST"))
+        .map(invocation)
+        .map(|run| (run.subjects, serde_json::Value::from(run.params)))
+        .collect();
+    posted.sort_by_key(|(subjects, _)| subjects.len());
+    assert_eq!(
+        posted,
+        [
+            (
+                vec!["convoy:a".to_owned()],
+                json!({"role": "co/der", "vessel": "v1"})
+            ),
+            (
+                vec!["convoy:a".to_owned(), "convoy:c".to_owned()],
+                json!({"role": "tester", "vessel": "v1"})
+            ),
+        ]
     );
 }

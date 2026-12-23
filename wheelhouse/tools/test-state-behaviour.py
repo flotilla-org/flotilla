@@ -110,6 +110,24 @@ def described(fields, key, kind, facets=(), parent=None, titles={}):
     return schema
 
 
+def inbox_schema():
+    roles = {'title': ['caption'], 'brief': ['brief'], 'kind': ['badge'], 'body': ['body'], 'at': ['time']}
+    schema = described([(name, roles.get(name, [])) for name in ('address', 'to', 'state', 'title', 'brief', 'kind', 'body', 'at')],
+                       ['address'], 'message')
+    for field in schema['fields']:
+        field['sortable'] = field['name'] in ('state', 'at')
+        if field['name'] in ('to', 'state'):
+            field['whereOperators'] = ['==']
+        if field['name'] == 'at':
+            field['type'] = 'datetime'
+    return schema
+
+
+def inbox_row(name, to, state, title, at):
+    return {'address': f'message:{name}', 'to': to, 'state': state, 'title': title, 'brief': title, 'kind': 'question',
+            'body': f'{title}\n\nThe rest of {name}.', 'at': at}
+
+
 SESSION_SHELL = {'recipe': 'command', 'label': 'Attach', 'presentation': 'terminal', 'argv': ['sh', '-c', "printf 'Fleet session\\n'; exec /bin/sh"]}
 FLOTILLAD_TABLES = {
     'projects': (described([('metadata.name', []), ('spec.display_name', ['caption']), ('address', [])], ['metadata.name'], 'project'),
@@ -119,15 +137,21 @@ FLOTILLAD_TABLES = {
                 [{'metadata.name': 'c1', 'spec.project_ref': 'fleet', 'spec.role': 'coder', 'status.phase': 'Active',
                   'address': 'project:fleet/convoy:c1'}]),
     'agent_session': (described([('resource.home', ['key']), ('resource.name', ['key']), ('convoy', []), ('role', ['caption']),
-                                 ('state', ['state']), ('address', [])], ['resource.home', 'resource.name'], 'session',
+                                 ('state', ['state']), ('inbox', ['inbox']), ('address', [])], ['resource.home', 'resource.name'], 'session',
                                 facets=[SESSION_SHELL], parent=('convoy', 'convoys')),
                       [{'resource.home': 'feta', 'resource.name': 's1', 'convoy': 'c1', 'role': 'coder', 'state': 'Live',
-                        'address': 'host:feta/convoy:c1/role:coder/session:s1'}]),
+                        'inbox': 'project:fleet/convoy:c1%231/role:coder', 'address': 'host:feta/convoy:c1/role:coder/session:s1'}]),
     # No provider reads this one: a table View opens it.
     'harbours': (described([('name', ['caption']), ('notes', []), ('address', [])], ['name'], 'harbour',
                             titles={'name': 'Name', 'notes': 'Notes'}),
                  [{'name': 'Leith', 'notes': 'Deep water', 'address': 'harbour:leith'},
                   {'name': 'Troon', 'notes': 'Tidal', 'address': 'harbour:troon'}]),
+    # Read by what lists what waits, for whom.
+    'inbox': (inbox_schema(), [inbox_row('ropes', 'person:me', 'waiting', 'Which rope?', '2020-01-03T00:00:00Z'),
+                               inbox_row('crew', 'person:me', 'waiting', 'A tide table?', '2020-01-02T00:00:00Z'),
+                               inbox_row('paint', 'person:me', 'waiting', 'Blue or green?', '2020-01-01T00:00:00Z'),
+                               inbox_row('charts', 'project:fleet/convoy:c1%231/role:coder', 'waiting', 'Which chart?', '2020-01-01T00:00:00Z'),
+                               inbox_row('flags', 'person:me', 'over', 'Which flag?', '2020-01-04T00:00:00Z')]),
 }
 fake_tables = args.fake_tables.resolve() if args.fake_tables else build_fake_tables()
 
@@ -153,7 +177,7 @@ with socket.socket(socket.AF_UNIX) as listener:
 os.unlink(sys.argv[1])
 ''')
 flotillad.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
-                     'exec ' + shlex.join([str(fake_tables), '--socket']) + ' "$1" ' +
+                     'exec ' + shlex.join([str(fake_tables), '--person', 'person:me', '--socket']) + ' "$1" ' +
                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
 flotillad.chmod(0o755)
 # Unix socket paths are short; a private directory of its own holds the
@@ -195,6 +219,12 @@ follow_dir = BUILD / 'state_behaviour_follow'
 shutil.rmtree(follow_dir, ignore_errors=True)
 follow_dir.mkdir()
 run_scenario(follow_dir, '--state_phase:follow')
+
+# The inbox's workspace.
+inbox_dir = BUILD / 'state_behaviour_inbox'
+shutil.rmtree(inbox_dir, ignore_errors=True)
+inbox_dir.mkdir()
+run_scenario(inbox_dir, '--state_phase:inbox')
 
 # A profile main wrote before the core kept workspaces' Life (#631): its
 # `save` phase's files, given `lives_with` on two workspaces (one with

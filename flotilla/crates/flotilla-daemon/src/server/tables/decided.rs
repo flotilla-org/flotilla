@@ -2,6 +2,7 @@
 //! store. Every view and store operation runs on blocking workers.
 use super::{Query, Retired, Row, Table};
 use flotilla_engine_store::views::{ViewRead, Views};
+use flotilla_resources::convoy::engine::seat_address;
 use flotilla_schema::{
     reads::{caller, within, ReadShape},
     ColumnDef, ColumnType, Described, KindRegistry, Part, Rows, TableSet, Value as Cell,
@@ -305,7 +306,7 @@ impl Reader<'_> {
                             Some((set, at, &joined.columns[at]))
                         })
                         .ok_or_else(|| unknown("joined column"))?;
-                    if !matches!(stored.ty, ColumnType::Text | ColumnType::Ref | ColumnType::Code(_)) {
+                    if !matches!(stored.ty, ColumnType::Text | ColumnType::Interned(_) | ColumnType::Ref | ColumnType::Code(_)) {
                         return Err(unknown("joined text, reference or enum column"));
                     }
                     let records: Vec<_> = match on {
@@ -361,6 +362,12 @@ fn computed(parts: &[Part], cells: &BTreeMap<String, Cell>) -> Result<Cell, Stri
             Part::Reference(from) => textual(field(from)?).map(|address| reference(&address)),
             Part::Case { field: from, cases } => {
                 textual(field(from)?).and_then(|value| cases.iter().find(|(case, _)| *case == value).map(|(_, piece)| (*piece).to_owned()))
+            }
+            Part::Seat { project, convoy, role } => {
+                let parts = (textual(field(project)?), textual(field(convoy)?), textual(field(role)?));
+                let (Some(project), Some(convoy), Some(role)) = parts else { return Ok(Cell::Null) };
+                let seat = project.parse().ok().and_then(|project| seat_address(&project, &convoy, &role).ok());
+                seat.map(|seat| seat.to_string())
             }
             Part::TrimEnd { field: from, suffix } => textual(field(from)?).map(|value| value.trim_end_matches(suffix).to_owned()),
             Part::Field { field: from, after, until } => textual(field(from)?).and_then(|value| {

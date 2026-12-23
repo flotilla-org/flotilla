@@ -30,6 +30,7 @@ use wheelhouse_core::{
     WorkspaceId,
 };
 
+pub mod acts;
 pub mod agent_documents;
 pub mod agent_input;
 pub mod agent_tasks;
@@ -70,6 +71,7 @@ pub use dock::*;
 pub use documents::*;
 pub use image::*;
 pub use lifecycle::*;
+pub use acts::*;
 pub use lists::*;
 pub use overview::*;
 pub use rich_text::*;

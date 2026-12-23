@@ -12,6 +12,7 @@ binnacle-format.workspace = true
 binnacle-group.workspace = true
 binnacle-layout.workspace = true
 binnacle-memory.workspace = true
+rigging-verbs.workspace = true
 tokio = {workspace = true, features = ["rt", "net", "time", "sync"]}
 wheelhouse-core.workspace = true
 # A Binding's state, from Tender's change feed, and its Local Endpoint.

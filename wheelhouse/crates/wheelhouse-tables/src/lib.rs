@@ -5,8 +5,11 @@
 //! Rich Text table Embed has them (#561). Each is a Table Source and the text its
 //! cells draw; the Grid over it is the host's, which pumps it each frame.
 
+mod acts;
 mod described;
+pub mod inbox;
 mod items;
+mod list;
 mod menu;
 mod opens;
 mod provider;
@@ -15,7 +18,9 @@ mod selecting;
 mod subjects;
 mod watcher;
 
+pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
 pub use described::{Link, Wake};
+pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
 pub use provider::{route, Binding, Provider, Route, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
@@ -23,7 +28,7 @@ pub use selecting::Item;
 /// An Item Action of a described table's row: a verb is named as its
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
-pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_PARENT, KEY_STATE, SOURCE};
+pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE};
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -45,7 +50,7 @@ pub const NAMES: [&str; 3] = ["records", "huge", "live"];
 /// What a tab over the table `name` names says: a described table's table
 /// name (`convoys`), not its link; a canned table's own name.
 pub fn title(name: &str) -> String {
-    Link::parse(name).map_or_else(|| name.to_owned(), |link| link.table)
+    Link::table(name).unwrap_or_else(|| name.to_owned())
 }
 
 /// The host's measures, in its unit (pixels): a line of text and the width
@@ -226,6 +231,22 @@ fn new_grid(rows: AxisConfig, cols: AxisConfig) -> Grid {
     grid
 }
 
+/// A list's row: its two lines, and room round them.
+const LIST_LINES: f32 = 2.2;
+
+/// `text` from byte `at` with its first letter a capital.
+fn capitalize(text: &mut String, at: usize) {
+    if let Some(first) = text[at..].chars().next() {
+        text.replace_range(at..at + first.len_utf8(), &first.to_uppercase().to_string());
+    }
+}
+
+fn capitalized(text: &str) -> String {
+    let mut text = text.to_owned();
+    capitalize(&mut text, 0);
+    text
+}
+
 /// A given table's columns size to their text, within these many digits.
 const CELLS_MIN_DIGITS: f32 = 4.0;
 const CELLS_MAX_DIGITS: f32 = 40.0;
@@ -268,6 +289,7 @@ pub struct Table {
     /// itself (a live table's tick, a relative date).
     due: Option<Duration>,
     selecting: selecting::Selecting,
+    acts: acts::Read,
 }
 
 /// How long the status line says a copy failed.
@@ -444,6 +466,7 @@ impl Table {
             revision: 0,
             due: None,
             selecting: Default::default(),
+            acts: Default::default(),
         }
     }
 
@@ -538,10 +561,14 @@ impl Table {
     /// draws a frame, which takes it in. `None` if no thread could start.
     pub fn open_described(link: &Link, metrics: Metrics, utc_offset: i32, wake: Wake) -> Option<(Table, Grid)> {
         let described = described::Described::open(link, utc_offset, wake).ok()?;
-        let grid = new_grid(
-            AxisConfig::new(0, metrics.line).header(metrics.line),
-            AxisConfig::new(0, 14.0 * metrics.digit).header(5.0 * metrics.digit).gap(1.0),
-        );
+        let grid = match link.list {
+            // A list's one column is as wide as the host makes it.
+            Some(_) => new_grid(AxisConfig::new(0, LIST_LINES * metrics.line), AxisConfig::new(0, 40.0 * metrics.digit)),
+            None => new_grid(
+                AxisConfig::new(0, metrics.line).header(metrics.line),
+                AxisConfig::new(0, 14.0 * metrics.digit).header(5.0 * metrics.digit).gap(1.0),
+            ),
+        };
         Some((Table::new(Kind::Described(Box::new(described)), metrics), grid))
     }
 
