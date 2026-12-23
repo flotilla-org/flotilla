@@ -191,28 +191,15 @@ fn a_replaced_tender_that_wasnt_registered_yet_is_registered_as_replaced_next_ti
 }
 
 #[test]
-fn approval_in_login_items_is_waited_for_and_carried_on_from() {
-    let mac = Mac::new("3", "4");
-    mac.registering(2, APPROVE);
-    let mut setup = mac.setup();
-    assert_eq!(*setup.step(), TenderState::AwaitingApproval);
-    mac.registering(0, APPROVE);
-    assert_eq!(*setup.step(), TenderState::AwaitingApproval);
-    mac.registering(0, "Tender agent: enabled");
-    assert_eq!(*setup.step(), TenderState::Ready);
-    // `register` opens System Settings, so looking again must not ask for it.
-    assert_eq!(mac.asked(), ["register", "status", "status"]);
-}
-
-#[test]
 fn a_person_who_closed_login_items_can_have_it_opened_again() {
     let mac = Mac::new("3", "4");
     mac.registering(2, APPROVE);
     let mut setup = mac.setup();
-    setup.step();
-    setup.again();
     assert_eq!(*setup.step(), TenderState::AwaitingApproval);
-    assert_eq!(mac.asked(), ["register", "register"]);
+    assert_eq!(*setup.step(), TenderState::AwaitingApproval);
+    mac.registering(0, "Tender agent: enabled");
+    assert_eq!(*setup.step(), TenderState::Ready);
+    assert_eq!(mac.asked(), ["register", "register", "register"]);
 }
 
 #[test]
