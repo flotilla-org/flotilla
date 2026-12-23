@@ -24,6 +24,7 @@ indexmap = {workspace = true, features = ["serde"]}
 chrono = {workspace = true, features = ["clock", "serde"]}
 tracing = {workspace = true, default-features = true}
 sha2 = {workspace = true}
+hex = {workspace = true}
 serde_yml = {workspace = true}
 
 [dev-dependencies]

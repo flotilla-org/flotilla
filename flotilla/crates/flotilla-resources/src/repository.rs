@@ -615,14 +615,7 @@ pub fn repository_workspace_slugs<'a>(
 }
 
 fn normalize_workspace_slug(candidate: &str) -> String {
-    let normalized = candidate
-        .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = crate::kebab_slug(candidate);
     let normalized = if normalized.is_empty() { "repository" } else { &normalized };
     normalized.chars().take(48).collect::<String>().trim_matches('-').to_string()
 }

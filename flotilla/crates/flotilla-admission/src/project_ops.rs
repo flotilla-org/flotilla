@@ -111,15 +111,7 @@ fn repository_stamped_alike(stored: &BTreeMap<String, String>, desired: &BTreeMa
 }
 
 fn normalize_project_name(name: &str) -> Result<String, String> {
-    let normalized = name
-        .trim()
-        .chars()
-        .map(|character| if character.is_ascii_alphanumeric() { character.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .split('-')
-        .filter(|segment| !segment.is_empty())
-        .collect::<Vec<_>>()
-        .join("-");
+    let normalized = flotilla_resources::kebab_slug(name);
     if normalized.is_empty() {
         return Err("project name must contain an alphanumeric character".to_string());
     }

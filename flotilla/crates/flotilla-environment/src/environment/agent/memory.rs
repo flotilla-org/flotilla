@@ -7,6 +7,7 @@ use super::{
     AgentConnector, EntryKind,
 };
 use async_trait::async_trait;
+use flotilla_provider_runtime::atomic_write::{write_atomic_async, Durability};
 use std::{
     collections::BTreeMap,
     io,
@@ -236,7 +237,6 @@ impl AgentClient for Agent {
         self.write(path, Box::new(std::io::Cursor::new(content)), options).await
     }
     async fn write(&self, path: &Path, mut content: Box<dyn tokio::io::AsyncRead + Unpin + Send>, options: &FileOptions) -> io::Result<()> {
-        use std::os::unix::fs::PermissionsExt;
         self.live()?;
         parents(path, options).await?;
         if options.exclusive && tokio::fs::symlink_metadata(path).await.is_ok() {
@@ -244,10 +244,7 @@ impl AgentClient for Agent {
         }
         let mut bytes = Vec::new();
         content.read_to_end(&mut bytes).await?;
-        let staged = path.with_file_name(format!(".{}.{}", path.file_name().unwrap_or_default().to_string_lossy(), uuid::Uuid::new_v4()));
-        tokio::fs::write(&staged, bytes).await?;
-        tokio::fs::set_permissions(&staged, std::fs::Permissions::from_mode(options.mode.unwrap_or(0o600))).await?;
-        tokio::fs::rename(&staged, path).await
+        write_atomic_async(path, bytes, Some(options.mode.unwrap_or(0o600)), Durability::Unsynced).await
     }
     async fn symlink(&self, path: &Path, target: &Path, options: &FileOptions) -> io::Result<()> {
         self.live()?;

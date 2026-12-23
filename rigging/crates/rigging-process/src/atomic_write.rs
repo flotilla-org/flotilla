@@ -53,6 +53,13 @@ pub fn write_atomic(path: &Path, contents: &[u8], mode: Option<u32>, durability:
     Ok(())
 }
 
+/// [`write_atomic`] on the blocking pool, for async code. The write finishes even if the caller
+/// stops waiting for it.
+pub async fn write_atomic_async(path: &Path, contents: impl Into<Vec<u8>>, mode: Option<u32>, durability: Durability) -> io::Result<()> {
+    let (path, contents) = (path.to_owned(), contents.into());
+    tokio::task::spawn_blocking(move || write_atomic(&path, &contents, mode, durability)).await?
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use std::os::unix::fs::PermissionsExt;

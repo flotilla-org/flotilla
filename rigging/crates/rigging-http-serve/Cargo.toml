@@ -13,8 +13,11 @@ tokio = {workspace = true, features = ["net", "rt", "time"]}
 sha2 = {workspace = true}
 subtle = {workspace = true}
 getrandom = {workspace = true}
-tempfile = {workspace = true}
 libc = {workspace = true}
+
+[target.'cfg(unix)'.dependencies]
+hex = {workspace = true}
+rigging-process = {workspace = true}
 
 [target.'cfg(windows)'.dependencies]
 rigging-stream = {workspace = true}
@@ -22,6 +25,7 @@ rigging-stream = {workspace = true}
 [dev-dependencies]
 axum = {workspace = true, default-features = true, features = ["ws"]}
 rigging-stream = {workspace = true}
+tempfile = {workspace = true}
 tokio = {workspace = true, features = ["macros", "rt-multi-thread", "io-util", "sync"]}
 
 [lints.clippy]

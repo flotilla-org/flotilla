@@ -236,7 +236,7 @@ pub use project::{
     DEFAULT_DISPATCH_QUEUE_STALE_AFTER_SECONDS,
 };
 pub use provisioning_identity::{
-    canonicalize_repo_url, clone_key, descriptive_repo_slug, forge_clone_key, forge_repo_key, remote_host, repo_key,
+    canonicalize_repo_url, clone_key, descriptive_repo_slug, forge_clone_key, forge_repo_key, kebab_slug, remote_host, repo_key,
 };
 pub use replica::{
     compare_replica_reads, pick_replica_read, ReadResourceList, ReadResourceObject, ReadWatchEvent, ReplicaCursor, ReplicationClass,

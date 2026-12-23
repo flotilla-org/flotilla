@@ -24,3 +24,10 @@ mod repository_queries;
 mod resume;
 mod supervision;
 mod turn_delivery;
+
+// A configured SSH host keeps this id until its own is read, so its spelling is fixed (#5270).
+#[test]
+fn a_static_ssh_environment_id_is_its_config_key_in_hex() {
+    assert_eq!(super::static_ssh_environment_id("a.é").as_str(), "static-ssh-612ec3a9");
+    assert_eq!(super::static_ssh_environment_id("").as_str(), "static-ssh-empty");
+}

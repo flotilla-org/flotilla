@@ -1543,14 +1543,19 @@ rust_library(
         "//third-party:libc",
         "//third-party:sha2",
         "//third-party:subtle",
-        "//third-party:tempfile",
         "//third-party:tokio",
     ] + select({
-        "prelude//os:macos": [],
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
         "prelude//os:windows": [
             "//rigging:rigging-stream",
         ],
-        "DEFAULT": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
     }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
@@ -1598,7 +1603,17 @@ rust_test(
         "//third-party:subtle",
         "//third-party:tempfile",
         "//third-party:tokio",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
@@ -1653,7 +1668,17 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         ":rigging-http-serve",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
@@ -1708,7 +1733,17 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         ":rigging-http-serve",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
@@ -1763,7 +1798,17 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         ":rigging-http-serve",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
@@ -1818,7 +1863,17 @@ rust_test(
         "//third-party:tempfile",
         "//third-party:tokio",
         ":rigging-http-serve",
-    ],
+    ] + select({
+        "prelude//os:macos": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+        "prelude//os:windows": [],
+        "DEFAULT": [
+            "//rigging:rigging-process",
+            "//third-party:hex",
+        ],
+    }),
     named_deps = {},
     clippy_configuration = ":clippy-toml",
     incremental_enabled = incremental(),
