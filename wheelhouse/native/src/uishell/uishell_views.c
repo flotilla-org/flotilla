@@ -3522,11 +3522,7 @@ typedef struct UIShell_TextEmbedSignal UIShell_TextEmbedSignal;
 struct UIShell_TextEmbedSignal
 {
   UI_Signal base;
-  // The lines built, the content's size, and where its first column is,
-  // for scrolling it.
   Rng1S64 lines_built;
-  Vec2F32 content_dim;
-  F32 text_x;
 };
 
 // Measures the text view's rows, in its own font: what an embed's height is
@@ -3535,6 +3531,29 @@ internal F32
 uishell_text_row_height(void)
 {
   return rd_font_size()*1.45f;
+}
+
+// An embed's whole size, and where its first column is. Its parent scrolls
+// it, so it needs these before the embed is built.
+typedef struct UIShell_TextEmbedExtent UIShell_TextEmbedExtent;
+struct UIShell_TextEmbedExtent
+{
+  Vec2F32 content_dim;
+  F32 line_num_width;
+  F32 text_x;
+};
+
+internal UIShell_TextEmbedExtent
+uishell_text_embed_extent(TXT_TextInfo *info, B32 show_line_numbers)
+{
+  UIShell_TextEmbedExtent result = {0};
+  F32 font_size = rd_font_size();
+  F32 advance = fnt_column_size_from_tag_size(rd_font_from_slot(RD_FontSlot_Code), font_size);
+  result.line_num_width = show_line_numbers ? floor_f32(advance*(log10(ClampBot(1, info->lines_count))+3)) : 0;
+  // The slice pads its text by three quarters of the font size each side.
+  result.text_x = result.line_num_width + font_size*0.75f;
+  result.content_dim = v2f32(result.line_num_width + advance*info->lines_max_size + font_size*1.5f, uishell_text_row_height()*info->lines_count);
+  return result;
 }
 
 internal UIShell_TextEmbedSignal
@@ -3547,13 +3566,10 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
   F32 row_height = uishell_text_row_height();
   F32 advance = fnt_column_size_from_tag_size(font, font_size);
   U64 line_count = p->info->lines_count;
-  F32 line_num_width = p->show_line_numbers ? floor_f32(advance*(log10(ClampBot(1, line_count))+3)) : 0;
+  UIShell_TextEmbedExtent extent = uishell_text_embed_extent(p->info, p->show_line_numbers);
   // Unwrapped, row i is line i+1: only the rows that show are built.
   UIShell_TextVisualLineArray lines = {0};
   lines.count = line_count;
-  // The slice pads its text by three quarters of the font size each side.
-  result.text_x = line_num_width + font_size*0.75f;
-  result.content_dim = v2f32(line_num_width + advance*p->info->lines_max_size + font_size*1.5f, row_height*lines.count);
   tv->cursor.line = Clamp(1, tv->cursor.line, ClampBot(1, (S64)line_count));
   tv->mark.line = Clamp(1, tv->mark.line, ClampBot(1, (S64)line_count));
   F32 top = p->visible.y0 - p->rect.y0 + p->scroll.y, bottom = p->visible.y1 - p->rect.y0 + p->scroll.y;
@@ -3570,7 +3586,7 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
   UI_Rect(p->rect) { clip = ui_build_box_from_string(UI_BoxFlag_Floating|UI_BoxFlag_Clip, key_string); }
   UI_Parent(clip) UI_Focus(UI_FocusKind_On)
   {
-    F32 width = Max(result.content_dim.x, dim_2f32(p->rect).x + p->scroll.x);
+    F32 width = Max(extent.content_dim.x, dim_2f32(p->rect).x + p->scroll.x);
     UI_Box *at = &ui_nil_box;
     UI_Rect(r2f32p(-p->scroll.x, first*row_height - p->scroll.y, width - p->scroll.x, opl*row_height - p->scroll.y))
     {
@@ -3588,7 +3604,7 @@ uishell_text_embed(UIShell_TextEmbedParams *p, UIShell_TextViewState *tv, String
       slice.tab_size = advance*4.f;
       slice.search_query = p->search_query;
       slice.line_height_px = row_height;
-      slice.line_num_width_px = line_num_width;
+      slice.line_num_width_px = extent.line_num_width;
       slice.line_text_max_width_px = width;
       slice.show_line_numbers = p->show_line_numbers;
       result.base = uishell_text_slice(&slice, &tv->cursor, &tv->mark, &tv->preferred_column, str8_lit("text_slice")).base;
