@@ -1,6 +1,7 @@
 //! `flotilla session-log list|read` (#4960): the session logs shipped to the fleet's stores, read
 //! through the daemon. A crew reads its own convoy's.
 use color_eyre::{eyre::eyre, Result};
+use flotilla_client::crew_verbs::Ask;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction, SessionLogListing, SessionLogPage};
 
 use super::connection::{connect_daemon, reset_sigpipe};
@@ -8,15 +9,17 @@ use crate::cli::args::{Cli, SessionLogSubCommand};
 
 pub async fn run_session_log_command(cli: &Cli, command: SessionLogSubCommand, format: OutputFormat) -> Result<()> {
     reset_sigpipe();
-    let action = match command {
-        SessionLogSubCommand::List { convoy } => CommandAction::QuerySessionLogs { convoy },
+    // A crew in its vessel reads its own convoy's as verbs, as itself (#4967).
+    let (ask, action) = match command {
+        SessionLogSubCommand::List { convoy } => (Ask::session_logs(convoy.clone()), CommandAction::QuerySessionLogs { convoy }),
         SessionLogSubCommand::Read { thread, from } => {
             let (harness, thread) =
                 thread.split_once(':').ok_or_else(|| eyre!("name the thread as `<harness>:<thread>`, as `session-log list` does"))?;
-            CommandAction::QuerySessionLog { harness: harness.to_owned(), thread: thread.to_owned(), from, convoy: None }
+            let ask = Ask::session_log(None, harness, thread, from.as_deref());
+            (ask, CommandAction::QuerySessionLog { harness: harness.to_owned(), thread: thread.to_owned(), from, convoy: None })
         }
     };
-    let result = query(cli, action).await?;
+    let result = query(cli, ask, action).await?;
     match (result, format) {
         (CommandValue::SessionLogs { streams }, OutputFormat::Json) => println!("{}", serde_json::to_string_pretty(&streams)?),
         (CommandValue::SessionLogs { streams }, OutputFormat::Human) => print!("{}", listing(&streams)),
@@ -31,13 +34,11 @@ pub async fn run_session_log_command(cli: &Cli, command: SessionLogSubCommand, f
     Ok(())
 }
 
-/// `action`'s answer: a crew in its vessel reads its own convoy's as verbs, as itself (#4967).
-async fn query(cli: &Cli, action: CommandAction) -> Result<CommandValue> {
+/// The answer to `ask`, a crew's in its vessel, or to `action`, anyone else's.
+async fn query(cli: &Cli, #[cfg_attr(not(unix), allow(unused_variables))] ask: Ask, action: CommandAction) -> Result<CommandValue> {
     #[cfg(unix)]
     if let Some(seat) = super::verbs::crew_seat() {
-        if let Some(value) = super::verbs::crew_command(cli, &action, seat).await.map_err(|error| eyre!(error))? {
-            return Ok(value);
-        }
+        return super::verbs::crew_ask(cli, &ask, seat).await.map_err(|error| eyre!(error));
     }
     let daemon = connect_daemon(cli).await?;
     let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };

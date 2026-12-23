@@ -1,18 +1,20 @@
 use super::*;
-use crate::crew_actions::{ConvoySubjects, CrewActions};
-use flotilla_daemon_api::action_events::ActionEvents;
-use flotilla_daemon_api::event_sink::EventSink;
-use flotilla_protocol::{Command, CommandAction, CommandCaller, CommandValue, CrewCommandContext, DaemonEvent, NodeId, PrincipalRef};
-use flotilla_store_testkit::PausedClock;
+use crate::crew_operations::{ConvoySubjects, CrewOperations, Ruling};
+use flotilla_protocol::{CommandCaller, CommandValue, CrewCommandContext, PrincipalRef};
 
-/// Subject edits over `surface`, which these lifecycle scenarios never make.
-fn subjects(crew: &CrewService, surface: &ResourceReads) -> ConvoySubjects {
-    ConvoySubjects {
-        convoys: surface.keyed(),
-        forges: surface.listed(),
-        projects: surface.keyed(),
-        repositories: surface.listed(),
-        engine: Arc::clone(&crew.convoy_engine),
+/// The operations of `crew` over `surface`; these lifecycle scenarios make no subject edit.
+fn operations(crew: Arc<CrewService>, surface: &ResourceReads) -> CrewOperations {
+    CrewOperations {
+        subjects: ConvoySubjects {
+            convoys: surface.keyed(),
+            forges: surface.listed(),
+            projects: surface.keyed(),
+            repositories: surface.listed(),
+            engine: Arc::clone(&crew.convoy_engine),
+        },
+        convoys: surface.queried(),
+        catalog: super::catalog(surface),
+        crew,
     }
 }
 
@@ -20,41 +22,13 @@ fn subjects(crew: &CrewService, surface: &ResourceReads) -> ConvoySubjects {
 fn context(held: &Held) -> CrewCommandContext {
     CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build()
 }
-fn result(events: &[DaemonEvent], id: u64, node: &NodeId) -> CommandValue {
-    let own: Vec<_> = events.iter().filter(|e| matches!(e, DaemonEvent::CommandStarted { command_id, .. } | DaemonEvent::CommandFinished { command_id, .. } if *command_id == id)).collect();
-    match own.as_slice() {
-        [DaemonEvent::CommandStarted { node_id: started, repo_identity: before, .. }, DaemonEvent::CommandFinished { node_id: finished, repo_identity: after, result, .. }] =>
-        {
-            assert_eq!(started, node);
-            assert_eq!(finished, node);
-            assert_eq!(before, after);
-            result.clone()
-        }
-        other => panic!("expected ordered started/finished events: {other:?}"),
-    }
-}
 
-// #2975: only an operator caller with force may fail a crew. Refusals preserve
-// state and propagate through CommandFinished; successful failure is persisted.
+// #2975: only an operator caller with force may fail a crew. Refusals preserve state; a
+// successful failure is persisted.
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
-    let recording = Arc::new(RecordingEventSink::default());
-    let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
-    let node = NodeId::new("handler");
-    let convoys = surface.listed::<flotilla_resources::Convoy>();
-    let actions = CrewActions {
-        subjects: subjects(&crew, &surface),
-        crew: &crew,
-        convoys: &*convoys,
-        catalog: &super::catalog(&surface),
-        clock: &clock,
-        events: ActionEvents { sink: &sink, node_id: &node },
-    };
-    let command = Command::builder()
-        .action(CommandAction::CrewFail { context: context(&held), message: "operator failure".into(), force: true })
-        .build();
+    let crew = operations(crew, &surface);
     let operator = CommandCaller {
         principal_ref: PrincipalRef { namespace: "flotilla".into(), name: "operator".into() },
         process: None,
@@ -77,42 +51,30 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         host: None,
         via: None,
     };
-    for (id, caller) in [(1, None), (2, Some(crew_caller))] {
-        assert_eq!(actions.execute_action_crew_fail(id, &command, &caller).await.unwrap(), id);
-        assert!(
-            matches!(result(&recording.events(), id, &node), CommandValue::Error { message } if message.contains("requires an operator principal"))
-        );
+    let fail = |caller: Option<&CommandCaller>| {
+        let (crew, context, caller) = (crew.clone(), context(&held), caller.cloned());
+        async move { crew.fail(&context, "operator failure".into(), true, caller.as_ref()).await }
+    };
+    for caller in [None, Some(&crew_caller)] {
+        let refused = fail(caller).await.expect_err("only an operator fails a crew");
+        assert!(refused.contains("requires an operator principal"), "{refused}");
         let convoy = held.convoy().await;
         assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     }
-    actions.execute_action_crew_fail(3, &command, &Some(operator)).await.unwrap();
-    assert_eq!(result(&recording.events(), 3, &node), CommandValue::Ok);
+    assert_eq!(fail(Some(&operator)).await, Ok(()));
     let convoy = held.convoy().await;
     assert_eq!(convoy.status.unwrap().crew_work["work"]["coder"].phase, CrewWorkPhase::Failed);
 }
 
 // #2975: real lifecycle refusals and routing errors propagate unchanged, while
-// a successful stall stores its declared reason and preserves command ordering.
+// a successful stall stores its declared reason.
 #[tokio::test(start_paused = true)]
 async fn direct_crew_contract_stall_errors_and_routing_refusal() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
-    let recording = Arc::new(RecordingEventSink::default());
-    let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
-    let node = NodeId::new("handler");
-    let convoys = surface.listed::<flotilla_resources::Convoy>();
-    let actions = CrewActions {
-        subjects: subjects(&crew, &surface),
-        crew: &crew,
-        convoys: &*convoys,
-        catalog: &super::catalog(&surface),
-        clock: &clock,
-        events: ActionEvents { sink: &sink, node_id: &node },
-    };
-    for (id, context, message, expected) in [
-        (1, context(&held), " ", Some("crew stall requires a non-empty message")),
+    let crew = operations(crew, &surface);
+    for (context, message, expected) in [
+        (context(&held), " ", Some("crew stall requires a non-empty message")),
         (
-            2,
             CrewCommandContext::builder()
                 .namespace("elsewhere".into())
                 .convoy(held.launch.clone())
@@ -122,24 +84,13 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
             "blocked",
             Some("crew namespace `elsewhere` is not served by this daemon"),
         ),
-        (3, context(&held), "blocked", None),
+        (context(&held), "blocked", None),
     ] {
-        let command = Command::builder()
-            .action(CommandAction::CrewStall {
-                context,
-                reason: flotilla_protocol::StallReason::Infra,
-                proposed_disposition: None,
-                message: message.into(),
-            })
-            .build();
-        assert_eq!(actions.execute_action_crew_stall(id, &command).await.unwrap(), id);
-        match expected {
-            Some(expected) => assert_eq!(result(&recording.events(), id, &node), CommandValue::Error { message: expected.into() }),
-            None => assert_eq!(result(&recording.events(), id, &node), CommandValue::Ok),
-        }
+        let stalled = crew.crew.stall(&context, flotilla_protocol::StallReason::Infra, None, message.into()).await;
+        assert_eq!(stalled, expected.map_or(Ok(()), |expected| Err(expected.to_owned())));
         // The stall's supervision is sent with its awaiting-reply record: the coder reads
         // Stalled once it is.
-        held.reconcile_stalls(&crew).await.expect("stall pass");
+        held.reconcile_stalls(&crew.crew).await.expect("stall pass");
         let status = held.convoy().await.status.unwrap();
         assert_eq!(
             status.crew_work["work"]["coder"].phase,
@@ -156,10 +107,10 @@ async fn direct_crew_contract_stall_errors_and_routing_refusal() {
     }
 }
 
-// Glue: the supervision handler must expose the typed missing-receiver refusal
-// in CommandFinished and must not record a successful lifecycle mutation.
+// Behaviour: an escalation with no one above it answers the typed missing-receiver refusal and
+// changes nothing.
 #[tokio::test(start_paused = true)]
-async fn escalation_refusal_reaches_command_finished() {
+async fn an_escalation_with_no_receiver_is_refused() {
     let (crew, surface, _, held) = fixture(CrewWorkPhase::Working).await;
     let status = held
         .stall(|stalled| {
@@ -170,37 +121,18 @@ async fn escalation_refusal_reaches_command_finished() {
         })
         .await
         .status;
-    let recording = Arc::new(RecordingEventSink::default());
-    let sink: Arc<dyn EventSink> = recording.clone();
-    let clock: Arc<dyn flotilla_resources::Clock> = Arc::new(PausedClock::start());
-    let node = NodeId::new("handler");
-    let convoys = surface.listed::<flotilla_resources::Convoy>();
-    let actions = CrewActions {
-        subjects: subjects(&crew, &surface),
-        crew: &crew,
-        convoys: &*convoys,
-        catalog: &super::catalog(&surface),
-        clock: &clock,
-        events: ActionEvents { sink: &sink, node_id: &node },
-    };
-    let command = Command::builder()
-        .action(CommandAction::CrewSupervise {
-            namespace: Some("flotilla".into()),
-            convoy: held.launch.clone(),
-            vessel: "work".into(),
-            role: "coder".into(),
-            operation: flotilla_protocol::CrewSupervisionAction::Escalate,
-            message: "raise this".into(),
-            actor_crew_id: None,
-        })
+    let crew = operations(crew, &surface);
+    let ruling = Ruling::builder()
+        .namespace("flotilla".into())
+        .convoy(held.launch.clone())
+        .vessel("work".into())
+        .role("coder".into())
+        .operation(flotilla_protocol::CrewSupervisionAction::Escalate)
+        .message("raise this".into())
         .build();
-    actions
-        .execute_action_crew_supervise(1, &command, &None, &Some(PrincipalRef::implicit_for_namespace("flotilla")))
-        .await
-        .expect("command dispatch");
-    assert!(matches!(
-        result(&recording.events(), 1, &node),
-        CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }
-    ));
+    let operator =
+        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None };
+    let refused = crew.supervise(&ruling, Some(&operator)).await.expect("an answer");
+    assert!(matches!(refused, CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }), "{refused:?}");
     assert_eq!(held.convoy().await.status, status);
 }

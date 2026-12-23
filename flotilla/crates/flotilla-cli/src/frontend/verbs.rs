@@ -1,31 +1,47 @@
-//! Commands that are native verbs. An operator's command that [`verb_for`] names is invoked through
-//! `POST /verbs/{name}` on this host's daemon, with a fresh invocation id; a daemon on another host
-//! keeps the command route, which it serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
-//! crew, convoy, project and artifact commands are each the verb [`crew_verbs`] names, posted
-//! with its claims, and the verb's answer is printed as the command's value.
+//! Commands that are native verbs. [`ask_of`] builds the verb call straight from a command's own
+//! arguments: an operator's is invoked through `POST /verbs/{name}` on this host's daemon, with a
+//! fresh invocation id, while a daemon on another host keeps the command route, which it serves. A
+//! crew in its vessel calls every command it may run as a verb, as itself (#4967): its crew,
+//! convoy, project and artifact commands are posted with its claims. The verb's answer is printed
+//! as the command's value.
 #[cfg(unix)]
 use flotilla_address::{Address, Kind};
+use flotilla_client::address_context::convoy_reference;
 #[cfg(unix)]
-use flotilla_client::crew_verbs;
-use flotilla_client::crew_verbs::Seat;
-#[cfg(unix)]
-use flotilla_protocol::{table, PersonInboxItem, PersonInboxResponse};
-use flotilla_protocol::{
-    verbs::{Invocation, Invoked, Outcome, Status},
-    CommandAction, CommandValue,
+use flotilla_client::crew_verbs::{self, read_outcome};
+use flotilla_client::crew_verbs::{Ask, Seat};
+use flotilla_commands::commands::{
+    convoy::{ConvoyResumeArgs, ConvoyVerb},
+    crew::CrewRequest,
+    dispatch::DispatchVerb,
+    project::{ProjectNoun, ProjectVerb},
 };
-use serde_json::{json, Map, Value};
+#[cfg(any(unix, test))]
+use flotilla_protocol::CommandValue;
+use flotilla_protocol::{output::OutputFormat, verbs::Invocation, CrewCommandContext};
+#[cfg(unix)]
+use flotilla_protocol::{table, verbs::Invoked, PersonInboxItem, PersonInboxResponse};
+#[cfg(any(unix, test))]
+use serde_json::json;
+use serde_json::{Map, Value};
 
-use crate::cli::args::{Cli, VerbSubCommand};
+#[cfg(unix)]
+use crate::cli::args::MessageNoun;
+use crate::cli::args::{Cli, DomainCommand, MessageVerb, VerbSubCommand};
 
 /// Invokes `verb` with `invocation` through `POST /verbs/{verb}` on this host's daemon, starting
 /// the daemon first when it is not running, as the command route would.
 #[cfg(unix)]
 pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
-    let socket = cli.client_paths()?.socket_path;
+    invoke_at(&cli.client_paths()?.socket_path, verb, invocation).await
+}
+
+/// Invokes `verb` with `invocation` on the daemon at `socket`.
+#[cfg(unix)]
+async fn invoke_at(socket: &std::path::Path, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
-    let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await?;
+    let answer = super::daemon_http::post_json(socket, &format!("/verbs/{verb}"), &body, verb).await?;
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
 }
 
@@ -73,53 +89,149 @@ pub async fn listing(cli: &Cli) -> Result<Value, String> {
 /// `seat` with its convoy's project, as its own crew list reads it.
 #[cfg(unix)]
 pub(super) async fn with_project(cli: &Cli, mut seat: Seat) -> Result<Seat, String> {
-    let action = CommandAction::QueryCrewList { context: Default::default() };
-    let call = crew_verbs::crew_call(&action, &seat)?.expect("the crew list is a verb");
-    match crew_verbs::value_of(&action, crew_invoke(cli, call.verb, &call.invocation()).await?) {
-        CommandValue::CrewList(list) => {
-            seat.project = list.project.map(|project| project.name);
-            Ok(seat)
+    let ask = Ask::crew(&Default::default());
+    let call = ask.from(&seat)?;
+    seat.project = crew_verbs::crew_project(ask.value(crew_invoke(cli, call.verb, &call.invocation()).await?))?;
+    Ok(seat)
+}
+
+/// What the daemon answers the crew in `seat` that asks `ask`.
+#[cfg(unix)]
+pub async fn crew_ask(cli: &Cli, ask: &Ask, seat: Seat) -> Result<CommandValue, String> {
+    let seat = if ask.needs_project() { with_project(cli, seat).await? } else { seat };
+    let call = ask.from(&seat)?;
+    Ok(ask.value(crew_invoke(cli, call.verb, &call.invocation()).await?))
+}
+
+/// The verb `command` asks for, of a crew in its vessel or, with `crew` false, of an operator on
+/// this host's daemon; none for a command only the command route serves. The outer error is
+/// arguments that do not fit together, the inner one a subject no address names.
+pub fn ask_of(command: &DomainCommand, crew: bool) -> Result<Option<Result<Ask, String>>, String> {
+    let named = |name: &str, ask: &dyn Fn(&str) -> Ask| convoy_reference(name).map(|name| ask(&name));
+    Ok(Some(match command {
+        DomainCommand::Convoy(noun) => {
+            noun.check()?;
+            match &noun.verb {
+                ConvoyVerb::Abandon(args) => named(&args.name, &|name| Ask::abandon(name, &args.reason)),
+                ConvoyVerb::End(args) => named(&args.name, &|name| Ask::end(name, args.reason.as_deref())),
+                ConvoyVerb::Resume(ConvoyResumeArgs { name, prompt: Some(prompt), vessel, role, reopen: false, .. }) => {
+                    named(name, &|name| Ask::resume(name, prompt, vessel.as_deref(), role.as_deref()))
+                }
+                ConvoyVerb::Promise(promise) if !crew => {
+                    let convoy = noun.subject.as_deref().ok_or("convoy name is required before `promise`")?;
+                    let (keep, reason) = promise.verb.verdict();
+                    named(convoy, &|convoy| Ask::promise_verdict(convoy, &promise.subject, keep, reason))
+                }
+                ConvoyVerb::Rename(args) if crew => named(&args.name, &|name| Ask::rename(name, &args.title)),
+                ConvoyVerb::Explain(args) if crew => named(args.convoy(noun.subject.as_ref())?, &Ask::explain),
+                ConvoyVerb::List if crew => Ok(Ask::fleet(None, None)),
+                ConvoyVerb::Start(args) if crew => Ask::start(&args.as_ref().clone().intent()?),
+                ConvoyVerb::Preview(args) if crew => Ask::preview(&args.start.clone().intent()?),
+                ConvoyVerb::Create(args) if crew && args.adopted_checkout.is_none() => {
+                    let name = noun.subject.clone().ok_or("convoy role is required before `create`")?;
+                    Ask::start(&args.clone().intent(name))
+                }
+                _ => return Ok(None),
+            }
         }
-        CommandValue::Error { message } => Err(message),
-        _ => Err("the crew list did not answer".into()),
+        DomainCommand::Crew(noun) => match noun.as_ref().clone().request(std::env::var("FLOTILLA_CREW_ID").ok())? {
+            CrewRequest::Supervise { namespace, convoy, vessel, role, operation, message, actor_crew_id }
+                if crew || (namespace.is_none() && actor_crew_id.is_none()) =>
+            {
+                named(&convoy, &|convoy| Ask::supervise(convoy, &vessel, &role, operation, &message))
+            }
+            _ if !crew => return Ok(None),
+            CrewRequest::Promise { operation, .. } => Ask::promise(&operation),
+            CrewRequest::Stalls { full } => Ok(Ask::stalls(full)),
+            CrewRequest::Capabilities { context } => Ok(Ask::capabilities(&context)),
+            CrewRequest::List { context } => Ok(Ask::crew(&context)),
+            CrewRequest::Fail { context, message, .. } => Ask::fail(&context, &message),
+            CrewRequest::Stall { reason, proposed_disposition, message, .. } => Ok(Ask::stall(reason, proposed_disposition, &message)),
+            CrewRequest::Handoff { target, message, carries, reassign, .. } => Ok(Ask::handoff(&target, &message, &carries, &reassign)),
+            CrewRequest::Supervise { .. } | CrewRequest::Complete { .. } => return Ok(None),
+        },
+        DomainCommand::Message(noun) => match &noun.verb {
+            MessageVerb::Contacts { convoy, vessel, role, title, .. } if crew => {
+                let context = CrewCommandContext::builder()
+                    .maybe_convoy(convoy.clone())
+                    .maybe_vessel_ref(vessel.clone())
+                    .maybe_role(role.clone())
+                    .build();
+                Ok(Ask::contacts(&context, title.as_deref()))
+            }
+            MessageVerb::Acknowledge { message, namespace } if crew || namespace.is_none() => Ok(Ask::acknowledge(message)),
+            MessageVerb::Answer { message, body, namespace } if crew || namespace.is_none() => Ok(Ask::answer(message, body)),
+            _ => return Ok(None),
+        },
+        DomainCommand::Dispatch(noun) if crew => Ok(match &noun.verb {
+            DispatchVerb::Board { project } => Ask::dispatch_board(project.clone()),
+            DispatchVerb::Queue { project } => Ask::dispatch_queue(project.clone()),
+        }),
+        DomainCommand::Project(ProjectNoun { verb: ProjectVerb::Explain { name } }) if crew => Ok(Ask::explain_project(name)),
+        _ => return Ok(None),
+    }))
+}
+
+/// Runs `command` as the verb it is, or lists the operator's inbox from its table, and prints
+/// the answer. False when the command route serves it.
+#[cfg(unix)]
+pub async fn run_domain_command(cli: &Cli, command: &DomainCommand, format: OutputFormat) -> color_eyre::Result<bool> {
+    use color_eyre::eyre::Report;
+    let answer = if let Some(seat) = crew_seat() {
+        let Some(ask) = ask_of(command, true).map_err(Report::msg)? else { return Ok(false) };
+        super::connection::connect_daemon(cli).await?;
+        match ask {
+            Ok(ask) => crew_ask(cli, &ask, seat).await,
+            Err(message) => Err(message),
+        }
+    } else {
+        let remote = cli.remote_daemon().map_err(Report::msg)?.is_some();
+        let crew_role = std::env::var("FLOTILLA_CREW_ROLE").ok();
+        let environment_socket = std::env::var_os("FLOTILLA_DAEMON_SOCKET").is_some();
+        if !operator_on_this_host(remote, crew_role.as_deref(), environment_socket) {
+            return Ok(false);
+        }
+        if let DomainCommand::Message(MessageNoun { verb: MessageVerb::Inbox { namespace: None } }) = command {
+            person_inbox(cli).await.map(|inbox| CommandValue::PersonInbox(Box::new(inbox)))
+        } else {
+            let Some(ask) = ask_of(command, false).map_err(Report::msg)? else { return Ok(false) };
+            match ask {
+                Ok(ask) => operator_ask(cli, ask).await,
+                Err(message) => Err(message),
+            }
+        }
+    };
+    print_answer(answer, format);
+    Ok(true)
+}
+
+/// Prints `answer`; one that is an error, or reports a failure, ends the process with its status.
+#[cfg(unix)]
+pub fn print_answer(answer: Result<CommandValue, String>, format: OutputFormat) {
+    let value = match answer {
+        Ok(CommandValue::Error { message }) | Err(message) => super::resource::exit_command_error(message, format),
+        Ok(value) => value,
+    };
+    match format {
+        OutputFormat::Human => print!("{}", crate::cli::format_command_result(&value)),
+        OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(&value)),
+    }
+    if let Some(code) = crate::cli::exit_status(&value) {
+        std::process::exit(code);
     }
 }
 
-/// `action` as the verb the crew calls, its answer read back as the command's value; None when
-/// `action` is no crew verb.
+/// What this host's daemon answers the operator that asks `ask`, who may name a message by its
+/// record name, as `message inbox` lists it.
 #[cfg(unix)]
-pub async fn crew_command(cli: &Cli, action: &CommandAction, seat: Seat) -> Result<Option<CommandValue>, String> {
-    let seat = if crew_verbs::needs_project(action) { with_project(cli, seat).await? } else { seat };
-    let Some(call) = crew_verbs::crew_call(action, &seat)? else { return Ok(None) };
-    let invoked = crew_invoke(cli, call.verb, &call.invocation()).await?;
-    Ok(Some(crew_verbs::value_of(action, invoked)))
-}
-
-/// The verb `action` is, its subject's address and its parameters; none for any other action.
-pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
-    let (verb, name, params) = match action {
-        CommandAction::ConvoyAbandon { namespace: None, name, reason } => ("convoy.abandon", name, json!({ "reason": reason })),
-        CommandAction::ConvoyEnd { namespace: None, name, reason } => ("convoy.end", name, json!({ "reason": reason })),
-        CommandAction::ConvoyResume { namespace: None, name, prompt, vessel, role, reopen: false, invocation: None } => {
-            ("convoy.resume", name, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
+async fn operator_ask(cli: &Cli, mut ask: Ask) -> Result<CommandValue, String> {
+    if let Some(message) = ask.message_mut() {
+        if !message.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Message) {
+            *message = address_among(&person_inbox(cli).await?.items, message)?;
         }
-        CommandAction::CrewSupervise { namespace: None, convoy, vessel, role, operation, message, actor_crew_id: None } => {
-            ("convoy.supervise", convoy, json!({ "vessel": vessel, "role": role, "operation": operation, "message": message }))
-        }
-        CommandAction::ConvoyPromiseVerdict { convoy, promise, keep, reason } => {
-            let ruling = if *keep { "keep" } else { "retract" };
-            ("convoy.promise_verdict", convoy, json!({ "promise": promise, "ruling": ruling, "reason": reason }))
-        }
-        CommandAction::PersonAcknowledge { namespace: None, message } => {
-            return Some(("message.acknowledge", message.clone(), Map::new()));
-        }
-        CommandAction::PersonAnswer { namespace: None, message, body } => {
-            return Some(("message.answer", message.clone(), Map::from_iter([("text".into(), json!(body))])));
-        }
-        _ => return None,
-    };
-    let Value::Object(params) = params else { unreachable!("parameters are an object") };
-    Some((verb, convoy_address(name), params))
+    }
+    let call = ask.from(&Seat::default())?;
+    Ok(ask.value(invoke(cli, call.verb, &call.invocation()).await?))
 }
 
 /// The messages waiting on this CLI's person, as the `inbox` table lists them.
@@ -150,22 +262,6 @@ async fn inbox_at(socket: &std::path::Path) -> Result<PersonInboxResponse, Strin
     Ok(PersonInboxResponse { items })
 }
 
-/// Replaces the message `action` names by its record name, as `message inbox` lists it, with its
-/// address.
-#[cfg(unix)]
-pub async fn complete_message(cli: &Cli, action: &mut CommandAction) -> Result<(), String> {
-    let (CommandAction::PersonAcknowledge { namespace: None, message } | CommandAction::PersonAnswer { namespace: None, message, .. }) =
-        action
-    else {
-        return Ok(());
-    };
-    if message.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Message) {
-        return Ok(());
-    }
-    *message = address_among(&person_inbox(cli).await?.items, message)?;
-    Ok(())
-}
-
 /// The address of the one of `waiting` whose record name is `message`.
 #[cfg(unix)]
 fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, String> {
@@ -174,15 +270,6 @@ fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, S
         (Some(item), None) => Ok(format!("{}/message:{}", item.inbox, item.message)),
         (None, _) => Err(format!("no message `{message}` waits for you; name one that no longer waits by its address")),
         (Some(_), Some(_)) => Err(format!("message `{message}` waits in more than one inbox; name it by its address")),
-    }
-}
-
-/// A convoy as the CLI names it, `<role>@<project>` or a record name, as its address.
-fn convoy_address(name: &str) -> String {
-    match name.split_once('@') {
-        Some((role, project)) if !project.is_empty() => format!("project:{project}/convoy:{role}"),
-        Some((role, _)) => format!("convoy:{role}"),
-        None => format!("convoy:{name}"),
     }
 }
 
@@ -211,39 +298,10 @@ pub fn flag_params(flags: &[String]) -> Result<Map<String, Value>, String> {
     Ok(params)
 }
 
-/// The invocation of `verb` on `subject`, with a fresh id.
-pub fn invocation(subject: String, params: Map<String, Value>) -> Invocation {
-    Invocation { invocation: uuid::Uuid::new_v4().to_string(), subjects: vec![subject], params }
-}
-
-/// The one outcome as a command's value: `done` as what was done, anything else as an error
-/// naming why. A resume's result is the command's value, saying whether the prompt was delivered
-/// or queued.
-pub fn value(action: &CommandAction, invoked: Invoked) -> CommandValue {
-    let Some(Outcome { status, condition, reason, error, result, .. }) = invoked.outcomes.into_iter().next() else {
-        return CommandValue::Error { message: "the daemon answered with no outcome".into() };
-    };
-    match status {
-        Status::Done => match action {
-            CommandAction::ConvoyAbandon { name, .. } => CommandValue::ConvoyAbandoned { name: name.clone() },
-            _ => result.and_then(|result| serde_json::from_value(result).ok()).unwrap_or(CommandValue::Ok),
-        },
-        Status::NotApplicable => {
-            CommandValue::Error { message: format!("not applicable: `{}` does not hold", condition.unwrap_or_default()) }
-        }
-        Status::Refused => CommandValue::Error { message: reason.unwrap_or_else(|| "refused".into()) },
-        Status::Failed => CommandValue::Error { message: error.unwrap_or_else(|| "failed".into()) },
-    }
-}
-
 /// `flotilla verb run` and `flotilla verb list`: a verb invoked on its subjects through
 /// `POST /verbs/{name}`, each subject's outcome printed, or the verbs the daemon serves; as an
 /// operator on this host's daemon, or as the crew in its vessel.
-pub async fn run_verb_command(
-    cli: &Cli,
-    command: VerbSubCommand,
-    format: flotilla_protocol::output::OutputFormat,
-) -> color_eyre::Result<()> {
+pub async fn run_verb_command(cli: &Cli, command: VerbSubCommand, format: OutputFormat) -> color_eyre::Result<()> {
     use color_eyre::eyre::eyre;
     let crew = crew_seat().is_some();
     if !crew {
@@ -282,8 +340,8 @@ pub async fn run_verb_command(
 #[cfg(unix)]
 /// Prints the verbs: as JSON whole, or one line a verb (its name, effect, what a crew reaches with
 /// it, and its parameters, an optional one in brackets).
-fn print_listing(listing: &Value, format: flotilla_protocol::output::OutputFormat) -> color_eyre::Result<()> {
-    if format == flotilla_protocol::output::OutputFormat::Json {
+fn print_listing(listing: &Value, format: OutputFormat) -> color_eyre::Result<()> {
+    if format == OutputFormat::Json {
         println!("{}", serde_json::to_string_pretty(listing)?);
         return Ok(());
     }
@@ -312,31 +370,21 @@ fn print_listing(listing: &Value, format: flotilla_protocol::output::OutputForma
 /// Prints each outcome: a done subject's result (a text result as itself), or why it did not run.
 /// Any subject not done makes the command fail.
 #[cfg(unix)]
-fn report(invoked: &Invoked, format: flotilla_protocol::output::OutputFormat) -> color_eyre::Result<()> {
-    use flotilla_protocol::output::OutputFormat;
+fn report(invoked: &Invoked, format: OutputFormat) -> color_eyre::Result<()> {
     if format == OutputFormat::Json {
         println!("{}", serde_json::to_string_pretty(invoked)?);
     }
     let mut unfinished = Vec::new();
     for outcome in &invoked.outcomes {
-        match outcome.status {
-            Status::Done => {
-                if format == OutputFormat::Human {
-                    match &outcome.result {
-                        Some(Value::String(text)) => println!("{text}"),
-                        Some(Value::Object(result)) if result.get("convoy").is_some_and(Value::is_string) => {
-                            println!("{}", result["convoy"].as_str().unwrap_or_default());
-                        }
-                        Some(result) => println!("{}", serde_json::to_string_pretty(result)?),
-                        None => println!("{}: done", outcome.subject),
-                    }
-                }
+        match read_outcome(outcome) {
+            Ok(_) if format == OutputFormat::Json => {}
+            Ok(Some(Value::String(text))) => println!("{text}"),
+            Ok(Some(Value::Object(result))) if result.get("convoy").is_some_and(Value::is_string) => {
+                println!("{}", result["convoy"].as_str().unwrap_or_default());
             }
-            Status::NotApplicable => {
-                unfinished.push(format!("{}: not applicable: {}", outcome.subject, outcome.condition.as_deref().unwrap_or_default()))
-            }
-            Status::Refused => unfinished.push(format!("{}: refused: {}", outcome.subject, outcome.reason.as_deref().unwrap_or("refused"))),
-            Status::Failed => unfinished.push(format!("{}: failed: {}", outcome.subject, outcome.error.as_deref().unwrap_or("failed"))),
+            Ok(Some(result)) => println!("{}", serde_json::to_string_pretty(result)?),
+            Ok(None) => println!("{}: done", outcome.subject),
+            Err(not_done) => unfinished.push(format!("{}: {not_done}", outcome.subject)),
         }
     }
     match unfinished.as_slice() {
@@ -347,7 +395,11 @@ fn report(invoked: &Invoked, format: flotilla_protocol::output::OutputFormat) ->
 
 #[cfg(test)]
 mod tests {
+    use clap::Parser;
+    use flotilla_protocol::verbs::{Invoked, Outcome};
+
     use super::*;
+    use crate::cli::args::SubCommand;
 
     // Behaviour: `verb run`'s trailing flags are the verb's text parameters, in either spelling,
     // a dash in a name read as an underscore; a bare word, a missing value or a repeat is refused.
@@ -373,7 +425,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn message_inbox_is_the_inbox_tables_waiting_rows() {
         use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
-        use flotilla_protocol::CommandValue;
+        use flotilla_protocol::CommandAction;
 
         let daemon = TestDaemon::builder().start().await;
         for (name, expectation) in [("which", "reply"), ("done", "nothing")] {
@@ -405,73 +457,166 @@ mod tests {
         assert!(address_among(&listed, "another").is_err());
     }
 
-    // Behaviour: `convoy abandon`, `convoy end` (#4958) and `convoy resume --prompt` are the convoy
-    // verbs on the convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the
-    // command route.
-    #[test]
-    fn convoy_abandon_end_and_resume_are_verbs() {
-        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@flotilla".into(), reason: "done".into() };
-        let (verb, subject, params) = verb_for(&abandon).expect("a verb");
-        assert_eq!(
-            (verb, subject.as_str(), Value::Object(params)),
-            ("convoy.abandon", "project:flotilla/convoy:fix", json!({"reason": "done"}))
-        );
-        for reason in [Some("talked out"), None] {
-            let end = CommandAction::ConvoyEnd { namespace: None, name: "grill@fleet".into(), reason: reason.map(str::to_owned) };
-            let (verb, subject, params) = verb_for(&end).expect("a verb");
-            assert_eq!(
-                (verb, subject.as_str(), Value::Object(params)),
-                ("convoy.end", "project:fleet/convoy:grill", json!({"reason": reason}))
+    // Behaviour: an operator's convoy verb reaches the convoy it names, whatever characters the name
+    // holds: a launch's record name (`<name>#<n>`), as `convoy list` prints it, ends that convoy, and
+    // a name no convoy has is answered as unknown, not refused as a malformed address (#5269).
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_operator_names_a_convoy_holding_any_character() {
+        use flotilla_daemon_testkit::daemon::TestDaemon;
+        use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+
+        let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+        let sockets = tempfile::Builder::new().prefix("cn-").tempdir_in("/tmp").expect("socket directory");
+        let socket = sockets.path().join("d.sock");
+        let _serving = daemon.serve_socket(&socket);
+        let abandon = async |name: &str| {
+            let mut cli = Cli::try_parse_from(["flotilla", "convoy", "abandon", name, "--reason", "done"]).expect("parses");
+            let Some(SubCommand::Domain(command)) = cli.command.take() else { panic!("a convoy command") };
+            let ask = ask_of(&command, false)?.expect("a verb")?;
+            let call = ask.from(&Seat::default())?;
+            invoke_at(&socket, call.verb, &call.invocation()).await.map(|invoked| ask.value(invoked))
+        };
+        let launch = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        assert!(launch.contains('#'), "{launch}");
+        assert_eq!(abandon(&launch).await, Ok(CommandValue::ConvoyAbandoned { name: launch.clone() }));
+        for name in ["100% done", "fix: the thing", "a#b", "a b@fleet"] {
+            let answered = abandon(name).await;
+            assert!(
+                matches!(&answered, Ok(CommandValue::Error { message }) if message.starts_with("no convoy at")),
+                "{name}: {answered:?}"
             );
         }
-        let resume = |reopen| CommandAction::ConvoyResume {
-            namespace: None,
-            name: "convoy-0123".into(),
-            prompt: "go".into(),
-            vessel: None,
-            role: Some("coder".into()),
-            reopen,
-            invocation: None,
-        };
-        let (verb, subject, params) = verb_for(&resume(false)).expect("a verb");
-        assert_eq!(
-            (verb, subject.as_str(), Value::Object(params)),
-            ("convoy.resume", "convoy:convoy-0123", json!({"prompt": "go", "vessel": null, "role": "coder"}))
-        );
-        assert!(verb_for(&resume(true)).is_none());
-        assert!(verb_for(&CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name: "fix".into() }).is_none());
-        let verdict =
-            CommandAction::ConvoyPromiseVerdict { convoy: "fix".into(), promise: "report".into(), keep: false, reason: "moot".into() };
-        let (verb, subject, params) = verb_for(&verdict).expect("a verb");
-        assert_eq!(
-            (verb, subject.as_str(), Value::Object(params)),
-            ("convoy.promise_verdict", "convoy:fix", json!({"promise": "report", "ruling": "retract", "reason": "moot"}))
-        );
+    }
+
+    /// The call `line` makes, in the seat of convoy `own#1` of project `p` when a crew types it.
+    fn called(line: &[&str], crew: bool) -> Option<(&'static str, String, Value)> {
+        let mut cli = Cli::try_parse_from([&["flotilla"], line].concat()).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        let Some(SubCommand::Domain(command)) = cli.command.take() else { panic!("{line:?} is no domain command") };
+        let seat = Seat { convoy: "own#1".into(), project: Some("p".into()) };
+        let ask = ask_of(&command, crew).unwrap_or_else(|error| panic!("{line:?}: {error}"))?;
+        let call = ask.and_then(|ask| ask.from(&seat)).unwrap_or_else(|error| panic!("{line:?}: {error}"));
+        Some((call.verb, call.subject, Value::Object(call.params)))
+    }
+
+    // Behaviour: a command is the verb it names, with its own arguments as the parameters, on the
+    // convoy it names. An operator's verbs are the convoy's endings, prompts and rulings and the
+    // message receipts; `--reopen`, `--withdraw` and any other command keep the command route.
+    #[test]
+    fn commands_are_verbs_with_their_own_arguments() {
+        for (line, verb, subject, params) in [
+            (&["convoy", "abandon", "fix@p", "--reason", "done"][..], "convoy.abandon", "project:p/convoy:fix", json!({"reason": "done"})),
+            (&["convoy", "end", "grill@fleet"], "convoy.end", "project:fleet/convoy:grill", json!({})),
+            (&["convoy", "end", "grill", "--reason", "talked out"], "convoy.end", "convoy:grill", json!({"reason": "talked out"})),
+            (
+                &["convoy", "resume", "convoy-0123", "--prompt", "go", "--role", "coder"],
+                "convoy.resume",
+                "convoy:convoy-0123",
+                json!({"prompt": "go", "role": "coder"}),
+            ),
+        ] {
+            for crew in [false, true] {
+                assert_eq!(called(line, crew), Some((verb, subject.into(), params.clone())), "{line:?} crew {crew}");
+            }
+        }
+        let verdict = ["convoy", "fix", "promise", "report", "retract", "--reason", "moot"];
+        let ruling = json!({"promise": "report", "ruling": "retract", "reason": "moot"});
+        assert_eq!(called(&verdict, false), Some(("convoy.promise_verdict", "convoy:fix".into(), ruling)));
+        let answer = ["message", "answer", "fleet:lab/role:operator/message:m", "yes"];
+        assert_eq!(called(&answer, false), Some(("message.answer", "fleet:lab/role:operator/message:m".into(), json!({"text": "yes"}))));
+        for line in [
+            &["convoy", "resume", "fix", "--prompt", "go", "--reopen"][..],
+            &["convoy", "resume", "fix", "--withdraw"],
+            &["convoy", "link", "fix", "p#1"],
+            &["crew", "complete", "--force"],
+        ] {
+            assert_eq!((called(line, false), called(line, true)), (None, None), "{line:?}");
+        }
+        for line in
+            [&["convoy", "rename", "fix", "t"][..], &["convoy", "start", "--project", "p"], &["crew", "list"], &["dispatch", "board"]]
+        {
+            assert_eq!(called(line, false), None, "{line:?} is an operator's command");
+        }
         assert!(operator_on_this_host(false, None, false));
         assert!(!operator_on_this_host(false, Some("governor"), false));
         assert!(!operator_on_this_host(false, None, true));
         assert!(!operator_on_this_host(true, None, false));
     }
 
+    // Behaviour (#4967): a crew's commands are verbs on its own convoy and project where they name
+    // none, and its failure of another crew's member is a supervisor's ruling.
+    #[test]
+    fn a_crews_commands_are_verbs_on_its_own_seat() {
+        let own = "convoy:own%231";
+        for (line, verb, subject, params) in [
+            (&["crew", "list"][..], "convoy.crew", own, json!({})),
+            (&["crew", "capabilities", "--convoy", "c", "--role", "coder"], "convoy.capabilities", "convoy:c", json!({"role": "coder"})),
+            (&["crew", "stalls", "--full"], "project.stalls", "project:p", json!({"full": true})),
+            (
+                &["crew", "stall", "--reason", "scope", "--propose", "reduce-scope", "--message", "big"],
+                "convoy.stall",
+                own,
+                json!({"reason": "scope", "propose": "reduce-scope", "message": "big"}),
+            ),
+            (
+                &["crew", "submit", "--kind", "pr", "--reference", "u", "--metadata", r#"{"a":"1","b":"2"}"#],
+                "convoy.submit",
+                own,
+                json!({"kind": "pr", "reference": "u", "metadata": "a=1,b=2"}),
+            ),
+            (
+                &["crew", "@reviewer", "handoff", "--message", "look"],
+                "convoy.handoff",
+                own,
+                json!({"target": "reviewer", "message": "look"}),
+            ),
+            (
+                &["crew", "--convoy", "c", "--vessel", "work", "--role", "coder", "supervise", "resume", "--message", "go"],
+                "convoy.supervise",
+                "convoy:c",
+                json!({"vessel": "work", "role": "coder", "operation": "resume", "message": "go"}),
+            ),
+            (
+                &["crew", "fail", "--message", "no", "--convoy", "c", "--vessel-ref", "c-work", "--role", "coder"],
+                "convoy.supervise",
+                "convoy:c",
+                json!({"vessel_ref": "c-work", "role": "coder", "operation": "fail", "message": "no"}),
+            ),
+            (&["message", "contacts", "--title", "t"], "convoy.contacts", own, json!({"title": "t"})),
+            (&["convoy", "rename", "own#1", "t"], "convoy.rename", own, json!({"title": "t"})),
+            (&["convoy", "explain", "c"], "convoy.explain", "convoy:c", json!({})),
+            (&["convoy", "list"], "project.fleet", "project:p", json!({})),
+            (&["dispatch", "board"], "project.dispatch_board", "project:p", json!({})),
+            (&["dispatch", "ready", "--project", "q"], "project.dispatch_queue", "project:q", json!({})),
+            (&["project", "explain", "q"], "project.explain", "project:q", json!({})),
+        ] {
+            assert_eq!(called(line, true), Some((verb, subject.into(), params)), "{line:?}");
+        }
+        for (verb, line) in [
+            ("convoy.start", &["convoy", "start", "--project", "q", "--name", "n", "--instruction", "do"][..]),
+            ("convoy.preview", &["convoy", "preview", "--project", "q", "--name", "n", "--instruction", "do"]),
+        ] {
+            let (called, subject, params) = called(line, true).expect("a verb");
+            assert_eq!(
+                (called, subject.as_str(), &params["brief"], &params["intent"]["name"]),
+                (verb, "project:q", &json!("do"), &json!("n"))
+            );
+            assert!(params["intent"].get("project_ref").is_none(), "the subject names the project");
+        }
+        let (created, _, params) = called(&["convoy", "n", "create", "--template", "w", "--project", "q"], true).expect("a verb");
+        assert_eq!((created, &params["intent"]["workflow_ref"]), ("convoy.start", &json!("w")));
+    }
+
     // Behaviour (#4760): a done resume prints what became of the prompt, delivered or queued, as
     // its command did before it was a verb.
     #[test]
     fn a_resume_prints_whether_its_prompt_was_delivered_or_queued() {
-        let resume = CommandAction::ConvoyResume {
-            namespace: None,
-            name: "fix".into(),
-            prompt: "go".into(),
-            vessel: None,
-            role: None,
-            reopen: false,
-            invocation: None,
-        };
         for (value, printed) in [
             (CommandValue::ConvoyBriefDelivered { displaced: None }, "brief delivered now"),
             (CommandValue::ConvoyBriefQueued { displaced: None, waiting: None }, "brief queued for turn end"),
         ] {
             let outcome = Outcome::done("convoy:fix".into(), Some(serde_json::to_value(&value).unwrap()));
-            let answered = super::value(&resume, Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+            let answered = Ask::resume("fix", "go", None, None).value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
             assert_eq!(crate::cli::format_command_result(&answered), printed);
         }
     }

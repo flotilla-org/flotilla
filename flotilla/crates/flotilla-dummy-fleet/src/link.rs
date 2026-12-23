@@ -25,7 +25,10 @@ use std::{
 };
 
 use flotilla_agent::{ClaudeCodeHookTransport, CLAUDE_CODE_HOOK_TOKEN_ENV, CLAUDE_CODE_HOOK_URL_ENV};
-use flotilla_client::{crew_verbs, SocketDaemon};
+use flotilla_client::{
+    crew_verbs::{self, Ask},
+    SocketDaemon,
+};
 use flotilla_daemon_api::daemon::DaemonHandle;
 use flotilla_protocol::{commands::CommandValue, verbs::Invoked, versions::Interface, AgentHookTerminalRef, Command, CommandAction};
 use flotilla_transport::traffic::{self, Tracked};
@@ -62,6 +65,25 @@ impl CrewHooks {
     }
 }
 
+/// What a crew away from its host asks in place of `action`: the verb `flotilla` calls in a vessel.
+fn ask_of(action: &CommandAction) -> Result<Option<Ask>, String> {
+    Ok(Some(match action {
+        CommandAction::CrewPromise { operation, .. } => Ask::promise(operation)?,
+        CommandAction::CrewStall { reason, proposed_disposition, message, .. } => Ask::stall(*reason, *proposed_disposition, message),
+        CommandAction::CrewHandoff { target, message, carries, reassign, .. } => Ask::handoff(target, message, carries, reassign),
+        CommandAction::CrewSupervise { convoy, vessel, role, operation, message, .. } => {
+            Ask::supervise(convoy, vessel, role, *operation, message)
+        }
+        CommandAction::QueryExplainConvoy { name, .. } => Ask::explain(name),
+        CommandAction::ConvoyStart { intent } => Ask::start(intent)?,
+        CommandAction::ConvoyResume { name, prompt, vessel, role, reopen: false, .. } => {
+            Ask::resume(name, prompt, vessel.as_deref(), role.as_deref())
+        }
+        CommandAction::ConvoyEnd { name, reason, .. } => Ask::end(name, reason.as_deref()),
+        _ => return Ok(None),
+    }))
+}
+
 /// One crew's way to its daemon: the environment it runs in and who it is.
 pub(crate) struct CrewLink<'a> {
     pub(crate) fleet: &'a DummyFleet,
@@ -76,8 +98,8 @@ impl CrewLink<'_> {
     /// Send `action` as `flotilla crew …` does, and return its value.
     pub(crate) async fn execute(&self, action: CommandAction) -> Result<CommandValue, String> {
         if !self.fleet.on_host(self.environment) {
-            if let Some(call) = crew_verbs::crew_call(&action, &self.seat())? {
-                return Ok(crew_verbs::value_of(&action, self.call(&call).await?));
+            if let Some(ask) = ask_of(&action)? {
+                return Ok(ask.value(self.call(&ask.from(&self.seat())?).await?));
             }
         }
         let client = self.connect().await?;

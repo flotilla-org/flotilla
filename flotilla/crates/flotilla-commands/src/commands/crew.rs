@@ -1,8 +1,10 @@
 use clap::{Args, Parser, Subcommand};
-use flotilla_protocol::{Command, CommandAction, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason};
+use flotilla_address::Reference;
+use flotilla_protocol::{
+    commands::CrewPromiseOperation, CommandAction, CrewCommandContext, CrewSupervisionAction, StallProposedDisposition, StallReason,
+};
 
 use crate::{
-    resolved::{HostResolution, RepoContext},
     subject::{is_crew_command_subject, SubjectInterpretation},
     Resolved, SubjectArgs,
 };
@@ -76,7 +78,7 @@ pub enum CrewVerb {
         message: String,
         /// A reference as `<address>@<revision>`; repeat for each thing carried.
         #[arg(long = "carry", value_parser = parse_carry)]
-        carries: Vec<flotilla_address::Reference>,
+        carries: Vec<Reference>,
         /// The id of an open promise you own, moved to the target with the work; repeat for each.
         #[arg(long = "reassign")]
         reassign: Vec<String>,
@@ -98,12 +100,86 @@ pub enum CrewVerb {
     },
 }
 
-fn parse_carry(value: &str) -> Result<flotilla_address::Reference, String> {
+fn parse_carry(value: &str) -> Result<Reference, String> {
     value.parse().map_err(|error| format!("invalid reference `{value}`: {error}"))
 }
 
+/// What a `flotilla crew` command asks, its arguments checked.
+#[derive(Debug, Clone, PartialEq)]
+pub enum CrewRequest {
+    Promise {
+        context: CrewCommandContext,
+        operation: CrewPromiseOperation,
+    },
+    Stalls {
+        full: bool,
+    },
+    Capabilities {
+        context: CrewCommandContext,
+    },
+    List {
+        context: CrewCommandContext,
+    },
+    Complete {
+        context: CrewCommandContext,
+        message: Option<String>,
+        disposition: Option<String>,
+    },
+    Fail {
+        context: CrewCommandContext,
+        message: String,
+        force: bool,
+    },
+    Stall {
+        context: CrewCommandContext,
+        reason: StallReason,
+        proposed_disposition: Option<StallProposedDisposition>,
+        message: String,
+    },
+    Supervise {
+        namespace: Option<String>,
+        convoy: String,
+        vessel: String,
+        role: String,
+        operation: CrewSupervisionAction,
+        message: String,
+        actor_crew_id: Option<String>,
+    },
+    Handoff {
+        context: CrewCommandContext,
+        target: String,
+        message: String,
+        carries: Vec<Reference>,
+        reassign: Vec<String>,
+    },
+}
+
+/// The command the command route takes for each request.
+impl From<CrewRequest> for CommandAction {
+    fn from(request: CrewRequest) -> Self {
+        match request {
+            CrewRequest::Promise { context, operation } => Self::CrewPromise { context, operation },
+            CrewRequest::Stalls { full } => Self::QueryCrewStalls { full },
+            CrewRequest::Capabilities { context } => Self::QueryCrewCapabilities { context },
+            CrewRequest::List { context } => Self::QueryCrewList { context },
+            CrewRequest::Complete { context, message, disposition } => Self::CrewComplete { context, message, disposition },
+            CrewRequest::Fail { context, message, force } => Self::CrewFail { context, message, force },
+            CrewRequest::Stall { context, reason, proposed_disposition, message } => {
+                Self::CrewStall { context, reason, proposed_disposition, message }
+            }
+            CrewRequest::Supervise { namespace, convoy, vessel, role, operation, message, actor_crew_id } => {
+                Self::CrewSupervise { namespace, convoy, vessel, role, operation, message, actor_crew_id }
+            }
+            CrewRequest::Handoff { context, target, message, carries, reassign } => {
+                Self::CrewHandoff { context, target, message, carries, reassign }
+            }
+        }
+    }
+}
+
 impl CrewNoun {
-    pub fn resolve_with_crew_id(self, ambient_crew_id: Option<String>) -> Result<Resolved, String> {
+    /// What these arguments ask, once they fit together.
+    pub fn request(self, ambient_crew_id: Option<String>) -> Result<CrewRequest, String> {
         let supervision_target = (
             self.namespace.clone(),
             self.convoy.clone(),
@@ -154,9 +230,8 @@ impl CrewNoun {
         if subject.value == "retract" && self.promise_args.kind.is_some() {
             return Err("crew retract selects an existing promise without --kind".into());
         }
-        let action = match (subject.value.as_str(), subject.interpretation, self.verb) {
+        Ok(match (subject.value.as_str(), subject.interpretation, self.verb) {
             ("promise" | "submit" | "retract", SubjectInterpretation::Ordinary, None) => {
-                use flotilla_protocol::commands::CrewPromiseOperation;
                 let operation = match subject.value.as_str() {
                     "promise" => CrewPromiseOperation::Promise {
                         id: self.promise_args.promise.ok_or("crew promise requires --promise")?,
@@ -178,7 +253,7 @@ impl CrewNoun {
                         reason: self.reason.ok_or("crew retract requires --reason")?,
                     },
                 };
-                CommandAction::CrewPromise { context, operation }
+                CrewRequest::Promise { context, operation }
             }
             ("stalls", SubjectInterpretation::Ordinary, None) => {
                 if stalls_scope_requested {
@@ -187,7 +262,7 @@ impl CrewNoun {
                 if self.message.is_some() || self.reason.is_some() || self.propose.is_some() || self.disposition.is_some() || self.force {
                     return Err("`flotilla crew stalls` does not accept completion options".to_string());
                 }
-                CommandAction::QueryCrewStalls { full: self.full }
+                CrewRequest::Stalls { full: self.full }
             }
             ("capabilities" | "list", SubjectInterpretation::Ordinary, None)
                 if self.message.is_none()
@@ -197,9 +272,9 @@ impl CrewNoun {
                     && !self.force =>
             {
                 if subject.value == "capabilities" {
-                    CommandAction::QueryCrewCapabilities { context }
+                    CrewRequest::Capabilities { context }
                 } else {
-                    CommandAction::QueryCrewList { context }
+                    CrewRequest::List { context }
                 }
             }
             ("capabilities" | "list", SubjectInterpretation::Ordinary, None) => {
@@ -218,14 +293,14 @@ impl CrewNoun {
                 if self.propose.is_some() {
                     return Err("--propose is only valid with `flotilla crew stall`".to_string());
                 }
-                CommandAction::CrewComplete { context, message: self.message, disposition: self.disposition }
+                CrewRequest::Complete { context, message: self.message, disposition: self.disposition }
             }
             ("fail", SubjectInterpretation::Ordinary, None)
                 if self.reason.is_some() || self.propose.is_some() || self.disposition.is_some() =>
             {
                 return Err("`flotilla crew fail` does not accept completion options".to_string());
             }
-            ("fail", SubjectInterpretation::Ordinary, None) => CommandAction::CrewFail {
+            ("fail", SubjectInterpretation::Ordinary, None) => CrewRequest::Fail {
                 context,
                 message: self.message.ok_or_else(|| "`flotilla crew fail` requires --message".to_string())?,
                 force: self.force,
@@ -252,7 +327,7 @@ impl CrewNoun {
                         _ => Err(format!("invalid proposed disposition `{propose}`; expected resume, reduce-scope, or fail")),
                     })
                     .transpose()?;
-                CommandAction::CrewStall {
+                CrewRequest::Stall {
                     context,
                     reason,
                     proposed_disposition,
@@ -267,7 +342,7 @@ impl CrewNoun {
                     CrewVerb::Escalate { message } => (CrewSupervisionAction::Escalate, message),
                     CrewVerb::Handoff { .. } => return Err("`flotilla crew supervise` requires resume, fail, or escalate".to_string()),
                 };
-                CommandAction::CrewSupervise {
+                CrewRequest::Supervise {
                     namespace,
                     convoy: convoy.ok_or_else(|| "crew supervise requires --convoy".to_string())?,
                     vessel: vessel.ok_or_else(|| "crew supervise requires --vessel".to_string())?,
@@ -284,16 +359,15 @@ impl CrewNoun {
                 return Err("--force is only valid with `flotilla crew complete` or `flotilla crew fail`".to_string())
             }
             (_, _, Some(CrewVerb::Handoff { message, carries, reassign })) => {
-                CommandAction::CrewHandoff { context, target: subject.value, message, carries, reassign }
+                CrewRequest::Handoff { context, target: subject.value, message, carries, reassign }
             }
             (_, _, Some(_)) => return Err("resume, fail, and escalate require `flotilla crew supervise`".to_string()),
             (_, _, None) => return Err("crew target requires a verb (for example: handoff)".to_string()),
-        };
-        Ok(Resolved::NeedsContext {
-            command: Command { node_id: None, provisioning_target: None, context_repo: None, action },
-            repo: RepoContext::None,
-            host: HostResolution::Local,
         })
+    }
+
+    pub fn resolve_with_crew_id(self, ambient_crew_id: Option<String>) -> Result<Resolved, String> {
+        Ok(Resolved::local(self.request(ambient_crew_id)?.into()))
     }
 
     pub fn resolve(self) -> Result<Resolved, String> {

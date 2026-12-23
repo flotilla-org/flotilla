@@ -4,7 +4,7 @@ use color_eyre::Result;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{commands::CommandValue, output::OutputFormat, Command, CommandAction};
 
-use crate::cli::args::{Cli, ResourceSubCommand, ResourceWatchArgs};
+use crate::cli::args::{Cli, DomainCommand, ResourceSubCommand, ResourceWatchArgs};
 
 use super::connection::{connect_daemon, reset_sigpipe};
 use super::manifest::run_manifest_resolution;
@@ -29,27 +29,6 @@ pub async fn run_control_command(cli: &Cli, mut command: Command, format: Output
     }
     if let Err(message) = complete_command_convoy(&mut command) {
         exit_command_error(message, format);
-    }
-    // A crew in its vessel calls its commands as verbs, as itself (#4967).
-    #[cfg(unix)]
-    if let Some(seat) = super::verbs::crew_seat().filter(|_| command.node_id.is_none()) {
-        match super::verbs::crew_command(cli, &command.action, seat).await {
-            Ok(Some(result)) => {
-                match format {
-                    OutputFormat::Human => print!("{}", crate::cli::format_command_result(&result)),
-                    OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(&result)),
-                }
-                if let CommandValue::Error { message } = result {
-                    exit_command_error(message, format);
-                }
-                if let Some(code) = crate::cli::exit_status(&result) {
-                    std::process::exit(code);
-                }
-                return Ok(());
-            }
-            Ok(None) => {}
-            Err(message) => exit_command_error(message, format),
-        }
     }
     let result = match crate::cli::run_command(&*daemon, command, format).await {
         Ok(result) => result,
@@ -427,6 +406,18 @@ async fn run_confirmed_control_command(cli: &Cli, mut command: Command, format: 
     run_control_command(cli, command, format).await
 }
 
+/// Runs `command`: as the verb or table it is, else as the command route's.
+pub async fn run_domain_command(cli: &Cli, command: DomainCommand, format: OutputFormat) -> Result<()> {
+    #[cfg(unix)]
+    {
+        reset_sigpipe();
+        if super::verbs::run_domain_command(cli, &command, format).await? {
+            return Ok(());
+        }
+    }
+    dispatch(command.resolve()?, cli, format).await
+}
+
 pub async fn dispatch(resolved: flotilla_commands::Resolved, cli: &Cli, format: OutputFormat) -> Result<()> {
     use flotilla_commands::{resolved::HostQueryKind, RepoContext, Resolved};
     reset_sigpipe();
@@ -444,7 +435,7 @@ pub async fn dispatch(resolved: flotilla_commands::Resolved, cli: &Cli, format: 
             )
             .await
         }
-        Resolved::Ready(command) => run_command(cli, command, format).await,
+        Resolved::Ready(command) => run_confirmed_control_command(cli, command, format).await,
         Resolved::NeedsContext { mut command, repo, host } => {
             match repo {
                 RepoContext::None => {}
@@ -466,71 +457,9 @@ pub async fn dispatch(resolved: flotilla_commands::Resolved, cli: &Cli, format: 
                     _ => {}
                 }
             }
-            run_command(cli, command, format).await
+            run_confirmed_control_command(cli, command, format).await
         }
     }
-}
-
-/// Runs `command`: as an operator on this host's daemon, the table or verb it is; else as the
-/// command route's.
-async fn run_command(cli: &Cli, #[cfg_attr(not(unix), allow(unused_mut))] mut command: Command, format: OutputFormat) -> Result<()> {
-    #[cfg(unix)]
-    {
-        let remote = cli.remote_daemon().map_err(color_eyre::eyre::Report::msg)?.is_some();
-        let crew_role = std::env::var("FLOTILLA_CREW_ROLE").ok();
-        let environment_socket = std::env::var_os("FLOTILLA_DAEMON_SOCKET").is_some();
-        if command.node_id.is_none() && super::verbs::operator_on_this_host(remote, crew_role.as_deref(), environment_socket) {
-            if matches!(command.action, CommandAction::PersonInbox { namespace: None }) {
-                match super::verbs::person_inbox(cli).await {
-                    Ok(inbox) => print_value(&CommandValue::PersonInbox(Box::new(inbox)), format),
-                    Err(message) => exit_command_error(message, format),
-                }
-                return Ok(());
-            }
-            if super::verbs::verb_for(&command.action).is_some() {
-                let named = match complete_command_convoy(&mut command) {
-                    Ok(()) => super::verbs::complete_message(cli, &mut command.action).await,
-                    refused => refused,
-                };
-                if let Err(message) = named {
-                    exit_command_error(message, format);
-                }
-            }
-            if let Some((verb, subject, params)) = super::verbs::verb_for(&command.action) {
-                return run_verb(cli, &command.action, verb, super::verbs::invocation(subject, params), format).await;
-            }
-        }
-    }
-    run_confirmed_control_command(cli, command, format).await
-}
-
-#[cfg(unix)]
-fn print_value(value: &CommandValue, format: OutputFormat) {
-    match format {
-        OutputFormat::Human => print!("{}", crate::cli::format_command_result(value)),
-        OutputFormat::Json => println!("{}", flotilla_protocol::output::json_pretty(value)),
-    }
-}
-
-/// Invokes `verb` on this host's daemon and reports its one outcome as the command's value.
-#[cfg(unix)]
-async fn run_verb(
-    cli: &Cli,
-    action: &CommandAction,
-    verb: &str,
-    invocation: flotilla_protocol::verbs::Invocation,
-    format: OutputFormat,
-) -> Result<()> {
-    let invoked = match super::verbs::invoke(cli, verb, &invocation).await {
-        Ok(invoked) => invoked,
-        Err(message) => exit_command_error(message, format),
-    };
-    let value = super::verbs::value(action, invoked);
-    if let CommandValue::Error { message } = value {
-        exit_command_error(message, format);
-    }
-    print_value(&value, format);
-    Ok(())
 }
 
 #[cfg(test)]

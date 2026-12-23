@@ -38,7 +38,7 @@ mod scoped_rows;
 mod scoped_store;
 mod standing_roles;
 pub mod terminal_health;
-mod verbs;
+pub mod verbs;
 pub use verbs::register_verbs;
 
 /// Run one aggregator lifetime, including its provider resolvers and watch sources.

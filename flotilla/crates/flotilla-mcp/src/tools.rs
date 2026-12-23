@@ -16,7 +16,8 @@
 use std::collections::BTreeMap;
 
 use flotilla_address::{complete, Address};
-use flotilla_protocol::verbs::{Invocation, Invoked, Status};
+use flotilla_client::crew_verbs::read_outcome;
+use flotilla_protocol::verbs::{Invocation, Invoked, Outcome};
 use serde_json::{json, Map, Value};
 
 /// The argument naming a verb's one subject.
@@ -264,34 +265,23 @@ fn param_schema(param: &Value, context: &Context) -> (Value, bool) {
 /// The `tools/call` result for `invoked`: each subject's outcome as text, the whole answer as
 /// structured content, and `isError` when any subject was not done, naming why.
 pub fn result(invoked: &Invoked) -> Value {
-    let mut lines = Vec::new();
-    let mut error = false;
     let one = invoked.outcomes.len() == 1;
-    for outcome in &invoked.outcomes {
+    let mut error = false;
+    let line = |outcome: &Outcome| {
         let subject = &outcome.subject;
-        let line = match outcome.status {
-            Status::Done => match &outcome.result {
-                Some(Value::String(text)) if one => text.clone(),
-                Some(Value::String(text)) => format!("{subject}: {text}"),
-                Some(result) if one => serde_json::to_string_pretty(result).unwrap_or_default(),
-                Some(result) => format!("{subject}: {}", serde_json::to_string(result).unwrap_or_default()),
-                None => format!("{subject}: done"),
-            },
-            Status::NotApplicable => {
+        match read_outcome(outcome) {
+            Ok(Some(Value::String(text))) if one => text.clone(),
+            Ok(Some(Value::String(text))) => format!("{subject}: {text}"),
+            Ok(Some(result)) if one => serde_json::to_string_pretty(result).unwrap_or_default(),
+            Ok(Some(result)) => format!("{subject}: {}", serde_json::to_string(result).unwrap_or_default()),
+            Ok(None) => format!("{subject}: done"),
+            Err(not_done) => {
                 error = true;
-                format!("{subject}: not applicable: `{}` does not hold", outcome.condition.as_deref().unwrap_or_default())
+                format!("{subject}: {not_done}")
             }
-            Status::Refused => {
-                error = true;
-                format!("{subject}: refused: {}", outcome.reason.as_deref().unwrap_or("refused"))
-            }
-            Status::Failed => {
-                error = true;
-                format!("{subject}: failed: {}", outcome.error.as_deref().unwrap_or("failed"))
-            }
-        };
-        lines.push(line);
-    }
+        }
+    };
+    let lines = invoked.outcomes.iter().map(line).collect::<Vec<_>>();
     json!({
         "content": [{"type": "text", "text": lines.join("\n")}],
         "structuredContent": serde_json::to_value(invoked).unwrap_or_default(),
