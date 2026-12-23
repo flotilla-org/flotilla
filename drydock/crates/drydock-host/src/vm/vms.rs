@@ -109,8 +109,8 @@ impl Vms {
     pub fn valid_id(&self, id: &str) -> bool {
         vessels::valid_id(self.prefix, id)
     }
-    pub fn environment_id(&self, label: &str) -> String {
-        vessels::environment_id(self.prefix, label)
+    pub fn environment_id(&self, holder: &str) -> String {
+        vessels::environment_id(self.prefix, holder)
     }
     /// The record kept in the VM's directory; not found when it has none.
     pub async fn record<R: DeserializeOwned>(&self, id: &str) -> Result<R> {

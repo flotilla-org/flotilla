@@ -480,6 +480,7 @@ impl E2b {
         };
         Ok(Environment {
             label: v.metadata.as_ref().and_then(|m| m.get(LABEL_TAG).cloned()),
+            caller: Caller::tagged(v.metadata.as_ref()),
             id: v.id.to_string(),
             provider: self.name.clone(),
             state,
@@ -823,6 +824,7 @@ impl Provider for E2b {
     /// no state. The label is the client's, as the request gave it.
     async fn provision(&self, r: ProvisionRequest, c: &Credentials) -> ProvisionResult {
         let mut metadata = BTreeMap::from([(LABEL_TAG.to_owned(), r.label.clone())]);
+        metadata.extend(r.caller.as_ref().map(|caller| (CALLER_TAG.to_owned(), caller.to_string())));
         if self.ownership == Ownership::SharedAccount {
             metadata.insert(PROVIDER_TAG.to_owned(), self.name.clone());
         }
@@ -839,6 +841,7 @@ impl Provider for E2b {
         let id = created.id.to_string();
         let mut environment = self.environment(created, None).map_err(|e| ProvisionFailure::made(e, &self.name, &id))?;
         environment.label = Some(r.label);
+        environment.caller = r.caller;
         Ok(Provisioned::Created(environment))
     }
     /// Every sandbox E2B lists for the team, in one paged list, and the
@@ -1003,6 +1006,7 @@ impl QuotaOperation for E2b {
             // The latest sample; none when E2B gives none.
             concurrency_in_use: metrics.iter().max_by_key(|m| m.at).map(|m| m.concurrent),
             concurrency_limit: self.settings.concurrency_limit,
+            machine_memory: None,
         })
     }
 }
@@ -1116,6 +1120,7 @@ mod tests {
             };
             let size = Size { cpus: 1.0, memory_bytes: 1 << 30, disk_bytes: Some(1 << 30) };
             let request = ProvisionRequest {
+                caller: None,
                 label: "crew-1".into(),
                 prepared,
                 size,

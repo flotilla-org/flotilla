@@ -378,12 +378,16 @@ struct Surface {
     api: Arc<dyn ProviderApi>,
     stopping: watch::Receiver<bool>,
 }
+/// A request's extension: the API that serves it in place of the router's
+/// own, for a server that shows each caller its own part.
+#[derive(Clone)]
+pub struct Served(pub Arc<dyn ProviderApi>);
 /// The API for one request: the served one, or one using its `Drydock-Credential`.
 struct Api(Arc<dyn ProviderApi>);
 impl FromRequestParts<Surface> for Api {
     type Rejection = ApiError;
     async fn from_request_parts(parts: &mut Parts, state: &Surface) -> Result<Self, ApiError> {
-        let api = state.api.clone();
+        let api = parts.extensions.get::<Served>().map_or_else(|| state.api.clone(), |served| served.0.clone());
         Ok(Self(match parts.headers.get(CREDENTIAL_HEADER) {
             None => api,
             Some(value) => {

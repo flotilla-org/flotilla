@@ -351,6 +351,7 @@ impl Provider for PullingProvider {
             }],
             usage: false,
             quota: false,
+            machine_memory: false,
             host_filesystem: false,
             host_processes: false,
             exclusive_label: false,

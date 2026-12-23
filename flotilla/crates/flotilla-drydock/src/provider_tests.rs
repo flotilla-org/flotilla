@@ -386,6 +386,7 @@ async fn reference_passes_drydock_conformance() {
     let size = spec().cloud_sandbox.unwrap().size;
     let options = conformance::Options {
         request: wire::ProvisionRequest {
+            caller: None,
             label: "conformance".into(),
             prepared: serde_json::from_value(serde_json::to_value(api.last_prepared()).unwrap()).unwrap(),
             size: wire::Size { cpus: f64::from(size.cpus), memory_bytes: size.memory_bytes, disk_bytes: size.disk_bytes },
@@ -789,6 +790,7 @@ fn a_failed_provision_keeps_what_it_left() {
 #[test]
 fn an_unreadable_created_environment_is_left_made() {
     let environment = wire::Environment {
+        caller: None,
         id: "vendor-7".into(),
         label: Some("crew".into()),
         provider: "reference".into(),

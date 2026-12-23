@@ -40,6 +40,7 @@ async fn reference_binary_passes_conformance() {
         .provision(
             "a",
             &ProvisionRequest {
+                caller: None,
                 label: "tools-model".into(),
                 prepared: prepared.clone(),
                 size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
@@ -65,6 +66,7 @@ async fn reference_binary_passes_conformance() {
     // Tiny sizes exercise the reference module; these are not Daytona resource requests.
     let options = Options {
         request: ProvisionRequest {
+            caller: None,
             label: "conformance".into(),
             prepared,
             size: Size { cpus: 1., memory_bytes: 1024, disk_bytes: None },
@@ -188,6 +190,7 @@ async fn python_report_selection(
     }
     let mut options = Options {
         request: ProvisionRequest {
+            caller: None,
             label: "conformance".into(),
             prepared: Prepared {
                 provider: "a".into(),

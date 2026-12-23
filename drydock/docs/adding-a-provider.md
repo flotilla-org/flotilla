@@ -217,6 +217,15 @@ egress, so its routes lack `None`.
   first environment. Docker's labels are tags, so it is false, and drydockd
   takes up a label's environment from the list. `list` must report each
   environment's label for that.
+- **The caller** (`ProvisionRequest::caller`) is recorded beside the label, under
+  `drydock.caller`, and read back into each row with `Caller::tagged`. Compare an
+  existing environment with `ProvisionRequest::names`, and derive a name or an id
+  from `ProvisionRequest::holder`, never from the label alone: labels are each
+  caller's own. A vendor with nowhere to keep it calls `kit::unrecorded`, which
+  refuses a Tender caller.
+- **`machine_memory`** only for a module whose environments share a machine of
+  the user's own. Its quota then states the machine's memory, and every row its
+  granted size, for drydockd to refuse what does not fit.
 - **`ways_in`.** `WayIn::Poll { interval_ms }` from a `poll_seconds` setting.
   A vendor with webhooks also declares `WayIn::Webhook` and implements
   `VendorEvents`; see the Tensorlake and E2B modules. A vendor with an
@@ -228,10 +237,9 @@ egress, so its routes lack `None`.
   reconnects with backoff; the module holds no loop. See the Sprites module.
 - **Usage, quota, export** are false unless the vendor has an API for them.
   Usage is passed through as the vendor reports it, or not declared. It is
-  never derived. Quota likewise carries only what the vendor states: Docker
-  Engine states a count of running containers and no limit, so its quota is
-  that count alone. The engine's CPU and memory totals have no field to go
-  in, since a resource row needs its use as well as its limit.
+  never derived. Quota likewise carries only what the vendor states. For a machine of
+  the user's own, `Quota::granted` makes its CPU and memory rows from the
+  granted sizes of the module's rows.
 
 ## 4. Credentials and settings
 

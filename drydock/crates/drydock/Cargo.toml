@@ -15,6 +15,7 @@ rigging-http-serve.workspace = true
 rigging-http-client.workspace = true
 rigging-http-client.default-features = true
 rigging-tls.workspace = true
+tender-types.workspace = true
 rigging-stream.workspace = true
 rigging-relay-protocol.workspace = true
 reqwest = {workspace = true, features = ["json", "stream", "query"]}
@@ -45,6 +46,10 @@ url = {workspace = true}
 tracing = {workspace = true, default-features = true}
 tracing-subscriber = {workspace = true, features = ["env-filter"]}
 
+# The account's Tender publishes a Unix socket.
+[target.'cfg(unix)'.dependencies]
+tender-client.workspace = true
+
 # drydockd's hosts end with it on Windows: a job object that kills on close.
 [target.'cfg(windows)'.dependencies]
 windows-sys = {workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"]}
@@ -56,3 +61,5 @@ tempfile = {workspace = true}
 tokio = {workspace = true, features = ["process", "io-util", "test-util"]}
 hegeltest = {workspace = true}
 rigging-replay-testkit.workspace = true
+tender.workspace = true
+tender-client.workspace = true

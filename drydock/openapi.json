@@ -7,7 +7,7 @@
       "name": "MIT OR Apache-2.0",
       "identifier": "MIT OR Apache-2.0"
     },
-    "version": "17"
+    "version": "18"
   },
   "paths": {
     "/v1/config": {
@@ -3559,6 +3559,10 @@
             },
             "description": "How a vessel image reaches this provider, preferred first. A prepare\nrequest that names no route gets the first; one naming another is refused."
           },
+          "machine_memory": {
+            "type": "boolean",
+            "description": "Its environments share the memory of a machine of the user's own,\nwhich its quota states ([`Quota::machine_memory`]): drydockd grants no\nmore than the machine has."
+          },
           "pause": {
             "type": "boolean",
             "description": "A second way to stop an environment, beside suspend: pause stops its\nCPUs and keeps it, memory and all, resident where it runs, holding\nwhat it holds while running; resume continues it at once. Suspend\nstores it away and gives those up. Needs `suspend_resume` for resume."
@@ -4099,6 +4103,14 @@
           "egress"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who it was made for. Absent when that is not known: it was made before\ndrydock recorded callers, or not by drydock, or where the vendor keeps\nno record of it.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "egress": {
             "$ref": "#/components/schemas/Enforcement"
           },
@@ -4202,6 +4214,14 @@
           "event"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who the environment was made for, absent when that is not known.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "cursor": {
             "type": "string",
             "description": "Opaque cursor to send as `since` on reconnect; resume is exclusive."
@@ -5292,6 +5312,25 @@
         ],
         "description": "How a client is handed an end drydock makes on its machine: an exposure's,\nor an instance's endpoint carried by its parent. Drydock chooses it; only a\nUnix socket for now."
       },
+      "MachineMemory": {
+        "type": "object",
+        "description": "What a machine of the user's own has for environments to share.",
+        "required": [
+          "limit_bytes"
+        ],
+        "properties": {
+          "limit_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "The most memory every environment on the machine may hold together.",
+            "minimum": 0
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "An environment here gets the whole machine, whatever size it asks for."
+          }
+        }
+      },
       "Missing": {
         "type": "string",
         "description": "What a `not_found` did not find.",
@@ -6321,6 +6360,14 @@
           "size"
         ],
         "properties": {
+          "caller": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Who asks, as drydockd tells its hosts, for the module to record with\nthe environment. drydockd takes it from the connection and refuses a\nclient's request that states one.",
+            "pattern": "^(local|tender-[A-Za-z0-9]+)$"
+          },
           "egress": {
             "$ref": "#/components/schemas/EgressRequest"
           },
@@ -6430,6 +6477,17 @@
               "null"
             ],
             "format": "double"
+          },
+          "machine_memory": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/MachineMemory",
+                "description": "The memory of the machine the environments run on, from an instance\nthat declares `machine_memory`."
+              }
+            ]
           },
           "resources": {
             "type": "array",

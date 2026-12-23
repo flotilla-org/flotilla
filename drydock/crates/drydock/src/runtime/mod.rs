@@ -128,6 +128,11 @@ impl Runtime {
     async fn instance(&self, name: &str) -> Result<Arc<Instance>> {
         self.config.read().await.providers.get(name).cloned().ok_or_else(ProtocolError::unknown_provider)
     }
+    /// Who `id` was made for, from the rows held of `name`'s environments;
+    /// none when they hold no such row.
+    pub(crate) async fn made_for(&self, name: &str, id: &str) -> Option<Option<Caller>> {
+        Some(self.instance(name).await.ok()?.observed.held(id)?.caller)
+    }
     pub fn stopping(&self) -> watch::Receiver<bool> {
         self.stopping.subscribe()
     }
