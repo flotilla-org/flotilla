@@ -692,7 +692,7 @@ uishell_local_groups_diagnostics(CFG_Node *window)
       B32 add_found = uishell_local_groups_frame(ws, window, arena, add, UI_EventKind_Press, WM_Key_LeftMouseButton);
       uishell_local_groups_frame(ws, window, arena, add, UI_EventKind_Release, WM_Key_LeftMouseButton);
       uishell_local_groups_frame(ws, window, arena, str8_zero(), UI_EventKind_Null, 0);
-      // It opens the picker (#4962) in a workspace living in the group.
+      // It opens the picker in a workspace living in the group.
       CFG_Node *built = cfg_node_from_id(ws->root_controlled_split_selected_workspace_id);
       GroupsCheck(add_found && built != &cfg_nil_node && uishell_picker_diagnostics_has(built, str8_lit("picker"), str8_zero()) &&
                   str8_match(uishell_sidebar_local_lives_in(built), beta_id, 0),

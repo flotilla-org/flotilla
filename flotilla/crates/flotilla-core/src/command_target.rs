@@ -166,6 +166,8 @@ impl InProcessDaemon {
         };
 
         let host = match action {
+            // It names no project, so the daemon asked answers for its fleet's own.
+            A::ConvoyPreview { intent } if intent.project_ref.is_empty() => TargetHost::Local,
             A::ConvoyStart { intent } | A::ConvoyPreview { intent } => {
                 let namespace = intent.namespace.clone().unwrap_or(self.provisioning_namespace().await);
                 off_frame(|| self.project_home_target(&namespace, &intent.project_ref)).await.map_err(TargetError::Admission)?

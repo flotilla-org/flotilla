@@ -49,6 +49,10 @@ struct UIShell_Look
   // The primary button's fill, and the text and icon on it.
   Vec4F32 primary;
   Vec4F32 on_primary;
+  // Text that says why something can't be done.
+  Vec4F32 refusal;
+  // The ring of the box Tab and the arrow keys have reached.
+  Vec4F32 focus;
 };
 
 // A centred reading column with margin on every side, and the area docked
@@ -58,6 +62,18 @@ struct UIShell_Page
 {
   Rng2F32 column;
   Rng2F32 dock;
+};
+
+// A page's keyboard focus, which it keeps from frame to frame.
+typedef struct UIShell_PageFocus UIShell_PageFocus;
+struct UIShell_PageFocus
+{
+  UI_Key hot;
+  // The box to give the keys, once it is built.
+  UI_Key next;
+  // A text box Tab left, and which way.
+  UI_Key left;
+  S32 step;
 };
 
 typedef struct UIShell_TextBox UIShell_TextBox;
@@ -114,6 +130,10 @@ struct UIShell_TextBoxParams
   UIShell_TextBoxKeyHook *take_key;
   UIShell_TextBoxEditHook *edited;
   void *user;
+  // On a page built with uishell_page_begin: Tab goes on to its next box, and
+  // the placeholder stays until there is text, as such a box may open with
+  // the keys.
+  UIShell_PageFocus *page;
 };
 
 // The keys taken, and the height the text box wants: place it, then build
@@ -133,6 +153,30 @@ struct UIShell_TextBoxFrame
   B32 escape;
   // A press in it, this build.
   B32 pressed;
+};
+
+// A value a person can change: what it is, what it is now and where that
+// comes from.
+typedef struct UIShell_Setting UIShell_Setting;
+struct UIShell_Setting
+{
+  String8 label;
+  String8 value;
+  String8 source;
+  // The person chose it: it stands out from the values they didn't.
+  B32 own;
+};
+
+// One of the values a setting can take.
+typedef struct UIShell_Choice UIShell_Choice;
+struct UIShell_Choice
+{
+  String8 label;
+  String8 note;
+  B32 selected;
+  // Muted, and still chosen by a click unless `refused`.
+  B32 dimmed;
+  B32 refused;
 };
 
 typedef struct UIShell_MenuRow UIShell_MenuRow;
