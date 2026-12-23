@@ -24,7 +24,7 @@ pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
 pub use described::{Link, Wake};
 pub use list::{List, Tab};
 pub use menu::{Chip, MenuValue, MenuView};
-pub use provider::{command_socket, route, Binding, Provider, Route, Standing, NO_HOME, NO_LOCAL, OVER_SSH};
+pub use provider::{route, Binding, Provider, Route, Standing, NO_HOME, NO_LOCAL, OVER_SSH};
 pub use readiness::{readiness, Observed, KEY_READINESS, UNKNOWN};
 pub use selecting::Item;
 pub use tender::Tender;

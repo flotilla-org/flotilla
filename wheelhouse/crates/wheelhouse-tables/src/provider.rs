@@ -102,15 +102,6 @@ fn local_daemon_socket(env: impl Fn(&str) -> Option<OsString>) -> Option<PathBuf
     Some(config.join("run/flotilla.sock"))
 }
 
-/// Where the `flotilla` command reaches a subscription's flotillad: the
-/// same place its tables are read, as a socket's path.
-pub fn command_socket(route: &Route) -> Option<&Path> {
-    match route {
-        Route::Local(Endpoint::Unix(socket)) | Route::Binding(Binding { endpoint: Endpoint::Unix(socket), .. }) => Some(socket),
-        _ => None,
-    }
-}
-
 /// A flotillad's HTTP front door as a Tender publication, and where this
 /// machine reaches it: its Binding's Local Endpoint, and Tender's control
 /// API, whose change feed says how the Binding stands. Both are Unix
@@ -130,6 +121,14 @@ impl Binding {
         let publication = publication.parse().map_err(|error| format!("failed: {error}"))?;
         let bound = tender_types::Binding::new(publication, runtime);
         Ok(Binding { publication: bound.publication, endpoint: local(bound.endpoint), control: control(runtime) })
+    }
+
+    /// The socket the `flotilla` command reaches this flotillad at.
+    pub fn socket(&self) -> Option<&Path> {
+        match &self.endpoint {
+            Endpoint::Unix(socket) => Some(socket),
+            _ => None,
+        }
     }
 }
 

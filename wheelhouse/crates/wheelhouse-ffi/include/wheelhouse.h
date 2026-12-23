@@ -6055,17 +6055,11 @@ void wheelhouse_suite_show(WheelhouseSuite *suite, WheelhouseSuiteView *out);
 void wheelhouse_suite_retry(const WheelhouseSuite *suite);
 
 // Programs that ask for the fleet's flotillad from now on, in terminals open
-// already too, reach the one of a subscription's `daemon` and `publication`
-// (as wheelhouse_tables_provider_start takes them), where its tables are read;
-// with `none`, none.
+// already too, reach the one `publication` names; with an empty one, none.
 //
 // # Safety
-// `suite` is NULL or a live handle; `daemon` and `publication` are valid
-// text for the call.
-void wheelhouse_suite_route(const WheelhouseSuite *suite,
-                            WheelhouseText daemon,
-                            WheelhouseText publication,
-                            uint32_t none);
+// `suite` is NULL or a live handle; `publication` is valid text for the call.
+void wheelhouse_suite_route(const WheelhouseSuite *suite, WheelhouseText publication);
 
 // Links the command-line tools into ~/.local/bin, never replacing what
 // isn't Wheelhouse's. Returns what it did, for a person (free it with
