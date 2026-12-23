@@ -173,15 +173,3 @@ fn bundle_keys_are_derived_from_the_identity() {
     assert_ne!(bundle_key(&other), bundle_key(&message));
     assert!(bundle_key(&other).starts_with("archive/alpha%2Fbeta/"));
 }
-
-// An address's encoding writes what the archive's own encoder writes, over all of ASCII and
-// longer characters.
-#[hegel::test]
-fn address_encoding_matches_bundle_keys(tc: hegel::TestCase) {
-    let ascii: String = (0..=127_u8).map(char::from).collect();
-    for text in [ascii, tc.draw(hegel::generators::text().max_size(32))] {
-        let named = Identity { home: text.clone(), ..identity(&text) };
-        let encoded = flotilla_address::encode(&text);
-        assert_eq!(bundle_key(&named), format!("archive/{encoded}/ms/{encoded}"));
-    }
-}

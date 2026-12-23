@@ -5,9 +5,12 @@
 //! value has exactly one spelling and an encoded value never contains `/`,
 //! `:`, `@` or a space.
 
-use std::fmt::Write as _;
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 
 use crate::Error;
+
+/// Every ASCII byte but the unreserved ones; bytes past ASCII are always escaped.
+const RESERVED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'-').remove(b'.').remove(b'_').remove(b'~');
 
 pub(crate) fn is_unreserved(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~')
@@ -15,13 +18,7 @@ pub(crate) fn is_unreserved(byte: u8) -> bool {
 
 /// Appends the canonical encoding of `value` to `out`.
 pub(crate) fn encode_into(value: &str, out: &mut String) {
-    for &byte in value.as_bytes() {
-        if is_unreserved(byte) {
-            out.push(char::from(byte));
-        } else {
-            write!(out, "%{byte:02X}").expect("writing to a String cannot fail");
-        }
-    }
+    out.extend(utf8_percent_encode(value, RESERVED));
 }
 
 /// The canonical encoding of `value`.

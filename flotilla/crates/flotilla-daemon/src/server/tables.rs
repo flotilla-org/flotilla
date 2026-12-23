@@ -1132,7 +1132,7 @@ impl TableSource {
             if query.bindings.is_empty() { serde_json::to_vec(&parameters) } else { serde_json::to_vec(&(parameters, &query.bindings)) }
                 .map_err(|error| Failure::from(error.to_string()))?;
         let digest = Sha256::digest(parameters);
-        Ok(format!("{source}~{}", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>()))
+        Ok(format!("{source}~{}", hex::encode(&digest[..8])))
     }
     async fn read(&self, table: &Table, query: &Query) -> Result<Snapshot, Failure> {
         match self {

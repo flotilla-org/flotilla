@@ -94,7 +94,7 @@ impl HookKey {
             return Ok(existing);
         }
         let key = Self::generate()?;
-        let encoded: String = key.0.iter().map(|byte| format!("{byte:02x}")).collect();
+        let encoded = hex::encode(key.0);
         let staged = directory.join(format!(".{HOOK_KEY_FILE}.{}", uuid::Uuid::new_v4()));
         let published = std::fs::OpenOptions::new()
             .write(true)

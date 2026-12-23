@@ -47,7 +47,7 @@ impl CredentialStore {
                 return Ok(CloneDelivery { runner, env_file: None });
             }
             let contents = environment_file(&env);
-            let digest = Sha256::digest(target.as_bytes()).iter().take(12).map(|byte| format!("{byte:02x}")).collect::<String>();
+            let digest = hex::encode(&Sha256::digest(target.as_bytes())[..12]);
             let env_file = self.delivery_paths(&*runner).await?.base.join("credentials").join(format!("clone-{digest}.env"));
             let env_file =
                 env_file.into_os_string().into_string().map_err(|path| format!("clone credential path {path:?} is not UTF-8"))?;
