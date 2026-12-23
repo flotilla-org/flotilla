@@ -80,7 +80,7 @@ use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
     RoutingCloneRuntime, RuntimeOperatorReconciler,
 };
-use self::seed::register_startup_resources;
+use self::seed::{create_checkout_root, register_startup_resources};
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
@@ -383,6 +383,7 @@ impl DaemonRuntime {
         let replication = matches!(options.tender_runtime, Some(Ok(_)))
             .then(|| Arc::new(Replication::new(Arc::clone(&daemon), Default::default(), Arc::clone(&options.replication_metrics))));
 
+        phase("create_checkout_root", create_checkout_root(&profile)).await;
         result_phase("register_startup_resources", register_startup_resources(&daemon, &options.namespace, &profile)).await?;
         // The dummy fleet brings its own stand-in; any other host discovers
         // the Docker CLI (and Buildx) through the local runner.

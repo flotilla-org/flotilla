@@ -436,7 +436,10 @@ configuration. `flotilla ensure roll --drifted` rolls all ensures currently
 reported as drifted in the namespace; `--namespace` selects another namespace.
 Admission is validated before the previous generation is abandoned. Its record
 remains as history, and ordinary lifecycle reconciliation reclaims its backing.
-A repeated roll without drift does nothing. Generations admitted before config
+A repeated roll without drift does nothing while the crew runs. After three
+consecutive failed launches a role stops and asks for a person: once the cause
+is fixed, `flotilla ensure roll <ensure-name>` starts its crew again in the same
+convoy, drifted or not, with a fresh count of attempts. Generations admitted before config
 tracking report an unknown admission baseline and require an explicit roll to
 establish it. The first roll of this daemon generation deliberately raises
 attention for every pre-existing standing convoy: schedule a safe boundary and

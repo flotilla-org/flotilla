@@ -2324,7 +2324,12 @@ impl CrewService {
                     (None, Some(role)) => format!(" for role `{role}`"),
                     (None, None) => String::new(),
                 };
-                return Err(format!("convoy `{name}` has no active or completed crew work{scope}"));
+                let failed = status.work.values().any(|work| work.phase == flotilla_resources::WorkPhase::Failed);
+                let ensure = convoy.metadata.annotations.get(flotilla_resources::ENSURED_FROM_ANNOTATION).filter(|_| failed);
+                let start = ensure.map_or_else(String::new, |ensure| {
+                    format!("; its crew failed: start it again with `{}`", flotilla_resources::ensure_roll_command(ensure))
+                });
+                return Err(format!("convoy `{name}` has no active or completed crew work{scope}{start}"));
             }
             [candidate] => candidate.clone(),
             _ => {

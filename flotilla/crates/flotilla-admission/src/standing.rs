@@ -12,7 +12,8 @@
 //! - **Backoff** runs from the last strike's end, by [`PROVISIONING_RETRY_BACKOFF`] at the strike
 //!   count.
 //! - **Hold**: [`STRIKE_LIMIT`] strikes hold the role, its convoy open with no crew running, until
-//!   a person acknowledges the hold or reconciles it now.
+//!   a person rolls the role, acknowledges the hold or reconciles it now. A roll or an
+//!   acknowledgement ends the run.
 //!
 //! Its ends are folded by when they ended, not by launch number: a crew's vessel launches at two
 //! homes number apart.
@@ -107,7 +108,7 @@ pub struct HoldAttention {
     pub acknowledged: bool,
 }
 
-/// `values` once a person acknowledged the role's hold: the run ends, so the next launch starts
+/// `values` once a person acknowledged the role's hold or rolled its failed crew: the run ends, so the next launch starts
 /// from no strikes.
 pub fn acknowledge(values: &RunningValues) -> RunningValues {
     RunningValues { strikes: 0, ..values.clone() }

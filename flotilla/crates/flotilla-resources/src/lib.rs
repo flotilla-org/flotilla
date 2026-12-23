@@ -171,7 +171,8 @@ pub use convoy::{
     VESSEL_PLACEMENTS_ANNOTATION, WORKFLOW_SNAPSHOT_ANNOTATION,
 };
 pub use convoy_ensure::{
-    distinct_repositories, generation_changes, membership_changes, standing_branch, ConvoyEnsure, ConvoyEnsureSpec, ConvoyEnsureStatus,
+    distinct_repositories, ensure_roll_command, generation_changes, membership_changes, standing_branch, ConvoyEnsure, ConvoyEnsureSpec,
+    ConvoyEnsureStatus,
 };
 pub use credential::{
     capped_github_app_permissions, permission_level_rank, validate_matching_grant_permissions, CloneCredentials, CredentialConsumer,

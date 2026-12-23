@@ -404,6 +404,9 @@ impl FearnoughtServers {
     async fn start_feeder(&self, record: &FeederRecord, rebuilt: &mut Option<Rebuilt>) -> Result<FeederLaunched, String> {
         let launcher = launcher(&record.harness).ok_or_else(|| format!("no connector launches {}", record.harness))?;
         let role = Self::role(record)?.to_owned();
+        if record.environment == self.state.host_direct_environment_name {
+            flotilla_provider_runtime::check_working_directory(Path::new(&record.cwd))?;
+        }
         let vessel = self.vessel(record).await?;
         let convoy = vessel.convoy.clone();
         // Held until the feeder is posted: a release of the vessel's last other feeder must not
