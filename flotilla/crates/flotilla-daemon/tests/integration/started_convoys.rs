@@ -169,6 +169,7 @@ async fn a_wait_answers_at_the_childs_landing_with_its_report() {
 
 // Behaviour (#4969): a wait on a convoy that asks a question answers at once with it; a wait on
 // a convoy that does not change answers at its timeout with where the convoy stands, without error.
+// One that names no timeout answers within the 60 seconds a harness commonly gives a tool call.
 #[tokio::test(start_paused = true)]
 async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
     let fleet = fleet().await;
@@ -201,6 +202,11 @@ async fn a_wait_answers_a_question_at_once_and_otherwise_at_its_timeout() {
     let answer = timed_out.expect("a wait that ran to its timeout");
     assert!(answer["error"].is_null() && answer["question"].is_null(), "the current state, without error: {answer}");
     assert!(!["Landed", "Failed", "Abandoned"].contains(&answer["phase"].as_str().unwrap_or_default()), "{answer}");
+
+    let quiet = [quiet.as_str()];
+    let unnamed = invoke_verb_on(&fleet.socket, "convoy.wait", &quiet, json!({}));
+    let (status, answer) = tokio::time::timeout(Duration::from_secs(55), unnamed).await.expect("answered with time to spare");
+    assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &json!("done")), "{answer}");
 }
 
 // Behaviour (#5060): an outside caller answers a started convoy's question with `message.answer`
