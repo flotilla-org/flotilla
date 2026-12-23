@@ -22,6 +22,7 @@ use events::*;
 use evidence::*;
 use instance::*;
 use module::{Credentials, Provider, Registry, Result, refused};
+pub(crate) use semantics::Labels;
 use semantics::Observed;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
