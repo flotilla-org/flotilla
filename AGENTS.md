@@ -96,8 +96,8 @@ and Windows-only ones run in `buck2.yml`'s macOS and Windows jobs. After changin
 
 ## CI selection
 
-Buck2's Clippy and Test jobs select the targets that depend on a changed file
-(`buck2/affected_tests.py`), and its macOS and Windows jobs run when that selection is not
+Buck2's Clippy and Test jobs select the targets whose Buck hash the change alters, and those above
+them (`buck2/affected_tests.py`), and its macOS and Windows jobs run when that selection is not
 empty. Each project workflow's first job runs `flotilla/ci/affected/select-project.sh <project>`,
 which calls `flotilla/ci/affected/selection.py --gate`. On a pull request a project's jobs run
 when the change touches its inputs: its own files, the root workspace files, a project it
