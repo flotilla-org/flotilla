@@ -1002,7 +1002,6 @@ typedef struct UIShell_SectionPlacement UIShell_SectionPlacement;
 struct UIShell_SectionPlacement
 {
   CFG_Node *user, *window;
-  CFG_SchemaTable *schemas;
   UIShell_SidebarState sidebar;
   RD_WindowState ws;
   UIShell_ControlledSplit split;
@@ -1063,7 +1062,7 @@ uishell_section_placement_restart(Arena *arena, UIShell_SectionPlacement *p, Str
   String8 text = uishell_workspace_store_window_text(arena, str8_zero(), p->window);
   String8 record = uishell_sidebar_record_get(arena, p->sidebar.core, str8_lit("dashboard"));
   uishell_section_placement_release_window(p->window);
-  CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(arena, rd_state->cfg, p->schemas, str8_zero(), text);
+  CFG_NodePtrList loaded = cfg_node_ptr_list_from_string(arena, rd_state->cfg, str8_zero(), text);
   CFG_Node *window = loaded.first ? loaded.first->v : &cfg_nil_node;
   cfg_node_insert_child(rd_state->cfg, p->user, p->user->last, window);
   WheelhouseCore *core = wheelhouse_create(config.str, config.size, 0);
@@ -1094,9 +1093,7 @@ uishell_section_placement_diagnostics(String8 source_path)
   RD_State state = {0}; rd_state = &state;
   state.arena = scratch.arena;
   state.cfg = cfg_state_alloc(); cfg_ctx_select(cfg_state_ctx(state.cfg));
-  CFG_SchemaNode *slot = 0; CFG_SchemaTable schemas = {&slot, 1}; state.cfg_schema_table = &schemas;
   UIShell_SectionPlacement p = {0};
-  p.schemas = &schemas;
   p.user = cfg_node_new(state.cfg, cfg_node_root(), str8_lit("user"));
   CFG_Node *window = cfg_node_new(state.cfg, p.user, str8_lit("window"));
   p.sidebar.initialized = 1;
@@ -1128,7 +1125,7 @@ uishell_section_placement_diagnostics(String8 source_path)
         rd_arrangement_set(dock);
         uishell_section_placement_frame(&p);
         PlacementCheck(uishell_section_placement_first_panel(window) == moved);
-        String8 text = cfg_string_from_tree(scratch.arena, &schemas, str8_zero(), window);
+        String8 text = cfg_string_from_tree(scratch.arena, str8_zero(), window);
         PlacementCheck(text.size != 0);
       }
       uishell_sidebar_reset_regions(window);

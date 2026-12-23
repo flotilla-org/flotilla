@@ -1071,14 +1071,6 @@ uishell_binary_selection_from_state(UIShell_BinaryViewState *bv)
 ////////////////////////////////
 //~ rjf: Text View
 
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(shell_text)
-{
-  EV_ExpandInfo info = {0};
-  info.row_count = 8;
-  info.single_item = 1;
-  return info;
-}
-
 typedef struct UIShell_TextVisualLine UIShell_TextVisualLine;
 struct UIShell_TextVisualLine
 {
@@ -2042,16 +2034,16 @@ uishell_text_view_body(WH_ViewContext *ctx, UIShell_TextViewState *tv, C_Key tex
 
 WH_VIEW_UI_FUNCTION_DEF(shell_text)
 {
-  E_Eval eval = ctx->legacy_eval;
   Temp scratch = scratch_begin(0, 0);
   UIShell_TextViewState *tv = wh_view_state(ctx, UIShell_TextViewState);
   
-  String8 file_path = rd_file_path_from_eval(scratch.arena, eval);
+  RD_Source source = wh_view_source(scratch.arena, ctx);
+  String8 file_path = source.kind == WHEELHOUSE_SOURCE_FILE ? source.name : str8_zero();
   FileProperties props = properties_from_file_path(file_path);
-  Rng1U64 range = rd_space_range_from_eval(eval);
-  C_Key text_key = rd_key_from_eval_space_range(eval.space, range, 1);
+  U64 size = rd_view_setting_u64_from_name(str8_lit("size"));
+  C_Key text_key = rd_key_from_source_range(source, r1u64(0, size != 0 ? size : props.size));
   // The text view sets no other release hook; its user data is `tv`.
-  rd_view_state_from_view(ctx->settings.view, 0)->release_user_data = uishell_text_view_release;
+  rd_view_state_from_view(ctx->settings.view)->release_user_data = uishell_text_view_release;
   String8 value = wh_view_setting(ctx, str8_lit("text"));
   if(value.size == 0 && tv->value_root.u64[0] != 0) { uishell_text_view_release(tv); }
   if(file_path.size == 0 && value.size != 0)
@@ -2076,7 +2068,7 @@ WH_VIEW_UI_FUNCTION_DEF(shell_text)
   }
   else
   {
-    lang_kind = rd_lang_kind_from_eval(eval);
+    lang_kind = txt_lang_kind_from_extension(str8_skip_last_dot(file_path));
   }
   uishell_text_view_body(ctx, tv, text_key, lang_kind, file_path, props);
   scratch_end(scratch);
@@ -2468,7 +2460,7 @@ uishell_runtime_setting(Arena *arena, CFG_Node *cfg, String8 name)
   {
     // The accessor allocates a zero-initialized view state for untouched tabs.
     // Still guard both the accessor result and its optional runtime data.
-    RD_ViewState *state = rd_view_state_from_view(rd_view_address_from_cfg(cfg), 0);
+    RD_ViewState *state = rd_view_state_from_view(rd_view_address_from_cfg(cfg));
     UIShell_TerminalViewState *tv = state != 0 && state != &rd_nil_view_state ? state->user_data : 0;
     cleat_str hosting = {0};
     cleat_session *session = tv != 0 ? uishell_terminal_session(tv) : 0;
@@ -2487,7 +2479,7 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
   Rng2F32 rect = ctx->rect;
   Temp scratch = scratch_begin(0, 0);
   UIShell_TerminalViewState *tv = wh_view_state(ctx, UIShell_TerminalViewState);
-  rd_view_state_from_view(uishell_regs()->view, 0)->release_user_data = uishell_terminal_runtime_release;
+  rd_view_state_from_view(uishell_regs()->view)->release_user_data = uishell_terminal_runtime_release;
   // Reconnecting a remote endpoint starts it afresh: a new bridge and attach.
   if(tv->remote_reconnect) { uishell_terminal_runtime_release(tv); }
   if(!tv->native_view) { uishell_terminal_automation_touch(); }
@@ -3290,10 +3282,10 @@ WH_VIEW_UI_FUNCTION_DEF(terminal)
 }
 
 internal void
-uishell_binary_copy_range(Arena *arena, Access *access, E_Eval eval, Rng1U64 range, U64 num_columns)
+uishell_binary_copy_range(Arena *arena, Access *access, RD_Source source, Rng1U64 range, U64 num_columns)
 {
   range.max = Min(range.max, range.min+MB(1));
-  C_Key key = rd_key_from_eval_space_range(eval.space, range, 0);
+  C_Key key = rd_key_from_source_range(source, range);
   U128 hash = c_hash_from_key(key, 0);
   String8 data = c_data_from_hash(access, hash);
   if(u128_match(hash, u128_zero()))
@@ -3324,12 +3316,12 @@ uishell_binary_copy_range(Arena *arena, Access *access, E_Eval eval, Rng1U64 ran
 WH_VIEW_UI_FUNCTION_DEF(binary)
 {
   Rng2F32 rect = ctx->rect;
-  E_Eval eval = ctx->legacy_eval;
   Temp scratch = scratch_begin(0, 0);
   Access *access = access_open();
   UIShell_BinaryViewState *bv = wh_view_state(ctx, UIShell_BinaryViewState);
   
-  String8 file_path = rd_file_path_from_eval(scratch.arena, eval);
+  RD_Source source = wh_view_source(scratch.arena, ctx);
+  String8 file_path = source.kind == WHEELHOUSE_SOURCE_FILE ? source.name : str8_zero();
   FileProperties props = properties_from_file_path(file_path);
   B32 file_is_missing = (file_path.size != 0 && props.modified == 0);
   UI_ScrollPt2 scroll_pos = rd_view_scroll_pos();
@@ -3405,7 +3397,7 @@ WH_VIEW_UI_FUNCTION_DEF(binary)
       {
         if(props.size != 0)
         {
-          uishell_binary_copy_range(scratch.arena, access, eval, uishell_binary_selection_from_state(bv), num_columns);
+          uishell_binary_copy_range(scratch.arena, access, source, uishell_binary_selection_from_state(bv), num_columns);
         }
         good_action = 1;
       }
@@ -3546,7 +3538,7 @@ WH_VIEW_UI_FUNCTION_DEF(binary)
           content_rect.y0 -= row_height_px;
         }
         Rng1U64 byte_range = r1u64((U64)visible_row_rng.min*num_columns, Min(((U64)visible_row_rng.max+1)*num_columns+1, props.size));
-        C_Key key = rd_key_from_eval_space_range(eval.space, byte_range, 0);
+        C_Key key = rd_key_from_source_range(source, byte_range);
         U128 hash = c_hash_from_key(key, 0);
         String8 data = c_data_from_hash(access, hash);
         B32 data_is_ready = (dim_1u64(byte_range) == 0 || !u128_match(hash, u128_zero()));
@@ -3928,421 +3920,6 @@ WH_VIEW_UI_FUNCTION_DEF(binary)
   scratch_end(scratch);
 }
 
-////////////////////////////////
-//~ rjf: Bitmap View
-
-typedef struct UIShell_BitmapTopology UIShell_BitmapTopology;
-struct UIShell_BitmapTopology
-{
-  Vec2S16 dim;
-  R_Tex2DFormat fmt;
-};
-
-typedef struct UIShell_BitmapCanvasBoxDrawData UIShell_BitmapCanvasBoxDrawData;
-struct UIShell_BitmapCanvasBoxDrawData
-{
-  Vec2F32 view_center_pos;
-  F32 zoom;
-};
-
-internal AC_Artifact
-uishell_bitmap_artifact_create(String8 key, B32 *cancel_signal, B32 *retry_out, U64 *gen_out)
-{
-  Access *access = access_open();
-  
-  U128 hash = {0};
-  UIShell_BitmapTopology top = {0};
-  {
-    U64 key_read_off = 0;
-    key_read_off += str8_deserial_read_struct(key, key_read_off, &hash);
-    key_read_off += str8_deserial_read_struct(key, key_read_off, &top);
-  }
-  String8 data = c_data_from_hash(access, hash);
-  
-  R_Handle texture = {0};
-  if(top.dim.x > 0 && top.dim.y > 0 &&
-     data.size >= (U64)top.dim.x*(U64)top.dim.y*(U64)r_tex2d_format_bytes_per_pixel_table[top.fmt])
-  {
-    texture = r_tex2d_alloc(R_ResourceKind_Static, v2s32(top.dim.x, top.dim.y), top.fmt, data.str);
-  }
-  
-  AC_Artifact artifact = {0};
-  StaticAssert(sizeof(artifact) >= sizeof(texture), tex_artifact_size_check);
-  MemoryCopy(&artifact, &texture, Min(sizeof(texture), sizeof(artifact)));
-  
-  access_close(access);
-  return artifact;
-}
-
-internal void
-uishell_bitmap_artifact_destroy(AC_Artifact artifact)
-{
-  R_Handle texture = {0};
-  MemoryCopy(&texture, &artifact, Min(sizeof(texture), sizeof(artifact)));
-  r_tex2d_release(texture);
-}
-
-internal Vec2F32
-uishell_bitmap_screen_from_canvas_pos(Vec2F32 view_center_pos, F32 zoom, Rng2F32 rect, Vec2F32 cvs)
-{
-  Vec2F32 scr =
-  {
-    .x = (rect.x0+rect.x1)/2 + (cvs.x - view_center_pos.x) * zoom,
-    .y = (rect.y0+rect.y1)/2 + (cvs.y - view_center_pos.y) * zoom,
-  };
-  return scr;
-}
-
-internal Rng2F32
-uishell_bitmap_screen_from_canvas_rect(Vec2F32 view_center_pos, F32 zoom, Rng2F32 rect, Rng2F32 cvs)
-{
-  Rng2F32 scr = r2f32(uishell_bitmap_screen_from_canvas_pos(view_center_pos, zoom, rect, cvs.p0),
-                      uishell_bitmap_screen_from_canvas_pos(view_center_pos, zoom, rect, cvs.p1));
-  return scr;
-}
-
-internal Vec2F32
-uishell_bitmap_canvas_from_screen_pos(Vec2F32 view_center_pos, F32 zoom, Rng2F32 rect, Vec2F32 scr)
-{
-  Vec2F32 cvs =
-  {
-    .x = (scr.x - (rect.x0+rect.x1)/2) / zoom + view_center_pos.x,
-    .y = (scr.y - (rect.y0+rect.y1)/2) / zoom + view_center_pos.y,
-  };
-  return cvs;
-}
-
-internal Rng2F32
-uishell_bitmap_canvas_from_screen_rect(Vec2F32 view_center_pos, F32 zoom, Rng2F32 rect, Rng2F32 scr)
-{
-  Rng2F32 cvs = r2f32(uishell_bitmap_canvas_from_screen_pos(view_center_pos, zoom, rect, scr.p0),
-                      uishell_bitmap_canvas_from_screen_pos(view_center_pos, zoom, rect, scr.p1));
-  return cvs;
-}
-
-internal UI_BOX_CUSTOM_DRAW(uishell_bitmap_view_canvas_box_draw)
-{
-  UIShell_BitmapCanvasBoxDrawData *draw_data = (UIShell_BitmapCanvasBoxDrawData *)user_data;
-  Rng2F32 rect_scrn = box->rect;
-  Rng2F32 rect_cvs = uishell_bitmap_canvas_from_screen_rect(draw_data->view_center_pos, draw_data->zoom, rect_scrn, rect_scrn);
-  F32 grid_cell_size_cvs = box->font_size*10.f;
-  F32 grid_line_thickness_px = Max(2.f, box->font_size*0.1f);
-  Vec4F32 grid_line_color = {0};
-  UI_TagF("weak")
-  {
-    grid_line_color = ui_color_from_name(str8_lit("text"));
-  }
-  for EachEnumVal(Axis2, axis)
-  {
-    for(F32 v = rect_cvs.p0.v[axis] - mod_f32(rect_cvs.p0.v[axis], grid_cell_size_cvs);
-        v < rect_cvs.p1.v[axis];
-        v += grid_cell_size_cvs)
-    {
-      Vec2F32 p_cvs = {0};
-      p_cvs.v[axis] = v;
-      Vec2F32 p_scr = uishell_bitmap_screen_from_canvas_pos(draw_data->view_center_pos, draw_data->zoom, rect_scrn, p_cvs);
-      Rng2F32 rect = {0};
-      rect.p0.v[axis] = p_scr.v[axis] - grid_line_thickness_px/2;
-      rect.p1.v[axis] = p_scr.v[axis] + grid_line_thickness_px/2;
-      rect.p0.v[axis2_flip(axis)] = box->rect.p0.v[axis2_flip(axis)];
-      rect.p1.v[axis2_flip(axis)] = box->rect.p1.v[axis2_flip(axis)];
-      dr_rect(rect, grid_line_color, 0, 0, 1.f);
-    }
-  }
-}
-
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(bitmap)
-{
-  EV_ExpandInfo info = {0};
-  info.row_count = 8;
-  info.single_item = 1;
-  return info;
-}
-
-WH_VIEW_UI_FUNCTION_DEF(bitmap)
-{
-  Rng2F32 rect = ctx->rect;
-  E_Eval eval = ctx->legacy_eval;
-  Temp scratch = scratch_begin(0, 0);
-  Access *access = access_open();
-  
-  Vec2S32 dim = v2s32((S32)wh_view_setting_u64(ctx, str8_lit("w")), (S32)wh_view_setting_u64(ctx, str8_lit("h")));
-  String8 fmt_string = wh_view_setting(ctx, str8_lit("fmt"));
-  R_Tex2DFormat fmt = R_Tex2DFormat_RGBA8;
-  for EachEnumVal(R_Tex2DFormat, f)
-  {
-    if(str8_match(fmt_string, r_tex2d_format_display_string_table[f], StringMatchFlag_CaseInsensitive))
-    {
-      fmt = f;
-      break;
-    }
-  }
-  Rng1U64 eval_range = e_range_from_eval(eval);
-  U64 base_offset = eval_range.min;
-  U64 expected_size = dim.x*dim.y*r_tex2d_format_bytes_per_pixel_table[fmt];
-  Rng1U64 offset_range = r1u64(base_offset, base_offset + expected_size);
-  
-  F32 zoom = rd_view_setting_f32_from_name(str8_lit("zoom"));
-  Vec2F32 view_center_pos =
-  {
-    .x = rd_view_setting_f32_from_name(str8_lit("x")),
-    .y = rd_view_setting_f32_from_name(str8_lit("y")),
-  };
-  if(zoom == 0)
-  {
-    F32 available_dim_y = dim_2f32(rect).y;
-    F32 image_dim_y = (F32)dim.y;
-    zoom = image_dim_y != 0 ? (available_dim_y / image_dim_y) * 0.8f : 1.f;
-  }
-  
-  C_Key texture_key = rd_key_from_eval_space_range(eval.space, offset_range, 0);
-  UIShell_BitmapTopology topology = {v2s16(dim.x, dim.y), fmt};
-  U128 data_hash = {0};
-  R_Handle texture = {0};
-  for EachIndex(rewind_idx, C_KEY_HASH_HISTORY_COUNT)
-  {
-    U128 hash = c_hash_from_key(texture_key, rewind_idx);
-#pragma pack(push, 1)
-    struct
-    {
-      U128 hash;
-      UIShell_BitmapTopology top;
-    }
-    key_data = {hash, topology};
-#pragma pack(pop)
-    String8 key = str8_struct(&key_data);
-    AC_Artifact artifact = ac_artifact_from_key(access, key, uishell_bitmap_artifact_create, uishell_bitmap_artifact_destroy, 0);
-    R_Handle texture_candidate = {0};
-    MemoryCopy(&texture_candidate, &artifact, Min(sizeof(texture_candidate), sizeof(artifact)));
-    if(!r_handle_match(texture_candidate, r_handle_zero()))
-    {
-      data_hash = hash;
-      texture = texture_candidate;
-      break;
-    }
-  }
-  String8 data = c_data_from_hash(access, data_hash);
-  
-  if(offset_range.max != offset_range.min &&
-     eval.string.size != 0 &&
-     eval.msgs.max_kind == E_MsgKind_Null &&
-     (u128_match(data_hash, u128_zero()) ||
-      r_handle_match(texture, r_handle_zero()) ||
-      data.size == 0))
-  {
-    rd_store_view_loading_info(1, 0, 0);
-  }
-  
-  UI_Box *canvas_box = &ui_nil_box;
-  Vec2F32 canvas_dim = dim_2f32(rect);
-  Rng2F32 canvas_rect = r2f32p(0, 0, canvas_dim.x, canvas_dim.y);
-  UI_Rect(canvas_rect)
-  {
-    canvas_box = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_Clickable|UI_BoxFlag_Scroll, "bmp_canvas");
-  }
-  
-  UI_Signal canvas_sig = ui_signal_from_box(canvas_box);
-  {
-    if(ui_dragging(canvas_sig))
-    {
-      if(ui_pressed(canvas_sig))
-      {
-        uishell_cmd("focus_panel");
-        ui_store_drag_struct(&view_center_pos);
-      }
-      Vec2F32 start_view_center_pos = *ui_get_drag_struct(Vec2F32);
-      Vec2F32 drag_delta_scr = ui_drag_delta();
-      Vec2F32 drag_delta_cvs = scale_2f32(drag_delta_scr, 1.f/zoom);
-      Vec2F32 new_view_center_pos = sub_2f32(start_view_center_pos, drag_delta_cvs);
-      view_center_pos = new_view_center_pos;
-    }
-    if(canvas_sig.scroll.y != 0)
-    {
-      F32 new_zoom = zoom - zoom*canvas_sig.scroll.y/10.f;
-      new_zoom = Clamp(1.f/256.f, new_zoom, 256.f);
-      Vec2F32 mouse_scr_pre = sub_2f32(ui_mouse(), rect.p0);
-      Vec2F32 mouse_cvs = uishell_bitmap_canvas_from_screen_pos(view_center_pos, zoom, canvas_rect, mouse_scr_pre);
-      zoom = new_zoom;
-      Vec2F32 mouse_scr_pst = uishell_bitmap_screen_from_canvas_pos(view_center_pos, zoom, canvas_rect, mouse_cvs);
-      Vec2F32 drift_scr = sub_2f32(mouse_scr_pst, mouse_scr_pre);
-      view_center_pos = add_2f32(view_center_pos, scale_2f32(drift_scr, 1.f/new_zoom));
-    }
-    if(ui_double_clicked(canvas_sig))
-    {
-      ui_kill_action();
-      MemoryZeroStruct(&view_center_pos);
-      zoom = 1.f;
-    }
-  }
-  
-  {
-    UIShell_BitmapCanvasBoxDrawData *draw_data = push_array(ui_build_arena(), UIShell_BitmapCanvasBoxDrawData, 1);
-    draw_data->view_center_pos = view_center_pos;
-    draw_data->zoom = zoom;
-    ui_box_equip_custom_draw(canvas_box, uishell_bitmap_view_canvas_box_draw, draw_data);
-  }
-  
-  Rng2F32 img_rect_cvs = r2f32p(-topology.dim.x/2, -topology.dim.y/2, +topology.dim.x/2, +topology.dim.y/2);
-  Rng2F32 img_rect_scr = uishell_bitmap_screen_from_canvas_rect(view_center_pos, zoom, canvas_rect, img_rect_cvs);
-  
-  Vec2S32 mouse_bmp = v2s32(-1, -1);
-  if(ui_hovering(canvas_sig) && !ui_dragging(canvas_sig))
-  {
-    Vec2F32 mouse_scr = sub_2f32(ui_mouse(), rect.p0);
-    Vec2F32 mouse_cvs = uishell_bitmap_canvas_from_screen_pos(view_center_pos, zoom, canvas_rect, mouse_scr);
-    if(contains_2f32(img_rect_cvs, mouse_cvs))
-    {
-      mouse_bmp = v2s32((S32)(mouse_cvs.x-img_rect_cvs.x0), (S32)(mouse_cvs.y-img_rect_cvs.y0));
-      S64 off_px = mouse_bmp.y*topology.dim.x + mouse_bmp.x;
-      S64 off_bytes = off_px*r_tex2d_format_bytes_per_pixel_table[topology.fmt];
-      if(0 <= off_bytes && off_bytes+r_tex2d_format_bytes_per_pixel_table[topology.fmt] <= data.size &&
-         r_tex2d_format_bytes_per_pixel_table[topology.fmt] != 0)
-      {
-        B32 color_is_good = 1;
-        Vec4F32 color = {0};
-        switch(topology.fmt)
-        {
-          default:{color_is_good = 0;}break;
-          case R_Tex2DFormat_R8:     {color = v4f32(((U8 *)(data.str+off_bytes))[0]/255.f, 0, 0, 1);}break;
-          case R_Tex2DFormat_RG8:    {color = v4f32(((U8 *)(data.str+off_bytes))[0]/255.f, ((U8 *)(data.str+off_bytes))[1]/255.f, 0, 1);}break;
-          case R_Tex2DFormat_RGBA8:  {color = v4f32(((U8 *)(data.str+off_bytes))[0]/255.f, ((U8 *)(data.str+off_bytes))[1]/255.f, ((U8 *)(data.str+off_bytes))[2]/255.f, ((U8 *)(data.str+off_bytes))[3]/255.f);}break;
-          case R_Tex2DFormat_BGRA8:  {color = v4f32(((U8 *)(data.str+off_bytes))[2]/255.f, ((U8 *)(data.str+off_bytes))[1]/255.f, ((U8 *)(data.str+off_bytes))[0]/255.f, ((U8 *)(data.str+off_bytes))[3]/255.f);}break;
-          case R_Tex2DFormat_R16:    {color = v4f32(((U16 *)(data.str+off_bytes))[0]/(F32)max_U16, 0, 0, 1);}break;
-          case R_Tex2DFormat_RGBA16: {color = v4f32(((U16 *)(data.str+off_bytes))[0]/(F32)max_U16, ((U16 *)(data.str+off_bytes))[1]/(F32)max_U16, ((U16 *)(data.str+off_bytes))[2]/(F32)max_U16, ((U16 *)(data.str+off_bytes))[3]/(F32)max_U16);}break;
-          case R_Tex2DFormat_R32:    {color = v4f32(((F32 *)(data.str+off_bytes))[0], 0, 0, 1);}break;
-          case R_Tex2DFormat_RG32:   {color = v4f32(((F32 *)(data.str+off_bytes))[0], ((F32 *)(data.str+off_bytes))[1], 0, 1);}break;
-          case R_Tex2DFormat_RGBA32: {color = v4f32(((F32 *)(data.str+off_bytes))[0], ((F32 *)(data.str+off_bytes))[1], ((F32 *)(data.str+off_bytes))[2], ((F32 *)(data.str+off_bytes))[3]);}break;
-        }
-        if(color_is_good)
-        {
-          Vec4F32 hsva = hsva_from_rgba(color);
-          ui_do_color_tooltip_hsva(hsva);
-        }
-      }
-    }
-  }
-  
-  UI_Parent(canvas_box)
-  {
-    if(0 <= mouse_bmp.x && mouse_bmp.x < dim.x &&
-       0 <= mouse_bmp.y && mouse_bmp.y < dim.y)
-    {
-      F32 pixel_size_scr = 1.f*zoom;
-      Rng2F32 indicator_rect_scr = r2f32p(img_rect_scr.x0 + mouse_bmp.x*pixel_size_scr,
-                                          img_rect_scr.y0 + mouse_bmp.y*pixel_size_scr,
-                                          img_rect_scr.x0 + (mouse_bmp.x+1)*pixel_size_scr,
-                                          img_rect_scr.y0 + (mouse_bmp.y+1)*pixel_size_scr);
-      UI_Rect(indicator_rect_scr)
-      {
-        ui_build_box_from_key(UI_BoxFlag_DrawBorder|UI_BoxFlag_Floating, ui_key_zero());
-      }
-    }
-    UI_Rect(img_rect_scr) UI_Flags(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawDropShadow|UI_BoxFlag_Floating)
-    {
-      ui_image(texture, R_Tex2DSampleKind_Nearest, r2f32p(0, 0, (F32)dim.x, (F32)dim.y), v4f32(1, 1, 1, 1), 0, str8_lit("bmp_image"));
-    }
-  }
-  
-  rd_store_view_param_f32(str8_lit("zoom"), zoom);
-  rd_store_view_param_f32(str8_lit("x"), view_center_pos.x);
-  rd_store_view_param_f32(str8_lit("y"), view_center_pos.y);
-  
-  access_close(access);
-  scratch_end(scratch);
-}
-
-////////////////////////////////
-//~ rjf: Geo3D View
-
-typedef struct UIShell_Geo3DViewState UIShell_Geo3DViewState;
-struct UIShell_Geo3DViewState
-{
-  F32 yaw;
-  F32 pitch;
-  F32 zoom;
-};
-
-typedef struct UIShell_Geo3DBoxDrawData UIShell_Geo3DBoxDrawData;
-struct UIShell_Geo3DBoxDrawData
-{
-  F32 yaw;
-  F32 pitch;
-  F32 zoom;
-  R_Handle vertex_buffer;
-  R_Handle index_buffer;
-};
-
-internal AC_Artifact
-uishell_geo3d_artifact_create(String8 key, B32 *cancel_signal, B32 *retry_out, U64 *gen_out)
-{
-  Access *access = access_open();
-  U128 hash = {0};
-  str8_deserial_read_struct(key, 0, &hash);
-  String8 data = c_data_from_hash(access, hash);
-  R_Handle buffer = {0};
-  if(data.size != 0)
-  {
-    buffer = r_buffer_alloc(R_ResourceKind_Static, data.size, data.str);
-  }
-  AC_Artifact artifact = {0};
-  MemoryCopy(&artifact, &buffer, Min(sizeof(artifact), sizeof(buffer)));
-  access_close(access);
-  return artifact;
-}
-
-internal void
-uishell_geo3d_artifact_destroy(AC_Artifact artifact)
-{
-  R_Handle buffer = {0};
-  MemoryCopy(&buffer, &artifact, Min(sizeof(buffer), sizeof(artifact)));
-  r_buffer_release(buffer);
-}
-
-internal R_Handle
-uishell_geo3d_buffer_from_key(Access *access, C_Key key)
-{
-  R_Handle result = {0};
-  for EachIndex(rewind_idx, C_KEY_HASH_HISTORY_COUNT)
-  {
-    U128 hash = c_hash_from_key(key, rewind_idx);
-    AC_Artifact artifact = ac_artifact_from_key(access, str8_struct(&hash), uishell_geo3d_artifact_create, uishell_geo3d_artifact_destroy, 0);
-    R_Handle buffer = {0};
-    MemoryCopy(&buffer, &artifact, Min(sizeof(buffer), sizeof(artifact)));
-    if(!r_handle_match(buffer, r_handle_zero()))
-    {
-      result = buffer;
-      break;
-    }
-  }
-  return result;
-}
-
-internal UI_BOX_CUSTOM_DRAW(uishell_geo3d_box_draw)
-{
-  UIShell_Geo3DBoxDrawData *draw_data = (UIShell_Geo3DBoxDrawData *)user_data;
-  
-  Rng2F32 clip = box->rect;
-  for(UI_Box *b = box->parent; !ui_box_is_nil(b); b = b->parent)
-  {
-    if(b->flags & UI_BoxFlag_Clip)
-    {
-      clip = intersect_2f32(b->rect, clip);
-    }
-  }
-  
-  Vec3F32 target = {0};
-  Vec3F32 eye = v3f32(draw_data->zoom*cos_f32(draw_data->yaw)*sin_f32(draw_data->pitch),
-                      draw_data->zoom*sin_f32(draw_data->yaw)*sin_f32(draw_data->pitch),
-                      draw_data->zoom*cos_f32(draw_data->pitch));
-  
-  Vec2F32 box_dim = dim_2f32(box->rect);
-  R_PassParams_Geo3D *pass = dr_geo3d_begin(box->rect,
-                                            make_look_at_4x4f32(eye, target, v3f32(0, 0, 1)),
-                                            make_perspective_4x4f32(0.25f, box_dim.x/box_dim.y, 0.1f, 500.f));
-  pass->clip = clip;
-  dr_mesh(draw_data->vertex_buffer, draw_data->index_buffer, R_GeoTopologyKind_Triangles, R_GeoVertexFlag_TexCoord|R_GeoVertexFlag_Normals|R_GeoVertexFlag_RGB, r_handle_zero(), 0, mat_4x4f32(1.f));
-}
-
 // A waiting terminal Slot's words (shell_core.c, "Slot Host"): what it will
 // attach to, when its provider has named it.
 WH_SLOT_PLACEHOLDER_FUNCTION_DEF(terminal)
@@ -4395,109 +3972,6 @@ WH_VIEW_UI_FUNCTION_DEF(placeholder)
     ui_labelf("Wheelhouse can't show %S here.", content.size ? content : str8_lit("this view"));
     if(url.size && ui_clicked(ui_buttonf("Open in browser###placeholder_open"))) { wm_open_in_browser(url); }
   }
-}
-
-EV_EXPAND_RULE_INFO_FUNCTION_DEF(geo3d)
-{
-  EV_ExpandInfo info = {0};
-  info.row_count = 16;
-  info.single_item = 1;
-  return info;
-}
-
-WH_VIEW_UI_FUNCTION_DEF(geo3d)
-{
-  Rng2F32 rect = ctx->rect;
-  E_Eval eval = ctx->legacy_eval;
-  Temp scratch = scratch_begin(0, 0);
-  Access *access = access_open();
-  UIShell_Geo3DViewState *state = wh_view_state(ctx, UIShell_Geo3DViewState);
-  
-  U64 count         = wh_view_setting_u64(ctx, str8_lit("count"));
-  U64 vtx_base_off  = rd_view_setting_u64_from_name(str8_lit("vtx"));
-  U64 vtx_size      = wh_view_setting_u64(ctx, str8_lit("vtx_size"));
-  F32 yaw_target    = wh_view_setting_f32(ctx, str8_lit("yaw"));
-  F32 pitch_target  = wh_view_setting_f32(ctx, str8_lit("pitch"));
-  F32 zoom_target   = wh_view_setting_f32(ctx, str8_lit("zoom"));
-  
-  Rng1U64 eval_range = e_range_from_eval(eval);
-  U64 base_offset = eval_range.min;
-  Rng1U64 idxs_range = r1u64(base_offset, base_offset+count*sizeof(U32));
-  Rng1U64 vtxs_range = r1u64(vtx_base_off, vtx_base_off+vtx_size);
-  C_Key idxs_key = rd_key_from_eval_space_range(eval.space, idxs_range, 0);
-  C_Key vtxs_key = rd_key_from_eval_space_range(eval.space, vtxs_range, 0);
-  R_Handle idxs_buffer = uishell_geo3d_buffer_from_key(access, idxs_key);
-  R_Handle vtxs_buffer = uishell_geo3d_buffer_from_key(access, vtxs_key);
-  
-  if(eval.string.size != 0 &&
-     eval.msgs.max_kind == E_MsgKind_Null &&
-     (r_handle_match(idxs_buffer, r_handle_zero()) ||
-      r_handle_match(vtxs_buffer, r_handle_zero())))
-  {
-    rd_store_view_loading_info(1, 0, 0);
-  }
-  
-  if(zoom_target == 0)
-  {
-    yaw_target   = -0.125f;
-    pitch_target = -0.125f;
-    zoom_target  = 3.5f;
-  }
-  
-  {
-    F32 fast_rate = 1 - pow_f32(2, (-60.f * rd_state->frame_dt));
-    F32 slow_rate = 1 - pow_f32(2, (-30.f * rd_state->frame_dt));
-    state->zoom  += (zoom_target - state->zoom) * slow_rate;
-    state->yaw   += (yaw_target - state->yaw) * fast_rate;
-    state->pitch += (pitch_target - state->pitch) * fast_rate;
-    if(abs_f32(state->zoom  - zoom_target)  > 0.001f ||
-       abs_f32(state->yaw   - yaw_target)   > 0.001f ||
-       abs_f32(state->pitch - pitch_target) > 0.001f)
-    {
-      rd_request_frame();
-    }
-  }
-  
-  if(count != 0 && !r_handle_match(idxs_buffer, r_handle_zero()) && !r_handle_match(vtxs_buffer, r_handle_zero()))
-  {
-    Vec2F32 dim = dim_2f32(rect);
-    UI_Box *box = &ui_nil_box;
-    UI_FixedSize(dim)
-    {
-      box = ui_build_box_from_stringf(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable|UI_BoxFlag_Scroll, "geo_box");
-    }
-    UI_Signal sig = ui_signal_from_box(box);
-    if(ui_dragging(sig))
-    {
-      if(ui_pressed(sig))
-      {
-        uishell_cmd("focus_panel");
-        Vec2F32 data = v2f32(yaw_target, pitch_target);
-        ui_store_drag_struct(&data);
-      }
-      Vec2F32 drag_delta      = ui_drag_delta();
-      Vec2F32 drag_start_data = *ui_get_drag_struct(Vec2F32);
-      yaw_target   = drag_start_data.x + drag_delta.x/dim.x;
-      pitch_target = drag_start_data.y + drag_delta.y/dim.y;
-    }
-    zoom_target += sig.scroll.y;
-    zoom_target = Clamp(0.1f, zoom_target, 100.f);
-    pitch_target = Clamp(-0.49f, pitch_target, -0.01f);
-    UIShell_Geo3DBoxDrawData *draw_data = push_array(ui_build_arena(), UIShell_Geo3DBoxDrawData, 1);
-    draw_data->yaw   = state->yaw;
-    draw_data->pitch = state->pitch;
-    draw_data->zoom  = state->zoom;
-    draw_data->vertex_buffer  = vtxs_buffer;
-    draw_data->index_buffer   = idxs_buffer;
-    ui_box_equip_custom_draw(box, uishell_geo3d_box_draw, draw_data);
-  }
-  
-  rd_store_view_param_f32(str8_lit("yaw"),   yaw_target);
-  rd_store_view_param_f32(str8_lit("pitch"), pitch_target);
-  rd_store_view_param_f32(str8_lit("zoom"),  zoom_target);
-
-  access_close(access);
-  scratch_end(scratch);
 }
 
 // A real two-axis consumer: fixed-size cells, pixel positions, normal wheel

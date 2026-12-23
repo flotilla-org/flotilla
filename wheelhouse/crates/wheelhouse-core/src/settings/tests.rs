@@ -137,11 +137,7 @@ fn numbers_read_as_they_are_saved() {
 fn the_table_is_consistent() {
     let mut kinds: FastHashMap<&str, Kind> = FastHashMap::default();
     for scope in SCOPES {
-        assert!(
-            scope.inherits.is_none_or(|name| name == "code_defaults" || SCOPES.iter().any(|scope| scope.name == name)),
-            "{}",
-            scope.name
-        );
+        assert!(scope.inherits.is_none_or(|name| SCOPES.iter().any(|scope| scope.name == name)), "{}", scope.name);
         for setting in scope.settings {
             let known = kinds.entry(setting.name).or_insert(setting.kind);
             assert_eq!(std::mem::discriminant(known), std::mem::discriminant(&setting.kind), "{}", setting.name);
@@ -158,5 +154,13 @@ fn the_table_is_consistent() {
             _ => Want::Text,
         };
         assert!(parse(want, text).is_some(), "{name}");
+    }
+}
+
+#[test]
+fn a_setting_is_a_path_in_the_scopes_that_have_it_as_one() {
+    assert!(is_path("terminal", "cwd") && is_path("terminal_fixture", "cwd") && is_path("recent_project", "path"));
+    for (scope, name) in [("terminal", "command"), ("text", "cwd"), ("nothing", "path"), ("", "")] {
+        assert!(!is_path(scope, name), "{scope} {name}");
     }
 }

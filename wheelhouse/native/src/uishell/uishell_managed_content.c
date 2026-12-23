@@ -64,7 +64,7 @@ internal void
 uishell_managed_install(CFG_Node *view, UIShell_ManagedPrepared *prepared, String8 command, B32 has_cwd, String8 cwd,
                         B32 has_target, String8 target)
 {
-  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
   UIShell_TerminalViewState *tv = vs->user_data;
   // All mutation and token validation happen on the UI thread; no ingress patch
   // can intervene between validation, installation and acknowledgement.
@@ -97,7 +97,7 @@ uishell_managed_install(CFG_Node *view, UIShell_ManagedPrepared *prepared, Strin
 internal B32
 uishell_managed_daemon_backed(CFG_Node *view)
 {
-  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view), 0);
+  RD_ViewState *vs = rd_view_state_from_view(rd_view_address_from_cfg(view));
   UIShell_TerminalViewState *tv = vs->user_data;
   if(cfg_node_child_from_string(view, str8_lit("daemon")) != &cfg_nil_node) { return 1; }
   if(cfg_node_child_from_string(view, str8_lit("cleat_session"))->first->string.size != 0) { return 1; }

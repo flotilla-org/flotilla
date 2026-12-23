@@ -90,7 +90,7 @@ uishell_rt_diag_frame(UIShell_RtDiag *d, UI_EventList *events)
   }
   ui_end_build();
   MemoryZeroStruct(&rd_state->cmds[0]);
-  RD_ViewState *vs = rd_view_state_from_view(d->address, 0);
+  RD_ViewState *vs = rd_view_state_from_view(d->address);
   return (UIShell_RichTextState *)vs->user_data;
 }
 
@@ -149,7 +149,7 @@ uishell_rt_diag_view(UIShell_RtDiag *d, String8 path)
   CFG_Node *window = cfg_node_from_id(d->ws->cfg_id);
   CFG_Node *host = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
   d->panel = rd_fixture_leaf(rd_fixture_owner(host));
-  d->view = rd_fixture_view(d->panel, str8_lit("rich_text"), rd_eval_string_from_file_path(d->arena, path), 1);
+  d->view = rd_fixture_view(d->panel, str8_lit("rich_text"), rd_expr_from_file_path(d->arena, path), 1);
   d->address = rd_view_address_from_cfg(d->view);
 }
 
@@ -2192,7 +2192,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
       CFG_Node *endpoint = cfg_node_new(rd_state->cfg, bare, str8_lit("agent_endpoint"));
       cfg_node_new(rd_state->cfg, endpoint, str8_lit("/run/agent.sock"));
       titled[k] = str8_match(rd_view_label_from_cfg(bare), names[k], 0);
-      d->view = rd_fixture_view(d->panel, kinds[k], rd_eval_string_from_file_path(scratch.arena, path), 1);
+      d->view = rd_fixture_view(d->panel, kinds[k], rd_expr_from_file_path(scratch.arena, path), 1);
       d->address = rd_view_address_from_cfg(d->view);
       B32 fold_found = 0, finished_hidden = 0, finished_shown = 0;
       // A click on the fold: its press and release, a frame each.
@@ -2247,7 +2247,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     // A task's output, read from its local file: escape sequences and
     // carriage returns dropped, and its tab titled by what it shows.
     {
-      d->view = rd_fixture_view(d->panel, str8_lit("agent_output"), rd_eval_string_from_file_path(scratch.arena, path), 1);
+      d->view = rd_fixture_view(d->panel, str8_lit("agent_output"), rd_expr_from_file_path(scratch.arena, path), 1);
       CFG_Node *task = cfg_node_new(rd_state->cfg, d->view, str8_lit("task"));
       cfg_node_new(rd_state->cfg, task, str8_lit("t1"));
       d->address = rd_view_address_from_cfg(d->view);
@@ -2260,7 +2260,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
         UI_Font(rd_font_from_slot(RD_FontSlot_Main)) UI_FontSize(12)
         { wh_view_ui_direct(wh_renderer_from_name(str8_lit("agent_output")), d->address, d->rect); }
         ui_end_build();
-        out = (UIShell_AgentDocumentState *)rd_view_state_from_view(d->address, 0)->user_data;
+        out = (UIShell_AgentDocumentState *)rd_view_state_from_view(d->address)->user_data;
         sleep_ms(5);
       }
       RichCheck(out && out->output_ended && str8_match(str8(out->out, out->out_size), str8_lit("bilge pumped\nall dry\n"), 0),
@@ -2554,7 +2554,7 @@ uishell_rich_text_diagnostics(RD_WindowState *ws)
     CFG_Node *window = cfg_node_from_id(d->ws->cfg_id);
     CFG_Node *host = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     d->panel = rd_fixture_leaf(rd_fixture_owner(host));
-    d->view = rd_fixture_view(d->panel, str8_lit("rich_text"), rd_eval_string_from_file_path(d->arena, large), 1);
+    d->view = rd_fixture_view(d->panel, str8_lit("rich_text"), rd_expr_from_file_path(d->arena, large), 1);
     d->address = rd_view_address_from_cfg(d->view);
     U64 frames = 0;
     for(; frames < 4000; frames += 1)

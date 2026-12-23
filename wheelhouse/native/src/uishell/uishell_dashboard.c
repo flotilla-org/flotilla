@@ -192,13 +192,12 @@ uishell_dashboard_load_windows(CFG_Node *user, String8 user_path)
   {
     next = c->next;
     if(!str8_match(c->string, str8_lit("window"), 0)) { continue; }
-    str8_list_push(scratch.arena, &set_aside, cfg_string_from_tree(scratch.arena, rd_state->cfg_schema_table, str8_chop_last_slash(user_path), c));
+    str8_list_push(scratch.arena, &set_aside, cfg_string_from_tree(scratch.arena, str8_chop_last_slash(user_path), c));
     cfg_node_release(rd_state->cfg, c);
   }
   d->user_file_windows = str8_list_join(d->user_file_windows_arena, &set_aside, 0);
   String8 data = data_from_file_path(scratch.arena, d->presentation_path);
-  CFG_NodePtrList nodes = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, rd_state->cfg_schema_table,
-                                                         str8_chop_last_slash(d->presentation_path), data);
+  CFG_NodePtrList nodes = cfg_node_ptr_list_from_string(scratch.arena, rd_state->cfg, str8_chop_last_slash(d->presentation_path), data);
   for(CFG_NodePtrNode *n = nodes.first; n != 0; n = n->next)
   {
     cfg_node_insert_child(rd_state->cfg, user, user->last, n->v);

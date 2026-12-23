@@ -43,8 +43,6 @@
 #include "content/content.h"
 #include "file_stream/file_stream.h"
 #include "text/text.h"
-#include "eval/eval_inc.h"
-#include "eval_visualization/eval_visualization_inc.h"
 #include "font_provider/font_provider_inc.h"
 #include "render/render_inc.h"
 #include "font_cache/font_cache.h"
@@ -80,8 +78,6 @@
 #include "content/content.c"
 #include "file_stream/file_stream.c"
 #include "text/text.c"
-#include "eval/eval_inc.c"
-#include "eval_visualization/eval_visualization_inc.c"
 #include "font_provider/font_provider_inc.c"
 #include "render/render_inc.c"
 #include "font_cache/font_cache.c"
@@ -417,7 +413,6 @@ entry_point(CmdLine *cmd_line)
         rd_state->frame_diagnostic = uishell_panel_diagnostics;
         uishell_panel_look = cmd_line_string(cmd_line, str8_lit("panel_look"));
       }
-      // In a frame, as rd_panel_area_ui needs the frame's eval context.
       if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
       { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
       if(cmd_line_has_flag(cmd_line, str8_lit("automation_diagnostics")))

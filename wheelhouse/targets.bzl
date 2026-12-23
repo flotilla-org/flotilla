@@ -172,8 +172,6 @@ MSVC_LINK_FLAGS = [
 METAGEN_OUTPUTS = [
     "draw/generated/draw.meta.c",
     "draw/generated/draw.meta.h",
-    "eval/generated/eval.meta.c",
-    "eval/generated/eval.meta.h",
     "render/d3d11/generated/render_d3d11.meta.c",
     "render/d3d11/generated/render_d3d11.meta.h",
     "render/generated/render.meta.c",

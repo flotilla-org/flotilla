@@ -471,47 +471,6 @@ ui_sort_headerf(B32 sorting, B32 ascending, char *fmt, ...)
 
 //- rjf: tooltips
 
-internal void
-ui_do_color_tooltip_hsva(Vec4F32 hsva)
-{
-  Vec3F32 hsv = v3f32(hsva.x, hsva.y, hsva.z);
-  Vec3F32 rgb = rgb_from_hsv(hsv);
-  Vec4F32 rgba = v4f32(rgb.x, rgb.y, rgb.z, hsva.w);
-  UI_Tooltip UI_Padding(ui_em(2.f, 1.f))
-  {
-    UI_PrefWidth(ui_em(22.f, 1.f)) UI_PrefHeight(ui_em(6.f, 1.f)) UI_Row UI_Padding(ui_pct(1, 0))
-    {
-      UI_BackgroundColor(linear_from_srgba(rgba))
-        UI_CornerRadius(4.f)
-        UI_PrefWidth(ui_em(6.f, 1.f)) UI_PrefHeight(ui_em(6.f, 1.f))
-        ui_build_box_from_string(UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground, str8_lit(""));
-    }
-    ui_spacer(ui_em(0.3f, 1.f));
-    UI_PrefWidth(ui_em(22.f, 1.f)) UI_TextAlignment(UI_TextAlign_Center)
-    {
-      ui_labelf("Hex: #%02x%02x%02x%02x", (U8)(rgba.x*255.f), (U8)(rgba.y*255.f), (U8)(rgba.z*255.f), (U8)(rgba.w*255.f));
-    }
-    ui_spacer(ui_em(0.3f, 1.f));
-    UI_PrefWidth(ui_em(22.f, 1.f)) UI_PrefHeight(ui_children_sum(1)) UI_Row
-    {
-      UI_WidthFill UI_Column UI_PrefHeight(ui_em(1.8f, 1.f))
-      {
-        ui_labelf("Red: %.2f", rgba.x);
-        ui_labelf("Green: %.2f", rgba.y);
-        ui_labelf("Blue: %.2f", rgba.z);
-        ui_labelf("Alpha: %.2f", rgba.w);
-      }
-      UI_WidthFill UI_Column UI_PrefHeight(ui_em(1.8f, 1.f))
-      {
-        ui_labelf("Hue: %.2f", hsva.x);
-        ui_labelf("Sat: %.2f", hsva.y);
-        ui_labelf("Val: %.2f", hsva.z);
-        ui_labelf("Alpha: %.2f", hsva.w);
-      }
-    }
-  }
-}
-
 ////////////////////////////////
 //~ rjf: Simple Layout Widgets
 

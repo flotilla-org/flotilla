@@ -199,7 +199,7 @@ uishell_text_view_diagnostics(RD_WindowState *ws)
     CFG_Node *window = cfg_node_from_id(ws->cfg_id);
     CFG_Node *host = cfg_node_new(rd_state->cfg, window, str8_lit("workspace"));
     RD_PanelAddress panel = rd_fixture_leaf(rd_fixture_owner(host));
-    CFG_Node *view = rd_fixture_view(panel, str8_lit("text"), rd_eval_string_from_file_path(arena, path), 1);
+    CFG_Node *view = rd_fixture_view(panel, str8_lit("text"), rd_expr_from_file_path(arena, path), 1);
     RD_ViewAddress address = rd_view_address_from_cfg(view);
     UI_State *saved_ui = ui_state, *saved_window_ui = ws->ui, *test_ui = ui_state_alloc();
     ws->ui = test_ui;
@@ -217,7 +217,7 @@ uishell_text_view_diagnostics(RD_WindowState *ws)
       UI_EventNode node = {.v = (UI_Event){.kind = UI_EventKind_Scroll, .pos = center_2f32(rect), .delta_2f32 = v2f32(0, 1), .timestamp_us = now_us += 16667}};
       UI_EventList events = {&node, &node, 1}, none = {0};
       UIShell_TextDiagFrame frame = uishell_text_diag_frame(ws, panel, address, rect, loaded ? &events : &none);
-      top = rd_view_state_from_view(address, 0)->scroll_pos.y.idx;
+      top = rd_view_state_from_view(address)->scroll_pos.y.idx;
       if(!loaded)
       {
         laid_out_loading += frame.laid_out;

@@ -197,7 +197,7 @@ def native_checks(build):
     _run(
         "generated-sources",
         ["{python}", "tools/check-generated.py", "--built", "$(location :generated)"] +
-        ["%s/generated" % d for d in ["draw", "eval", "render", "render/d3d11", "render/opengl", "shell", "text", "ui", "uishell", "window_manager"]],
+        ["%s/generated" % d for d in ["draw", "render", "render/d3d11", "render/opengl", "shell", "text", "ui", "uishell", "window_manager"]],
         LINUX + WINDOWS,
         srcs = native.glob(["native/src/**/generated/**"]) + ["tools/check-generated.py"],
     )

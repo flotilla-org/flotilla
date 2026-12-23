@@ -25,12 +25,10 @@ pub const WHEELHOUSE_VIEW_TRAIT_NEEDS_WORKSPACE_SUBJECT: u32 = 1 << 4;
 pub const WHEELHOUSE_VIEW_TRAIT_CONTROL_SPLIT_SCOPE: u32 = 1 << 6;
 /// Its drag floater shows it live rather than as a texture (#253).
 pub const WHEELHOUSE_VIEW_TRAIT_LIVE_DRAG_PREVIEW: u32 = 1 << 7;
-/// Draws a value: a Lens type of its name opens it.
+/// Draws content, which headless tests draw as nothing.
 pub const WHEELHOUSE_VIEW_TRAIT_VISUALIZER: u32 = 1 << 8;
 /// A dragged expression dropped on it becomes its expression.
 pub const WHEELHOUSE_VIEW_TRAIT_EXPRESSION_DROP: u32 = 1 << 9;
-/// Draws its evaluated expression from `legacy_eval` (#313).
-pub const WHEELHOUSE_VIEW_TRAIT_LEGACY_EVAL: u32 = 1 << 10;
 /// Declares a producer version: shape-only preservation is safe for it.
 pub const WHEELHOUSE_VIEW_TRAIT_VERSIONED_SURFACE: u32 = 1 << 11;
 /// Offered by name where a View is made from an expression.
@@ -386,7 +384,6 @@ mod tests {
             (WHEELHOUSE_VIEW_TRAIT_LIVE_DRAG_PREVIEW, LIVE_DRAG_PREVIEW),
             (WHEELHOUSE_VIEW_TRAIT_VISUALIZER, VISUALIZER),
             (WHEELHOUSE_VIEW_TRAIT_EXPRESSION_DROP, EXPRESSION_DROP),
-            (WHEELHOUSE_VIEW_TRAIT_LEGACY_EVAL, LEGACY_EVAL),
             (WHEELHOUSE_VIEW_TRAIT_VERSIONED_SURFACE, VERSIONED_SURFACE),
             (WHEELHOUSE_VIEW_TRAIT_LISTED, LISTED),
             (WHEELHOUSE_VIEW_TRAIT_CONTROL, CONTROL),

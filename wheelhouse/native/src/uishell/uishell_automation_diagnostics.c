@@ -291,7 +291,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       {
         // The palette's tree is kept while it is used, which must not move
         // the stamp each frame.
-        UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(d->terminal), 0)->user_data;
+        UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(d->terminal))->user_data;
         char output[] = "for i in $(seq 2000); do echo line $i; sleep 0.002; done\r";
         cleat_input_event input = {.kind = CLEAT_INPUT_TEXT, .text = (U8 *)output, .text_len = sizeof(output)-1};
         B32 printing = tv != 0 && uishell_terminal_send_input(tv, &input);
@@ -307,7 +307,7 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       d->builds_before = uishell_automation_semantic_builds;
       // A terminal is sized only once its session is ready, which a build
       // without a VT engine never makes: there is no size to change.
-      UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(d->terminal), 0)->user_data;
+      UIShell_TerminalViewState *tv = rd_view_state_from_view(rd_view_address_from_cfg(d->terminal))->user_data;
       d->skipped = d->action == UIShell_AutomationAction_Resize && (tv == 0 || tv->cols == 0);
       uishell_automation_diagnostic_act(d, ws);
       d->quiet = d->done = 0;

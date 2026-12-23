@@ -1,8 +1,8 @@
 //! Every setting there is, by what keeps it, in the order lists show them.
-use super::{amount, code, color, colors, count, from_host, host_action, path, source, switch, text, RowCommand, Scope};
+use super::{amount, code, color, colors, count, from_host, host_action, path, source, switch, text, Scope};
 
 pub static SCOPES: &[Scope] = &[
-Scope { name: "user", inherits: Some("code_defaults"), row_commands: &[], settings: &[
+Scope { name: "user", inherits: None, settings: &[
     switch("animations", true).label("Animations").about("Enables animations."),
     switch("scrolling_animations", true).label("Scrolling Animations").about("Enables scrolling animations.").shown_with("animations"),
     switch("tooltip_animations", true).label("Tooltip Animations").about("Enables tooltip animations.").shown_with("animations"),
@@ -63,18 +63,17 @@ Scope { name: "user", inherits: Some("code_defaults"), row_commands: &[], settin
     switch("use_native_file_system_dialog", false).label("Use Native File System Dialog").about("Uses the operating system's file system dialog box."),
     switch("transient_tabs", true).label("Transient Tabs").about("When snapping to source code locations, opens new files in a transient tab if they are not already open."),
 ] },
-Scope { name: "project", inherits: None, row_commands: &[], settings: &[
+Scope { name: "project", inherits: None, settings: &[
     text("name", None).label("Project Name"),
     count("tab_width", Some(2), 1, 32).label("Project Tab Width"),
-    switch("display_pointer_addresses_before_contents", false).label("Display Pointer Addresses Before Contents").about("When visualizing pointers, always shows the address first."),
     text("theme", Some("None")).label("Project Theme").about("The project's theme, which can override the user's theme."),
     colors("theme_colors").label("Project Theme").about("The project's theme colors, which can override the user's theme."),
 ] },
-Scope { name: "theme_color", inherits: None, row_commands: &[], settings: &[
+Scope { name: "theme_color", inherits: None, settings: &[
     text("tags", None).label("Tags"),
     color("value").label("Value"),
 ] },
-Scope { name: "window", inherits: None, row_commands: &[], settings: &[
+Scope { name: "window", inherits: None, settings: &[
     text("label", None).label("Workspace Name").about("Name of the window-backed workspace."),
     switch("smooth_ui_text", true).label("Smooth UI Text").about("Controls whether or not UI text is fully anti-aliased."),
     switch("hint_ui_text", true).label("Hint UI Text").about("Controls whether or not UI text is hinted."),
@@ -85,86 +84,86 @@ Scope { name: "window", inherits: None, row_commands: &[], settings: &[
     amount("tab_height", 3.0, 1.75, 5.0).label("Tab Height").about("Controls the height of tabs, in multiples of the font size."),
     switch("use_project_theme", true).label("Use Project Theme").about("Prefer using the project theme for this window, if any."),
 ] },
-Scope { name: "workspace", inherits: None, row_commands: &[], settings: &[
+Scope { name: "workspace", inherits: None, settings: &[
     text("label", None).label("Workspace Name"),
-    text("theme", None).label("Workspace Theme").about("Theme preset or theme file used when rendering this workspace. Empty inherits the window/default theme.").optional(),
+    text("theme", None).label("Workspace Theme").about("Theme preset or theme file used when rendering this workspace. Empty inherits the window/default theme."),
 ] },
-Scope { name: "tab", inherits: None, row_commands: &[RowCommand { name: "copy_tab_full_path", file_only: true }, RowCommand { name: "show_file_in_explorer", file_only: true }, RowCommand { name: "duplicate_tab", file_only: false }, RowCommand { name: "close_tab", file_only: false }], settings: &[
-    count("font_size", None, 6, 72).label("Tab Font Size").about("Controls the tab's font size.").inherited().not_an_argument(),
+Scope { name: "tab", inherits: None, settings: &[
+    count("font_size", None, 6, 72).label("Tab Font Size").about("Controls the tab's font size.").inherited(),
 ] },
-Scope { name: "recent_project", inherits: None, row_commands: &[], settings: &[
+Scope { name: "recent_project", inherits: None, settings: &[
     path("path").label("Path"),
     text("name", None).label("Name"),
 ] },
-Scope { name: "text", inherits: Some("tab"), row_commands: &[], settings: &[
+Scope { name: "text", inherits: Some("tab"), settings: &[
     source("expression").label("Expression").about("An expression to describe data which should be viewed as text or code."),
-    code("lang").label("Language").about("The language that the text should be interpreted as being within.").optional(),
-    text("text", None).label("Text").about("Text shown by value, without an expression: a code Block opened in a new View.").optional().not_an_argument(),
-    switch("show_line_numbers", true).label("Show Line Numbers").about("Controls whether or not line numbers are shown.").not_an_argument(),
-    switch("line_wrapping", true).label("Line Wrapping").about("Splits textual lines into multiple visual lines.").not_an_argument(),
-    switch("scroll_to_bottom_on_change", false).label("Scroll To Bottom On Change").about("Scrolls to the bottom if the text is changed.").not_an_argument(),
-    switch("auto", false).label("Transient").about("Controls whether or not this tab will be automatically replaced.").not_an_argument().no_revert(),
+    code("lang").label("Language").about("The language that the text should be interpreted as being within."),
+    text("text", None).label("Text").about("Text shown by value, without an expression: a code Block opened in a new View."),
+    switch("show_line_numbers", true).label("Show Line Numbers").about("Controls whether or not line numbers are shown."),
+    switch("line_wrapping", true).label("Line Wrapping").about("Splits textual lines into multiple visual lines."),
+    switch("scroll_to_bottom_on_change", false).label("Scroll To Bottom On Change").about("Scrolls to the bottom if the text is changed."),
+    switch("auto", false).label("Transient").about("Controls whether or not this tab will be automatically replaced.").no_revert(),
 ] },
-Scope { name: "binary", inherits: Some("tab"), row_commands: &[], settings: &[
+Scope { name: "binary", inherits: Some("tab"), settings: &[
     source("expression").label("Expression").about("An expression to describe data which should be viewed as binary."),
-    count("num_columns", Some(16), 1, 64).label("Number of Columns").about("The number of byte columns to build before building a new row.").shown_unless("auto_columns").optional(),
-    switch("auto_columns", false).label("Automatically Size Columns").about("Determines the number of byte columns based on the available space.").not_an_argument(),
+    count("num_columns", Some(16), 1, 64).label("Number of Columns").about("The number of byte columns to build before building a new row.").shown_unless("auto_columns"),
+    switch("auto_columns", false).label("Automatically Size Columns").about("Determines the number of byte columns based on the available space."),
 ] },
-Scope { name: "terminal", inherits: Some("tab"), row_commands: &[], settings: &[
-    from_host("hosting", "terminal_hosting").label("Hosting").not_an_argument(),
-    host_action("hosting_action", "terminal_hosting").label("Hosting Action").about("Hand to daemon or Adopt the current terminal.").not_an_argument(),
-    switch("show_hosting_overlay", false).label("Show Hosting Overlay").about("Show terminal hosting metadata and its action on the canvas.").not_an_argument(),
-    text("command", None).label("Command").about("The command to run when a provider is attached.").optional(),
-    path("cwd").label("Working Directory").about("The working directory to use when a provider is attached.").optional(),
-    text("cleat_transport", None).label("Cleat Transport").about("How a Cleat endpoint saved before Tender publications is reached: local, or ssh to Cleat Host.").optional(),
-    text("cleat_host", None).label("Cleat Host").about("The ssh destination of a remote Cleat endpoint.").optional(),
-    text("cleat_runtime_root", None).label("Cleat Runtime Root").about("The endpoint daemon's runtime root; empty for the one Cleat discovers.").optional(),
-    text("cleat_daemon", None).label("Cleat Daemon").about("The endpoint's daemon; empty for the default daemon.").optional(),
-    text("cleat_scope", None).label("Cleat Scope").about("The scope of the Tender publication of a Cleat endpoint's daemon.").optional(),
-    text("cleat_name", None).label("Cleat Name").about("The name of the Tender publication of a Cleat endpoint's daemon.").optional(),
-    text("cleat_socket", None).label("Cleat Socket").about("The Binding's socket on this machine, which a Cleat endpoint is reached through.").optional(),
-    text("cleat_session", None).label("Cleat Session").about("The endpoint session this terminal attaches to; it is never created here.").optional(),
-    text("cleat_command", None).label("Remote Cleat Command").about("The Cleat the remote host runs for ssh endpoints; default cleat.").optional(),
+Scope { name: "terminal", inherits: Some("tab"), settings: &[
+    from_host("hosting", "terminal_hosting").label("Hosting"),
+    host_action("hosting_action", "terminal_hosting").label("Hosting Action").about("Hand to daemon or Adopt the current terminal."),
+    switch("show_hosting_overlay", false).label("Show Hosting Overlay").about("Show terminal hosting metadata and its action on the canvas."),
+    text("command", None).label("Command").about("The command to run when a provider is attached."),
+    path("cwd").label("Working Directory").about("The working directory to use when a provider is attached."),
+    text("cleat_transport", None).label("Cleat Transport").about("How a Cleat endpoint saved before Tender publications is reached: local, or ssh to Cleat Host."),
+    text("cleat_host", None).label("Cleat Host").about("The ssh destination of a remote Cleat endpoint."),
+    text("cleat_runtime_root", None).label("Cleat Runtime Root").about("The endpoint daemon's runtime root; empty for the one Cleat discovers."),
+    text("cleat_daemon", None).label("Cleat Daemon").about("The endpoint's daemon; empty for the default daemon."),
+    text("cleat_scope", None).label("Cleat Scope").about("The scope of the Tender publication of a Cleat endpoint's daemon."),
+    text("cleat_name", None).label("Cleat Name").about("The name of the Tender publication of a Cleat endpoint's daemon."),
+    text("cleat_socket", None).label("Cleat Socket").about("The Binding's socket on this machine, which a Cleat endpoint is reached through."),
+    text("cleat_session", None).label("Cleat Session").about("The endpoint session this terminal attaches to; it is never created here."),
+    text("cleat_command", None).label("Remote Cleat Command").about("The Cleat the remote host runs for ssh endpoints; default cleat."),
 ] },
-Scope { name: "terminal_fixture", inherits: Some("terminal"), row_commands: &[], settings: &[
+Scope { name: "terminal_fixture", inherits: Some("terminal"), settings: &[
 ] },
-Scope { name: "scroll_region_fixture", inherits: Some("tab"), row_commands: &[], settings: &[
+Scope { name: "scroll_region_fixture", inherits: Some("tab"), settings: &[
 ] },
-Scope { name: "table", inherits: Some("tab"), row_commands: &[], settings: &[
+Scope { name: "table", inherits: Some("tab"), settings: &[
 ] },
-Scope { name: "rich_text", inherits: Some("tab"), row_commands: &[], settings: &[
+Scope { name: "rich_text", inherits: Some("tab"), settings: &[
     source("expression").label("Expression").about("The markdown file, or conversation, shown as Rich Text."),
-    text("thread", None).label("Thread").about("A conversation's subagent thread to show alone.").optional(),
-    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches.").optional(),
-    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint.").optional(),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host.").optional(),
-    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint.").optional(),
-    text("container_styles", None).label("Container Styles").about("How Containers present: document or chat; by default chat for a conversation.").optional(),
-    switch("auto", false).label("Transient").about("Controls whether or not this tab will be automatically replaced.").not_an_argument().no_revert(),
+    text("thread", None).label("Thread").about("A conversation's subagent thread to show alone."),
+    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches."),
+    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host."),
+    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint."),
+    text("container_styles", None).label("Container Styles").about("How Containers present: document or chat; by default chat for a conversation."),
+    switch("auto", false).label("Transient").about("Controls whether or not this tab will be automatically replaced.").no_revert(),
 ] },
-Scope { name: "checklist", inherits: Some("tab"), row_commands: &[], settings: &[
-    source("expression").label("Expression").about("A conversation file whose thread's state document this shows, instead of a watched agent thread.").optional(),
-    text("document", None).label("Document").about("The state document's key, such as checklist.").optional(),
-    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches.").optional(),
-    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint.").optional(),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host.").optional(),
-    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint.").optional(),
+Scope { name: "checklist", inherits: Some("tab"), settings: &[
+    source("expression").label("Expression").about("A conversation file whose thread's state document this shows, instead of a watched agent thread."),
+    text("document", None).label("Document").about("The state document's key, such as checklist."),
+    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches."),
+    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host."),
+    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint."),
 ] },
-Scope { name: "agent_tasks", inherits: Some("tab"), row_commands: &[], settings: &[
-    source("expression").label("Expression").about("A conversation file whose thread's state document this shows, instead of a watched agent thread.").optional(),
-    text("document", None).label("Document").about("The state document's key, such as checklist.").optional(),
-    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches.").optional(),
-    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint.").optional(),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host.").optional(),
-    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint.").optional(),
+Scope { name: "agent_tasks", inherits: Some("tab"), settings: &[
+    source("expression").label("Expression").about("A conversation file whose thread's state document this shows, instead of a watched agent thread."),
+    text("document", None).label("Document").about("The state document's key, such as checklist."),
+    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches."),
+    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host."),
+    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint."),
 ] },
-Scope { name: "agent_output", inherits: Some("tab"), row_commands: &[], settings: &[
-    source("expression").label("Expression").about("A conversation file whose thread's task this shows the output of, instead of a watched agent thread.").optional(),
-    text("task", None).label("Task").about("The id of the task whose output this shows.").optional(),
-    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches.").optional(),
-    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint.").optional(),
-    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host.").optional(),
-    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint.").optional(),
+Scope { name: "agent_output", inherits: Some("tab"), settings: &[
+    source("expression").label("Expression").about("A conversation file whose thread's task this shows the output of, instead of a watched agent thread."),
+    text("task", None).label("Task").about("The id of the task whose output this shows."),
+    text("agent_endpoint", None).label("Agent Endpoint").about("The socket of the producer whose thread this watches."),
+    text("agent_thread", None).label("Agent Thread").about("The thread watched at the agent endpoint."),
+    text("agent_transport", None).label("Agent Transport").about("How the agent endpoint is reached: local, or ssh to the agent host."),
+    text("agent_host", None).label("Agent Host").about("The ssh destination of a remote agent endpoint."),
 ] },
 ];
 

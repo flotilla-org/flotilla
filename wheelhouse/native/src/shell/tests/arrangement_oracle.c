@@ -24,6 +24,10 @@
 #include "window_manager/window_manager_inc.c"
 #include "config/config_inc.c"
 
+// config_core.c asks the core this when it reads and writes files, which the
+// oracle never does.
+uint32_t wheelhouse_setting_is_path(WheelhouseText scope, WheelhouseText name) { return 0; }
+
 //~ BEGIN verbatim: shell_arrangement.c
 ////////////////////////////////
 //~ Weights
@@ -981,9 +985,6 @@ enum
   RD_ViewTrait_Visualizer = 1<<8,
   // A dragged expression dropped on it becomes its expression.
   RD_ViewTrait_ExpressionDrop = 1<<9,
-  // Draws its evaluated expression, from its context's `legacy_eval`: the
-  // evaluator escape hatch until the evaluator is retired (#313).
-  RD_ViewTrait_LegacyEval = 1<<10,
   // Declares a producer version (terminal: render generation, text: content
   // hash), so shape-only workspace preservation is safe for it.
   RD_ViewTrait_VersionedSurface = 1<<11,

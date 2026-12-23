@@ -9,20 +9,6 @@
 #define RD_APP_BINDING_VERSION_REMAP_OLD_NAME_TABLE uishell_binding_version_remap_old_name_table
 #define RD_APP_BINDING_VERSION_REMAP_NEW_NAME_TABLE uishell_binding_version_remap_new_name_table
 
-typedef struct UIShell_NameSchemaInfo UIShell_NameSchemaInfo;
-struct UIShell_NameSchemaInfo
-{
-  String8 name;
-  String8 schema;
-};
-
-typedef struct UIShell_NameSchemaInfoArray UIShell_NameSchemaInfoArray;
-struct UIShell_NameSchemaInfoArray
-{
-  UIShell_NameSchemaInfo *v;
-  U64 count;
-};
-
 internal UIShell_Regs
 uishell_regs_copy(Arena *arena, UIShell_Regs *src)
 {
@@ -130,7 +116,6 @@ uishell_context_reg_slot_code_name(UIShell_ContextRegSlot slot)
   return result;
 }
 
-internal UIShell_NameSchemaInfoArray uishell_name_schemas(void);
 
 internal String8
 uishell_file_view_name_from_probe(U64 num_utf8_bytes, U64 num_unknown_bytes)

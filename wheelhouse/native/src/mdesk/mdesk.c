@@ -1217,12 +1217,3 @@ md_node_ptr_list_push(Arena *arena, MD_NodePtrList *list, MD_Node *node)
   list->count += 1;
 }
 
-internal void
-md_node_ptr_list_push_front(Arena *arena, MD_NodePtrList *list, MD_Node *node)
-{
-  MD_NodePtrNode *n = push_array(arena, MD_NodePtrNode, 1);
-  n->v = node;
-  SLLQueuePushFront(list->first, list->last, n);
-  list->count += 1;
-}
-
