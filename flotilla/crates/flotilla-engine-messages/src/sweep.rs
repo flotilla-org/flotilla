@@ -4,7 +4,11 @@
 //! [`OpenMessages`] follows every followed home's views from a cursor: a pass
 //! reads only the records written since the last one, keeps the set of this
 //! home's open messages, and notes the replies and supersessions that name
-//! them. A sweep then reads only those open messages.
+//! them. It keeps which records each open message waits on and when each is
+//! next due, so a sweep reads only the open messages something happened to:
+//! one written, answered, taken or superseded, one whose convoy or a record its condition's
+//! subject is composed from was written, one whose inbox was bound or unbound, one now due, and
+//! one an earlier sweep could not finish.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -13,18 +17,32 @@ use std::{
 
 use flotilla_address::Address;
 use flotilla_engine_store::views::Views;
-use flotilla_resources::convoy::engine::{convoy_records, launch_address, seat_address};
-use flotilla_schema::{reads::carry, Kind, Timestamp};
+use flotilla_resources::{
+    convoy::engine::{convoy_records, launch_address, seat_address},
+    lifecycle_reads::LifecycleReads,
+};
+use flotilla_schema::{reads::carry, Identity, Kind, Timestamp};
 use flotilla_state_machines::{
     machines::{
+        agent_session::AgentSession,
         awaiting_reply::{AwaitingReply, AwaitingReplyState},
         convoy::{Convoy, ConvoyLabel},
-        message::{Deliver, DropReason, Expectation, InboxBinding, Message, MessageState, Receipts, Settle, Settlement, Supersedes},
+        message::{
+            Deliver, DropReason, Expectation, InboxBinding, Message, MessageSpec, MessageState, Receipts, Settle, Settlement, Supersedes,
+        },
+        person::Person,
+        service::Service,
     },
     Ref, Resource, Source,
 };
 
-use super::{awaiting::AwaitingReplies, moot, MessagePrimitives};
+use super::{
+    awaiting::AwaitingReplies,
+    moot,
+    phase_changes::{Changed, PhaseChanges},
+    roles::FleetRoles,
+    MessagePrimitives,
+};
 use flotilla_inbox::{InboxBackend, Observations};
 
 /// How many messages one sweep withdraws because they no longer tell a person anything.
@@ -40,11 +58,12 @@ macro_rules! timed {
     }};
 }
 
-/// How long one sweep spent on each kind of read, recorded on its `message_sweep.scan` span: the
-/// sweep reads every open message each pass, so its cost is what these add up to.
+/// How long one sweep spent on each kind of read, recorded on its `message_sweep.scan` span:
+/// how many messages are open, how many of them it looked at, and what reading those cost.
 #[derive(Default)]
 struct SweepTimes {
     open: usize,
+    looked: usize,
     refresh: std::time::Duration,
     inbox: std::time::Duration,
     receipts: std::time::Duration,
@@ -56,11 +75,60 @@ impl SweepTimes {
     fn record(&self, span: &tracing::Span) {
         let ms = |duration: std::time::Duration| duration.as_secs_f64() * 1000.0;
         span.record("open", self.open);
+        span.record("looked", self.looked);
         span.record("refresh_ms", ms(self.refresh));
         span.record("inbox_ms", ms(self.inbox));
         span.record("receipts_ms", ms(self.receipts));
         span.record("conditions_ms", ms(self.conditions));
         span.record("ended_seat_ms", ms(self.ended_seat));
+    }
+}
+
+/// The kinds conditions are about besides convoys, by name: their crate is above this one.
+const CONDITION_KINDS: [&str; 3] = ["ChangeRequest", "Issue", "Artifact"];
+
+/// Which messages are held under each key.
+#[derive(Debug)]
+struct Keyed<K> {
+    names: BTreeMap<K, BTreeSet<String>>,
+    keys: BTreeMap<String, BTreeSet<K>>,
+}
+
+impl<K> Default for Keyed<K> {
+    fn default() -> Self {
+        Self { names: BTreeMap::new(), keys: BTreeMap::new() }
+    }
+}
+
+impl<K: Ord + Clone> Keyed<K> {
+    /// Holds message `name` under `keys` alone.
+    fn set(&mut self, name: &str, keys: impl IntoIterator<Item = K>) {
+        self.remove(name);
+        let keys: BTreeSet<K> = keys.into_iter().collect();
+        for key in &keys {
+            self.names.entry(key.clone()).or_default().insert(name.to_owned());
+        }
+        if !keys.is_empty() {
+            self.keys.insert(name.to_owned(), keys);
+        }
+    }
+
+    fn remove(&mut self, name: &str) {
+        for key in self.keys.remove(name).into_iter().flatten() {
+            if let Some(names) = self.names.get_mut(&key) {
+                names.remove(name);
+                if names.is_empty() {
+                    self.names.remove(&key);
+                }
+            }
+        }
+    }
+
+    fn named<Q: Ord + ?Sized>(&self, key: &Q) -> impl Iterator<Item = &String>
+    where
+        K: std::borrow::Borrow<Q>,
+    {
+        self.names.get(key).into_iter().flatten()
     }
 }
 
@@ -76,10 +144,24 @@ pub struct OpenMessages {
     withdrawn: BTreeMap<String, Address>,
     /// Consecutive refused sweeps per open message, for a warning when one persists.
     refusals: BTreeMap<String, u32>,
-    /// The pending messages here, each by its inbox: who may have a turn to take.
-    pending: BTreeMap<Address, BTreeSet<String>>,
-    /// Each pending message's inbox.
-    pending_in: BTreeMap<String, Address>,
+    /// The pending messages here, by inbox: who may have a turn to take.
+    pending: Keyed<Address>,
+    /// The open messages the next sweep looks at.
+    due: BTreeSet<String>,
+    /// The open messages time alone makes due, by when.
+    timed: Keyed<Timestamp>,
+    /// The open messages each convoy's end ends, by the convoy's record name.
+    until_ended: Keyed<String>,
+    /// The open messages with a condition on each record, by the record's name.
+    conditional: Keyed<String>,
+    /// The convoy launches whose composed phases changed, once their changes are followed.
+    phases: Option<PhaseChanges>,
+    /// What each open message to a person says, the latest of each.
+    told: moot::Told,
+    /// How many of the inboxes' bindings and unbindings were followed.
+    rebound: u64,
+    /// The fleet roles and the person roles' inboxes the open messages were last looked at under.
+    people: Option<(FleetRoles, BTreeSet<Address>)>,
 }
 
 /// What one sweep did, by outcome.
@@ -124,12 +206,6 @@ impl SweepReport {
             + self.reconciled
             > 0
     }
-
-    fn due_at(&mut self, at: Timestamp, now: Timestamp) {
-        if at > now {
-            self.next_due = Some(self.next_due.map_or(at, |next| next.min(at)));
-        }
-    }
 }
 
 /// What a refresh reads and records to: the store, this home, and the senders' records that a
@@ -139,6 +215,8 @@ struct LogSources {
     service: Arc<flotilla_schema_sqlite::stream::Service>,
     awaiting: Arc<AwaitingReplies>,
     world: Arc<super::GateWorld>,
+    /// None until composition installs them; no condition is read before then either.
+    lifecycle: Option<Arc<dyn LifecycleReads>>,
 }
 
 impl LogSources {
@@ -148,6 +226,7 @@ impl LogSources {
             service: Arc::clone(primitives.service()),
             awaiting: Arc::clone(primitives.awaiting()),
             world: Arc::clone(primitives.world()),
+            lifecycle: primitives.keyed_reads().lifecycle().ok(),
         }
     }
 }
@@ -160,7 +239,7 @@ impl OpenMessages {
     /// The inboxes with a message pending here, as of the last refresh: only a consumer bound to
     /// one of them has anything to take.
     pub fn pending_inboxes(&self) -> impl Iterator<Item = &Address> {
-        self.pending.keys()
+        self.pending.names.keys()
     }
 
     /// Reads what the views hold written at every followed home since the last
@@ -186,9 +265,48 @@ impl OpenMessages {
         refreshed
     }
 
+    /// Whether an open message has a condition on convoy launch `launch`.
+    pub fn conditional_on(&self, launch: &str) -> bool {
+        self.conditional.names.contains_key(launch)
+    }
+
+    /// Makes due the messages with a condition on a launch whose composed phases may have changed.
+    fn follow_phases(&mut self, reads: &dyn LifecycleReads) {
+        let wants = !self.conditional.names.is_empty();
+        let changed = match &mut self.phases {
+            Some(phases) => phases.pass(reads, wants).unwrap_or_else(|error| {
+                tracing::debug!(%error, "the convoys' changes could not be read; every condition is looked at again");
+                Changed::Any
+            }),
+            None => {
+                self.phases = PhaseChanges::open(reads);
+                Changed::Any
+            }
+        };
+        match changed {
+            Changed::Launches(launches) => {
+                self.due.extend(launches.iter().flat_map(|launch| self.conditional.named(launch.as_str())).cloned());
+            }
+            Changed::Any => self.due.extend(self.conditional.keys.keys().cloned()),
+        }
+    }
+
     fn refresh_from(&mut self, primitives: &LogSources) -> Result<(), String> {
+        if let Some(reads) = &primitives.lifecycle {
+            self.follow_phases(reads.as_ref());
+        }
         let own = primitives.home.clone();
-        let read = Views::of(&primitives.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let views = Views::of(&primitives.service.store()).map_err(|error| error.to_string())?;
+        let read = views.read().map_err(|error| error.to_string())?;
+        let mut kinds = vec![
+            Resource::<Message>::CODE,
+            Resource::<AwaitingReply>::CODE,
+            Resource::<Convoy>::CODE,
+            Resource::<AgentSession>::CODE,
+            Resource::<Person>::CODE,
+            Resource::<Service>::CODE,
+        ];
+        kinds.extend(views.kinds().iter().filter(|set| CONDITION_KINDS.contains(&set.kind.as_str())).map(|set| set.code));
         let through = read.watermarks();
         // A home not followed before is seeded from its messages, and followed from its watermark.
         // A home loaded from a checkpoint since its cursor names no change before it: it is seeded
@@ -200,38 +318,76 @@ impl OpenMessages {
                 seeded.push(home);
                 continue;
             };
-            match read.changed_at(&[Resource::<Message>::CODE, Resource::<AwaitingReply>::CODE], home, *cursor) {
+            match read.changed_at(&kinds, home, *cursor) {
                 Ok(since) => changed.extend(since),
                 Err(_) => seeded.push(home),
             }
         }
+        let reloaded = !seeded.is_empty();
         for home in seeded {
             for message in read.every::<Resource<Message>>(home) {
                 self.observe_message(primitives, &own, home, Resource::clone(&message.value))?;
             }
         }
-        let (records, messages): (Vec<_>, Vec<_>) =
-            changed.into_iter().partition(|identity| identity.kind == Resource::<AwaitingReply>::CODE);
-        for identity in records {
-            let Some(record) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
-            if matches!(record.state(), AwaitingReplyState::Withdrawn { .. }) && record.spec().message.home == own {
-                self.withdrawn.insert(record.spec().message.name.to_string(), record.spec().sender.clone());
+        for identity in changed {
+            if identity.kind == Resource::<Message>::CODE {
+                match read.get::<Resource<Message>>(&identity.name, &identity.home) {
+                    Some(message) => self.observe_message(primitives, &own, &identity.home, Resource::clone(&message))?,
+                    None => self.observe(&own, &identity.home, identity.name, None),
+                }
+            } else if identity.kind == Resource::<AwaitingReply>::CODE {
+                let Some(record) = read.get::<Resource<AwaitingReply>>(&identity.name, &identity.home) else { continue };
+                if matches!(record.state(), AwaitingReplyState::Withdrawn { .. }) && record.spec().message.home == own {
+                    self.withdrawn.insert(record.spec().message.name.to_string(), record.spec().sender.clone());
+                    self.due.insert(record.spec().message.name.to_string());
+                }
+            } else if [Resource::<AgentSession>::CODE, Resource::<Person>::CODE, Resource::<Service>::CODE].contains(&identity.kind) {
+                let since = self.cursors.get(&identity.home).copied().unwrap_or(0);
+                self.receipts(&views, &own, &identity, since)?;
+            } else if identity.kind == Resource::<Convoy>::CODE {
+                if read.get::<Resource<Convoy>>(&identity.name, &identity.home).is_none_or(|convoy| ended(convoy.label())) {
+                    self.due.extend(self.until_ended.named(&identity.name).cloned());
+                }
+            } else {
+                self.due.extend(self.conditional.named(&identity.name).cloned());
             }
         }
-        for identity in messages {
-            match read.get::<Resource<Message>>(&identity.name, &identity.home) {
-                Some(message) => self.observe_message(primitives, &own, &identity.home, Resource::clone(&message))?,
-                None => self.observe(&own, &identity.home, identity.name, None),
-            }
+        // A home loaded from a checkpoint names no change before it.
+        if reloaded {
+            self.due.extend(self.open.iter().cloned());
         }
         // A failed observation leaves the cursors before its evidence.
         self.cursors = through;
         // Evidence about a message that is no longer open is spent.
         let open = &self.open;
+        self.due.retain(|name| open.contains(name));
         self.replied.retain(|name| open.contains(name));
         self.superseded.retain(|name, _| open.contains(name));
         self.withdrawn.retain(|name, _| open.contains(name));
         self.refusals.retain(|name, _| open.contains(name));
+        Ok(())
+    }
+
+    /// Makes due the messages consumer `identity` took since position `since`, as its log says.
+    fn receipts(&mut self, views: &Views, own: &str, identity: &Identity, since: u64) -> Result<(), String> {
+        const PAGE: u32 = 256;
+        if self.pending.names.is_empty() {
+            return Ok(());
+        }
+        let taken = views.history(identity, |log| {
+            let (mut after, mut taken) = (since, Vec::new());
+            loop {
+                let entries = log.entries(after, PAGE)?;
+                let more = entries.len() == PAGE as usize;
+                after = entries.last().map_or(after, |entry| entry.home_seq);
+                let about = entries.into_iter().filter_map(|entry| entry.about);
+                taken.extend(about.filter(|about| about.kind == Resource::<Message>::CODE && about.home == own).map(|about| about.name));
+                if !more {
+                    return Ok(taken);
+                }
+            }
+        });
+        self.due.extend(taken.map_err(|error| error.to_string())?);
         Ok(())
     }
 
@@ -258,17 +414,20 @@ impl OpenMessages {
         let spec = message.spec();
         if let Some(original) = spec.in_reply_to.as_ref().filter(|original| original.home == own) {
             self.replied.insert(original.name.to_string());
+            self.due.insert(original.name.to_string());
         }
         if let Some(older) = spec.supersedes.as_ref().filter(|older| older.home == own) {
             self.superseded.insert(older.name.to_string(), name.clone());
+            self.due.insert(older.name.to_string());
         }
         if home == own {
             if matches!(message.state(), MessageState::Pending | MessageState::Awaiting { .. }) {
                 if *message.state() == MessageState::Pending {
-                    self.pend(&name, &spec.inbox);
+                    self.pending.set(&name, [spec.inbox.clone()]);
                 } else {
-                    self.unpend(&name);
+                    self.pending.remove(&name);
                 }
+                self.due.insert(name.clone());
                 self.open.insert(name);
             } else {
                 self.forget(&name);
@@ -276,8 +435,10 @@ impl OpenMessages {
         }
     }
 
-    /// Counts a refused edge; every tenth refusal in a row is worth a warning.
+    /// Counts a refused edge, which the next sweep tries again; every tenth refusal in a row is
+    /// worth a warning.
     fn refused(&mut self, name: &str, edge: &str) {
+        self.due.insert(name.to_owned());
         let count = self.refusals.entry(name.to_owned()).or_default();
         *count += 1;
         if count.is_multiple_of(10) {
@@ -285,27 +446,33 @@ impl OpenMessages {
         }
     }
 
-    fn pend(&mut self, name: &str, inbox: &Address) {
-        if self.pending_in.get(name) == Some(inbox) {
+    /// Makes every open message due where the roles or people it is judged by changed.
+    fn judged_by(&mut self, roles: &FleetRoles, people: &BTreeSet<Address>) {
+        if self.people.as_ref().is_some_and(|(held, inboxes)| held == roles && inboxes == people) {
             return;
         }
-        self.unpend(name);
-        self.pending_in.insert(name.to_owned(), inbox.clone());
-        self.pending.entry(inbox.clone()).or_default().insert(name.to_owned());
+        self.people = Some((roles.clone(), people.clone()));
+        self.told = moot::Told::default();
+        self.due.extend(self.open.iter().cloned());
     }
 
-    fn unpend(&mut self, name: &str) {
-        let Some(inbox) = self.pending_in.remove(name) else { return };
-        if let Some(names) = self.pending.get_mut(&inbox) {
-            names.remove(name);
-            if names.is_empty() {
-                self.pending.remove(&inbox);
-            }
+    /// The messages a sweep at `now` looks at, each still due until it is looked at.
+    fn looked_at(&mut self, now: Timestamp) -> Vec<String> {
+        while let Some((_, names)) = self.timed.names.first_key_value().filter(|(at, _)| **at <= now) {
+            let names = names.clone();
+            names.iter().for_each(|name| self.timed.remove(name));
+            self.due.extend(names);
         }
+        self.due.iter().cloned().collect()
     }
 
     fn forget(&mut self, name: &str) {
-        self.unpend(name);
+        self.pending.remove(name);
+        self.timed.remove(name);
+        self.until_ended.remove(name);
+        self.conditional.remove(name);
+        self.told.forget(name);
+        self.due.remove(name);
         self.open.remove(name);
         self.replied.remove(name);
         self.superseded.remove(name);
@@ -314,8 +481,27 @@ impl OpenMessages {
     }
 }
 
+/// What a sweep judges the messages it looks at by.
+struct Judge<'a> {
+    namespace: &'a str,
+    now: Timestamp,
+    roles: &'a FleetRoles,
+    people: &'a BTreeSet<Address>,
+}
+
+/// The names of the records the conditions of a message of `spec` read.
+fn condition_records(spec: &MessageSpec) -> BTreeSet<String> {
+    let outcome = match &spec.expectation {
+        Expectation::Outcome { condition } => Some(condition),
+        _ => None,
+    };
+    let subjects = [outcome, spec.delivery_condition.as_ref()].into_iter().flatten().map(|condition| &condition.address);
+    subjects.flat_map(|subject| convoy_records(subject).into_iter().chain(flotilla_address::record_name(subject))).collect()
+}
+
 impl MessagePrimitives {
-    /// Settles and drops this home's open messages on observed evidence:
+    /// Settles and drops this home's open messages on observed evidence, looking only at those
+    /// something happened to since they were last looked at:
     /// - a committed receipt with no `deliver` yet (a turn confirmed, its
     ///   receipt written, its deliver refused or interrupted) is delivered now;
     /// - a successor that supersedes it drops it as superseded;
@@ -338,6 +524,7 @@ impl MessagePrimitives {
         let span = tracing::info_span!(
             "message_sweep.scan",
             open = tracing::field::Empty,
+            looked = tracing::field::Empty,
             refresh_ms = tracing::field::Empty,
             inbox_ms = tracing::field::Empty,
             receipts_ms = tracing::field::Empty,
@@ -363,192 +550,237 @@ impl MessagePrimitives {
         let mut report = SweepReport::default();
         let roles = self.roles(namespace).await?;
         let people = self.person_inboxes(namespace).await?;
-        let mut told: BTreeMap<(Address, Address), moot::Said> = BTreeMap::new();
         // A message this pass drops undelivered tells the operator, as these roles name them.
         self.dead_letters.learn(&roles);
-        let inbox = self.inbox();
-        for name in index.open().map(str::to_owned).collect::<Vec<_>>() {
-            let Some((message, binding)) =
-                timed!(times.inbox, inbox.get_with_binding_async(&name).await).map_err(|error| error.to_string())?
-            else {
-                continue;
-            };
-            let spec = message.spec().clone();
-            let state = message.state().clone();
-            if let Some(deadline) = spec.deadline {
-                report.due_at(deadline.saturating_add(1), now);
-            }
-            // While its inbox is unbound, since when: a bound inbox's message is never undeliverable,
-            // so its drop is not tried, pass after pass (#4869); its unbinding rebinds and sweeps.
-            let unbound = match binding {
-                Some(InboxBinding::Unbound { since }) if state == MessageState::Pending => Some(since.max(message.since())),
-                _ => None,
-            };
-            if let Some(since) = unbound {
-                // Dropped as undeliverable once strictly past the threshold.
-                report.due_at(since.saturating_add(spec.unbound_after).saturating_add(1), now);
-            }
-            if state == MessageState::Pending {
-                if let Some((receiver, transport)) = timed!(times.receipts, self.committed_receipt(&name))? {
-                    match inbox.deliver(&name, Deliver { receiver, transport }).await {
-                        Ok(()) => {
-                            report.reconciled += 1;
-                            continue;
-                        }
-                        // #4853 D12: it ended after this pass read it (stage-1 rehearsal 3 saw this for
-                        // `role:forge-observer`); nothing is left to write.
-                        Err(error) if already_ended(&error) => {
-                            tracing::debug!(message_name = %name, "a message with a committed receipt had ended already");
-                            index.forget(&name);
-                            continue;
-                        }
-                        Err(error) => tracing::warn!(message_name = %name, %error, "a committed receipt's deliver is refused"),
-                    }
-                }
-            }
-            if let Some(newer) = index.superseded.get(&name).cloned() {
-                let parsed = newer.parse::<flotilla_address::Address>();
-                if let Err(error) = &parsed {
-                    tracing::warn!(message_name = %name, %newer, %error, "a successor's name is not a message address");
-                }
-                if let Ok(by) = parsed {
-                    self.world().update(|world| world.supersession.put(&Ref::new(newer.as_str()), Supersedes { older: name.clone() }));
-                    match inbox.drop(&name, DropReason::Superseded { by }).await {
-                        Ok(()) => {
-                            report.superseded += 1;
-                            continue;
-                        }
-                        // #4851: its successor's admission dropped it first; nothing is left to write.
-                        Err(error) if already_ended(&error) => {
-                            tracing::debug!(message_name = %name, %newer, "a superseded message had ended already");
-                            index.forget(&name);
-                            continue;
-                        }
-                        Err(error) => tracing::warn!(message_name = %name, %newer, %error, "a superseded message stays live; retrying"),
-                    }
-                }
-            }
-            // Its sender withdrew the record awaiting it, so nothing waits on it: withdrawn by the
-            // sender, on its own authority.
-            if let Some(sender) = index.withdrawn.get(&name).cloned() {
-                self.world().update(|world| world.authority.put(&Ref::new(sender.as_str()), true));
-                if drop_message(inbox, &name, DropReason::Withdrawn { by: sender.clone(), authority: sender }).await {
-                    report.sender_withdrew += 1;
-                    continue;
-                }
-                index.refused(&name, "drop(its sender withdrew)");
-            }
-            let applied = match state.receiver() {
-                Some(receiver) if receiver.host != self.home() => {
-                    self.service().watermark(&receiver.host).map(|mark| mark.applied_through).unwrap_or(Timestamp(0))
-                }
-                _ => now,
-            };
-            self.world().update(|world| world.applied_through.put(&Ref::new(spec.inbox.as_str()), applied));
-            if index.replied.contains(&name) {
-                self.world().update(|world| world.reply.put(&Ref::new(name.as_str()), ()));
-                if spec.expectation == Expectation::Reply && matches!(state, MessageState::Awaiting { .. }) {
-                    if settle(inbox, &name, Settlement::Answered).await {
-                        report.answered += 1;
-                        continue;
-                    }
-                    index.refused(&name, "settle(answered)");
-                }
-            }
-            if let Expectation::Outcome { condition } = &spec.expectation {
-                if let Ok(value) = timed!(times.conditions, self.conditions().value(namespace, condition).await) {
-                    let holds = value == flotilla_resources::ThreeValue::True;
-                    // Unknown is not false: the gate has no entry for an unobserved condition, so a
-                    // reader sharing this text does not see it as failed.
-                    self.world().update(|world| {
-                        let gate = Ref::new(condition.to_string());
-                        match value {
-                            flotilla_resources::ThreeValue::Unknown => {
-                                world.condition.remove(&gate);
-                            }
-                            _ => {
-                                world.condition.put(&gate, holds);
-                            }
-                        }
-                    });
-                    if holds {
-                        if settle(inbox, &name, Settlement::OutcomeObserved).await {
-                            report.outcomes += 1;
-                            continue;
-                        }
-                        index.refused(&name, "settle(outcome)");
-                    }
-                }
-            }
-            if let Some(condition) = spec.delivery_condition.as_ref().filter(|_| state == MessageState::Pending) {
-                if timed!(times.conditions, self.conditions().value(namespace, condition).await)
-                    == Ok(flotilla_resources::ThreeValue::False)
-                {
-                    self.world().update(|world| world.condition.put(&Ref::new(condition.to_string()), false));
-                    if let Some(by) = roles.address("turn-rules") {
-                        if drop_message(inbox, &name, DropReason::Withdrawn { by, authority: condition.address.clone() }).await {
-                            report.withdrawn += 1;
-                            continue;
-                        }
-                        index.refused(&name, "drop(withdrawn)");
-                    }
-                }
-            }
-            // Its seat's convoy ended: the end withdraws what that seat was never handed, and what it
-            // was handed and never answered, since an ended seat answers nothing; on the ended
-            // launch's authority, at the message's own home (#3108). A reply that did come settled
-            // it above.
-            if matches!(state, MessageState::Pending | MessageState::Awaiting { .. }) {
-                if let Some(convoy) = timed!(times.ended_seat, self.ended_seat(&spec.inbox))? {
-                    self.world().update(|world| world.authority.put(&Ref::new(convoy.as_str()), true));
-                    if drop_message(inbox, &name, DropReason::Withdrawn { by: convoy.clone(), authority: convoy }).await {
-                        report.convoy_ended += 1;
-                        continue;
-                    }
-                    index.refused(&name, "drop(its convoy ended)");
-                }
-            }
-            if state == MessageState::Pending && report.moot < MOOT_PER_SWEEP && people.contains(&spec.inbox) {
-                if let Some(tells) = moot::Tells::of(&roles, &name, &spec) {
-                    let over = match &tells.while_running {
-                        Some(convoy) => timed!(times.ended_seat, self.ended_convoy(convoy))?.then(|| (name.clone(), convoy.clone())),
-                        None => None,
-                    };
-                    if let Some((spent, authority)) = over.or_else(|| tells.spent(&name, spec.admitted_seq, &mut told)) {
-                        self.world().update(|world| world.authority.put(&Ref::new(authority.as_str()), true));
-                        if drop_message(inbox, &spent, DropReason::Withdrawn { by: spec.sender.clone(), authority }).await {
-                            report.moot += 1;
-                        } else {
-                            index.refused(&spent, "drop(it tells a person nothing now)");
-                        }
-                        if spent == name {
-                            continue;
-                        }
-                    }
-                }
-            }
-            if spec.deadline.is_some_and(|deadline| now > deadline) {
-                if drop_message(inbox, &name, DropReason::Expired).await {
-                    report.expired += 1;
-                    continue;
-                }
-                // Refused while the consumer's stream lags the deadline; counted so a lasting refusal shows.
-                index.refused(&name, "drop(expired)");
-                if let Some(receiver) = state.receiver().filter(|receiver| receiver.host != self.home()) {
-                    report.awaiting_heard.insert(receiver.host.to_string());
-                }
-            }
-            if unbound.is_some_and(|since| now.since(since) > spec.unbound_after)
-                && drop_message(inbox, &name, DropReason::Undeliverable).await
-            {
-                report.undeliverable += 1;
+        index.judged_by(&roles, &people);
+        let (rebound, followed) = self.inbox().rebound_since(index.rebound).await.map_err(|error| error.to_string())?;
+        for inbox in rebound {
+            index.due.extend(index.pending.named(&inbox).cloned());
+        }
+        index.rebound = followed;
+        let judge = Judge { namespace, now, roles: &roles, people: &people };
+        for name in index.looked_at(now) {
+            times.looked += 1;
+            index.due.remove(&name);
+            if let Err(error) = self.look(&name, &judge, index, &mut report, times).await {
+                index.due.insert(name);
+                return Err(error);
             }
         }
         timed!(times.refresh, index.refresh_off_thread(self).await)?;
+        report.next_due = index.timed.names.keys().next().copied();
         if report.moot > 0 {
             let _ = self.attention_changes.send(());
         }
         Ok(report)
+    }
+
+    /// Settles or drops open message `name` where the evidence says so, and notes in `index` what
+    /// it waits on otherwise.
+    async fn look(
+        &self,
+        name: &str,
+        judge: &Judge<'_>,
+        index: &mut OpenMessages,
+        report: &mut SweepReport,
+        times: &mut SweepTimes,
+    ) -> Result<(), String> {
+        let Judge { namespace, now, roles, people } = *judge;
+        let inbox = self.inbox();
+        let Some((message, binding)) = timed!(times.inbox, inbox.get_with_binding_async(name).await).map_err(|error| error.to_string())?
+        else {
+            return Ok(());
+        };
+        let spec = message.spec().clone();
+        let state = message.state().clone();
+        // While its inbox is unbound, since when: a bound inbox's message is never undeliverable,
+        // so its drop is not tried, pass after pass (#4869); its unbinding rebinds and sweeps.
+        let unbound = match binding {
+            Some(InboxBinding::Unbound { since }) if state == MessageState::Pending => Some(since.max(message.since())),
+            _ => None,
+        };
+        // Dropped as undeliverable once strictly past the threshold, and expired past the deadline.
+        let undeliverable = unbound.map(|since| since.saturating_add(spec.unbound_after).saturating_add(1));
+        let expires = spec.deadline.map(|deadline| deadline.saturating_add(1));
+        index.timed.set(name, [undeliverable, expires].into_iter().flatten().filter(|at| *at > now).min());
+        let tells = people.contains(&spec.inbox).then(|| moot::Tells::of(roles, name, &spec)).flatten();
+        let convoys = [Some(&spec.inbox), tells.as_ref().and_then(|tells| tells.while_running.as_ref())];
+        index.until_ended.set(name, convoys.into_iter().flatten().flat_map(convoy_records));
+        index.conditional.set(name, condition_records(&spec));
+        if state == MessageState::Pending {
+            if let Some((receiver, transport)) = timed!(times.receipts, self.committed_receipt(name))? {
+                match inbox.deliver(name, Deliver { receiver, transport }).await {
+                    Ok(()) => {
+                        report.reconciled += 1;
+                        return Ok(());
+                    }
+                    // #4853 D12: it ended after this pass read it (stage-1 rehearsal 3 saw this for
+                    // `role:forge-observer`); nothing is left to write.
+                    Err(error) if already_ended(&error) => {
+                        tracing::debug!(message_name = %name, "a message with a committed receipt had ended already");
+                        index.forget(name);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(message_name = %name, %error, "a committed receipt's deliver is refused");
+                        index.due.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        if let Some(newer) = index.superseded.get(name).cloned() {
+            let parsed = newer.parse::<flotilla_address::Address>();
+            if let Err(error) = &parsed {
+                tracing::warn!(message_name = %name, %newer, %error, "a successor's name is not a message address");
+            }
+            if let Ok(by) = parsed {
+                self.world().update(|world| world.supersession.put(&Ref::new(newer.as_str()), Supersedes { older: name.to_owned() }));
+                match inbox.drop(name, DropReason::Superseded { by }).await {
+                    Ok(()) => {
+                        report.superseded += 1;
+                        return Ok(());
+                    }
+                    // #4851: its successor's admission dropped it first; nothing is left to write.
+                    Err(error) if already_ended(&error) => {
+                        tracing::debug!(message_name = %name, %newer, "a superseded message had ended already");
+                        index.forget(name);
+                        return Ok(());
+                    }
+                    Err(error) => {
+                        tracing::warn!(message_name = %name, %newer, %error, "a superseded message stays live; retrying");
+                        index.due.insert(name.to_owned());
+                    }
+                }
+            }
+        }
+        // Its sender withdrew the record awaiting it, so nothing waits on it: withdrawn by the
+        // sender, on its own authority.
+        if let Some(sender) = index.withdrawn.get(name).cloned() {
+            self.world().update(|world| world.authority.put(&Ref::new(sender.as_str()), true));
+            if drop_message(inbox, name, DropReason::Withdrawn { by: sender.clone(), authority: sender }).await {
+                report.sender_withdrew += 1;
+                return Ok(());
+            }
+            index.refused(name, "drop(its sender withdrew)");
+        }
+        let applied = match state.receiver() {
+            Some(receiver) if receiver.host != self.home() => {
+                self.service().watermark(&receiver.host).map(|mark| mark.applied_through).unwrap_or(Timestamp(0))
+            }
+            _ => now,
+        };
+        self.world().update(|world| world.applied_through.put(&Ref::new(spec.inbox.as_str()), applied));
+        if index.replied.contains(name) {
+            self.world().update(|world| world.reply.put(&Ref::new(name), ()));
+            if spec.expectation == Expectation::Reply && matches!(state, MessageState::Awaiting { .. }) {
+                if settle(inbox, name, Settlement::Answered).await {
+                    report.answered += 1;
+                    return Ok(());
+                }
+                index.refused(name, "settle(answered)");
+            }
+        }
+        if let Expectation::Outcome { condition } = &spec.expectation {
+            let value = timed!(times.conditions, self.conditions().value(namespace, condition).await);
+            if value.is_err() {
+                index.due.insert(name.to_owned());
+            }
+            if let Ok(value) = value {
+                let holds = value == flotilla_resources::ThreeValue::True;
+                // Unknown is not false: the gate has no entry for an unobserved condition, so a
+                // reader sharing this text does not see it as failed.
+                self.world().update(|world| {
+                    let gate = Ref::new(condition.to_string());
+                    match value {
+                        flotilla_resources::ThreeValue::Unknown => {
+                            world.condition.remove(&gate);
+                        }
+                        _ => {
+                            world.condition.put(&gate, holds);
+                        }
+                    }
+                });
+                if holds {
+                    if settle(inbox, name, Settlement::OutcomeObserved).await {
+                        report.outcomes += 1;
+                        return Ok(());
+                    }
+                    index.refused(name, "settle(outcome)");
+                }
+            }
+        }
+        if let Some(condition) = spec.delivery_condition.as_ref().filter(|_| state == MessageState::Pending) {
+            let value = timed!(times.conditions, self.conditions().value(namespace, condition).await);
+            if value.is_err() {
+                index.due.insert(name.to_owned());
+            }
+            if value == Ok(flotilla_resources::ThreeValue::False) {
+                self.world().update(|world| world.condition.put(&Ref::new(condition.to_string()), false));
+                if let Some(by) = roles.address("turn-rules") {
+                    if drop_message(inbox, name, DropReason::Withdrawn { by, authority: condition.address.clone() }).await {
+                        report.withdrawn += 1;
+                        return Ok(());
+                    }
+                    index.refused(name, "drop(withdrawn)");
+                }
+            }
+        }
+        // Its seat's convoy ended: the end withdraws what that seat was never handed, and what it
+        // was handed and never answered, since an ended seat answers nothing; on the ended
+        // launch's authority, at the message's own home (#3108). A reply that did come settled
+        // it above.
+        if matches!(state, MessageState::Pending | MessageState::Awaiting { .. }) {
+            if let Some(convoy) = timed!(times.ended_seat, self.ended_seat(&spec.inbox))? {
+                self.world().update(|world| world.authority.put(&Ref::new(convoy.as_str()), true));
+                if drop_message(inbox, name, DropReason::Withdrawn { by: convoy.clone(), authority: convoy }).await {
+                    report.convoy_ended += 1;
+                    return Ok(());
+                }
+                index.refused(name, "drop(its convoy ended)");
+            }
+        }
+        if state != MessageState::Pending {
+            index.told.forget(name);
+        } else if let Some(tells) = tells {
+            if report.moot >= MOOT_PER_SWEEP {
+                index.due.insert(name.to_owned());
+            } else {
+                let over = match &tells.while_running {
+                    Some(convoy) => timed!(times.ended_seat, self.ended_convoy(convoy))?.then(|| (name.to_owned(), convoy.clone())),
+                    None => None,
+                };
+                if let Some((spent, authority)) = over.or_else(|| index.told.note(&tells, name, spec.admitted_seq)) {
+                    self.world().update(|world| world.authority.put(&Ref::new(authority.as_str()), true));
+                    if drop_message(inbox, &spent, DropReason::Withdrawn { by: spec.sender.clone(), authority }).await {
+                        report.moot += 1;
+                    } else {
+                        index.refused(&spent, "drop(it tells a person nothing now)");
+                    }
+                    if spent == name {
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        if spec.deadline.is_some_and(|deadline| now > deadline) {
+            if drop_message(inbox, name, DropReason::Expired).await {
+                report.expired += 1;
+                return Ok(());
+            }
+            // Refused while the consumer's stream lags the deadline; counted so a lasting refusal shows.
+            index.refused(name, "drop(expired)");
+            if let Some(receiver) = state.receiver().filter(|receiver| receiver.host != self.home()) {
+                report.awaiting_heard.insert(receiver.host.to_string());
+            }
+        }
+        if unbound.is_some_and(|since| now.since(since) > spec.unbound_after) {
+            if drop_message(inbox, name, DropReason::Undeliverable).await {
+                report.undeliverable += 1;
+            } else {
+                index.due.insert(name.to_owned());
+            }
+        }
+        Ok(())
     }
 
     /// A receipt committed on a consumer's record about `message`, if any.

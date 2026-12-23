@@ -92,7 +92,7 @@ impl KeyedReads {
         &self.kinds
     }
 
-    fn lifecycle(&self) -> Result<Arc<dyn LifecycleReads>, String> {
+    pub(crate) fn lifecycle(&self) -> Result<Arc<dyn LifecycleReads>, String> {
         self.lifecycle.get().cloned().ok_or_else(|| "the engine's lifecycle reads are not installed".to_owned())
     }
 
