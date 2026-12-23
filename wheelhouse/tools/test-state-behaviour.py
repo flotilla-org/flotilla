@@ -136,7 +136,18 @@ for table, (schema, rows) in FLOTILLAD_TABLES.items():
     (fixtures / f'rows-{table}.ndjson').write_text(json.dumps({'type': 'table', 'schema': schema}) + '\n' +
                                                     json.dumps({'type': 'rows', 'rows': rows}) + '\n')
 flotillad = run_dir / 'flotillad.sh'
-flotillad.write_text('#!/bin/sh\nexec ' + shlex.join([str(fake_tables), '--socket']) + ' "$1" ' +
+# It hangs up on the first connection before it serves, so that Wheelhouse's
+# request is written to a closed connection (flotilla#5249).
+hang_up = run_dir / 'hang_up.py'
+hang_up.write_text('''import os, socket, sys
+with socket.socket(socket.AF_UNIX) as listener:
+    listener.bind(sys.argv[1])
+    listener.listen()
+    listener.accept()[0].close()
+os.unlink(sys.argv[1])
+''')
+flotillad.write_text('#!/bin/sh\n' + shlex.join([sys.executable, str(hang_up)]) + ' "$1" || exit\n' +
+                     'exec ' + shlex.join([str(fake_tables), '--socket']) + ' "$1" ' +
                      ' '.join('--fixture ' + shlex.quote(str(path)) for path in sorted(fixtures.iterdir())) + '\n')
 flotillad.chmod(0o755)
 # Unix socket paths are short; a private directory of its own holds the

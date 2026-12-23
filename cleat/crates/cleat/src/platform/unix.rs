@@ -653,8 +653,11 @@ impl ChildExecSpec {
 
 fn exec_child_or_exit(spec: &ChildExecSpec) -> ! {
     // The process may have been forked from a multithreaded parent. Keep this
-    // path async-signal-safe: raw chdir/execve/write/_exit only.
+    // path async-signal-safe: raw signal/chdir/execve/write/_exit only.
     unsafe {
+        // The daemon, as any Rust program, ignores SIGPIPE, and exec keeps an
+        // ignored signal ignored: the session's program gets the default.
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
         if let Some(cwd) = &spec.cwd {
             let _ = libc::chdir(cwd.as_ptr());
         }
