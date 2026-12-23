@@ -75,6 +75,18 @@ class ReadinessTest(unittest.TestCase):
         self.assertTrue(fixture.view_ready(b'terminal glyph trace: gen=2 text="' +
                                            marker + b'   " cps=[...]'))
 
+    # A batch of button events is counted from the end of the clicks before it,
+    # so those clicks are complete only once every release has arrived (#5341).
+    def test_clicks_are_complete_only_once_the_last_release_arrives(self):
+        first = b"\x1b[<0;166;167M\x1b[<0;166;167m"
+        press, release = b"\x1b[<0;286;207M", b"\x1b[<0;286;207m"
+        motion = b"\x1b[<35;286;207m"
+        for partial in (b"", first, first + press, first + press + motion,
+                        first + press + release[:-1]):
+            self.assertIsNone(fixture.completed_clicks(partial, 2), partial)
+        self.assertEqual(fixture.completed_clicks(first + press + release, 2),
+                         [(166, 167), (286, 207)])
+
     def test_timeout_reports_the_stage_and_diagnostic_snapshot(self):
         with self.assertRaises(AssertionError) as failure:
             fixture.wait_for(lambda: False, "first mouse press", timeout=0,
