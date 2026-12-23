@@ -110,7 +110,7 @@ fn not_listed(door: &PublicationId, home: &str, this_machine: &Fingerprint, bind
     let fleet = front_door(&door.name).map_or("its fleet", |(fleet, _)| fleet);
     let offered = |entry: &&BindingEntry| {
         let other = &entry.publication;
-        other != door && other.scope == door.scope && front_door(&other.name).is_some() && entry.state != BindingState::Revoked
+        other.scope == door.scope && front_door(&other.name).is_some() && entry.state != BindingState::Revoked
     };
     let other = bindings.iter().find(offered).map(|entry| &entry.publication);
     match other {
@@ -172,6 +172,8 @@ mod tests {
         }
         let available = json!({ "state": "available", "route": { "instance": "ab12", "via": null } });
         assert_eq!(standing_of(DOOR, following(), &[(DOOR, available.clone())]), None);
+        let own = standing_of("tender/ff00:flotilla/http/lab/home-0", None, &[]).expect("refused");
+        assert!(own.contains("this machine's own") && !own.contains("tender trust pair"), "{own}");
         // A home that offers another door was misnamed, not closed to this machine.
         let other = "tender/ab12:flotilla/http/lab/home-2";
         let refused = standing_of(DOOR, following(), &[(other, available)]).expect("refused");
