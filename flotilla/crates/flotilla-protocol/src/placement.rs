@@ -47,9 +47,6 @@ pub struct PlacementTargetHost {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]
 pub struct PlacementRefusal {
-    // Shim `placement-policy-name-alias`: reads the old name `policy_name`. Retires when no stored
-    // placement record holds it.
-    #[serde(alias = "policy_name")]
     pub kind: String,
     pub target_host: PlacementTargetHost,
     pub reason: String,
@@ -57,8 +54,6 @@ pub struct PlacementRefusal {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, bon::Builder, flotilla_schema::Describe)]
 pub struct PlacementViableCandidate {
-    // Shim `placement-policy-name-alias`.
-    #[serde(alias = "policy_name")]
     pub kind: String,
     pub target_host: PlacementTargetHost,
     pub reason: String,
@@ -78,8 +73,6 @@ pub struct PlacementDecision {
     /// The identifier of the environment provider admission resolved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub provider_instance: Option<String>,
-    // Shim `placement-policy-name-alias`.
-    #[serde(alias = "policy_name")]
     pub kind: String,
     pub target_host: PlacementTargetHost,
     #[builder(default)]

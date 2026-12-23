@@ -1541,7 +1541,7 @@ impl ReconcilerWake {
                     progress.insert(format!("push/{name}/{reference}"), digest.clone());
                 }
             }
-            for subject in flotilla_resources::active_change_request_subjects(convoy)? {
+            for subject in flotilla_resources::active_change_request_subjects(convoy) {
                 for object in progress_observations.values() {
                     if object.spec.service == subject.source.service
                         && object.spec.scope == subject.source.scope

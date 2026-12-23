@@ -105,13 +105,9 @@ pub struct ObservedCheckoutSpec {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CheckoutPhase {
     #[default]
-    // Shim `checkout-preparing-terminating-alias`: reads the old phase names `Preparing` and
-    // `Terminating`. Retires when no stored checkout holds them.
-    #[serde(alias = "Preparing")]
     Pending,
     Ready,
     Failed,
-    #[serde(alias = "Terminating")]
     Gone,
 }
 

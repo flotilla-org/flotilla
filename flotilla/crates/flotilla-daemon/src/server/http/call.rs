@@ -62,7 +62,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
         (_, Some(_)) => return refuse(StatusCode::FORBIDDEN, "only another host's flotillad names whom a call acts for"),
         (_, None) => {
             let namespace = daemon.provisioning_namespace().await;
-            match command_caller(daemon, &namespace, Some(commands.socket_path()), &authenticated).await {
+            match command_caller(daemon, &namespace, &authenticated).await {
                 Ok(resolved) if resolved.transport_bound => return refuse(StatusCode::FORBIDDEN, super::commands::CREW_COMMAND_REFUSAL),
                 Ok(resolved) => resolved.caller,
                 Err((status, message)) => return refuse(status, &message),

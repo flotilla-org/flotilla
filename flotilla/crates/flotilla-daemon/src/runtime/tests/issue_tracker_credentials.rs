@@ -200,7 +200,12 @@ impl TrackerDelivery {
             .credential_scopes(BTreeMap::from([(CREDENTIAL.to_string(), BTreeSet::from([self.repository.clone()]))]))
             .crew(vec![agent("coder")])
             .build();
-        let spec = ConvoySpec::builder().project_ref(NAMESPACE.into()).workflow_ref("test".to_string()).issues(vec![issue]).build();
+        let spec = ConvoySpec::builder()
+            .project_ref(NAMESPACE.into())
+            .workflow_ref("test".to_string())
+            .build()
+            .with_subjects(vec![issue], None)
+            .expect("subjects");
         let launch = admit_convoy(&self.daemon, convoy(NAMESPACE, name, spec, credential_work(requirement))).await;
         let fixture = engine(&self.daemon);
         let host = self.daemon.local_host_id().expect("local host").to_string();

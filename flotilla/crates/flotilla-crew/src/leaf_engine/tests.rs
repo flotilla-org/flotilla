@@ -370,7 +370,7 @@ fn supervised_workflow() -> WorkflowSnapshot {
                     prompt: None,
                     brief_template: None,
                 })
-                .completion_conditions(vec![flotilla_resources::CrewCompletionExpectation::artifact_exists(
+                .completion_conditions(vec![flotilla_resources::CompletionCondition::artifact_exists(
                     "coder",
                     "decision-ledger",
                     flotilla_resources::ArtifactSubjectBinding::Convoy,
@@ -1694,8 +1694,12 @@ async fn assert_turn_delivery_enforces_head_identity_and_records_rungs(
             .workspace_slug("flotilla".to_string())
             .subpaths(Vec::new())
             .build()])
-        .change_request(BoundChangeRequest::builder().id("1392".to_string()).repository_ref(repo_ref).title("wake".to_string()).build())
-        .build();
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(BoundChangeRequest::builder().id("1392".to_string()).repository_ref(repo_ref).title("wake".to_string()).build()),
+        )
+        .expect("subjects");
     let convoys = surface.listed::<Convoy>();
     let cr_name = cr_name("github.com", "flotilla-org/flotilla", 1392);
     let records = surface.listed::<ChangeRequest>();

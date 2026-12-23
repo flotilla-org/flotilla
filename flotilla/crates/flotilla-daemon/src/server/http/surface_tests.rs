@@ -625,7 +625,7 @@ impl Daemon {
         let (shutdown, _) = tokio::sync::mpsc::unbounded_channel();
         let router =
             HttpRouter::for_daemon(Arc::clone(&daemon), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
-                .with_commands(remote, shutdown, temp.path().join("daemon.sock"))
+                .with_commands(remote, shutdown)
                 .into_router();
         Self { _temp: temp, daemon, router, _runtime: runtime }
     }

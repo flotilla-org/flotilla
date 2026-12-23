@@ -193,18 +193,22 @@ async fn dispatch_board_reads_projection_without_waiting_for_forge() {
             .workflow_ref("workflow".into())
             .project_ref("large".into())
             .role("explained".into())
-            .issues(vec![flotilla_resources::ConvoyIssue {
-                reference: flotilla_protocol::IssueRef { source: source.clone(), id: "0".into() },
-                repository_ref: None,
-                snapshot: flotilla_resources::IssueSnapshot {
-                    title: "Urgent".into(),
-                    body: None,
-                    state: flotilla_protocol::IssueState::Open,
-                    labels: vec!["priority:urgent".into()],
-                    as_of: now,
-                },
-            }])
-            .build(),
+            .build()
+            .with_subjects(
+                vec![flotilla_resources::ConvoyIssue {
+                    reference: flotilla_protocol::IssueRef { source: source.clone(), id: "0".into() },
+                    repository_ref: None,
+                    snapshot: flotilla_resources::IssueSnapshot {
+                        title: "Urgent".into(),
+                        body: None,
+                        state: flotilla_protocol::IssueState::Open,
+                        labels: vec!["priority:urgent".into()],
+                        as_of: now,
+                    },
+                }],
+                None,
+            )
+            .expect("subjects"),
         flotilla_engine_convoys_testkit::single_agent("coder"),
     )
     .await;

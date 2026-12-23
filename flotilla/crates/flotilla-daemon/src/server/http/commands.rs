@@ -2,7 +2,6 @@
 //! bounded; subscribe before dispatch so even an immediately completed command is retained.
 use std::{
     collections::{BTreeMap, VecDeque},
-    path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc,
@@ -51,7 +50,6 @@ pub(in crate::server) const CREW_COMMAND_REFUSAL: &str =
 pub(super) struct Commands {
     router: RemoteCommandRouter,
     shutdown: mpsc::UnboundedSender<()>,
-    socket_path: PathBuf,
     records: Mutex<BTreeMap<Uuid, Record>>,
     admission: Mutex<()>,
     capacity: Arc<Semaphore>,
@@ -155,15 +153,10 @@ impl Commands {
         &self.router
     }
 
-    pub(super) fn socket_path(&self) -> &std::path::Path {
-        &self.socket_path
-    }
-
-    pub(super) fn new(router: RemoteCommandRouter, shutdown: mpsc::UnboundedSender<()>, socket_path: PathBuf) -> Self {
+    pub(super) fn new(router: RemoteCommandRouter, shutdown: mpsc::UnboundedSender<()>) -> Self {
         Self {
             router,
             shutdown,
-            socket_path,
             records: Mutex::new(BTreeMap::new()),
             admission: Mutex::new(()),
             capacity: Arc::new(Semaphore::new(RECORD_LIMIT)),
@@ -278,7 +271,7 @@ pub(super) async fn handle(
         Err(refused) => return refuse(encoding, refused.status(), refused.message()),
     };
     let namespace = daemon.provisioning_namespace().await;
-    let (caller, transport_bound) = match command_caller(daemon, &namespace, Some(commands.socket_path()), &authenticated).await {
+    let (caller, transport_bound) = match command_caller(daemon, &namespace, &authenticated).await {
         Ok(resolved) => (resolved.caller, resolved.transport_bound),
         Err((status, error)) => return refuse(encoding, status, error),
     };
@@ -440,7 +433,7 @@ impl Commands {
         id: &str,
     ) -> Result<futures::stream::BoxStream<'static, CommandProgress>, (StatusCode, String)> {
         let namespace = daemon.provisioning_namespace().await;
-        let resolved = command_caller(daemon, &namespace, Some(self.socket_path()), authenticated).await?;
+        let resolved = command_caller(daemon, &namespace, authenticated).await?;
         let (caller, transport_bound) = (resolved.caller, resolved.transport_bound);
         let (_, state, _) = self.record(id, &caller, transport_bound).await.map_err(|(status, message)| (status, message.to_owned()))?;
         Ok(progress(state))
@@ -733,7 +726,7 @@ mod tests {
             let (shutdown, receiver) = mpsc::unbounded_channel();
             let http =
                 HttpRouter::for_daemon(daemon.clone(), Arc::new(LoginStore::new(daemon.clock_for_scenarios())), ListenerOrigin::default())
-                    .with_commands(remote, shutdown, temp.path().join("daemon.sock"));
+                    .with_commands(remote, shutdown);
             let commands = http.commands.as_ref().unwrap().clone();
             let router = http.into_router();
             Self { _temp: temp, router, shutdown: receiver, blobs, commands }

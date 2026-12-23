@@ -762,7 +762,7 @@ async fn agent_hook(
         }
     }
     // A turn's end (the Stop hook) inspects the checkouts it worked in (#3108).
-    if event.event_type == AgentEventType::Idle && matches!(event.hook_event.as_deref(), Some("Stop" | "agent-turn-complete")) {
+    if event.event_type == AgentEventType::Idle && event.hook_event.as_deref() == Some("Stop") {
         if let Some(daemon) = daemon.as_ref() {
             daemon.inspect_after_turn(&terminal.namespace, &terminal.session_name);
         }
@@ -788,8 +788,7 @@ async fn agent_hook(
     // What this home observes of its launches is its own: a daemon with no engine has none.
     let Some(daemon) = daemon.as_ref() else { return Ok(()) };
     let reads = daemon.lifecycle_reads();
-    let native_codex = event.native_codex_hook && event.harness == flotilla_protocol::AgentHarness::Codex;
-    crate::agent_attention::observe_hook_attention(reads.terminals()?, &terminal.session_name, state, native_codex)
+    crate::agent_attention::observe_hook_attention(reads.terminals()?, &terminal.session_name, state)
 }
 
 /// Records what a hook reports of the AgentSession of `launch`, its session's current launch here, change-only, keeping duplicate hooks

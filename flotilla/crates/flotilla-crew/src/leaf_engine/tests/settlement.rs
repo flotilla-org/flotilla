@@ -30,8 +30,12 @@ async fn reconciler_wake_rederives_at_boot_and_lands_without_resync() {
             .workspace_slug("flotilla".to_string())
             .subpaths(Vec::new())
             .build()])
-        .change_request(BoundChangeRequest::builder().id("1364".to_string()).repository_ref(repo_ref).title("wake".to_string()).build())
-        .build();
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(BoundChangeRequest::builder().id("1364".to_string()).repository_ref(repo_ref).title("wake".to_string()).build()),
+        )
+        .expect("subjects");
     // The launch is Landing before the watcher boots.
     let launch = standard_landing(&home, "wake", spec).await;
     let convoys = surface.listed::<Convoy>();
@@ -396,8 +400,12 @@ async fn a_subject_with_no_address_stalls_its_convoy_with_why() {
             .workspace_slug("one".to_string())
             .subpaths(Vec::new())
             .build()])
-        .change_request(BoundChangeRequest::builder().id("1".to_string()).repository_ref(repo_ref).title("unaddressed".to_string()).build())
-        .build();
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(BoundChangeRequest::builder().id("1".to_string()).repository_ref(repo_ref).title("unaddressed".to_string()).build()),
+        )
+        .expect("subjects");
     let launch = standard_landing(&home, "unaddressed", spec).await;
     let convoy = surface.keyed::<Convoy>().get("flotilla", &launch).await.expect("convoy");
     wake.sync_rows("flotilla", &HashMap::from([(launch.clone(), convoy)])).await.expect("rows");

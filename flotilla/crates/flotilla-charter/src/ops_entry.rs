@@ -61,8 +61,11 @@ struct EnsureBody {
     workflow: String,
     #[serde(default)]
     placement: Option<String>,
+    // Shim `ops-ensure-kebab-aliases`: the kebab-case spellings of `escalation_reason` and
+    // `presents_as`. Retires when no ops entry spells them so.
     #[serde(default, alias = "escalation-reason")]
     escalation_reason: Option<String>,
+    // Shim `ops-ensure-kebab-aliases`.
     #[serde(default, alias = "presents-as")]
     presents_as: Option<String>,
     #[serde(default)]

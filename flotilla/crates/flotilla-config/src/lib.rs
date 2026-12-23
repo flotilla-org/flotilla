@@ -63,10 +63,6 @@ pub struct FlotillaConfig {
     pub cloud_agent: CloudAgentConfig,
     #[serde(default)]
     pub ai_utility: AiUtilityConfig,
-    // Shim `presentation-manager-key`: accepts and drops the retired key. Retires when no host's
-    // config.toml holds it.
-    #[serde(default, rename = "presentation_manager", deserialize_with = "drop_retired_presentation_manager", skip_serializing)]
-    _retired_presentation_manager: Option<()>,
     #[serde(default)]
     pub terminal_pool: TerminalPoolConfig,
     #[serde(default)]
@@ -127,10 +123,6 @@ pub struct KeysConfig {
     pub convoys: HashMap<String, String>,
     #[serde(default)]
     pub project: HashMap<String, String>,
-    /// Shim `tui-convoy-vessels-bindings`: the retired TUI binding section, read and never
-    /// written. Retires when no host's keybindings hold it.
-    #[serde(default, skip_serializing)]
-    pub convoy_vessels: HashMap<String, String>,
     #[serde(default)]
     pub action_menu: HashMap<String, String>,
     #[serde(default)]
@@ -1203,8 +1195,3 @@ impl ConfigStore {
 
 #[cfg(test)]
 mod tests;
-
-fn drop_retired_presentation_manager<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Option<()>, D::Error> {
-    let _ = serde::de::IgnoredAny::deserialize(deserializer)?;
-    Ok(None)
-}

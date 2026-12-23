@@ -764,13 +764,13 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         (
             "codex",
             AgentHarness::Codex,
-            "notify",
-            r#"{"type":"agent-turn-complete","thread-id":"codex-1"}"#,
-            "notify",
-            r#"{"type":"agent-turn-complete","thread-id":"codex-1"}"#,
+            "user-prompt-submit",
+            r#"{"session_id":"codex-1","turn_id":"turn-1","cwd":"/tmp","hook_event_name":"UserPromptSubmit","transcript_path":null,"permission_mode":"default","prompt":"go"}"#,
+            "stop",
+            r#"{"session_id":"codex-1","turn_id":"turn-1","cwd":"/tmp","hook_event_name":"Stop","transcript_path":null,"permission_mode":"default","stop_hook_active":false,"last_assistant_message":null}"#,
         ),
     ] {
-        // #2634: delivered notify/Stop hooks must reach the actor obligation,
+        // #2634: delivered Stop hooks must reach the actor obligation,
         // not just transient terminal attention.
         let convoys = daemon.resource_reads().keyed::<Convoy>();
         let workflow = flotilla_resources::single_agent_workflow_spec();
@@ -868,44 +868,25 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
         ] {
             // Each event is heard at a time of its own, as hooks are in life: the newer one wins.
             tokio::time::advance(std::time::Duration::from_secs(1)).await;
-            if harness_name == "codex" && expected == TerminalAttentionState::Working {
-                let attention = flotilla_resources::TerminalAttention {
-                    state: TerminalAttentionState::Working,
-                    as_of: flotilla_resources::clock::now(),
-                    source: flotilla_resources::TerminalAttentionSource::Screen,
-                };
-                flotilla_resources::terminal_records::TerminalRecords::observations(install_engine(&daemon).terminals.terminals.as_ref())
-                    .update(&launch, |observation| observation.observe_attention(attention, Some(harness_name)));
-                // The terminal runtime records the same screen read on the crew's AgentSession.
-                daemon
-                    .message_primitives()
-                    .sessions()
-                    .observe_screen(
-                        &name,
-                        flotilla_state_machines::machines::agent_session::Activity::Working,
-                        flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now()),
-                    )
-                    .expect("screen working activity");
-            } else {
-                let parsed = parser.parse_event(event_type, payload.as_bytes()).expect("parse hook");
-                let response = dispatch_request_with_state(
-                    &daemon,
-                    &store,
-                    8,
-                    Request::AgentHook {
-                        event: AgentHookEvent::builder()
-                            .attachable_id(flotilla_agent::allocate_attachable_id())
-                            .harness(harness.clone())
-                            .event_type(parsed.event_type)
-                            .maybe_session_id(parsed.session_id)
-                            .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event_type).map(str::to_owned))
-                            .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() })
-                            .build(),
-                    },
-                )
-                .await;
-                assert!(matches!(ok_response(response, 8), Response::AgentHook));
-            }
+            let parsed = parser.parse_event(event_type, payload.as_bytes()).expect("parse hook");
+            let response = dispatch_request_with_state(
+                &daemon,
+                &store,
+                8,
+                Request::AgentHook {
+                    event: AgentHookEvent::builder()
+                        .attachable_id(flotilla_agent::allocate_attachable_id())
+                        .harness(harness.clone())
+                        .event_type(parsed.event_type)
+                        .maybe_session_id(parsed.session_id)
+                        .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event_type).map(str::to_owned))
+                        .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() })
+                        .build(),
+                },
+            )
+            .await;
+            assert!(matches!(ok_response(response, 8), Response::AgentHook));
+
             if harness_name == "codex" && expected == TerminalAttentionState::Idle {
                 let agents = store.lock().expect("agents");
                 let terminal = flotilla_protocol::AgentHookTerminalRef { namespace: "flotilla".into(), session_name: name.clone() };
@@ -913,37 +894,16 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                     agents.lookup_by_session_id("codex-1"),
                     Some(&flotilla_agent::attachable::terminal_hook_id(None, Some(&terminal)))
                 );
-                assert_eq!(agents.list_agents().len(), 1, "repeated notify events must not orphan identities");
+                assert_eq!(agents.list_agents().len(), 1, "repeated hook events must not orphan identities");
             }
             let observed = sessions.get("flotilla", &name).await.expect("observed terminal");
             let attention = observed.status.and_then(|status| status.attention).expect("attention");
             assert_eq!(attention.state, expected);
-            let source = if harness_name == "codex" && expected == TerminalAttentionState::Working {
-                flotilla_resources::TerminalAttentionSource::Screen
-            } else {
-                flotilla_resources::TerminalAttentionSource::Hook
-            };
-            assert_eq!(attention.source, source);
-            // The stall pass reads convoys from a watch of the engine's views, which hears a new
-            // launch a moment after its admission: pass until it judges this convoy.
-            let screen = source == flotilla_resources::TerminalAttentionSource::Screen;
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-            let convoy_status = loop {
-                daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
-                let status = convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status");
-                if !screen || status.attention.is_some() || tokio::time::Instant::now() > deadline {
-                    break status;
-                }
-                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-            };
-            let hook_at = daemon.crew_progress().get(&launch).hook_at;
-            if source == flotilla_resources::TerminalAttentionSource::Hook {
-                assert!(hook_at.is_some(), "an attributed hook is seen");
-                assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");
-            } else {
-                assert!(hook_at.is_none(), "screen evidence must not masquerade as a hook");
-                assert_eq!(convoy_status.attention.as_ref().map(|a| a.source.as_str()), Some("missing-turn-hook"));
-            }
+            assert_eq!(attention.source, flotilla_resources::TerminalAttentionSource::Hook);
+            daemon.reconcile_crew_stalls_once("flotilla").await.expect("observe actor hook");
+            let convoy_status = convoys.get("flotilla", &convoy_name).await.expect("convoy").status.expect("status");
+            assert!(daemon.crew_progress().get(&launch).hook_at.is_some(), "an attributed hook is seen");
+            assert!(convoy_status.attention.is_none(), "attributed idle hooks clear the no-hook advisory");
         }
     }
 }
@@ -1207,7 +1167,7 @@ async fn unavailable_main_peer_reports_named_error_before_hello() {
         Arc::new(Notify::new()),
         flotilla_agent::shared_in_memory_agent_state_store(),
         None,
-        super::CallerIdentity::UnixPeer { peer: None, socket_path: None },
+        super::CallerIdentity::UnixPeer { peer: None },
     ));
     client.write(current_client_hello()).await.unwrap();
     let Message::Response { response, .. } = read_session_message(&client).await else { panic!("identity refusal precedes Hello") };
@@ -2196,13 +2156,13 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         ("FLOTILLA_CREW_ID".into(), launch_of(&daemon, "placed-session")),
         ("FLOTILLA_TERMINAL_SESSION".into(), "placed-session".into()),
     ]);
-    let resolved = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&mounts)).await.unwrap();
+    let resolved = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(mounts.as_str())).await.unwrap();
     assert!(resolved.transport_bound);
     assert_eq!(resolved.caller.crew.as_ref().unwrap(), &crews[0]);
     for key in claims.keys() {
         let mut forged = claims.clone();
         forged.insert(key.clone(), "other".into());
-        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&mounts))
+        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(mounts.as_str()))
             .await
             .unwrap_err()
             .starts_with("CallerIdentityMismatch:"));
@@ -2215,7 +2175,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
     for identity in ["unknown", "actuation-container-name"] {
         let mut unknown = evidence.clone();
         unknown.process.as_mut().unwrap().container = Some(identity.into());
-        assert!(super::caller::resolve_main_caller(&daemon, unknown, &claims, Some(&mounts))
+        assert!(super::caller::resolve_main_caller(&daemon, unknown, &claims, Some(mounts.as_str()))
             .await
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));
@@ -2582,7 +2542,7 @@ async fn a_crew_reaches_what_its_seat_started_to_any_depth() {
     assert_eq!(refused, "this crew's convoy is not held here");
 }
 
-pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> super::caller::PeerMounts {
+pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> String {
     // Kernel mount-table boundary: bind roots distinguish the old run directory
     // from the dedicated per-environment socket directory without Docker.
     let source = if bound {
@@ -2590,10 +2550,7 @@ pub(super) fn caller_mountinfo(environment: &EnvironmentId, bound: bool) -> supe
     } else {
         "/daemon/run".into()
     };
-    super::caller::PeerMounts {
-        mountinfo: format!("1 0 0:1 / / rw - overlay overlay rw\n2 1 8:1 {source} /run/flotilla-daemon rw - ext4 /dev/example rw\n"),
-        legacy_main_directory: !bound,
-    }
+    format!("1 0 0:1 / / rw - overlay overlay rw\n2 1 8:1 {source} /run/flotilla-daemon rw - ext4 /dev/example rw\n")
 }
 
 fn placed_caller_claims(daemon: &InProcessDaemon) -> HashMap<String, String> {
@@ -2664,7 +2621,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
     let mounts = caller_mountinfo(&EnvironmentId::new("host-direct-fixture"), true);
     for claims in [Default::default(), placed_caller_claims(&daemon)] {
         assert_eq!(
-            super::caller::resolve_main_caller(&daemon, contained.clone(), &claims, Some(&mounts)).await.unwrap_err(),
+            super::caller::resolve_main_caller(&daemon, contained.clone(), &claims, Some(mounts.as_str())).await.unwrap_err(),
             "CallerIdentityUnavailable: container has no placed environment"
         );
     }
@@ -2729,10 +2686,10 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
     assert_eq!(flotilla_resources::promises::owned(&status, "work", "coder").iter().filter(|promise| promise.id == "once").count(), 1);
 }
 
-// A pre-#3270 mount set continues to work independently of socket adoption.
-// The same caller with a new socket mount must take the strict identity path.
+// A contained caller takes the strict identity path through its environment socket mount; a
+// vessel mounting only the main run directory is refused.
 #[tokio::test]
-async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
+async fn contained_caller_needs_its_environment_socket_mount() {
     let (_tmp, daemon) = placed_crew_daemon("placed-environment").await;
     let environments = engine_environments(&daemon);
     environments.request(
@@ -2752,44 +2709,40 @@ async fn legacy_mount_caller_keeps_working_until_vessel_ends() {
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
-    let old_mounts = caller_mountinfo(&environment, false);
-    let legacy = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&old_mounts)).await.unwrap();
-    assert!(!legacy.transport_bound);
-    caller_can_stall_and_promise(&daemon, legacy.caller).await;
-    // Legacy operation did not need the environment realised under the container's ID.
-    // Once it is, that immutable ID enables the strict path.
-    use flotilla_resources::environment_records::EnvironmentRecords;
-    assert!(!environments.environments.find("placed-environment").unwrap().unwrap().reading.is_ready());
-    environments.ready("placed-environment", "kernel-container", Default::default());
     let new_mounts = caller_mountinfo(&environment, true);
-    let bound = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&new_mounts)).await.unwrap();
+    // Until the environment is realised under the container's ID, no authority is established.
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(new_mounts.as_str()))
+        .await
+        .unwrap_err()
+        .starts_with("CallerIdentityUnavailable:"));
+    environments.ready("placed-environment", "kernel-container", Default::default());
+    let bound = super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(new_mounts.as_str())).await.unwrap();
     assert!(bound.transport_bound);
+    caller_can_stall_and_promise(&daemon, bound.caller).await;
     let mut forged = claims.clone();
     forged.insert("FLOTILLA_CREW_ID".into(), "other".into());
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&new_mounts))
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(new_mounts.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
-    // A mixed mount table is new-style: adding legacy main-directory evidence
-    // must never downgrade mounted environment-socket authority.
+    // A mixed mount table is new-style: a main run directory mounted beside the
+    // environment socket never downgrades its authority.
     let mut mixed = caller_mountinfo(&environment, true);
-    mixed.mountinfo.push('\n');
-    mixed.mountinfo.push_str(&caller_mountinfo(&environment, false).mountinfo);
-    mixed.legacy_main_directory = true;
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&mixed)).await.unwrap().transport_bound);
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(&mixed))
+    mixed.push('\n');
+    mixed.push_str(&caller_mountinfo(&environment, false));
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(mixed.as_str())).await.unwrap().transport_bound);
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &forged, Some(mixed.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
-    let mut unproven = caller_mountinfo(&environment, false);
-    unproven.legacy_main_directory = false;
-    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(&unproven))
+    // A vessel that mounts the main run directory and no environment socket is refused.
+    let unbound = caller_mountinfo(&environment, false);
+    assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, Some(unbound.as_str()))
         .await
         .unwrap_err()
         .starts_with("CallerIdentityMismatch:"));
     for mounts in [None, Some(""), Some("malformed")] {
-        let mounts = mounts.map(|mountinfo| super::caller::PeerMounts { mountinfo: mountinfo.into(), legacy_main_directory: false });
-        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, mounts.as_ref())
+        assert!(super::caller::resolve_main_caller(&daemon, evidence.clone(), &claims, mounts)
             .await
             .unwrap_err()
             .starts_with("CallerIdentityUnavailable:"));

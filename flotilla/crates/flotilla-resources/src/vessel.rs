@@ -28,9 +28,6 @@ pub struct VesselSpec {
     pub convoy_ref: String,
     /// The within-convoy vessel name (the requirement / work key, e.g. `implement`).
     pub vessel_name: String,
-    // Shim `vessel-policy-ref-aliases`: reads the old name `placement_policy_ref`. Retires when no
-    // stored vessel spec holds it.
-    #[serde(alias = "placement_policy_ref")]
     pub fulfilment_kind_ref: String,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub adopted_checkout_refs: BTreeMap<RepositoryKey, String>,
@@ -42,10 +39,6 @@ pub enum VesselPhase {
     Pending,
     Provisioning,
     Ready,
-    // Shim `vessel-tearing-down-as-interrupted`: the retired, unwritten `TearingDown` reads as
-    // Interrupted, the nearest live recoverable state, not a semantic rename. Retires when no
-    // stored vessel holds it.
-    #[serde(alias = "TearingDown")]
     Interrupted,
     Lost,
     Failed,
@@ -67,20 +60,15 @@ pub struct VesselStatus {
     pub placement_decision: Option<PlacementDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
-    // Shim `vessel-policy-ref-aliases`: reads the old names `observed_policy_ref` and
-    // `observed_policy_version`. Retires when no stored vessel status holds them.
-    #[serde(default, alias = "observed_policy_ref", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_kind_ref: Option<String>,
-    #[serde(default, alias = "observed_policy_version", skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_kind_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub environment_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    // Shim `image-digest-alias`: reads the old name `image_digest`. Retires when no stored vessel
-    // or environment status holds it.
-    #[serde(alias = "image_digest")]
     pub local_image_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub registry_digest: Option<String>,

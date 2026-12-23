@@ -315,8 +315,6 @@ async fn repositoryless_vessel_runs_tools_without_provisioning_a_checkout() {
         r#ref: None,
         project_ref: NAMESPACE.to_string(),
         adopted_checkout_refs: BTreeMap::new(),
-        issues: Vec::new(),
-        change_request: None,
         instruction: None,
         promises: Vec::new(),
         features: Default::default(),
@@ -428,11 +426,15 @@ async fn sequential_vessels_share_a_convoy_owned_worktree_checkout() {
         credential_permissions: Default::default(),
         crew: Vec::new(),
     });
-    spec.change_request = Some(BoundChangeRequest {
-        id: "1071".to_string(),
-        repository_ref: spec.repositories[0].repo_ref.clone(),
-        title: "Existing PR".to_string(),
-    });
+    spec.declare_subjects(
+        Vec::new(),
+        Some(BoundChangeRequest {
+            id: "1071".to_string(),
+            repository_ref: spec.repositories[0].repo_ref.clone(),
+            title: "Existing PR".to_string(),
+        }),
+    )
+    .expect("subjects");
     let convoy = admit(home, "convoy-shared", spec, status, "policy-shared").await;
     create_host_direct_kind(home, NAMESPACE, "policy-shared", HOST_REF, "cleat").await;
     create_ready_host_direct_environment(&lease_engine.environments, HOST_REF, "/Users/alice/dev/flotilla-repos");
@@ -510,7 +512,12 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
         r#ref: Some("feature/multi".to_string()),
         project_ref: "flotilla-suite".to_string(),
         adopted_checkout_refs: BTreeMap::new(),
-        issues: vec![
+        instruction: Some("Keep the public seam stable.".into()),
+        promises: Vec::new(),
+        features: Default::default(),
+    }
+    .with_subjects(
+        vec![
             ConvoyIssue {
                 reference: IssueRef {
                     source: IssueSource { service: "https://github.com".into(), scope: "flotilla-org/flotilla".into() },
@@ -540,11 +547,9 @@ async fn multi_repository_vessel_provisions_every_checkout_and_runs_crew_at_work
                 },
             },
         ],
-        change_request: None,
-        instruction: Some("Keep the public seam stable.".into()),
-        promises: Vec::new(),
-        features: Default::default(),
-    };
+        None,
+    )
+    .expect("subjects");
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
             cascade: None,
@@ -677,8 +682,6 @@ async fn multi_repository_convoy(
         r#ref: Some("feature/multi".to_string()),
         project_ref: "flotilla-suite".to_string(),
         adopted_checkout_refs: adopted,
-        issues: Vec::new(),
-        change_request: None,
         instruction: None,
         promises: Vec::new(),
         features: Default::default(),
@@ -933,8 +936,6 @@ async fn vessel_repository_scope_narrows_a_multi_repository_convoy() {
             r#ref: Some("feature/scoped".to_string()),
             project_ref: "flotilla-suite".to_string(),
             adopted_checkout_refs: adopted,
-            issues: Vec::new(),
-            change_request: None,
             instruction: None,
             promises: Vec::new(),
             features: Default::default(),
@@ -2087,7 +2088,12 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
         r#ref: Some("feat/issue-brief".to_string()),
         project_ref: NAMESPACE.to_string(),
         adopted_checkout_refs: BTreeMap::from([(repository_key.clone(), "adopted-checkout-issue-brief".to_string())]),
-        issues: vec![ConvoyIssue {
+        instruction: None,
+        promises: Vec::new(),
+        features: Default::default(),
+    }
+    .with_subjects(
+        vec![ConvoyIssue {
             reference: IssueRef {
                 source: IssueSource { service: "https://github.com".into(), scope: "flotilla-org/flotilla".into() },
                 id: "811".into(),
@@ -2101,11 +2107,9 @@ async fn issue_carrying_convoy_without_prompt_assigns_the_issue_in_the_brief() {
                 as_of: "2026-07-22T09:30:00Z".parse().expect("timestamp"),
             },
         }],
-        change_request: None,
-        instruction: None,
-        promises: Vec::new(),
-        features: Default::default(),
-    };
+        None,
+    )
+    .expect("subjects");
     let status = ConvoyStatus {
         workflow_snapshot: Some(WorkflowSnapshot {
             cascade: None,
@@ -2312,8 +2316,6 @@ async fn create_convoy_with_labeled_processes(home: &EngineHome, name: &str, rep
         r#ref: Some(git_ref.to_string()),
         project_ref: NAMESPACE.to_string(),
         adopted_checkout_refs: BTreeMap::new(),
-        issues: Vec::new(),
-        change_request: None,
         instruction: None,
         promises: Vec::new(),
         features: Default::default(),

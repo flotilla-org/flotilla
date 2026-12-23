@@ -153,8 +153,7 @@ impl ProgressFacts {
         }
     }
 
-    /// The harness's hook reported at `at`: a notify-only harness reports its turn's end so, which
-    /// confirms a turn held for it.
+    /// The harness's hook reported at `at`.
     pub fn hook(&self, session: &str, at: DateTime<Utc>) {
         if self.record(session, "hook", at, |progress| &mut progress.hook_at) {
             self.turn_evidence(session);
@@ -237,17 +236,6 @@ impl AgentActivityView {
             || self.progress.is_some_and(|progress| {
                 [progress.hook_at, progress.tool_at, progress.prompt_submit_at].into_iter().flatten().any(|at| at >= started)
             })
-    }
-
-    /// Whether the agent's hooks report it finished a turn after `submitted`, for a harness whose
-    /// only hook is its turn's end (Codex notify): it is Idle, as a hook reported since then, or
-    /// this daemon saw a hook since then. A screen read of Idle that came first leaves the record
-    /// Idle and refuses the hook's same activity, so the hook's time is held in memory too.
-    /// A screen read of Idle alone is not a finished turn.
-    pub fn completed_after(&self, submitted: DateTime<Utc>) -> bool {
-        self.live_activity() == Some(AgentActivity::Idle)
-            && ((!self.from_screen() && self.reading.activity_since.is_some_and(|since| since > submitted))
-                || self.progress.and_then(|progress| progress.hook_at).is_some_and(|at| at > submitted))
     }
 
     /// Whether the agent took up a turn submitted at `submitted`: it began working after it,

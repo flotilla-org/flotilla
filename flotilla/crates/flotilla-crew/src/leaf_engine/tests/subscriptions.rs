@@ -236,8 +236,12 @@ async fn declared_exit_entry_name_is_recorded_when_its_instantiated_leaf_fires()
             .workspace_slug("flotilla".to_string())
             .subpaths(Vec::new())
             .build()])
-        .change_request(BoundChangeRequest::builder().id("1391".to_string()).repository_ref(repo_ref).title("custom".to_string()).build())
-        .build();
+        .build()
+        .with_subjects(
+            Vec::new(),
+            Some(BoundChangeRequest::builder().id("1391".to_string()).repository_ref(repo_ref).title("custom".to_string()).build()),
+        )
+        .expect("subjects");
     let exit = ExitDeclaration::Table(indexmap::IndexMap::from([(
         "shipped".to_string(),
         flotilla_resources::parse_leaf_template("$cr.state == merged").expect("custom leaf template"),

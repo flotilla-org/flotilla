@@ -58,6 +58,7 @@ impl EnvironmentProviderRegistry {
 
     /// Old records may omit the instance or carry its historical label.
     /// Resolve only within the named place and require one compatible match.
+    /// Shim `legacy-environment-input`.
     pub fn resolve_legacy(&self, host: &str, kind: EnvironmentInput, instance: Option<&str>) -> Result<flotilla_address::Address, String> {
         let candidates = self
             .entries
@@ -284,6 +285,7 @@ impl ProviderSet<dyn EnvironmentProvider> {
 
     /// Bridge unlabelled preceding-generation specs until #3108. An omitted
     /// instance resolves only when exactly one provider accepts the stored input.
+    /// Shim `legacy-environment-input`.
     /// Explicit legacy bindings must also accept the stored input, because recovery
     /// can call list/destroy without preparing an environment first.
     pub fn select_legacy_input(

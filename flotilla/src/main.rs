@@ -127,9 +127,7 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
         }
         Some(SubCommand::Ls(LsArgs { project, all })) => run_fleet_list(&cli, format, project, all).await,
         Some(SubCommand::Attach(args)) => run_attach(&cli, args, format).await,
-        Some(SubCommand::Hook(HookArgs { harness, event_type, payload })) => {
-            run_hook(&cli, &harness, &event_type, payload.as_deref()).await
-        }
+        Some(SubCommand::Hook(HookArgs { harness, event_type })) => run_hook(&cli, &harness, &event_type).await,
         Some(SubCommand::Hooks { command }) => run_hooks_command(&command).await,
         Some(SubCommand::Ensure { command }) => run_ensure_command(&cli, command, format).await,
         Some(SubCommand::Verb { command }) => run_verb_command(&cli, command, format).await,
