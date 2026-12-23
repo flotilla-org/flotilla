@@ -212,6 +212,20 @@ pub trait CommandRunner: Send + Sync {
         self.run_output(cmd, args, cwd, label).await
     }
 
+    /// [`Self::run_output`] with `env` added to the command's environment, for values that must not
+    /// appear in its arguments. An implementation never logs, records or reports a value. Runners
+    /// that cannot carry an environment refuse, so a command never runs without what it was given.
+    async fn run_output_with_env(
+        &self,
+        _cmd: &str,
+        _args: &[&str],
+        _cwd: &Path,
+        _label: &ChannelLabel,
+        _env: &[(&str, &str)],
+    ) -> Result<CommandOutput, String> {
+        Err("command runner does not support a command environment".to_string())
+    }
+
     /// Spawn a supervised command that is expected to outlive this call.
     ///
     /// Implementations should ensure dropping the returned handle terminates
@@ -469,12 +483,13 @@ impl<G: CommandGuard> ProcessRunner<G> {
         Ok(command)
     }
 
-    async fn command_output(&self, cmd: &str, args: &[&str], cwd: &Path) -> Result<std::process::Output, String> {
+    async fn command_output(&self, cmd: &str, args: &[&str], cwd: &Path, env: &[(&str, &str)]) -> Result<std::process::Output, String> {
         // The guard's checks and the child are work the runtime cannot see.
         let _busy = busy::busy();
         let child = self
             .checked_command(cmd, args, cwd)
             .await?
+            .envs(env.iter().copied())
             .kill_on_drop(true)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
@@ -599,7 +614,7 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
     }
 
     async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<String, String> {
-        let output = self.command_output(cmd, args, cwd).await?;
+        let output = self.command_output(cmd, args, cwd, &[]).await?;
         if output.status.success() {
             Ok(String::from_utf8_lossy(&output.stdout).to_string())
         } else {
@@ -709,8 +724,19 @@ impl<G: CommandGuard> CommandRunner for ProcessRunner<G> {
         }
     }
 
-    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
-        let output = self.command_output(cmd, args, cwd).await?;
+    async fn run_output(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<CommandOutput, String> {
+        self.run_output_with_env(cmd, args, cwd, label, &[]).await
+    }
+
+    async fn run_output_with_env(
+        &self,
+        cmd: &str,
+        args: &[&str],
+        cwd: &Path,
+        _label: &ChannelLabel,
+        env: &[(&str, &str)],
+    ) -> Result<CommandOutput, String> {
+        let output = self.command_output(cmd, args, cwd, env).await?;
         Ok(CommandOutput {
             stdout: String::from_utf8_lossy(&output.stdout).to_string(),
             stderr: String::from_utf8_lossy(&output.stderr).to_string(),
@@ -990,6 +1016,20 @@ mod tests {
         assert!(ProcessCommandRunner.same_filesystem(root.path(), &destination).await.expect("same device"));
         assert!(ProcessCommandRunner.same_filesystem(&root.path().join("missing"), &destination).await.is_err());
         assert!(ProcessCommandRunner.same_filesystem(root.path(), &root.path().join("missing")).await.is_err());
+    }
+
+    // Behaviour: a value given in a command's environment reaches the command and nothing else: the
+    // command's own report of its arguments does not hold it, and the next command does not have it.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_command_environment_reaches_that_command_alone() {
+        let print = ["-c", "printf '%s|%s' \"${RIGGING_GIVEN-unset}\" \"$*\"", "sh", "argument"];
+        let label = ChannelLabel::Default;
+        let given = [("RIGGING_GIVEN", "value")];
+        let output = ProcessCommandRunner.run_output_with_env("sh", &print, Path::new("/"), &label, &given).await.expect("command");
+        assert_eq!(output.stdout, "value|argument");
+        let output = ProcessCommandRunner.run_output("sh", &print, Path::new("/"), &label).await.expect("command");
+        assert_eq!(output.stdout, "unset|argument");
     }
 
     // Behaviour: a command that cannot start because of its working directory names that directory,

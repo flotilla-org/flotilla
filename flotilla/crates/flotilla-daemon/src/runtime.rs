@@ -81,7 +81,7 @@ use self::environments::reconcile_provisioned_environments;
 use self::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, RuntimeHealth};
 use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
-    RoutingCloneRuntime, RuntimeOperatorReconciler,
+    RoutingCloneRuntime, RuntimeOperatorReconciler, StoreReadTokens,
 };
 use self::seed::{create_checkout_root, register_startup_resources};
 use self::state::ControllerRuntimeState;
@@ -343,6 +343,7 @@ impl DaemonRuntime {
         if let Some(relay) = &relay {
             credential_store.set_flotilla_work(relay.clone());
         }
+        daemon.install_github_token_source(Arc::new(StoreReadTokens(Arc::clone(&credential_store))));
         // Cleanup must precede admitting commands that can mint new staging files.
         if let Err(error) = phase("cleanup_stale_github_app_token_files", credential_store.cleanup_stale_github_app_token_files()).await {
             warn!(%error, "failed to clean up stale GitHub App token staging files");
@@ -955,7 +956,7 @@ impl Drop for DaemonRuntime {
 fn forge_default_branches(state: &ControllerRuntimeState) -> Arc<dyn ForgeDefaultBranchResolver> {
     let mut resolvers = Vec::from_iter(state.forge_default_branches.clone());
     if let Some(runner) = state.daemon.local_command_runner() {
-        resolvers.push(Arc::new(GhForgeDefaultBranchResolver::new(runner)));
+        resolvers.push(Arc::new(GhForgeDefaultBranchResolver::new(runner).with_readers(Arc::clone(&state.daemon))));
     }
     resolvers.push(Arc::new(GitForgeDefaultBranchResolver::new(Arc::clone(&state.daemon))));
     Arc::new(ChainedForgeDefaultBranchResolver(resolvers))

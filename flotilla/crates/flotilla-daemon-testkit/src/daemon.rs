@@ -329,6 +329,8 @@ fn discovery(dir: &HostDir, composition: &Composition) -> flotilla_discovery::Di
     let Some(forges) = composition.forges.as_ref() else { return discovery };
     discovery.runner = Arc::clone(&forges.commands);
     discovery.http = Arc::clone(&forges.http);
+    // The host's `gh` answers for its own login.
+    discovery.observation_credentials = Default::default();
     let detectors = Arc::get_mut(&mut discovery.host_detectors).expect("unshared detectors");
     detectors.push(Box::new(CommandDetector::new("gh", &["--version"], parse_first_dotted_version)));
     let factories = &mut discovery.factories;
