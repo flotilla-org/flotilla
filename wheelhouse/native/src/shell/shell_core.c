@@ -40,8 +40,8 @@ uishell_cmd_list_push_new(Arena *arena, UIShell_CmdList *cmds, String8 name, UIS
 ////////////////////////////////
 //~ Renderer Registry (uishell/uishell_renderers.h)
 
-#define WH_RENDERER_DECLARE(name, ui, state, content, traits, width, host, expand, settings, placeholder) \
-  {str8_lit_comp(#name), WH_VIEW_UI_FUNCTION_NAME(ui), state, content, expand, str8_lit_comp(settings), placeholder, &rd_view_registrations[WH_RendererIndex_##name]},
+#define WH_RENDERER_DECLARE(name, ui, state, content, traits, width, host, expand, placeholder) \
+  {str8_lit_comp(#name), WH_VIEW_UI_FUNCTION_NAME(ui), state, content, expand, placeholder, &rd_view_registrations[WH_RendererIndex_##name]},
 read_only global WH_Renderer wh_renderers[] =
 {
   WH_RENDERERS(WH_RENDERER_DECLARE)
@@ -228,19 +228,19 @@ wh_visualizer_from_name(String8 name)
   return renderer;
 }
 
-// Every config schema by name: the shell's own, then each Renderer's
-// presentation settings.
+// Every config schema by name (wheelhouse-core's settings.rs).
 internal UIShell_NameSchemaInfoArray
 uishell_name_schemas(void)
 {
-  local_persist UIShell_NameSchemaInfo infos[ArrayCount(uishell_name_schema_info_table) + ArrayCount(wh_renderers)];
+  local_persist UIShell_NameSchemaInfo infos[64];
   local_persist U64 count = 0;
   if(count == 0)
   {
-    for EachElement(idx, uishell_name_schema_info_table) { infos[count++] = uishell_name_schema_info_table[idx]; }
-    for EachElement(idx, wh_renderers)
+    WheelhouseText name, schema;
+    for(U64 i = 0; wheelhouse_setting_schema(i, &name, &schema); i += 1)
     {
-      if(wh_renderers[idx].settings.size != 0) { infos[count++] = (UIShell_NameSchemaInfo){wh_renderers[idx].name, wh_renderers[idx].settings}; }
+      AssertAlways(i < ArrayCount(infos));
+      infos[count++] = (UIShell_NameSchemaInfo){str8((U8 *)name.data, name.len), str8((U8 *)schema.data, schema.len)};
     }
   }
   UIShell_NameSchemaInfoArray result = {infos, count};
@@ -480,27 +480,8 @@ rd_color_from_cfg(CFG_Node *cfg)
 internal B32
 rd_disabled_from_cfg(CFG_Node *cfg)
 {
-  Temp scratch = scratch_begin(0, 0);
-  MD_Node *child_schema = &md_nil_node;
-  MD_NodePtrList schemas = cfg_schemas_from_name(scratch.arena, rd_state->cfg_schema_table, cfg->string);
-  for(MD_NodePtrNode *n = schemas.first; n != 0 && child_schema == &md_nil_node; n = n->next)
-  {
-    child_schema = md_child_from_string(n->v, str8_lit("enabled"), 0);
-  }
-  MD_Node *default_tag = md_tag_from_string(child_schema, str8_lit("default"), 0);
-  String8 value_string = cfg_node_child_from_string(cfg, str8_lit("enabled"))->first->string;
-  if(value_string.size == 0)
-  {
-    value_string = default_tag->first->string;
-  }
-  B32 is_enabled = !!e_value_from_string(value_string).u64;
-  B32 is_disabled = !is_enabled;
-  if(value_string.size == 0)
-  {
-    is_disabled = 0;
-  }
-  scratch_end(scratch);
-  return is_disabled;
+  String8 enabled = cfg_node_child_from_string(cfg, str8_lit("enabled"))->first->string;
+  return enabled.size != 0 && !rd_setting_b32_from_string(enabled);
 }
 
 internal RD_Location
@@ -556,127 +537,156 @@ rd_path_from_cfg(CFG_Node *cfg)
   return result;
 }
 
-// A look (the `look` setting): what it makes the default of the settings that
-// shape the window. One it doesn't name keeps the schema's.
-typedef struct RD_LookValue RD_LookValue;
-struct RD_LookValue
-{
-  String8 look;
-  String8 setting;
-  String8 value;
-};
+////////////////////////////////
+//~ Settings
+//
+// A setting is a typed value: what there is, its type, its default and the
+// order of what may keep it are wheelhouse-core's settings.rs. Here each
+// level's saved text is found and handed over.
 
-read_only global RD_LookValue rd_look_values[] =
+internal WheelhouseText
+rd_setting_text(String8 string)
 {
-  {str8_lit_comp("cards"), str8_lit_comp("panel_ground"),        str8_lit_comp("1")},
-  {str8_lit_comp("cards"), str8_lit_comp("panel_corner_radius"), str8_lit_comp("0.7")},
-  {str8_lit_comp("cards"), str8_lit_comp("panel_gap"),           str8_lit_comp("0.75")},
-  {str8_lit_comp("cards"), str8_lit_comp("panel_border_px"),     str8_lit_comp("0")},
-  {str8_lit_comp("cards"), str8_lit_comp("rounded_corner_amount"), str8_lit_comp("1")},
-  {str8_lit_comp("cards"), str8_lit_comp("tab_style"),           str8_lit_comp("pill")},
-  {str8_lit_comp("cards"), str8_lit_comp("row_padding"),         str8_lit_comp("0.3")},
-  {str8_lit_comp("cards"), str8_lit_comp("section_padding"),     str8_lit_comp("0.5")},
-};
-
-// The user's default for `name`, by the look they chose; empty where the look
-// has none.
-internal String8
-rd_look_default_from_name(String8 name)
-{
-  String8 result = {0};
-  for EachElement(i, rd_look_values)
-  {
-    if(!str8_match(rd_look_values[i].setting, name, 0)) { continue; }
-    CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    String8 look = cfg_node_child_from_string(user, str8_lit("look"))->first->string;
-    if(look.size == 0) { look = rd_default_setting_from_names(str8_lit("user"), str8_lit("look")); }
-    if(str8_match(rd_look_values[i].look, look, StringMatchFlag_CaseInsensitive)) { result = rd_look_values[i].value; }
-  }
-  return result;
+  return (WheelhouseText){string.str, string.size};
 }
 
-internal String8
-rd_default_setting_from_names(String8 schema_name, String8 setting_name)
+internal WheelhouseSettingQuery
+rd_setting_query(String8 name)
 {
-  String8 result = str8_match(schema_name, str8_lit("user"), 0) ? rd_look_default_from_name(setting_name) : str8_zero();
-  if(result.size == 0)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    MD_Node *setting_schema = &md_nil_node;
-    MD_NodePtrList schemas = cfg_schemas_from_name(scratch.arena, rd_state->cfg_schema_table, schema_name);
-    for(MD_NodePtrNode *n = schemas.first; n != 0 && setting_schema == &md_nil_node; n = n->next)
-    {
-      setting_schema = md_child_from_string(n->v, setting_name, 0);
-    }
-    if(setting_schema != &md_nil_node)
-    {
-      MD_Node *default_tag = md_tag_from_string(setting_schema, str8_lit("default"), 0);
-      if(default_tag != &md_nil_node)
-      {
-        result = default_tag->first->string;
-      }
-    }
-    scratch_end(scratch);
-  }
-  return result;
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  WheelhouseSettingQuery query = {0};
+  query.name = rd_setting_text(name);
+  query.look = rd_setting_text(cfg_node_child_from_string(user, str8_lit("look"))->first->string);
+  return query;
 }
 
-// Setting `name` where the registers point: the View's own (its Presentation
-// State, then its node), its Workspace's, its window's, the user's, then the
-// project's; then those scopes' schema defaults, in the same order. Without
-// a View, or for a transient one, the Workspace and window are the
-// register panel's host's, else the register window's. With none of those
-// (before any window builds) there is no setting.
-internal String8
-rd_setting_from_name(String8 name)
+// `cfg` takes part as `level`, with what it has saved for the setting.
+internal void
+rd_setting_query_level(WheelhouseSettingQuery *query, U32 level, CFG_Node *cfg)
 {
-  String8 result = {0};
-  RD_ViewAddress view = rd_view_address_is_nil(uishell_regs()->view) ? uishell_regs()->tab : uishell_regs()->view;
+  if(cfg == &cfg_nil_node) { return; }
+  query->levels |= 1u << level;
+  String8 saved = cfg_node_child_from_string(cfg, str8((U8 *)query->name.data, query->name.len))->first->string;
+  if(saved.size != 0) { query->saved[level] = rd_setting_text(saved); }
+}
+
+// A View's own: its node's, then over it its Presentation State's.
+internal void
+rd_setting_query_view(WheelhouseSettingQuery *query, RD_ViewAddress view)
+{
+  CFG_Node *node = rd_cfg_from_view(view);
+  query->kind = rd_setting_text(node->string);
+  rd_setting_query_level(query, WHEELHOUSE_SETTING_VIEW, node);
+  rd_setting_query_level(query, WHEELHOUSE_SETTING_VIEW, rd_view_presentation_from_view(view));
+}
+
+// Setting `name` where `view`, `panel` and `window` point. Without a View, or
+// for a transient one, the Workspace and window are the panel's host's, else
+// `window`. With none of those (before any window builds) no level takes part.
+internal WheelhouseSettingQuery
+rd_setting_query_from_place(String8 name, RD_ViewAddress view, RD_PanelAddress panel, CFG_Node *window)
+{
+  WheelhouseSettingQuery query = rd_setting_query(name);
   CFG_Node *view_cfg = rd_cfg_from_view(view);
   CFG_Node *start = view.owner != RD_ViewOwnerKind_Transient ? view_cfg : &cfg_nil_node;
-  if(start == &cfg_nil_node) { start = rd_cfg_from_panel_owner(uishell_regs()->panel.owner); }
-  if(start == &cfg_nil_node) { start = cfg_node_from_id(uishell_regs()->window); }
-  if(name.size != 0 && (view_cfg != &cfg_nil_node || start != &cfg_nil_node))
+  if(start == &cfg_nil_node) { start = rd_cfg_from_panel_owner(panel.owner); }
+  if(start == &cfg_nil_node) { start = window; }
+  if(view_cfg != &cfg_nil_node || start != &cfg_nil_node)
   {
     CFG_Node *workspace = &cfg_nil_node;
     for(CFG_Node *c = start; c != &cfg_nil_node && workspace == &cfg_nil_node; c = c->parent)
     {
       if(str8_match(c->string, str8_lit("workspace"), 0) || str8_match(c->string, str8_lit("detached_workspace"), 0)) { workspace = c; }
     }
-    CFG_Node *window = rd_window_from_cfg(start);
-    if(window == &cfg_nil_node) { window = cfg_node_from_id(uishell_regs()->window); }
+    CFG_Node *own_window = rd_window_from_cfg(start);
+    if(own_window != &cfg_nil_node) { window = own_window; }
     // A window is a tree of the user bucket it was loaded into.
     CFG_Node *user = str8_match(window->parent->string, str8_lit("user"), 0) ? window->parent : cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
-    CFG_Node *scopes[] =
-    {
-      rd_view_presentation_from_view(view), view_cfg, workspace, window, user, cfg_node_child_from_string(cfg_node_root(), str8_lit("project")),
-    };
-    CFG_Node *setting = &cfg_nil_node;
-    for EachElement(i, scopes) { if(setting == &cfg_nil_node) { setting = cfg_node_child_from_string(scopes[i], name); } }
-    result = setting->first->string;
-    // The Presentation State record's string names its owner, not a schema.
-    for(U64 i = 1; i < ArrayCount(scopes) && result.size == 0; i += 1)
-    {
-      if(scopes[i] != &cfg_nil_node) { result = rd_default_setting_from_names(scopes[i]->string, name); }
-    }
+    rd_setting_query_view(&query, view);
+    rd_setting_query_level(&query, WHEELHOUSE_SETTING_PANEL, rd_panel_presentation_from_panel(panel));
+    rd_setting_query_level(&query, WHEELHOUSE_SETTING_WORKSPACE, workspace);
+    rd_setting_query_level(&query, WHEELHOUSE_SETTING_WINDOW, window);
+    rd_setting_query_level(&query, WHEELHOUSE_SETTING_USER, user);
+    rd_setting_query_level(&query, WHEELHOUSE_SETTING_PROJECT, cfg_node_child_from_string(cfg_node_root(), str8_lit("project")));
   }
-  return result;
+  return query;
+}
+
+internal WheelhouseSettingQuery
+rd_setting_query_from_regs(String8 name)
+{
+  UIShell_Regs *regs = uishell_regs();
+  RD_ViewAddress view = rd_view_address_is_nil(regs->view) ? regs->tab : regs->view;
+  return rd_setting_query_from_place(name, view, regs->panel, cfg_node_from_id(regs->window));
+}
+
+// What an editor of config node `cfg`'s settings shows for `name`.
+internal WheelhouseSettingQuery
+rd_setting_query_from_cfg(String8 name, CFG_Node *cfg)
+{
+  WheelhouseSettingQuery query = {0};
+  RD_ViewAddress view = rd_view_address_from_cfg(cfg);
+  if(!rd_view_address_is_nil(view))
+  {
+    query = rd_setting_query_from_place(name, view, (RD_PanelAddress){0}, &cfg_nil_node);
+  }
+  else
+  {
+    local_persist struct { String8 name; U32 level; } levels[] =
+    {
+      {str8_lit_comp("workspace"), WHEELHOUSE_SETTING_WORKSPACE},
+      {str8_lit_comp("window"),    WHEELHOUSE_SETTING_WINDOW},
+      {str8_lit_comp("user"),      WHEELHOUSE_SETTING_USER},
+      {str8_lit_comp("project"),   WHEELHOUSE_SETTING_PROJECT},
+    };
+    U32 level = WHEELHOUSE_SETTING_VIEW;
+    for EachElement(i, levels) { if(str8_match(levels[i].name, cfg->string, 0)) { level = levels[i].level; } }
+    query = rd_setting_query(name);
+    query.kind = rd_setting_text(cfg->string);
+    rd_setting_query_level(&query, level, cfg);
+  }
+  query.own = 1;
+  return query;
+}
+
+internal WheelhouseSettingValue
+rd_setting_read(WheelhouseSettingQuery *query, U32 want)
+{
+  WheelhouseSettingValue value = {0};
+  B32 good = query->levels == 0 || wheelhouse_setting_read(rd_state->settings, query, want, &value);
+  // Reading a setting as a type it isn't is a bug.
+  AssertAlways(good);
+  if(value.message.len != 0) { log_user_errorf("%S\n", str8((U8 *)value.message.data, value.message.len)); }
+  return value;
+}
+
+internal String8
+rd_setting_from_name(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  WheelhouseSettingValue value = rd_setting_read(&query, WHEELHOUSE_SETTING_TEXT);
+  return str8((U8 *)value.text.data, value.text.len);
 }
 
 internal B32
 rd_setting_b32_from_name(String8 name)
 {
-  B32 result = 0;
-  String8 value = rd_setting_from_name(name);
-  if(value.size != 0)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8 expr = push_str8f(scratch.arena, "raw((bool)(%S))", value);
-    E_Eval eval = e_eval_from_string(expr);
-    result = !!e_value_eval_from_eval(eval).value.u64;
-    scratch_end(scratch);
-  }
-  return result;
+  WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  return (B32)rd_setting_read(&query, WHEELHOUSE_SETTING_SWITCH).on;
+}
+
+internal U64
+rd_setting_u64_from_name(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  return rd_setting_read(&query, WHEELHOUSE_SETTING_COUNT).count;
+}
+
+internal F32
+rd_setting_f32_from_name(String8 name)
+{
+  WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  return rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
 // Diagnostics set this to stand in for the renderer and the system's
@@ -734,38 +744,6 @@ rd_glass_migrate_cfg(CFG_Node *root)
   }
 }
 
-internal U64
-rd_setting_u64_from_name(String8 name)
-{
-  U64 result = 0;
-  String8 value = rd_setting_from_name(name);
-  if(value.size != 0)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8 expr = push_str8f(scratch.arena, "raw((uint64)(%S))", value);
-    E_Eval eval = e_eval_from_string(expr);
-    result = e_value_eval_from_eval(eval).value.u64;
-    scratch_end(scratch);
-  }
-  return result;
-}
-
-internal F32
-rd_setting_f32_from_name(String8 name)
-{
-  F32 result = 0.f;
-  String8 value = rd_setting_from_name(name);
-  if(value.size != 0)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8 expr = push_str8f(scratch.arena, "raw((float32)(%S))", value);
-    E_Eval eval = e_eval_from_string(expr);
-    result = e_value_eval_from_eval(eval).value.f32;
-    scratch_end(scratch);
-  }
-  return result;
-}
-
 ////////////////////////////////
 //~ rjf: Tweaks
 
@@ -819,17 +797,9 @@ internal F32
 rd_tweak_f32_value(String8 name, F32 default_value, String8 file)
 {
   rd_tweak_node_from_name(name, default_value, file);
-  F32 result = default_value;
-  String8 value = rd_setting_from_name(name);
-  if(value.size != 0)
-  {
-    Temp scratch = scratch_begin(0, 0);
-    String8 expr = push_str8f(scratch.arena, "raw((float32)(%S))", value);
-    E_Eval eval = e_eval_from_string(expr);
-    result = e_value_eval_from_eval(eval).value.f32;
-    scratch_end(scratch);
-  }
-  return result;
+  WheelhouseSettingQuery query = rd_setting_query_from_regs(name);
+  query.declared = &default_value;
+  return query.levels != 0 ? rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount : default_value;
 }
 
 internal F32
@@ -1137,89 +1107,35 @@ rd_eval_space_read(E_Space space, void *out, E_SpaceRangeInfo *out_range_info, R
       String8 read_data = {0};
       if(child_key.size != 0)
       {
-        // rjf: get schemas for the accessed child
         MD_Node *child_schema = &md_nil_node;
-        MD_Node *expr_child_schema = &md_nil_node;
+        MD_NodePtrList schemas = cfg_schemas_from_name(scratch.arena, rd_state->cfg_schema_table, root_cfg->string);
+        for(MD_NodePtrNode *n = schemas.first; n != 0 && child_schema == &md_nil_node; n = n->next)
         {
-          MD_NodePtrList schemas = cfg_schemas_from_name(scratch.arena, rd_state->cfg_schema_table, root_cfg->string);
-          for(MD_NodePtrNode *n = schemas.first; n != 0 && child_schema == &md_nil_node; n = n->next)
-          {
-            child_schema = md_child_from_string(n->v, child_key, 0);
-            if(child_schema != &md_nil_node)
-            {
-              expr_child_schema = md_child_from_string(n->v, str8_lit("expression"), 0);
-            }
-          }
+          child_schema = md_child_from_string(n->v, child_key, 0);
         }
         String8 child_type_name = child_schema->first->string;
-        
-        // rjf: get value string (or default fallback)
-        String8 value_string = cfg->first->string;
-        if(value_string.size == 0)
+        WheelhouseSettingQuery query = rd_setting_query_from_cfg(child_key, root_cfg);
+        if(str8_match(child_type_name, str8_lit("bool"), 0))
         {
-          value_string = rd_default_setting_from_names(root_cfg->string, child_key);
+          B32 value = (B32)rd_setting_read(&query, WHEELHOUSE_SETTING_SWITCH).on;
+          read_data = push_str8_copy(scratch.arena, str8_struct(&value));
         }
-        
-        // rjf: if this is an override child to a parent, fall back on defaults from parents
-        if(value_string.size == 0 && !md_node_is_nil(md_tag_from_string(child_schema, str8_lit("override"), 0)))
+        else if(str8_match(child_type_name, str8_lit("u64"), 0) || str8_match(child_type_name, str8_lit("u32"), 0))
         {
-          for(CFG_Node *parent = root_cfg->parent; parent != &cfg_nil_node; parent = parent->parent)
-          {
-            CFG_Node *parent_child_w_key = cfg_node_child_from_string(parent, child_key);
-            if(parent_child_w_key != &cfg_nil_node)
-            {
-              value_string = parent_child_w_key->first->string;
-              break;
-            }
-            value_string = rd_default_setting_from_names(parent->string, child_key);
-            if(value_string.size != 0)
-            {
-              break;
-            }
-          }
+          U64 value = rd_setting_read(&query, WHEELHOUSE_SETTING_COUNT).count;
+          read_data = push_str8_copy(scratch.arena, str8_struct(&value));
         }
-        
-        // rjf: textual data
-        if(str8_match(child_type_name, str8_lit("path"), 0) ||
-           str8_match(child_type_name, str8_lit("path_pt"), 0) ||
-           str8_match(child_type_name, str8_lit("code_string"), 0) ||
-           str8_match(child_type_name, str8_lit("expr_string"), 0) ||
-           str8_match(child_type_name, str8_lit("string"), 0))
+        else if(str8_match(child_type_name, str8_lit("f32"), 0))
         {
-          read_data = value_string;
+          RD_TweakNode *tweak = rd_tweak_node_lookup(child_key);
+          if(tweak != 0) { query.declared = &tweak->default_value; }
+          F32 value = rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount;
+          read_data = push_str8_copy(scratch.arena, str8_struct(&value));
         }
-        
-        // rjf: non-textual data
-        else
+        else if(child_schema != &md_nil_node)
         {
-          E_Key parent_key = {0};
-          if(expr_child_schema != &md_nil_node && child_schema != expr_child_schema)
-          {
-            parent_key = e_key_from_string(cfg_node_child_from_string(root_cfg, expr_child_schema->string)->first->string);
-          }
-          E_ParentKey(parent_key)
-          {
-            if(str8_match(child_type_name, str8_lit("bool"), 0))
-            {
-              B32 value = !!e_value_from_stringf("(bool)(%S)", value_string).u64;
-              read_data = push_str8_copy(scratch.arena, str8_struct(&value));
-            }
-            else if(str8_match(child_type_name, str8_lit("u64"), 0))
-            {
-              U64 value = e_value_from_stringf("(uint64)(%S)", value_string).u64;
-              read_data = push_str8_copy(scratch.arena, str8_struct(&value));
-            }
-            else if(str8_match(child_type_name, str8_lit("u32"), 0))
-            {
-              U64 value = e_value_from_stringf("(uint32)(%S)", value_string).u64;
-              read_data = push_str8_copy(scratch.arena, str8_struct(&value));
-            }
-            else if(str8_match(child_type_name, str8_lit("f32"), 0))
-            {
-              F32 value = e_value_from_stringf("(float32)(%S)", value_string).f32;
-              read_data = push_str8_copy(scratch.arena, str8_struct(&value));
-            }
-          }
+          WheelhouseText value = rd_setting_read(&query, WHEELHOUSE_SETTING_TEXT).text;
+          read_data = str8((U8 *)value.data, value.len);
         }
       }
       
@@ -2018,19 +1934,19 @@ wh_view_setting(WH_ViewContext *ctx, String8 name)
 internal B32
 wh_view_setting_b32(WH_ViewContext *ctx, String8 name)
 {
-  return rd_setting_b32_from_string(wh_view_setting(ctx, name));
+  return rd_view_setting_b32_from_view(ctx->settings.view, name);
 }
 
 internal U64
 wh_view_setting_u64(WH_ViewContext *ctx, String8 name)
 {
-  return rd_setting_u64_from_string(wh_view_setting(ctx, name));
+  return rd_view_setting_u64_from_view(ctx->settings.view, name);
 }
 
 internal F32
 wh_view_setting_f32(WH_ViewContext *ctx, String8 name)
 {
-  return rd_setting_f32_from_string(wh_view_setting(ctx, name));
+  return rd_view_setting_f32_from_view(ctx->settings.view, name);
 }
 
 WH_VIEW_UI_FUNCTION_DEF(null)
@@ -2577,71 +2493,40 @@ rd_view_setting_from_name(String8 name)
 internal B32
 rd_setting_b32_from_string(String8 string)
 {
-  B32 result = !!e_value_from_stringf("raw((bool)(%S))", string).u64;
-  return result;
+  WheelhouseSettingQuery query = {.saved = {rd_setting_text(string)}, .levels = 1u << WHEELHOUSE_SETTING_VIEW};
+  return (B32)rd_setting_read(&query, WHEELHOUSE_SETTING_SWITCH).on;
 }
 
 internal U64
 rd_setting_u64_from_string(String8 string)
 {
-  U64 result = e_value_from_stringf("raw((uint64)(%S))", string).u64;
-  return result;
+  WheelhouseSettingQuery query = {.saved = {rd_setting_text(string)}, .levels = 1u << WHEELHOUSE_SETTING_VIEW};
+  return (U64)rd_setting_read(&query, WHEELHOUSE_SETTING_COUNT).count;
 }
 
 internal F32
 rd_setting_f32_from_string(String8 string)
 {
-  F32 result = e_value_from_stringf("raw((float32)(%S))", string).f32;
-  return result;
-}
-
-internal E_Value
-rd_view_setting_value_from_name(String8 name)
-{
-  String8 expr = rd_view_setting_from_name(name);
-  E_Eval eval = e_eval_from_string(expr);
-  E_Value result = e_value_eval_from_eval(eval).value;
-  return result;
+  WheelhouseSettingQuery query = {.saved = {rd_setting_text(string)}, .levels = 1u << WHEELHOUSE_SETTING_VIEW};
+  return (F32)rd_setting_read(&query, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
 internal B32
 rd_view_setting_b32_from_name(String8 name)
 {
-  return rd_setting_b32_from_string(rd_view_setting_from_name(name));
+  return rd_view_setting_b32_from_view(uishell_regs()->view, name);
 }
 
 internal U64
 rd_view_setting_u64_from_name(String8 name)
 {
-  return rd_setting_u64_from_string(rd_view_setting_from_name(name));
+  return rd_view_setting_u64_from_view(uishell_regs()->view, name);
 }
 
 internal F32
 rd_view_setting_f32_from_name(String8 name)
 {
-  return rd_setting_f32_from_string(rd_view_setting_from_name(name));
-}
-
-internal U64
-rd_view_setting_addr_from_name(String8 name)
-{
-  U64 result = 0;
-  String8 string = rd_view_setting_from_name(name);
-  E_Eval eval = e_eval_from_string(string);
-  E_TypeKey type_key = e_type_key_unwrap(eval.irtree.type_key, E_TypeUnwrapFlag_AllDecorative);
-  E_TypeKind type_kind = e_type_kind_from_key(type_key);
-  if(eval.irtree.mode == E_Mode_Offset &&
-     (type_kind == E_TypeKind_Struct ||
-      type_kind == E_TypeKind_Union ||
-      type_kind == E_TypeKind_Class))
-  {
-    result = eval.value.u64;
-  }
-  else
-  {
-    result = e_value_eval_from_eval(eval).value.u64;
-  }
-  return result;
+  return rd_view_setting_f32_from_view(uishell_regs()->view, name);
 }
 
 //- rjf: evaluation & tag (a view's 'call') parameter extraction
@@ -2650,7 +2535,7 @@ internal Rng1U64
 rd_space_range_from_eval(E_Eval eval)
 {
   Rng1U64 range = e_range_from_eval(eval);
-  U64 size_setting = rd_view_setting_value_from_name(str8_lit("size")).u64;
+  U64 size_setting = rd_view_setting_u64_from_name(str8_lit("size"));
   if(size_setting != 0)
   {
     range.max = range.min + size_setting;
@@ -4594,15 +4479,37 @@ rd_view_presentation_release(RD_ViewAddress view)
 // set one there directly. Store loads put only logical settings on a
 // Workspace's View nodes (uishell_store_follow), so nothing saved before
 // Presentation State is read back from a node.
+internal WheelhouseSettingValue
+rd_view_setting_read(RD_ViewAddress view, String8 name, U32 want)
+{
+  WheelhouseSettingQuery query = {.name = rd_setting_text(name)};
+  rd_setting_query_view(&query, view);
+  return rd_setting_read(&query, want);
+}
+
 internal String8
 rd_view_setting_from_view(RD_ViewAddress view, String8 name)
 {
-  CFG_Node *node = rd_cfg_from_view(view);
-  CFG_Node *setting = cfg_node_child_from_string(rd_view_presentation_from_view(view), name);
-  if(setting == &cfg_nil_node) { setting = cfg_node_child_from_string(node, name); }
-  String8 result = setting->first->string;
-  if(result.size == 0) { result = rd_default_setting_from_names(node->string, name); }
-  return result;
+  WheelhouseText text = rd_view_setting_read(view, name, WHEELHOUSE_SETTING_TEXT).text;
+  return str8((U8 *)text.data, text.len);
+}
+
+internal B32
+rd_view_setting_b32_from_view(RD_ViewAddress view, String8 name)
+{
+  return (B32)rd_view_setting_read(view, name, WHEELHOUSE_SETTING_SWITCH).on;
+}
+
+internal U64
+rd_view_setting_u64_from_view(RD_ViewAddress view, String8 name)
+{
+  return rd_view_setting_read(view, name, WHEELHOUSE_SETTING_COUNT).count;
+}
+
+internal F32
+rd_view_setting_f32_from_view(RD_ViewAddress view, String8 name)
+{
+  return rd_view_setting_read(view, name, WHEELHOUSE_SETTING_AMOUNT).amount;
 }
 
 internal String8
@@ -12363,7 +12270,7 @@ rd_theme_from_name_and_colors(Arena *scratch_arena, Access *access, String8 them
         MD_Node *value_child = md_child_from_string(n, str8_lit("value"), 0);
         U8 split_char = ' ';
         String8List tags = str8_split(scratch_arena, tags_child->first->string, &split_char, 1, 0);
-        U32 color_u32 = e_value_from_stringf("raw(%S)", value_child->first->string).u32;
+        U32 color_u32 = (U32)rd_setting_u64_from_string(value_child->first->string);
         Vec4F32 color_linear = linear_from_srgba(rgba_from_u32(color_u32));
         ThemePatternNode *node = push_array(scratch_arena, ThemePatternNode, 1);
         node->pattern.tags = str8_array_from_list(rd_frame_arena(), &tags);
@@ -13159,6 +13066,7 @@ rd_init(CmdLine *cmdln)
   rd_state->num_frames_requested = 2;
   rd_state->seconds_until_autosave = 0.5f;
   rd_state->eval_cache = e_cache_alloc();
+  rd_state->settings = wheelhouse_settings_new();
   for(U64 idx = 0; idx < ArrayCount(rd_state->cmds_arenas); idx += 1)
   {
     rd_state->cmds_arenas[idx] = arena_alloc();

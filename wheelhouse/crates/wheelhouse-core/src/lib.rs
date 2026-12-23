@@ -38,6 +38,7 @@ pub mod profile;
 pub mod records;
 pub mod replay;
 pub mod row_drop;
+pub mod settings;
 pub mod sidebar;
 pub mod sidebar_arrangement;
 pub mod slots;
