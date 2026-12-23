@@ -16,6 +16,7 @@ mod docker;
 mod environments;
 mod fearnought;
 mod feeder_activity;
+mod feeder_runs;
 pub mod front_door_call;
 mod front_door_publication;
 mod health;

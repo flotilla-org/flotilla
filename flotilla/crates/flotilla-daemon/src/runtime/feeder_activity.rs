@@ -10,7 +10,7 @@ use std::{
 };
 
 use conversation_events::{Event, Outcome, RunFinished, StateSnapshot, STATUS, STATUS_IDLE, STATUS_REQUIRES_ACTION, STATUS_RUNNING};
-use fearnought_client::{Endpoint, Route, Update, Watch};
+use fearnought_client::{Connection, Endpoint, Route, Update, Watch};
 use flotilla_resources::{feeder_records::FeederRecord, lifecycle_reads::RecordChange};
 use flotilla_state_machines::machines::agent_session::Activity;
 use tokio::{
@@ -21,7 +21,7 @@ use tracing::{debug, warn};
 
 use flotilla_store::load_metrics::{attributed, caller};
 
-use super::{fearnought::server_socket, state::ControllerRuntimeState};
+use super::{fearnought::server_socket, feeder_runs::Reading, state::ControllerRuntimeState};
 
 /// The cause an activity read from a feeder's thread is recorded with.
 pub(super) const FEARNOUGHT_CAUSE: &str = "fearnought";
@@ -45,6 +45,7 @@ fn usage(event: &Event, harness: &str) -> Option<Vec<flotilla_protocol::UsageWin
 /// cancelled.
 struct Watched {
     session: String,
+    thread: String,
     harness: String,
     watch: Watch,
     cancelled: bool,
@@ -76,6 +77,7 @@ fn activity(event: &Event, cancelled: &mut bool) -> Option<Activity> {
 /// Watches the threads of this home's running feeders, following their launches' changes.
 pub(super) fn spawn_feeder_activity(state: Arc<ControllerRuntimeState>) -> JoinHandle<()> {
     tokio::spawn(attributed(caller("FeederActivity"), async move {
+        let _reading = Reading::new(&state);
         let reads = state.daemon.lifecycle_reads();
         let mut changes = match reads.feeders() {
             Ok(feeders) => feeders.changes(),
@@ -119,7 +121,13 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
         Ok(live) => live.into_iter().filter(FeederRecord::is_running).collect(),
         Err(error) => return warn!(%error, "this home's feeders could not be read; their activity waits for the next change"),
     };
-    watched.retain(|name, _| running.iter().any(|record| &record.name == name));
+    watched.retain(|name, watch| {
+        let runs = running.iter().any(|record| &record.name == name);
+        if !runs {
+            state.feeder_runs.gone(&watch.thread);
+        }
+        runs
+    });
     let unwatched: Vec<_> = running.into_iter().filter(|record| !watched.contains_key(&record.name)).collect();
     for record in unwatched {
         let Some(session) = record.agent_session.clone() else { continue };
@@ -150,7 +158,7 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
         };
         let (wake, name) = (woken.clone(), record.name.clone());
         let watch = endpoint.watch(&thread, Arc::new(move || drop(wake.send(name.clone()))));
-        watched.insert(record.name.clone(), Watched { session, harness: record.harness.clone(), watch, cancelled: false });
+        watched.insert(record.name.clone(), Watched { session, thread, harness: record.harness.clone(), watch, cancelled: false });
     }
 }
 
@@ -158,27 +166,46 @@ async fn follow(state: &Arc<ControllerRuntimeState>, watched: &mut BTreeMap<Stri
 async fn observe(state: &Arc<ControllerRuntimeState>, watched: &mut Watched) {
     let mut newest = None;
     let mut reported = Vec::new();
+    let mut events = Vec::new();
     for update in watched.watch.take() {
-        if let Update::Event(event) = update {
-            newest = activity(&event, &mut watched.cancelled).or(newest);
-            reported.extend(usage(&event, &watched.harness).unwrap_or_default());
+        match update {
+            Update::Event(event) => {
+                newest = activity(&event, &mut watched.cancelled).or(newest);
+                reported.extend(usage(&event, &watched.harness).unwrap_or_default());
+                events.push(event);
+            }
+            Update::Connection(connection) => state.feeder_runs.heard(&watched.thread, connection == Connection::Open),
+            Update::Hello(_) | Update::Page(_) => {}
         }
     }
-    let recorded =
-        crate::account_usage::record_session_usage(&state.daemon, &state.namespace, &watched.session, &watched.harness, &reported);
+    // Before the record, so whoever its change wakes finds what was taken up.
+    state.feeder_runs.read(&watched.session, &watched.thread, &events);
+    record(state, &watched.session, &watched.harness, newest, &reported).await;
+    state.feeder_runs.recorded(&watched.thread);
+}
+
+/// Records what a feeder's updates showed: the usage its harness `reported` and its activity.
+async fn record(
+    state: &Arc<ControllerRuntimeState>,
+    session: &str,
+    harness: &str,
+    newest: Option<Activity>,
+    reported: &[flotilla_protocol::UsageWindowReport],
+) {
+    let recorded = crate::account_usage::record_session_usage(&state.daemon, &state.namespace, session, harness, reported);
     if let Err(error) = recorded.await {
-        debug!(session = %watched.session, %error, "a feeder's reported usage could not be recorded");
+        debug!(%session, %error, "a feeder's reported usage could not be recorded");
     }
     let Some(activity) = newest else { return };
     let sessions = Arc::clone(state.daemon.message_primitives().sessions());
-    let session = watched.session.clone();
+    let name = session.to_owned();
     let now = flotilla_schema::Timestamp::from_datetime(&flotilla_resources::clock::now());
     // A SQLite write: off the async workers.
-    let observed = tokio::task::spawn_blocking(move || sessions.observe(&session, activity, FEARNOUGHT_CAUSE.to_owned(), now)).await;
+    let observed = tokio::task::spawn_blocking(move || sessions.observe(&name, activity, FEARNOUGHT_CAUSE.to_owned(), now)).await;
     match observed {
         Ok(Ok(_)) => {}
-        Ok(Err(error)) => warn!(session = %watched.session, %error, "a feeder's activity could not be recorded"),
-        Err(error) => warn!(session = %watched.session, %error, "a feeder's activity could not be recorded"),
+        Ok(Err(error)) => warn!(%session, %error, "a feeder's activity could not be recorded"),
+        Err(error) => warn!(%session, %error, "a feeder's activity could not be recorded"),
     }
 }
 
