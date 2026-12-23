@@ -459,6 +459,9 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
     fn drydock(&self) -> Option<flotilla_protocol::provider::PublicationId> {
         (self.class == DummyEnvironmentClass::CloudSandbox).then(dummy_drydock)
     }
+    fn inventory_is_shared(&self) -> bool {
+        self.class == DummyEnvironmentClass::CloudSandbox
+    }
     fn kind(&self) -> super::ProviderKind {
         let class = match self.class {
             DummyEnvironmentClass::Container => super::EnvironmentClass::Dummy,

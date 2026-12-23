@@ -351,7 +351,7 @@ pub(super) async fn reconcile_provisioned_environment(
     }
     // Restores the forward a restarted flotillad lost, so running crews' HTTP hooks resume.
     if agent_ready {
-        if let Err(error) = super::docker::forward_daemon_endpoint(state, &env_id, agent.as_ref()).await {
+        if let Err(error) = super::daemon_http::serve_daemon_http(state, &env_id, agent.as_ref()).await {
             warn!(environment = %env_id, %error, "daemon forward unavailable; will retry");
         }
     }

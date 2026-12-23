@@ -469,6 +469,8 @@ pub struct FulfilmentListResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FulfilmentRow {
     pub name: String,
+    /// The host it places on: the one it names, or a drydock kind's driving its drydockd, empty
+    /// while none does.
     pub host_ref: String,
     pub pool: String,
     pub realisation: String,
@@ -479,7 +481,7 @@ pub struct FulfilmentRow {
     pub toolchains: BTreeMap<String, String>,
     pub gui_session_logged_in: Option<bool>,
     pub free_vessel_slots: Option<u32>,
-    /// An SSH host's declared vessel cap (#3793).
+    /// Its host's declared vessel cap, where that cap bounds this kind (#3793, #5159).
     #[serde(default)]
     pub max_vessels: Option<u32>,
     pub image: Option<String>,

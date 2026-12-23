@@ -46,7 +46,7 @@ use tracing::{debug, error, info, warn, Instrument};
 use super::discovery::{
     observe_fulfilment_facts, BagEnvVars, FulfilmentProbeContext, FulfilmentReads, LocalProvisioningProfile, ProbeListings, SshHostProfile,
 };
-use super::docker::DockerControllerRuntime;
+use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
 use super::state::ControllerRuntimeState;
@@ -1062,26 +1062,34 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
     use flotilla_provisioning::environment_orphans::{EnvironmentOrphanSweep, ORPHAN_SWEEP_INTERVAL};
 
     // Called only after StartupRestoration has completed. A retry of restoration
-    // creates a new sweep, so neither startup nor daemon restarts inherit grace.
-    let mut sweep = EnvironmentOrphanSweep::default();
-    sweep.mark_ready();
-    let sweep = Arc::new(Mutex::new(sweep));
+    // creates new sweeps, so neither startup nor daemon restarts inherit grace.
+    // Each provider has its own, over its own inventory: one that cannot answer
+    // stops no other's. Host adoption makes nothing to leave behind.
+    let making = state.local_registry.environment_providers.iter().map(|(_, provider)| provider);
+    let making = making.filter(|provider| provider.legacy_input() != Some(EnvironmentInput::HostDirect));
+    let sweeps = making.map(|provider| {
+        let mut sweep = EnvironmentOrphanSweep::default();
+        sweep.mark_ready();
+        let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
+        (SweptProvider { runtime, provider: Arc::clone(provider) }, Mutex::new(sweep))
+    });
+    let sweeps = Arc::new(sweeps.collect::<Vec<_>>());
     spawn_periodic_task("environment orphan sweep", ORPHAN_SWEEP_INTERVAL, PeriodicTaskStart::AfterInterval, move || {
         let state = Arc::clone(&state);
-        let sweep = Arc::clone(&sweep);
+        let sweeps = Arc::clone(&sweeps);
         async move {
-            let Some((_, provider)) = state.local_registry.environment_providers.for_legacy_input(EnvironmentInput::Docker) else {
-                return;
-            };
-            let runtime = DockerControllerRuntime { state: Arc::clone(&state) };
             let reads = state.daemon.lifecycle_reads();
-            let swept = match reads.environments() {
-                Ok(environments) => sweep.lock().await.sweep(environments, &**provider, &runtime, tokio::time::Instant::now()).await,
-                Err(error) => Err(error),
-            };
-            if let Err(error) = swept {
-                warn!(%error, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
-            }
+            futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
+                let result = match reads.environments() {
+                    Ok(environments) => sweep.lock().await.sweep(environments, &*swept.provider, swept, tokio::time::Instant::now()).await,
+                    Err(error) => Err(error),
+                };
+                if let Err(error) = result {
+                    let provider = swept.provider.kind().implementation;
+                    warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
+                }
+            }))
+            .await;
         }
     })
 }

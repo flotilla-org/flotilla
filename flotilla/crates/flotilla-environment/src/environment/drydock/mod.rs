@@ -43,6 +43,8 @@ impl Default for GuestLayout {
 }
 /// The lab service's name inside the guest.
 const LAB_HOSTNAME: &str = "forgejo.lab.flotilla.work";
+/// The name a vessel reaches flotillad's HTTP by.
+const CONTROLLER_HOSTNAME: &str = "flotillad.internal";
 /// How long one agent connection may take, the vessel's boot included.
 const AGENT_CONNECT_TIMEOUT: Duration = Duration::from_secs(60);
 
@@ -497,6 +499,9 @@ impl EnvironmentProvider for DrydockEnvironmentProvider {
             .map(|e| self.handle(e, String::new(), BTreeMap::new(), None).map(|h| h as EnvironmentHandle))
             .collect()
     }
+    fn inventory_is_shared(&self) -> bool {
+        true
+    }
     async fn list_backings(&self) -> Result<Vec<EnvironmentBacking>, String> {
         Ok(self
             .api
@@ -671,7 +676,11 @@ impl ProvisionedEnvironment for DrydockEnvironment {
     }
     fn agent(&self) -> Arc<dyn VesselAgent> {
         match &self.agent {
-            Some(agent) => Arc::new(vessel_agent::DrydockVesselAgent { runner: agent.clone(), exposures: self.exposures.clone() }),
+            Some(agent) => Arc::new(vessel_agent::DrydockVesselAgent {
+                runner: agent.clone(),
+                exposures: self.exposures.clone(),
+                host_filesystem: self.capabilities.host_filesystem,
+            }),
             None => Arc::new(UnavailableAgent("inventory handle requires provision before guest access".into())),
         }
     }

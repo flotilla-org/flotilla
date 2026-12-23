@@ -47,6 +47,7 @@ mod stored_corpus;
 mod test_daemon;
 #[path = "../../../../tests/support/integration_modules.rs"]
 mod test_module_registration;
+mod vessel_providers;
 
 use flotilla_daemon_testkit::engine::{admit_convoy, engine, engine_environments};
 

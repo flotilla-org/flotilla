@@ -40,9 +40,9 @@ use flotilla_resources::{
     address::{leaf_address, leaf_record_name, record_name},
     bound_change_request_address, convoy_subject_rows, evaluate_landing_settlement, expected_change_request_leaves, expected_checkout_refs,
     repository_display_labels, ChangeRequestStatus, Clock, ConditionValue, Convoy as ResourceConvoy, ConvoyStatus, CrewWorkPhase, Forge,
-    FulfilmentKind, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus, IssueSourceResolution,
-    IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey, ResourceObject, ResourceProvenance,
-    SettlementMode, TerminalAttentionState, TerminalSession as ResourceTerminalSession,
+    FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, Host as ResourceHost, HostStatus as ResourceHostStatus,
+    IssueSourceResolution, IssueSourceUnavailable, Project, ReadResourceList, ReadResourceObject, Repository, RepositoryKey,
+    ResourceObject, ResourceProvenance, SettlementMode, TerminalAttentionState, TerminalSession as ResourceTerminalSession,
     TerminalSessionPhase as ResourceTerminalSessionPhase, TerminalSessionSource, Vessel, WorkPhase as ResourceWorkPhase, WorkflowTemplate,
     CONVOY_LABEL, HEARTBEAT_READY_TTL_SECS, ROLE_LABEL, VESSEL_LABEL,
 };
@@ -599,12 +599,19 @@ impl ReadProjections<'_> {
             .map_err(|error| error.to_string())?;
         // Free slots are judged, not stored: a capped host's cap less what it holds, as admission
         // counts it.
+        let host_of = |spec: &FulfilmentKindSpec| match &spec.realisation {
+            // A drydock kind names no host: it places on the one driving its drydockd, if one does.
+            FulfilmentRealisation::Drydock { drydock, .. } => {
+                let statuses = facts_by_host.iter().map(|(name, status)| (name.as_str(), status));
+                flotilla_resources::drydock_driver(statuses, drydock).unwrap_or_else(|_| spec.host_ref.clone())
+            }
+            _ => spec.host_ref.clone(),
+        };
         let capped = kinds
             .iter()
-            .filter(|kind| {
-                host_specs.get(&kind.object.spec.host_ref).is_some_and(|host| host.vessel_cap(&kind.object.spec.realisation).is_some())
-            })
-            .map(|kind| kind.object.spec.host_ref.clone())
+            .map(|kind| (host_of(&kind.object.spec), &kind.object.spec.realisation))
+            .filter(|(host, realisation)| host_specs.get(host).is_some_and(|host| host.vessel_cap(realisation).is_some()))
+            .map(|(host, _)| host)
             .collect::<std::collections::BTreeSet<_>>();
         let occupancies = flotilla_store::occupancy::host_occupancies(&self.reads.occupancy(), namespace, &capped).await?;
         let mut rows = BTreeMap::new();
@@ -613,10 +620,11 @@ impl ReadProjections<'_> {
             if kind.metadata.deletion_timestamp.is_some() {
                 continue;
             }
-            let facts = facts_by_host.get(&kind.spec.host_ref).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
-            let max_vessels = host_specs.get(&kind.spec.host_ref).and_then(|host| host.vessel_cap(&kind.spec.realisation));
+            let host_ref = host_of(&kind.spec);
+            let facts = facts_by_host.get(&host_ref).and_then(|status| status.fulfilment_facts.get(&kind.metadata.name));
+            let max_vessels = host_specs.get(&host_ref).and_then(|host| host.vessel_cap(&kind.spec.realisation));
             let free_vessel_slots = match max_vessels {
-                Some(cap) => Some(occupancies.get(&kind.spec.host_ref).map_or(cap, |occupancy| occupancy.free_slots(cap))),
+                Some(cap) => Some(occupancies.get(&host_ref).map_or(cap, |occupancy| occupancy.free_slots(cap))),
                 None => facts.and_then(|facts| facts.free_vessel_slots),
             };
             let grants = kind.spec.grants.iter().map(|grant| grant.0.clone()).collect();
@@ -653,7 +661,7 @@ impl ReadProjections<'_> {
                 .unwrap_or_default();
             let row = FulfilmentRow {
                 name: kind.metadata.name.clone(),
-                host_ref: kind.spec.host_ref.clone(),
+                host_ref,
                 pool: kind.spec.pool,
                 realisation: match kind.spec.realisation {
                     FulfilmentRealisation::DockerPerVessel { .. } => "docker_per_vessel",

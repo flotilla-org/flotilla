@@ -351,6 +351,27 @@ async fn the_lab_service_is_a_named_outward_exposure() {
     assert_eq!(fixture.api.outwards.lock().unwrap()[&key].error, Some(marker));
 }
 
+// Claude Code's hooks reach flotillad at an origin of its own in the vessel (#5159). A vessel on this machine's own
+// filesystem is offered none, as the name would be the machine's.
+#[tokio::test]
+async fn flotillad_is_served_over_http_at_a_name_in_the_vessel() {
+    let fixture = Fixture::new();
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let handle = provider.provision(EnvironmentId::new("hooks"), &prepared, Default::default()).await.unwrap();
+    let agent = handle.agent();
+    let origin = agent.serve_controller_http(Path::new("/run/flotilla/hooks.sock")).await.unwrap().expect("an origin");
+    let standing = fixture.api.outward("memory", handle.backing_id(), "flotillad-http").await.unwrap();
+    let wire::Guest::Name { name, port } = &standing.guest else { panic!("a guest name: {standing:?}") };
+    assert_eq!(origin, format!("http://{name}:{port}"));
+    assert_eq!(standing.destination, wire::OutwardDestination::Unix("/run/flotilla/hooks.sock".into()));
+    fixture.api.declaration.lock().unwrap().capabilities.host_filesystem = true;
+    let provider = fixture.provider();
+    let prepared = provider.prepare(&spec(), &Default::default()).await.unwrap();
+    let local = provider.provision(EnvironmentId::new("local"), &prepared, Default::default()).await.unwrap();
+    assert_eq!(local.agent().serve_controller_http(Path::new("/run/flotilla/hooks.sock")).await.unwrap(), None);
+}
+
 // Every terminal provider cause maps to Gone; a lifetime cap must never look
 // resumable. Generate all causes and arbitrary process exit codes.
 #[hegel::test]

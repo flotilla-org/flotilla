@@ -2,14 +2,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{
+    provider::{ProviderAdvertisement, PublicationId},
     CanonicalHostId, EnvironmentInfo, HostProviderStatus, HostSummary, SleepInhibitionHealth, AGENT_ADAPTER_PROVIDER_CATEGORY,
     TERMINAL_POOL_PROVIDER_CATEGORY,
 };
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    checkout::ConditionValue, resource::define_resource, retention::ResourceStoreDiagnostics, status_patch::StatusPatch, EventHistory,
-    ReplicationClass,
+    checkout::ConditionValue, resource::define_resource, retention::ResourceStoreDiagnostics, status_patch::StatusPatch,
+    vessel_records::LeaseRealisation, EventHistory, ReplicationClass,
 };
 
 // Host status is a latest-value heartbeat observation (WORKLOAD.md
@@ -129,13 +130,14 @@ impl Default for HostSpec {
 
 impl HostSpec {
     /// The cap that bounds a placement of `realisation` here: every placement
-    /// on an SSH host (#3793), and Docker per-vessel placements on
-    /// a daemon's host (#4002). `None` is unbounded, or pin-only on an
-    /// SSH host.
+    /// on an SSH host (#3793), and placements with an environment of their
+    /// own, flotilla's Docker provider's or a drydockd's, on a daemon's host
+    /// (#4002, #5159). `None` is unbounded, or pin-only on an SSH host.
     pub fn vessel_cap(&self, realisation: &crate::FulfilmentRealisation) -> Option<u32> {
-        match (&self.connection, realisation) {
-            (HostConnection::SshHost { .. }, _) | (_, crate::FulfilmentRealisation::DockerPerVessel { .. }) => self.max_vessels,
-            _ => None,
+        let per_vessel = || LeaseRealisation::of(realisation).is_some_and(|of| LeaseRealisation::PER_VESSEL.contains(&of));
+        match self.connection {
+            HostConnection::SshHost { .. } => self.max_vessels,
+            HostConnection::Daemon => self.max_vessels.filter(|_| per_vessel()),
         }
     }
 
@@ -332,7 +334,27 @@ pub enum ModelFactSource {
     Declaration,
 }
 
+/// The one host whose flotillad drives `drydock`, by what each of `hosts` (its name and its
+/// status) advertises; unmet when none or several do. A drydock kind names no host: this is the
+/// one it places on.
+pub fn drydock_driver<'a>(hosts: impl IntoIterator<Item = (&'a str, &'a HostStatus)>, drydock: &PublicationId) -> Result<String, String> {
+    let drivers = hosts.into_iter().filter(|(_, status)| status.drives(drydock)).map(|(name, _)| name).collect::<BTreeSet<_>>();
+    match drivers.into_iter().collect::<Vec<_>>().as_slice() {
+        [driver] => Ok((*driver).to_owned()),
+        [] => Err(format!("drydockd `{drydock}` is driven by no flotillad")),
+        several => Err(format!("drydockd `{drydock}` is advertised by several hosts: {}", several.join(", "))),
+    }
+}
+
 impl HostStatus {
+    /// Whether an environment provider this host advertises is served by `drydock`.
+    fn drives(&self, drydock: &PublicationId) -> bool {
+        self.capabilities
+            .get(ENVIRONMENT_PROVIDERS_CAPABILITY)
+            .and_then(|providers| serde_json::from_value::<Vec<ProviderAdvertisement>>(providers.clone()).ok())
+            .is_some_and(|providers| providers.iter().any(|provider| provider.drydock.as_ref() == Some(drydock)))
+    }
+
     /// Join descriptive observations with authoritative placement availability.
     pub fn host_summary(&self) -> Option<HostSummary> {
         let mut summary = self.description.clone()?;
@@ -495,7 +517,8 @@ mod vessel_cap_tests {
     use crate::FulfilmentRealisation;
 
     // #3793, #4002: an SSH host's cap bounds every placement there; a
-    // daemon host's cap bounds only its Docker per-vessel placements.
+    // daemon host's cap bounds every placement with an environment of its own,
+    // whichever provider makes it (#5159).
     #[test]
     fn vessel_cap_by_connection_and_realisation() {
         let ssh_host = HostConnection::SshHost { owning_daemon: "owner".into(), destination: "crew@b1".into() };
@@ -512,7 +535,7 @@ mod vessel_cap_tests {
             (ssh_host, &docker, true),
             (HostConnection::Daemon, &docker, true),
             (HostConnection::Daemon, &direct, false),
-            (HostConnection::Daemon, &cloud, false),
+            (HostConnection::Daemon, &cloud, true),
         ] {
             let host = HostSpec { connection: connection.clone(), max_vessels: Some(3), ..HostSpec::default() };
             assert_eq!(host.vessel_cap(realisation), capped.then_some(3), "{connection:?} {realisation:?}");
