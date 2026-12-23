@@ -117,7 +117,17 @@ fn request_crew_session_in(
 ) -> String {
     // The crew's vessel holds its session, which runs its agent under pool session `session`.
     let vessel = engine(daemon).vessels.request(convoy, "work", &profile.host_id);
-    engine(daemon).terminals.request(&flotilla_resources::terminal_records::TerminalLaunchRequest {
+    engine(daemon).terminals.request(&crew_request(vessel, environment, adapter, session))
+}
+
+/// The request for `vessel`'s coder under `adapter`, as pool session `session` in `environment`.
+fn crew_request(
+    vessel: String,
+    environment: &str,
+    adapter: &str,
+    session: &str,
+) -> flotilla_resources::terminal_records::TerminalLaunchRequest {
+    flotilla_resources::terminal_records::TerminalLaunchRequest {
         session: session.into(),
         environment: environment.into(),
         vessel: Some(vessel),
@@ -136,7 +146,7 @@ fn request_crew_session_in(
                 copies: Vec::new(),
             },
         },
-    })
+    }
 }
 
 /// Marks crew launch `launch` running its agent under pool session `session`, with its AgentSession
@@ -207,6 +217,15 @@ impl EngineCrew {
 
     /// [`Self::send`] to the role address `receiver`.
     async fn send_at(&self, receiver: &str, name: &str, sender: &str, relation: MessageRelation, body: &str) {
+        let intent = self.intent_at(receiver, sender, relation, body).await;
+        self.daemon.publish_message(NAMESPACE, name, &intent).await.expect("send the turn");
+    }
+
+    async fn intent_to(&self, convoy: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
+        self.intent_at(&flotilla_resources::crew_role_address(NAMESPACE, convoy, "work", "coder"), sender, relation, body).await
+    }
+
+    async fn intent_at(&self, receiver: &str, sender: &str, relation: MessageRelation, body: &str) -> flotilla_messaging::Intent {
         use flotilla_crew::leaf_engine::Party;
         let messages: &dyn flotilla_messaging::EngineMessages = self.primitives.as_ref();
         let party = match (sender.strip_prefix("system:"), sender.strip_prefix("principal:")) {
@@ -218,7 +237,7 @@ impl EngineCrew {
         let inbox = self.primitives.roles(NAMESPACE).await.expect("the fleet's roles").inbox(receiver).expect("the receiver's inbox");
         let mut intent = flotilla_messaging::Intent::new(sender, inbox, relation, body);
         intent.principal = party.principal();
-        self.daemon.publish_message(NAMESPACE, name, &intent).await.expect("send the turn");
+        intent
     }
 
     async fn phase(&self, name: &str) -> Option<MessagePhase> {

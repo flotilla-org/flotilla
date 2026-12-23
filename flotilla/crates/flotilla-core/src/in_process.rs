@@ -5282,6 +5282,19 @@ impl InProcessDaemon {
         Ok(if original.home == primitives.home() { self.node_id.clone() } else { NodeId::new(original.home) })
     }
 
+    /// Whether `action` sends a crew a message no home seen here holds: any home may store it, since
+    /// the crew's newest launch is given it wherever it is stored.
+    pub fn may_admit_for_crew(&self, action: &CommandAction) -> Result<bool, String> {
+        let CommandAction::ResourceApply { document, .. } = action else { return Ok(false) };
+        if document.get("kind").and_then(serde_json::Value::as_str) != Some("Message") {
+            return Ok(false);
+        }
+        let Some(name) = document.pointer("/metadata/name").and_then(serde_json::Value::as_str) else { return Ok(false) };
+        let inbox = message_intent(document).map_err(|error| error.to_string())?.inbox;
+        let of_crew = inbox.kind() == flotilla_address::Kind::Role && inbox.get(flotilla_address::Kind::Project).is_some();
+        Ok(of_crew && self.message_primitives().admitted(&inbox, name).map_err(|error| error.to_string())?.is_none())
+    }
+
     /// The home a Message document is admitted at: the home already holding it, read by its
     /// inbox and name as admission's own repeat check reads it, else its receiver's home. A
     /// document naming no message has none.
@@ -5763,7 +5776,7 @@ impl InProcessDaemon {
         }
 
         if let Some(origin) = Box::pin(self.resource_mutation_origin(&command.action)).await? {
-            if origin != self.node_id {
+            if origin != self.node_id && !self.may_admit_for_crew(&command.action)? {
                 let empty_identity = self.start_context_free_command(id, command.description().to_string());
                 let host =
                     self.host_registry.host_name_for_node(&origin).await.map(|name| name.to_string()).unwrap_or_else(|| origin.to_string());
