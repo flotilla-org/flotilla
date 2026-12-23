@@ -6,7 +6,7 @@
 //! part of it: a later tool family (hook tools, #3581) joins the listing beside them.
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use async_trait::async_trait;
@@ -37,6 +37,10 @@ const INTERNAL_ERROR: i64 = -32603;
 /// the `/tables` routes, called as the agent.
 #[async_trait]
 pub trait Verbs: Send + Sync {
+    /// Has the service know the agent by the session of `conversation` in its calls from here on,
+    /// while this lives: made on the first call, and found again after. An error is its refusal.
+    async fn connect(&self, conversation: &Conversation) -> Result<(), String>;
+
     /// The verbs listed to this caller: `{"verbs": [...]}`, as `GET /verbs` answers.
     async fn listing(&self) -> Result<Value, String>;
 
@@ -58,11 +62,32 @@ pub enum Caller {
     Crew { role: String, convoy: String },
 }
 
+/// The conversation an agent's harness says it is, by the harness's own id for it: what finds the
+/// agent's session again (#5323).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Conversation {
+    /// The harness, as session logs name it.
+    pub harness: &'static str,
+    pub id: String,
+}
+
+impl Conversation {
+    /// The conversation a `tools/call` names: Codex sends its thread's id as `threadId` in the
+    /// call's `_meta`.
+    fn of_call(params: &Map<String, Value>) -> Option<Self> {
+        let id = params.get("_meta")?.get("threadId")?.as_str().filter(|id| !id.trim().is_empty())?;
+        Some(Self { harness: "codex", id: id.to_owned() })
+    }
+}
+
 /// One MCP session over a service of verbs.
 pub struct Server<V> {
     verbs: V,
     context: Context,
     caller: Caller,
+    /// The agent's conversation, once known: from its environment, or its first call to name one.
+    /// A harness's subagents share the connection, so the first stands for all of them.
+    conversation: OnceLock<Conversation>,
     /// The tools of the latest listing.
     tools: Mutex<Arc<Tools>>,
 }
@@ -111,7 +136,13 @@ impl Incoming {
 
 impl<V: Verbs + 'static> Server<V> {
     pub fn new(verbs: V, context: Context, caller: Caller) -> Self {
-        Self { verbs, context, caller, tools: Mutex::default() }
+        Self { verbs, context, caller, conversation: OnceLock::new(), tools: Mutex::default() }
+    }
+
+    /// This server for an agent whose environment names its conversation.
+    pub fn in_conversation(mut self, conversation: Option<Conversation>) -> Self {
+        self.conversation = conversation.map(OnceLock::from).unwrap_or_default();
+        self
     }
 
     /// Serves requests read from `input` until it ends, writing each answer to `output` as its
@@ -205,7 +236,7 @@ impl<V: Verbs + 'static> Server<V> {
     fn instructions(&self) -> String {
         let caller = match &self.caller {
             Caller::User => {
-                format!("Each tool but `{}` is a flotilla verb; a call runs it as the user on this host's daemon.", tables::TOOL)
+                format!("Each tool but `{}` is a flotilla verb; a call runs it with what the user of this host may do, recorded as your own session when your harness names your conversation, else as the user.", tables::TOOL)
             }
             Caller::Crew { role, convoy } => {
                 format!("Each tool but `{}` is a flotilla verb; a call runs it as you, crew `{role}` of convoy `{convoy}`, and the daemon records you as the caller.", tables::TOOL)
@@ -239,6 +270,17 @@ impl<V: Verbs + 'static> Server<V> {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err((INVALID_PARAMS, "tools/call's arguments are an object".into())),
         };
+        // A crew has its session already, and an agent that names no conversation has none.
+        if self.caller == Caller::User {
+            if let Some(named) = Conversation::of_call(params) {
+                self.conversation.get_or_init(|| named);
+            }
+            if let Some(conversation) = self.conversation.get() {
+                if let Err(message) = self.verbs.connect(conversation).await {
+                    return Ok(tools::error_result(&message));
+                }
+            }
+        }
         if tool == tables::TOOL {
             return Ok(match tables::read(&self.verbs, &arguments).await {
                 Ok(answer) => json!({

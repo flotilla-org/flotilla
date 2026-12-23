@@ -237,6 +237,7 @@ fn crew_on_the_main_socket() -> (CallerAuth, Arc<PeerEvidence>) {
             crew: None,
             host: None,
             via: None,
+            session: None,
         },
         claims: claims.into_iter().map(|(name, value)| (name.to_owned(), value.to_owned())).collect(),
         mounts: None,
@@ -696,7 +697,7 @@ async fn an_engine_kinds_row_address_acts_on_that_rows_record() {
         Home::<AgentSession, flotilla_engine_store::StoreLog>::with_log("home", flotilla_engine_store::StoreLog::new(service.store()))
             .unwrap();
     for (name, at) in [("s-1", 1), ("s-2", 2), ("s-3", 3)] {
-        sessions.create(name, agent_session_request(), &MemoryAgentSessionWorld::default(), flotilla_schema::Timestamp(at)).unwrap();
+        sessions.create(name, agent_session_request().into(), &MemoryAgentSessionWorld::default(), flotilla_schema::Timestamp(at)).unwrap();
     }
     let mut registry = VerbRegistry::new();
     registry.register_subject(sessions_of_coder()).unwrap();

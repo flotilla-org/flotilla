@@ -12,6 +12,10 @@ struct Daemon {
 
 #[async_trait]
 impl Verbs for Daemon {
+    async fn connect(&self, _: &Conversation) -> Result<(), String> {
+        Ok(())
+    }
+
     async fn listing(&self) -> Result<Value, String> {
         Ok(self.listing.clone())
     }

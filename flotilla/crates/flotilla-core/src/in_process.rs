@@ -3625,10 +3625,11 @@ impl InProcessDaemon {
     }
 
     /// Sets the starter of a convoy start's `intent` as its caller makes it (#4959): a crew's own
-    /// session and thread; cleared for anyone else, whose start records none. A host forwarding
-    /// the command is trusted: the intent's starter, which the router at the host the caller
-    /// called stamped before forwarding a command, else the starter that host read for the crew it
-    /// acts for ([`Self::on_behalf_of`]), as a forwarded verb carries it. A client's own
+    /// session and thread, or those of the session an agent flotilla did not start calls as
+    /// (#5323); cleared for anyone else, whose start records none. A host forwarding the command
+    /// is trusted: the intent's starter, which the router at the host the caller called stamped
+    /// before forwarding a command, else the starter that host read for the crew it acts for
+    /// ([`Self::on_behalf_of`]) or its caller's session, as a forwarded verb carries it. A client's own
     /// `started_by` never survives: the host it calls clears it.
     pub async fn intent_with_starter(
         &self,
@@ -3637,7 +3638,8 @@ impl InProcessDaemon {
     ) {
         intent.started_by = match caller {
             Some(caller) if caller.host.is_some() => {
-                intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
+                let crew = || caller.crew.as_ref().and_then(|crew| crew.started_by.clone());
+                intent.started_by.take().or_else(crew).or_else(|| caller.session.clone())
             }
             Some(flotilla_protocol::CommandCaller { crew: Some(crew), .. }) => {
                 let starter = self.starter(&crew.crew_id).await;
@@ -3649,7 +3651,8 @@ impl InProcessDaemon {
                 }
                 starter
             }
-            _ => None,
+            Some(caller) => caller.session.clone(),
+            None => None,
         };
     }
 
@@ -5453,7 +5456,7 @@ impl InProcessDaemon {
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let Some(request_key) = request_key else { return execute.await };
         let scope = match caller {
-            Some(caller) if caller.crew.is_some() => caller.to_string(),
+            Some(caller) if caller.crew.is_some() || caller.session.is_some() => caller.to_string(),
             Some(caller) => format!("{}/{}", caller.principal_ref.namespace, caller.principal_ref.name),
             None => String::new(),
         };

@@ -350,12 +350,14 @@ fn check(entry: &Entry, address: &Address, row: Row) -> Result<Subject, Box<Outc
     Ok(Subject { address: address.clone(), row })
 }
 
-/// Who the caller is, as the invocation's span names it (#4967): `crew` and the crew's id, or
-/// `user` and the principal acting.
+/// Who the caller is, as the invocation's span names it (#4967): `crew` and the crew's id,
+/// `session` and the address of an agent's flotilla did not start (#5323), or `user` and the
+/// principal acting.
 pub(crate) fn caller_kind(caller: &CommandCaller) -> (&'static str, String) {
-    match &caller.crew {
-        Some(crew) => ("crew", crew.crew_id.clone()),
-        None => ("user", format!("{}/{}", caller.principal_ref.namespace, caller.principal_ref.name)),
+    match (&caller.crew, &caller.session) {
+        (Some(crew), _) => ("crew", crew.crew_id.clone()),
+        (None, Some(session)) => ("session", session.session.clone()),
+        (None, None) => ("user", format!("{}/{}", caller.principal_ref.namespace, caller.principal_ref.name)),
     }
 }
 

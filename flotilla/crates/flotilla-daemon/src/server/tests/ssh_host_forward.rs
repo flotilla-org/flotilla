@@ -436,6 +436,7 @@ async fn a_crew_sends_acknowledges_and_answers_messages_as_itself() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let ask = async |launch: &str, invocation: &str| {
         fixture
@@ -494,12 +495,14 @@ async fn a_crew_sends_acknowledges_and_answers_messages_as_itself() {
 // #4201: through the forward to a real daemon, an MCP client lists as tools the verbs a crew may
 // call, and its calls run as the crew its claims header names: its partial address of its own
 // convoy completes under its context and its stall lands there; another crew's convoy is refused
-// before anything runs, as an `isError` result naming the subject.
+// before anything runs, as an `isError` result naming the subject. Its claims win over the
+// conversation its harness names: its calls make no second session (#5323), even where the server
+// in the vessel asks for one.
 #[tokio::test]
 async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     use flotilla_mcp::{
         daemon::{crew_context, resolve_context, SocketVerbs},
-        server::{Caller, Server},
+        server::{Caller, Conversation, Server},
     };
     let fixture = Fixture::new(|_| Relay::AsRequested, &[OWN, SECOND]).await;
     // The crews' convoys are of project `flotilla`, whose live Project the crew list reads.
@@ -517,11 +520,17 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     let launch = current_launch(&fixture.daemon, OWN.convoy);
     let sibling = current_launch(&fixture.daemon, SECOND.convoy);
     let claims = BTreeMap::from([("FLOTILLA_CREW_ID".to_owned(), launch_of(&fixture.daemon, OWN.session))]);
+    let claims_of_crew = claims.clone();
     let verbs = SocketVerbs::new(fixture.guest.clone(), claims);
     let caller = Caller::Crew { role: "coder".into(), convoy: launch.clone() };
     let context = resolve_context(&verbs, &caller, None).await.expect("the crew's context");
     assert_eq!(context.address, Some(crew_context(Some("flotilla"), &launch, "coder").unwrap()), "its own crew list names its project");
-    let server = Server::new(verbs, context, caller);
+    let sessions = || fixture.daemon.message_primitives().sessions().live().1;
+    let before = sessions();
+    let conversation = || Some(Conversation { harness: "claude-code", id: "the-crews-own".into() });
+    let asking = SocketVerbs::new(fixture.guest.clone(), claims_of_crew);
+    let asking = Server::new(asking, context.clone(), Caller::User).in_conversation(conversation());
+    let server = Server::new(verbs, context, caller).in_conversation(conversation());
     let mut id = 0;
     let mut request = async |method: &str, params: serde_json::Value| {
         id += 1;
@@ -578,6 +587,12 @@ async fn an_mcp_client_in_a_vessel_calls_verbs_as_its_crew() {
     assert_eq!(refused["result"]["isError"], true, "{refused}");
     let text = refused["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("(403 unauthorized)") && text.contains("not available to an environment"), "{text}");
+
+    let explain = serde_json::json!({"name": "convoy_explain", "arguments": {"subject": format!("convoy:{}", launch.replace('#', "%23"))}});
+    let line = serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": explain}).to_string();
+    let explained = asking.answer(&line).await.expect("answered");
+    assert_eq!(explained["result"]["isError"], false, "{explained}");
+    assert_eq!(sessions(), before, "a crew has its own session, and no second");
     fixture.stop().await;
 }
 

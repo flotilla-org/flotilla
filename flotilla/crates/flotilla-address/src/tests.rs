@@ -46,7 +46,7 @@ fn segment_value(tc: &hegel::TestCase, kind: Kind) -> String {
 /// one. Covers every kind, the root convoy, nested project/convoy/role and
 /// repositories on both forge kinds.
 fn address(tc: &hegel::TestCase) -> Address {
-    let roots = [Kind::Fleet, Kind::Project, Kind::Convoy, Kind::Forge, Kind::Usage, Kind::Host, Kind::Account];
+    let roots = [Kind::Fleet, Kind::Project, Kind::Convoy, Kind::Forge, Kind::Usage, Kind::Host, Kind::Account, Kind::Person];
     let root = roots[draw_index(tc, roots.len())];
     let mut address = match root {
         Kind::Forge => {
@@ -64,9 +64,12 @@ fn address(tc: &hegel::TestCase) -> Address {
     for _ in 0..depth {
         // A host's role has no artifact slots, which `may_follow` alone cannot tell.
         let host_role = address.kind() == Kind::Role && address.parent().is_some_and(|parent| parent.kind() == Kind::Host);
+        // Nor has a role's session an inbox: its role has one.
+        let role_session = address.kind() == Kind::Session && address.parent().is_some_and(|parent| parent.kind() == Kind::Role);
         let children = Kind::ALL
             .into_iter()
-            .filter(|kind| *kind != Kind::Repo && kind.may_follow(Some(address.kind())) && !(host_role && *kind == Kind::Artifact))
+            .filter(|kind| *kind != Kind::Repo && kind.may_follow(Some(address.kind())))
+            .filter(|kind| !(host_role && *kind == Kind::Artifact || role_session && *kind == Kind::Message))
             .collect::<Vec<_>>();
         if children.is_empty() || address.kind() == Kind::Artifact {
             break;
@@ -109,8 +112,8 @@ fn address_print_then_parse_is_identity(tc: hegel::TestCase) {
 
 // #4199: an agent session is a subject of its own, under the role it acts for
 // (a fleet, project or convoy role). Its canonical text is the role's followed
-// by `/session:<id>`, it parses back exactly, and a session under anything but
-// a role is refused.
+// by `/session:<id>`, it parses back exactly, and a session under a fleet,
+// project or convoy itself is refused, as is a message to a role's session.
 #[hegel::test(test_cases = 300)]
 fn session_print_then_parse_is_identity(tc: hegel::TestCase) {
     let owners = [Kind::Fleet, Kind::Project, Kind::Convoy];
@@ -130,10 +133,25 @@ fn session_print_then_parse_is_identity(tc: hegel::TestCase) {
     assert_eq!(resolve(&text, &BuiltinForges).as_ref(), Ok(&session));
     // #4355: the session's AgentSession record is named by its id.
     assert_eq!(record_name(&session), Some(id.clone()));
+    assert!(session.child(Kind::Message, &id).is_err() && format!("{session}/message:x").parse::<Address>().is_err(), "its role has the inbox");
     let elsewhere = role.parent().expect("a role has a parent");
     assert!(elsewhere.child(Kind::Session, &id).is_err(), "a session under {elsewhere} is refused");
     assert!(format!("{elsewhere}/session:x").parse::<Address>().is_err());
     assert!(Address::root(Kind::Session, &id).is_err() && "session:x".parse::<Address>().is_err());
+}
+
+// #5323: a session flotilla did not start has no role, so it is directly under its host, and has
+// an inbox of its own; a person is a root. Each parses back exactly.
+#[hegel::test(test_cases = 300)]
+fn a_hosts_session_and_its_messages_print_then_parse(tc: hegel::TestCase) {
+    let (host, id, message) = (value(&tc, 1), value(&tc, 1), value(&tc, 1));
+    let session = Address::root(Kind::Host, &host).and_then(|host| host.child(Kind::Session, &id)).expect("a session follows a host");
+    let message = session.child(Kind::Message, &message).expect("a message follows a host's session");
+    assert_eq!((session.get(Kind::Host), record_name(&session)), (Some(host.as_str()), Some(id.clone())));
+    let person = Address::root(Kind::Person, &id).expect("a person is a root");
+    for address in [session, message, person] {
+        assert_eq!(address.to_string().parse::<Address>().as_ref(), Ok(&address));
+    }
 }
 
 #[test]

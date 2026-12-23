@@ -644,7 +644,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
     let mut world = MemoryAgentSessionWorld::default();
     let observed = flotilla_state_machines::Ref::new("end");
     world.ends.put(&observed, EndReason::Completed);
-    sessions.create("session", agent_session_request(), &world, flotilla_schema::Timestamp(1)).unwrap();
+    sessions.create("session", agent_session_request().into(), &world, flotilla_schema::Timestamp(1)).unwrap();
     sessions.apply("session", End { reason: EndReason::Completed, observed }, &world, flotilla_schema::Timestamp(2)).unwrap();
     let router = HttpRouter::builder()
         .reads(ResourceReads::new())
@@ -668,7 +668,7 @@ async fn primitive_diagrams_describe_declared_and_observed_transitions() {
             stream.next().await.unwrap().unwrap();
         }
         let name = if cbor { "new-cbor" } else { "new-json" };
-        sessions.create(name, agent_session_request(), &world, flotilla_schema::Timestamp(3)).unwrap();
+        sessions.create(name, agent_session_request().into(), &world, flotilla_schema::Timestamp(3)).unwrap();
         let event = tokio::time::timeout(std::time::Duration::from_secs(2), stream.next()).await.unwrap().unwrap().unwrap();
         assert!(matches!(&decode(&event,cbor)[0],Message::Upsert{row,..} if row["resource.name"]==name));
     }
@@ -706,9 +706,9 @@ async fn served_tables_type_addresses_and_carry_enum_names() {
     let mut world = MemoryAgentSessionWorld::default();
     let observed = flotilla_state_machines::Ref::new("end");
     world.ends.put(&observed, EndReason::Completed);
-    sessions.create("ended", agent_session_request(), &world, flotilla_schema::Timestamp(1)).unwrap();
+    sessions.create("ended", agent_session_request().into(), &world, flotilla_schema::Timestamp(1)).unwrap();
     sessions.apply("ended", End { reason: EndReason::Completed, observed }, &world, flotilla_schema::Timestamp(2)).unwrap();
-    sessions.create("live", agent_session_request(), &world, flotilla_schema::Timestamp(3)).unwrap();
+    sessions.create("live", agent_session_request().into(), &world, flotilla_schema::Timestamp(3)).unwrap();
     // A daemon composed over the store, serving every resource table from its engine.
     let (_daemon_dir, daemon) = daemon_with_decided_store("home", Arc::clone(&service)).await;
     engine(&daemon);
@@ -1407,7 +1407,7 @@ async fn a_described_client_finds_subjects_parents_and_facets() {
     let convoy = Ref::new(launched.as_str(), "home");
     for (name, role) in [(&running, "coder"), (&ended, "review")] {
         let request = AgentSessionRequest { started_by: None, convoy: convoy.clone(), role: role.into(), vessel: None };
-        sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+        sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let router =
         HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
@@ -1504,7 +1504,7 @@ async fn a_sessions_attach_is_reachable_only_while_its_terminal_runs() {
     for name in [running.as_str(), starting.as_str(), lost.as_str(), failed.as_str(), "feeder-1"] {
         let request =
             AgentSessionRequest { started_by: None, convoy: Ref::new(convoy.as_str(), "home"), role: "coder".into(), vessel: None };
-        sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+        sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let router =
         HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
@@ -1551,7 +1551,7 @@ async fn a_retired_session_is_not_listed_and_still_reads_by_its_address() {
     for name in ["live", "retired"] {
         let request =
             AgentSessionRequest { started_by: None, convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
-        sessions.create(name, request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+        sessions.create(name, request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     }
     let mut world = MemoryAgentSessionWorld::default();
     world.ends.put(&flotilla_state_machines::Ref::<SessionEnd>::new("retired"), EndReason::Completed);
@@ -1673,7 +1673,7 @@ async fn a_described_client_reaches_a_project_through_its_convoys() {
     convoys.path().link(&convoy_resource, &change_request, flotilla_resources::SubjectDiscoverySource::Operator, "alice").await.unwrap();
     let sessions = Home::<AgentSession, StoreLog>::with_log("home", StoreLog::new(service.store())).unwrap();
     let request = AgentSessionRequest { started_by: None, convoy: Ref::new(launched.as_str(), "home"), role: "coder".into(), vessel: None };
-    sessions.create("session-a", request, &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+    sessions.create("session-a", request.into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     let router =
         HttpRouter::builder().reads(reads).table_store(service).logins(Arc::new(LoginStore::new(paused_clock()))).build().into_router();
 

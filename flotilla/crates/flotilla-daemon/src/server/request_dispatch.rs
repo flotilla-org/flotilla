@@ -95,7 +95,7 @@ impl<'a> RequestDispatcher<'a> {
             agent_state_store,
             session_id,
             query_subscriptions,
-            CommandCaller { principal_ref: flotilla_protocol::PrincipalRef::default(), process: None, crew: None, host: None, via: None },
+            CommandCaller { principal_ref: flotilla_protocol::PrincipalRef::default(), process: None, crew: None, host: None, via: None, session: None },
         )
     }
 

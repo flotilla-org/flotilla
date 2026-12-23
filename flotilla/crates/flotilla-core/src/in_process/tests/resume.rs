@@ -412,7 +412,7 @@ async fn claimed_resume_command_reports_outcome_and_audits_explicit_reopen() {
     let (daemon, resources, probe) = resume_staging_fixture().await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let caller =
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None };
+        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None, session: None };
     let mut events = daemon.subscribe();
     for reopen in [false, true] {
         let id = daemon

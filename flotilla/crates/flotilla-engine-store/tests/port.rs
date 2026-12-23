@@ -86,7 +86,7 @@ async fn port_round_trips_every_message_edge_at_the_home_sequence() {
         assert_eq!(&stored(&store, message), &*resource);
     }
 
-    sessions.create(session().id.as_str(), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session");
+    sessions.create(session().id.as_str(), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session");
     sessions
         .apply(
             &session().id,
@@ -143,7 +143,7 @@ async fn a_write_commits_only_while_the_records_its_step_read_are_as_read() {
     let reading = |version: Option<Version>| InputRead { kind: Resource::<Message>::KIND.into(), name: read.clone(), version };
     let session = |id: &str| {
         let made = Home::<AgentSession>::new(HOME).expect("scratch home");
-        made.create(id, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session").resource.clone()
+        made.create(id, agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2)).expect("session").resource.clone()
     };
     let sessions = log.consumers();
 
@@ -187,7 +187,7 @@ async fn an_edge_on_a_moved_resource_is_refused_as_a_moved_read() {
     let store = store();
     let sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(store.clone())).expect("session home");
     let world = MemoryAgentSessionWorld::default();
-    sessions.create("s", agent_session_request(), &world, Timestamp(1)).expect("session");
+    sessions.create("s", agent_session_request().into(), &world, Timestamp(1)).expect("session");
     let read = Resource::clone(&sessions.get("s").expect("the log reads").expect("created"));
     let receive = |id: &str| Receive { message: name(id), transport: Transport::Turn };
     let (written, _) = sessions.apply_to(&read, receive("first"), &world, Timestamp(2)).expect("the first write");
@@ -216,7 +216,7 @@ async fn poisoned_writer_does_not_take_down_other_homes() {
     let log = MessageLog::new(store.clone());
     let messages = Home::<Message, MessageLog>::with_log(HOME, log.clone()).unwrap();
     let sessions = Home::<AgentSession, StoreLog>::with_log(HOME, log.consumers()).unwrap();
-    sessions.create("seed", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
+    sessions.create("seed", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).unwrap();
     let seed = Resource::clone(&sessions.get("seed").expect("the log reads").unwrap());
     let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         let mut locked = store.lock().unwrap();
@@ -237,7 +237,7 @@ async fn poisoned_writer_does_not_take_down_other_homes() {
     messages.apply(&message, DropMessage { reason: DropReason::Undeliverable }, &world, Timestamp(50)).unwrap();
 
     // Reusing the rolled-back identity exercises the string and identity caches.
-    sessions.create("rolled-back", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(4)).unwrap();
+    sessions.create("rolled-back", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(4)).unwrap();
     sessions
         .apply(
             "rolled-back",

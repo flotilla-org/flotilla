@@ -2159,6 +2159,7 @@ async fn environment_transport_refuses_other_convoy_and_host_commands() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let claims = std::collections::HashMap::from([
         ("FLOTILLA_NAMESPACE".into(), "flotilla".into()),
@@ -2403,6 +2404,7 @@ async fn crew_may(
         crew: Some(crew.clone()),
         host: None,
         via: None,
+        session: None,
     };
     super::verbs::crew::CrewPolicy { daemon: Arc::clone(daemon) }.allows(&caller, "flotilla", verb, subject).await
 }
@@ -2623,6 +2625,7 @@ async fn host_direct_caller_keeps_crew_stall_and_promise() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     // A host-direct environment cannot establish container authority, even when realised under
     // the caller's container ID and its dedicated mount name matches.
@@ -2656,6 +2659,7 @@ async fn crew_commands_answer_on_acceptance_and_keyed_retries_run_once() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let caller = super::caller::resolve_main_caller(&daemon, evidence, &placed_caller_claims(&daemon), None).await.unwrap().caller;
     let context = CrewCommandContext { crew_id: caller.crew.as_ref().map(|crew| crew.crew_id.clone()), ..Default::default() };
@@ -2717,6 +2721,7 @@ async fn contained_caller_needs_its_environment_socket_mount() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let claims = placed_caller_claims(&daemon);
     let environment = EnvironmentId::new("placed-environment");
@@ -2770,6 +2775,7 @@ fn bound_caller_surface_cannot_replace_principal() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     for bound in [false, true] {
         let mut surface = flotilla_protocol::SurfaceDeclaration::focal_for_namespace("forged");

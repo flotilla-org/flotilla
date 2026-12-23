@@ -481,7 +481,7 @@ fn machine_edges(trace: &Trace, tally: &mut Tally) {
             "request" if slot_at(step.before, "::resources", 1).is_none() && slot_at(step.after, "::resources", 1).is_some() => {
                 create(&mut things, ONE, (), &MemoryLifecycleWorld::default(), &step, tally);
             }
-            "request" => create(&mut sessions, ONE, agent_session_request(), &MemoryAgentSessionWorld::default(), &step, tally),
+            "request" => create(&mut sessions, ONE, agent_session_request().into(), &MemoryAgentSessionWorld::default(), &step, tally),
             op @ ("realise" | "beginRelease" | "release" | "vanish") => {
                 lifecycle_step(&mut things, ONE, op, seen, matches, "model", now, &step, tally)
             }
@@ -1325,7 +1325,7 @@ impl<'a> MessageReplay<'a> {
             let sessions = Home::<AgentSession>::new("consumer").expect("declaration");
             for (id, _) in entries(&trace.states[0], "::sessions") {
                 sessions
-                    .create(id.to_string(), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0))
+                    .create(id.to_string(), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(0))
                     .expect("session");
             }
             sessions

@@ -34,6 +34,7 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
     let caller = match caller {
         MainSocketCaller::Person(person) => person_caller(namespace, person),
         MainSocketCaller::Host(host) => CommandCaller {
+            session: None,
             principal_ref: PrincipalRef::implicit_for_namespace(&namespace),
             process: None,
             crew: None,
@@ -41,6 +42,7 @@ async fn serve_session_as(session: MessageSession, daemon: Arc<InProcessDaemon>,
             via: None,
         },
         MainSocketCaller::Local => CommandCaller {
+            session: None,
             principal_ref: PrincipalRef::implicit_for_namespace(&namespace),
             process: None,
             crew: None,
@@ -103,11 +105,13 @@ async fn serve_connection(mut stream: tokio::net::UnixStream, daemon: Arc<InProc
 }
 
 /// Serves the HTTP of a daemon's main socket on `listener` with `http`, each caller this
-/// machine's user.
+/// machine's user. Its connections close with it, as a daemon's do when it exits.
 pub async fn serve_http(listener: tokio::net::UnixListener, http: MainHttp) {
+    let mut connections = tokio::task::JoinSet::new();
     while let Ok((mut stream, _)) = listener.accept().await {
+        while connections.try_join_next().is_some() {}
         let http = http.clone();
-        tokio::spawn(async move {
+        connections.spawn(async move {
             let Some(first_byte) = connection_preface(&mut stream).await else { return };
             let _ = http.serve(stream, first_byte, MainSocketCaller::Local).await;
         });

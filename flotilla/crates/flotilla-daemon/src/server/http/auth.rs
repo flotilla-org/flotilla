@@ -14,7 +14,7 @@ use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{AgentHookTerminalRef, CallerHost, CommandCaller, EnvironmentId, PrincipalRef};
 use rigging_http_wire::Encoding;
 
-use super::{login::SessionId, RouterState};
+use super::{login::SessionId, session_api, RouterState};
 use crate::server::{
     caller::{self, CallerResolution, PeerCredential},
     environment_connection, CallerPerson,
@@ -114,6 +114,8 @@ fn refusal_encoding(headers: &HeaderMap) -> Encoding {
 /// session) or a crew, resolved as [`command_caller`] resolves it, with the provisioning namespace
 /// it was resolved in. A crew on an environment socket may state its claims in the
 /// [`flotilla_protocol::CREW_CLAIMS_HEADER`], which narrow, never widen, the crews placed there.
+/// The user on the main socket may name the session an agent flotilla did not start calls as
+/// ([`flotilla_protocol::SESSION_HEADER`]), which its caller then carries.
 /// Another host calls a verb through its front door's command call, a hook token reaches only the
 /// hook routes, and an anonymous caller only the login exchange: each is refused in the
 /// negotiated error encoding, before a later extractor such as `Wire` reads the body.
@@ -148,7 +150,17 @@ impl FromRequestParts<RouterState> for VerbCaller {
         };
         let namespace = daemon.provisioning_namespace().await;
         match command_caller_claiming(daemon, &namespace, &authenticated, &in_band).await {
-            Ok(resolved) => Ok(Self { caller: resolved.caller, namespace }),
+            Ok(resolved) => {
+                let mut caller = resolved.caller;
+                // A crew's own claims win: it is known by its own session.
+                if caller.crew.is_none() {
+                    caller.session = match session_api::named_session(daemon, &authenticated, &parts.headers).await {
+                        Ok(session) => session,
+                        Err((status, message)) => return Err(encoding.error_code(status, "session", message)),
+                    };
+                }
+                Ok(Self { caller, namespace })
+            }
             Err((status @ (StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN), message)) => {
                 Err(encoding.error_code(status, "unauthorized", message))
             }
@@ -190,14 +202,14 @@ async fn command_caller_claiming(
             let crew = caller::check_claims(crews, &claims).map_err(|error| (StatusCode::FORBIDDEN, error))?;
             let principal_ref = PrincipalRef::implicit_for_namespace(&crew.namespace);
             Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None, via: None },
+                caller: CommandCaller { principal_ref, process: None, crew: Some(crew), host: None, via: None, session: None },
                 transport_bound: true,
             })
         }
         CallerAuth::Bearer | CallerAuth::Session(_) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
             Ok(CallerResolution {
-                caller: CommandCaller { principal_ref, process: None, crew: None, host: None, via: None },
+                caller: CommandCaller { principal_ref, process: None, crew: None, host: None, via: None, session: None },
                 transport_bound: false,
             })
         }
@@ -208,7 +220,7 @@ async fn command_caller_claiming(
         }
         CallerAuth::Host(host) => {
             let principal_ref = PrincipalRef::implicit_for_namespace(namespace);
-            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()), via: None };
+            let caller = CommandCaller { principal_ref, process: None, crew: None, host: Some(host.clone()), via: None, session: None };
             Ok(CallerResolution { caller, transport_bound: false })
         }
     }

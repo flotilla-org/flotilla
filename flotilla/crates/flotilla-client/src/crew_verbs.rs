@@ -12,8 +12,8 @@ use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
     verbs::{Invocation, Invoked, Outcome, Status},
-    CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, StallProposedDisposition, StallReason,
-    CREW_CLAIMS_HEADER,
+    CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionOpen, SessionOpened,
+    StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -439,14 +439,58 @@ pub async fn post<S: AsyncRead + AsyncWrite + Unpin>(
     invocation: &Invocation,
     claims: &BTreeMap<String, String>,
 ) -> Result<Invoked, String> {
+    post_as(stream, verb, invocation, claims, None).await
+}
+
+/// [`post`], as the session at address `session`, whose stream ([`open_session`]) is open.
+pub async fn post_as<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: S,
+    verb: &str,
+    invocation: &Invocation,
+    claims: &BTreeMap<String, String>,
+    session: Option<&str>,
+) -> Result<Invoked, String> {
     let body = serde_json::to_vec(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
-    let answer = request(stream, "POST", &format!("/verbs/{verb}"), Some(body), claims, verb).await?;
-    serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
+    let call = Call { method: "POST", path: &format!("/verbs/{verb}"), body, claims, session };
+    let answer = exchange(stream, call, verb).await?;
+    serde_json::from_slice(&answer).map_err(|error| format!("{verb} answer: {error}"))
+}
+
+/// Opens the stream an agent flotilla did not start is known to the daemon over `stream` by
+/// (#5323): what it was answered with, and the stream, which holds the session attached until it
+/// is dropped and ends when the daemon does.
+pub async fn open_session<S: AsyncRead + AsyncWrite + Unpin>(
+    mut stream: S,
+    open: &SessionOpen,
+    claims: &BTreeMap<String, String>,
+) -> Result<(SessionOpened, S), String> {
+    const WHAT: &str = "the session";
+    let body = serde_json::to_vec(open).map_err(|error| format!("{WHAT}: {error}"))?;
+    let request = Call { method: "POST", path: SESSION_STREAM_PATH, body, claims, session: None }.bytes()?;
+    stream.write_all(&request).await.map_err(|error| format!("{WHAT}: {error}"))?;
+    stream.flush().await.map_err(|error| format!("{WHAT}: {error}"))?;
+    let mut response = Vec::new();
+    loop {
+        // Its answer is one line, its body otherwise endless; a refusal's body ends instead.
+        if let Some((status, body)) = http_response_so_far(&response) {
+            if (200..300).contains(&status) {
+                if let Some(end) = body.iter().position(|byte| *byte == b'\n') {
+                    let opened = serde_json::from_slice(&body[..end]).map_err(|error| format!("{WHAT} answer: {error}"))?;
+                    return Ok((opened, stream));
+                }
+            }
+        }
+        if stream.read_buf(&mut response).await.map_err(|error| format!("{WHAT}: {error}"))? == 0 {
+            accepted(&response, WHAT)?;
+            return Err(format!("{WHAT}: the daemon closed its stream unanswered"));
+        }
+    }
 }
 
 /// The verbs the daemon over `stream` serves to the caller `claims` name: `GET /verbs`.
 pub async fn verbs<S: AsyncRead + AsyncWrite + Unpin>(stream: S, claims: &BTreeMap<String, String>) -> Result<Value, String> {
-    request(stream, "GET", "/verbs", None, claims, "verb list").await
+    let call = Call { method: "GET", path: "/verbs", body: Vec::new(), claims, session: None };
+    serde_json::from_slice(&exchange(stream, call, "verb list").await?).map_err(|error| format!("verb list answer: {error}"))
 }
 
 /// The JSON values the daemon over `stream` answers `GET path` with, to the caller `claims` name:
@@ -457,50 +501,51 @@ pub async fn read<S: AsyncRead + AsyncWrite + Unpin>(
     claims: &BTreeMap<String, String>,
     what: &str,
 ) -> Result<Vec<Value>, String> {
-    let body = exchange(stream, "GET", path, None, claims, what).await?;
+    let body = exchange(stream, Call { method: "GET", path, body: Vec::new(), claims, session: None }, what).await?;
     serde_json::Deserializer::from_slice(&body).into_iter().collect::<Result<_, _>>().map_err(|error| format!("{what} answer: {error}"))
 }
 
-/// [`exchange`], its answer one JSON value.
-async fn request<S: AsyncRead + AsyncWrite + Unpin>(
-    stream: S,
-    method: &str,
-    path: &str,
-    body: Option<Vec<u8>>,
-    claims: &BTreeMap<String, String>,
-    what: &str,
-) -> Result<Value, String> {
-    let body = exchange(stream, method, path, body, claims, what).await?;
-    serde_json::from_slice(&body).map_err(|error| format!("{what} answer: {error}"))
+/// One HTTP call to a daemon, stating the caller's `claims` and, once it has one, its `session`.
+struct Call<'a> {
+    method: &'a str,
+    path: &'a str,
+    body: Vec<u8>,
+    claims: &'a BTreeMap<String, String>,
+    session: Option<&'a str>,
 }
 
-/// Sends `method path` with `body` over `stream`, stating `claims`, and reads its answer's body.
-/// A refusal is an error naming `what` was asked for, its status and the daemon's message.
-async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
-    mut stream: S,
-    method: &str,
-    path: &str,
-    body: Option<Vec<u8>>,
-    claims: &BTreeMap<String, String>,
-    what: &str,
-) -> Result<Vec<u8>, String> {
-    let claims = serde_json::to_string(claims).map_err(|error| format!("crew claims: {error}"))?;
-    let body = body.unwrap_or_default();
-    let content_type = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
-    let head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n{content_type}\
-         {CREW_CLAIMS_HEADER}: {claims}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
-        body.len()
-    );
+impl Call<'_> {
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        let Self { method, path, body, claims, session } = self;
+        let claims = serde_json::to_string(claims).map_err(|error| format!("crew claims: {error}"))?;
+        let content_type = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
+        let session = session.map_or_else(String::new, |session| format!("{SESSION_HEADER}: {session}\r\n"));
+        let head = format!(
+            "{method} {path} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n{content_type}\
+             {CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        Ok([head.as_bytes(), body].concat())
+    }
+}
+
+/// Sends `call` over `stream` and reads its answer's body. A refusal is an error naming `what` was
+/// asked for, its status and the daemon's message.
+async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(mut stream: S, call: Call<'_>, what: &str) -> Result<Vec<u8>, String> {
+    let request = call.bytes()?;
     let mut response = Vec::new();
     let exchange = async {
-        stream.write_all(head.as_bytes()).await?;
-        stream.write_all(&body).await?;
+        stream.write_all(&request).await?;
         stream.flush().await?;
         stream.read_to_end(&mut response).await
     };
     exchange.await.map_err(|error| format!("{what}: {error}"))?;
-    let (status, body) = http_response(&response).ok_or_else(|| format!("{what}: the daemon's answer is not HTTP"))?;
+    accepted(&response, what)
+}
+
+/// The body of a whole response, or, refused, an error naming `what`.
+fn accepted(response: &[u8], what: &str) -> Result<Vec<u8>, String> {
+    let (status, body) = http_response(response).ok_or_else(|| format!("{what}: the daemon's answer is not HTTP"))?;
     if !(200..300).contains(&status) {
         // The router's refusal is `{code, message}`; its code says what kind, as `unauthorized`.
         let refusal = serde_json::from_slice::<Value>(&body).ok();
@@ -516,6 +561,18 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 
 /// The status and body of an HTTP/1.1 response read whole, its body de-chunked when chunked.
 fn http_response(response: &[u8]) -> Option<(u16, Vec<u8>)> {
+    parsed(response).and_then(|(status, body, whole)| whole.then_some((status, body)))
+}
+
+/// The status of a response still arriving, and its body so far.
+fn http_response_so_far(response: &[u8]) -> Option<(u16, Vec<u8>)> {
+    parsed(response).map(|(status, body, _)| (status, body))
+}
+
+/// The status and body of the HTTP/1.1 response `response` begins, its body de-chunked when
+/// chunked as far as whole chunks go, and whether that is all of it: a body that is not chunked
+/// says nothing of its end. None before the end of its head.
+fn parsed(response: &[u8]) -> Option<(u16, Vec<u8>, bool)> {
     let split = response.windows(4).position(|window| window == b"\r\n\r\n")?;
     let head = std::str::from_utf8(&response[..split]).ok()?;
     let body = &response[split + 4..];
@@ -526,20 +583,32 @@ fn http_response(response: &[u8]) -> Option<(u16, Vec<u8>)> {
         })
     });
     if !chunked {
-        return Some((status, body.to_vec()));
+        return Some((status, body.to_vec(), true));
     }
-    let mut whole = Vec::new();
+    let mut dechunked = Vec::new();
     let mut rest = body;
-    loop {
-        let line = rest.windows(2).position(|window| window == b"\r\n")?;
-        let size = usize::from_str_radix(std::str::from_utf8(&rest[..line]).ok()?.split(';').next()?.trim(), 16).ok()?;
-        rest = &rest[line + 2..];
-        if size == 0 {
-            return Some((status, whole));
+    let whole = loop {
+        match next_chunk(rest) {
+            Some(([], _)) => break true,
+            Some((chunk, after)) => {
+                dechunked.extend_from_slice(chunk);
+                rest = after;
+            }
+            None => break false,
         }
-        whole.extend_from_slice(rest.get(..size)?);
-        rest = rest.get(size + 2..)?;
+    };
+    Some((status, dechunked, whole))
+}
+
+/// The chunk `body` begins with, and what follows it; the last chunk is empty. None before its end.
+fn next_chunk(body: &[u8]) -> Option<(&[u8], &[u8])> {
+    let line = body.windows(2).position(|window| window == b"\r\n")?;
+    let size = usize::from_str_radix(std::str::from_utf8(&body[..line]).ok()?.split(';').next()?.trim(), 16).ok()?;
+    let rest = &body[line + 2..];
+    if size == 0 {
+        return Some((&[], rest));
     }
+    Some((rest.get(..size)?, rest.get(size + 2..)?))
 }
 
 #[cfg(test)]

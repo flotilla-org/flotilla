@@ -132,8 +132,9 @@ pub struct Ruling {
     pub actor_crew_id: Option<String>,
 }
 
-fn principal(caller: Option<&CommandCaller>) -> Option<&PrincipalRef> {
-    caller.map(|caller| &caller.principal_ref)
+/// Whom an operation `caller` asks for is recorded as.
+fn principal(caller: Option<&CommandCaller>) -> Option<PrincipalRef> {
+    caller.map(CommandCaller::recorded)
 }
 
 impl CrewOperations {
@@ -170,7 +171,7 @@ impl CrewOperations {
                 let own = own.first().ok_or_else(|| format!("the sending crew's convoy `{}` is not read here", crew.convoy))?;
                 MessageAttribution::seat(&own.object.spec.project_ref, &crew.convoy, &crew.role)
             }
-            None => MessageAttribution::operator(principal(caller)),
+            None => MessageAttribution::operator(principal(caller).as_ref()),
         };
         let (namespace, record) = self.record(namespace.as_deref(), &convoy).await?;
         let sent = Box::pin(self.crew.convoy_resume_with_sender_internal(
@@ -211,7 +212,7 @@ impl CrewOperations {
         caller: Option<&CommandCaller>,
     ) -> Result<CommandValue, String> {
         let routing = Box::pin(self.crew.resolve_crew_routing_context(context)).await.ok();
-        let value = self.crew.complete(context, message, disposition, principal(caller).cloned()).await?;
+        let value = self.crew.complete(context, message, disposition, principal(caller)).await?;
         if let Some(resolved) = routing {
             let namespace = resolved.command_context.namespace.as_deref().unwrap_or("flotilla");
             self.crew.record_lifecycle_mutation(namespace, &resolved.convoy, "crew_complete", caller);
@@ -228,12 +229,13 @@ impl CrewOperations {
         caller: Option<&CommandCaller>,
     ) -> Result<(), String> {
         let operator = caller.filter(|caller| caller.crew.is_none() && context.crew_id.is_none());
-        self.crew.fail(context, message, force, principal(operator)).await
+        self.crew.fail(context, message, force, principal(operator).as_ref()).await
     }
 
     /// Rules on a stalled crew member; an escalation with no one above it answers so.
     pub async fn supervise(&self, ruling: &Ruling, caller: Option<&CommandCaller>) -> Result<CommandValue, String> {
         let (namespace, record) = self.record(ruling.namespace.as_deref(), &ruling.convoy).await?;
+        let principal = principal(caller);
         let request = CrewSupervisionRequest::builder()
             .namespace(&namespace)
             .convoy_name(&record)
@@ -242,7 +244,7 @@ impl CrewOperations {
             .operation(ruling.operation)
             .message(&ruling.message)
             .maybe_actor_crew_id(ruling.actor_crew_id.as_deref())
-            .maybe_principal(principal(caller))
+            .maybe_principal(principal.as_ref())
             .build();
         let value = self.crew.supervise(request, &self.catalog).await?;
         if !matches!(value, CommandValue::CrewEscalationRefused { .. }) {
@@ -261,7 +263,7 @@ impl CrewOperations {
 
     pub async fn abandon(&self, namespace: Option<&str>, convoy: &str, reason: &str, caller: Option<&CommandCaller>) -> Result<(), String> {
         let (namespace, record) = self.record(namespace, convoy).await?;
-        self.crew.abandon(&namespace, &record, reason, principal(caller)).await?;
+        self.crew.abandon(&namespace, &record, reason, principal(caller).as_ref()).await?;
         self.crew.record_lifecycle_mutation(&namespace, &record, "convoy_abandon", caller);
         Ok(())
     }
@@ -298,9 +300,9 @@ impl CrewOperations {
             Some(_) => {}
         }
         let engine = deciding(&self.crew.convoy_engine, &current).ok_or_else(|| format!("convoy `{convoy}` is not held at this home"))?;
-        let principal = principal(caller).map_or("unattributed", |principal| principal.name.as_str());
+        let principal = principal(caller).map_or_else(|| "unattributed".to_owned(), |principal| principal.name);
         let scope = VerdictScope { vessel: work.to_owned(), role: None };
-        engine.keep_by_verdict(&current, &scope, principal, message.unwrap_or("operator forced work completion")).await.map(drop)
+        engine.keep_by_verdict(&current, &scope, &principal, message.unwrap_or("operator forced work completion")).await.map(drop)
     }
 
     /// An operator's verdict on one promise (#3587 layer 6): the engine's
@@ -418,6 +420,6 @@ fn convoy_ender(
             return ConvoyEnder::Crew { vessel: crew.vessel.clone(), role: crew.role.clone() };
         }
     }
-    let principal = caller.map_or_else(|| "operator".to_owned(), |caller| caller.principal_ref.name.clone());
+    let principal = caller.map_or_else(|| "operator".to_owned(), |caller| caller.recorded().name);
     ConvoyEnder::Operator { principal }
 }

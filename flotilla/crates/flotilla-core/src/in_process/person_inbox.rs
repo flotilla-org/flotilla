@@ -86,17 +86,20 @@ impl InProcessDaemon {
         }
     }
 
-    /// Who `caller` takes a message as: a crew as its own session, anyone else as the person.
-    fn taker(caller: &CommandCaller) -> Taker {
-        match &caller.crew {
-            Some(crew) => Taker::Crew { session: crew.crew_id.clone() },
-            None => Taker::Person,
+    /// Who `caller` takes `message` as: a crew as its own session; an agent flotilla did not start
+    /// as its session, for a message to that session; anyone else, and that agent for any other
+    /// message, as the person.
+    fn taker(caller: &CommandCaller, message: &Address) -> Taker {
+        if let Some(crew) = &caller.crew {
+            return Taker::Crew { session: crew.crew_id.clone() };
         }
+        let own = caller.session.as_ref().and_then(|own| message.parent().filter(|inbox| inbox.as_str() == own.session));
+        own.map_or(Taker::Person, |session| Taker::Outside { session })
     }
 
     /// `message.send` (#5002): `send`'s text to the crew member of its convoy in `namespace` that
-    /// its vessel and role select, from `caller`: a crew from its own seat, anyone else from the
-    /// role they hold in the convoy's project. Named from its invocation. The message's address.
+    /// its vessel and role select, from `caller`: a crew from its own seat, an agent flotilla did
+    /// not start from its session, anyone else from the role they hold in the convoy's project. Named from its invocation. The message's address.
     pub async fn message_send(&self, caller: &CommandCaller, namespace: &str, send: &MessageSend) -> Result<Address, String> {
         let sender = match &caller.crew {
             Some(crew) => {
@@ -108,7 +111,7 @@ impl InProcessDaemon {
                     .map_err(|error| format!("the sending crew's convoy `{}` is not read here: {error}", crew.convoy))?;
                 MessageAttribution::seat(&own.spec.project_ref, &crew.convoy, &crew.role)
             }
-            None => MessageAttribution::operator(Some(&caller.principal_ref)),
+            None => MessageAttribution::operator(Some(&caller.recorded())),
         };
         let attribution = MessageAttribution { invocation: Some(send.invocation.clone()), ..sender };
         let target = (send.vessel.as_deref(), send.role.as_deref());
@@ -120,7 +123,7 @@ impl InProcessDaemon {
     /// role it holds for a crew.
     pub async fn message_acknowledge(&self, caller: &CommandCaller, message: &Address) -> Result<(), String> {
         let namespace = self.message_namespace(caller).await;
-        self.acknowledge_in(&namespace, message, &Self::taker(caller)).await
+        self.acknowledge_in(&namespace, message, &Self::taker(caller, message)).await
     }
 
     async fn acknowledge_in(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<(), String> {
@@ -133,7 +136,7 @@ impl InProcessDaemon {
     /// is a no-op, and a different one is refused. The reply's address.
     pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
         let namespace = self.message_namespace(caller).await;
-        self.answer_in(&namespace, message, &Self::taker(caller), text).await
+        self.answer_in(&namespace, message, &Self::taker(caller, message), text).await
     }
 
     async fn answer_in(&self, namespace: &str, message: &Address, taker: &Taker, text: &str) -> Result<Address, String> {
@@ -145,7 +148,7 @@ impl InProcessDaemon {
         let receiver = primitives.answer_receiver(namespace, message).await?;
         let original = primitives.acknowledge_as(namespace, message, taker).await?;
         let principal = match taker {
-            Taker::Crew { .. } => None,
+            Taker::Crew { .. } | Taker::Outside { .. } => None,
             Taker::Person => primitives.person_holding(namespace, &original.spec().inbox).await?,
         };
         self.reply(namespace, &original, message.name(), receiver, text, principal).await
