@@ -176,6 +176,7 @@ impl Renderer {
         e: &mut CommandEncoder,
         water: [u32; 2],
         faces: &Bindings<'_>,
+        layers: &[&mut dyn Layer],
     ) {
         for owner in 0..=self.extra_pairs.len() {
             let (pair, color) = if owner == 0 {
@@ -232,7 +233,33 @@ impl Renderer {
                 r.set_index_buffer(self.glazing.slice(..), IndexFormat::Uint32);
                 r.draw_indexed(lo..hi, 0, 0..1);
             }
+            for layer in layers.iter().filter(|l| l.casts_facing()) {
+                for lane in 0..2 {
+                    let y = lane as u32 * 320;
+                    r.set_viewport(0., y as f32, 640., 320., 0., 1.);
+                    r.set_scissor_rect(0, y, 640, 320);
+                    layer.facing(probe(pair, owner, lane), &mut r);
+                }
+            }
         }
+    }
+}
+
+// Match projectFacing in facing.slang, with a separate viewport per lane.
+fn probe(pair: &FacingPair, owner: usize, lane: usize) -> FacingCapture {
+    let lateral = glam::Vec4::from_array(pair.lateral).truncate();
+    let center = glam::Vec4::from_array(pair.centers[lane]).truncate();
+    let row = |axis: Vec3, offset: f32| axis.extend(offset - axis.dot(center));
+    FacingCapture {
+        pair: owner,
+        lane,
+        view_projection: glam::Mat4::from_cols(
+            row(lateral.cross(Vec3::Y) * 0.4, 0.),
+            row(Vec3::Y * 0.8, 0.),
+            row(lateral * if lane == 0 { -0.25 } else { 0.25 }, 0.5),
+            glam::Vec4::W,
+        )
+        .transpose(),
     }
 }
 
@@ -251,5 +278,19 @@ impl Renderer {
                 assert_eq!(capture.color.texture().size(), size);
             }
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn flank_coordinates_match_atlas_depth() {
+    let pair = FacingPair {
+        centers: [[-2., 1., 0., 1.], [2., 1., 0., 1.]],
+        lateral: [1., 0., 0., 1.],
+        ..Default::default()
+    };
+    for (lane, x) in [(0, -1.), (1, 1.)] {
+        let clip = probe(&pair, 0, lane).view_projection * glam::vec4(x, 2.25, -2.5, 1.);
+        assert_eq!(clip, glam::vec4(-1., 1., 0.25, 1.));
     }
 }

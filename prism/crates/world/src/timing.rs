@@ -22,7 +22,8 @@ struct Pass {
 impl Timing {
     pub fn new(device: &Device) -> Self {
         // Primary, four observer lenses and one final strip composition.
-        const COUNT: u32 = 2 * (5 * 5 + 1);
+        // Leave room for the passes of host layers.
+        const COUNT: u32 = 2 * 128;
         let buffer = |usage| {
             device.create_buffer(&BufferDescriptor {
                 label: Some("Prism pass clock"),
@@ -95,37 +96,27 @@ impl Timing {
         self.passes.iter().map(|p| p.label)
     }
 
+    /// Microseconds per pass in submission order, NaN where Metal returned
+    /// an unusable pair. Passes can overlap on a tile-based GPU.
+    pub fn measure(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Vec<(&'static str, f64)>, Box<dyn std::error::Error>> {
+        Ok(self
+            .resolve(device, queue)?
+            .into_iter()
+            .map(|(pass, us)| (pass.label, us))
+            .collect())
+    }
+
     pub fn report(
         &mut self,
         device: &Device,
         queue: &Queue,
         frame: usize,
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let n = 2 * self.passes.len() as u32;
-        if n == 0 {
-            return Ok(());
-        }
-        // Let Metal finish writing the last fragment sample before resolving.
-        device.poll(PollType::wait_indefinitely())?;
-        let bytes = u64::from(n) * 8;
-        let mut encoder = device.create_command_encoder(&Default::default());
-        encoder.resolve_query_set(&self.queries, 0..n, &self.resolve, 0);
-        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, bytes);
-        queue.submit([encoder.finish()]);
-        let slice = self.read.slice(..bytes);
-        slice.map_async(MapMode::Read, |r| r.unwrap());
-        device.poll(PollType::wait_indefinitely())?;
-        let values = slice.get_mapped_range()?;
-        for (pass, pair) in self.passes.drain(..).zip(values.as_chunks::<16>().0.iter()) {
-            let start = u64::from_ne_bytes(pair[..8].try_into()?);
-            let end = u64::from_ne_bytes(pair[8..].try_into()?);
-            // Some Metal drivers return incomplete or inverted timestamps.
-            // Mark those as missing rather than a zero-cost pass.
-            let us = if start > 0 && end > start && end != u64::MAX {
-                (end - start) as f64 * queue.get_timestamp_period() as f64 / 1000.
-            } else {
-                f64::NAN
-            };
+        for (pass, us) in self.resolve(device, queue)? {
             let label = pass.label;
             if let Some(lens) = pass.lens {
                 println!("pass,{frame},{lens},{label},{us:.3}");
@@ -138,9 +129,45 @@ impl Timing {
                 pass.station.map_or_else(|| "-".into(), |id| id.to_string())
             );
         }
+        Ok(())
+    }
+
+    fn resolve(
+        &mut self,
+        device: &Device,
+        queue: &Queue,
+    ) -> Result<Vec<(Pass, f64)>, Box<dyn std::error::Error>> {
+        let n = 2 * self.passes.len() as u32;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        // Let Metal finish writing the last fragment sample before resolving.
+        device.poll(PollType::wait_indefinitely())?;
+        let bytes = u64::from(n) * 8;
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.resolve_query_set(&self.queries, 0..n, &self.resolve, 0);
+        encoder.copy_buffer_to_buffer(&self.resolve, 0, &self.read, 0, bytes);
+        queue.submit([encoder.finish()]);
+        let slice = self.read.slice(..bytes);
+        slice.map_async(MapMode::Read, |r| r.unwrap());
+        device.poll(PollType::wait_indefinitely())?;
+        let values = slice.get_mapped_range()?;
+        let mut out = Vec::with_capacity(self.passes.len());
+        for (pass, pair) in self.passes.drain(..).zip(values.as_chunks::<16>().0.iter()) {
+            let start = u64::from_ne_bytes(pair[..8].try_into()?);
+            let end = u64::from_ne_bytes(pair[8..].try_into()?);
+            // Some Metal drivers return incomplete or inverted timestamps.
+            // Mark those as missing rather than a zero-cost pass.
+            let us = if start > 0 && end > start && end != u64::MAX {
+                (end - start) as f64 * queue.get_timestamp_period() as f64 / 1000.
+            } else {
+                f64::NAN
+            };
+            out.push((pass, us));
+        }
         self.lens = None;
         drop(values);
         self.read.unmap();
-        Ok(())
+        Ok(out)
     }
 }

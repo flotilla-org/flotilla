@@ -89,7 +89,8 @@ impl Renderer {
             for capture in &mut self.extra_pairs {
                 capture.alternate.clear();
             }
-            let map = texture(d, MAP, MAP, DEPTH);
+            let side = self.map.texture().width();
+            let map = texture(d, side, side, DEPTH);
             let entries = bindings(
                 &self.frame,
                 &map,
@@ -254,7 +255,7 @@ impl Renderer {
     fn write_contacts(&mut self, d: &Device, q: &Queue, mesh: &Mesh) -> bool {
         let (grew, bytes) =
             super::receivers::update(d, q, &mut self.receivers, &mut self.contacts, mesh);
-        self.surface_start = self.contacts.len() - mesh.surface_contacts.len();
+        self.surface_start = 1 + mesh.assemblies.len();
         self.contact_traffic.updates += 1;
         self.contact_traffic.writes += u64::from(bytes != 0);
         self.contact_traffic.queued_bytes += bytes as u64;

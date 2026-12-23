@@ -1,5 +1,7 @@
 //! Camera-independent scene extraction. Metres, +Y up, +Z down the course.
 use glam::Vec3;
+mod material;
+pub use material::Material;
 #[cfg(feature = "equipment")]
 pub mod contact;
 #[repr(C)]
@@ -42,8 +44,25 @@ pub struct StripLight {
 }
 
 #[derive(Debug, PartialEq)]
+enum RigidSource {
+    Static(&'static Mesh),
+    Shared(std::sync::Arc<Mesh>),
+}
+
+impl std::ops::Deref for RigidSource {
+    type Target = Mesh;
+
+    fn deref(&self) -> &Mesh {
+        match self {
+            Self::Static(mesh) => mesh,
+            Self::Shared(mesh) => mesh,
+        }
+    }
+}
+
+#[derive(Debug, PartialEq)]
 struct Rigid {
-    source: &'static Mesh,
+    source: RigidSource,
     axes: glam::Mat3,
     origin: Vec3,
     world_space: bool,
@@ -58,6 +77,11 @@ pub enum Sky {
     Canyon = 1,
     Sea = 2,
     Alpine = 3,
+    /// Inside clear water whose undisturbed surface is y = 0. The sun is the
+    /// refracted direction. Stock surfaces lose light with depth and publish
+    /// inverse clip W in alpha. A [Layer] adds the scattering between them
+    /// and the lens.
+    Submerged = 4,
 }
 
 /// A ground occluder and rear light source. Independent of reflection cameras.
@@ -277,7 +301,10 @@ impl Mesh {
                     return false;
                 };
                 let tag = a.position[3];
-                if !(tag == 24. || tag == 25.) || b.position[3] != tag || c.position[3] != tag {
+                if !(tag == Material::Soil.tag() || tag == Material::Rock.tag())
+                    || b.position[3] != tag
+                    || c.position[3] != tag
+                {
                     return false;
                 }
                 let normals = [a, b, c].map(|v| Vec3::from_slice(&v.normal));
@@ -309,6 +336,22 @@ impl Mesh {
 
     /// Place a reusable opaque and glazed model directly in world coordinates.
     pub fn place_rigid(&mut self, source: &'static Mesh, origin: Vec3, axes: glam::Mat3) {
+        self.place(RigidSource::Static(source), origin, axes);
+    }
+
+    /// Place a runtime model. Clones of one Arc share a GPU upload per
+    /// renderer. The renderer releases it on preparation after the last
+    /// owner drops the model. Use a new allocation for changed geometry.
+    pub fn place_shared_rigid(
+        &mut self,
+        source: std::sync::Arc<Mesh>,
+        origin: Vec3,
+        axes: glam::Mat3,
+    ) {
+        self.place(RigidSource::Shared(source), origin, axes);
+    }
+
+    fn place(&mut self, source: RigidSource, origin: Vec3, axes: glam::Mat3) {
         self.rigid.push(Rigid {
             source,
             origin,
@@ -370,7 +413,12 @@ impl Mesh {
             let (shape, material) = deformation::Deformation::decode(a.position[3]);
             shape.apply(&mut p, &mut n, part.axes.x_axis, a.position[0]);
             let p = part.origin + p;
-            let kind = material + if part.world_space { 32. } else { 0. };
+            let kind = material
+                + if part.world_space {
+                    material::WORLD_OFFSET
+                } else {
+                    0.
+                };
             Vertex {
                 position: p.extend(kind).to_array(),
                 normal: n.extend(a.normal[3]).to_array(),
@@ -387,7 +435,14 @@ impl Mesh {
     /// Set the same material at every vertex of a display triangle.
     #[cfg(feature = "surface-map")]
     pub fn display_vertex(&mut self, position: Vec3, normal: Vec3, uv: [f32; 2]) -> u32 {
-        self.vertex(position, normal, Vec3::new(uv[0], uv[1], 0.), 0.5, 0., 30.)
+        self.vertex(
+            position,
+            normal,
+            Vec3::new(uv[0], uv[1], 0.),
+            0.5,
+            0.,
+            material::DISPLAY,
+        )
     }
 
     pub fn vertex(
@@ -399,13 +454,11 @@ impl Mesh {
         emission: f32,
         kind: f32,
     ) -> u32 {
-        let i = self.vertices.len() as u32;
-        self.vertices.push(Vertex {
+        self.push_vertex(Vertex {
             position: p.extend(kind).to_array(),
             normal: n.extend(rough).to_array(),
             color: c.extend(emission).to_array(),
-        });
-        i
+        })
     }
 }
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -466,11 +519,11 @@ impl Study {
             0.25 * tilt + 0.23
         };
         camera.fov_y = 2. * (aspect.min(9. / 16.).recip() / 3.85).atan();
-        let scale = glam::Mat4::from_scale(Vec3::new(aspect, 1., 1.));
-        scale.inverse() * glam::Mat4::from_rotation_z(-roll) * scale * camera.matrix(aspect)
+        camera.matrix_with_roll(aspect, roll)
     }
 }
 
+pub mod gpu;
 pub mod meter;
 #[cfg(feature = "soundstage")]
 pub mod observatory;
@@ -478,21 +531,29 @@ pub mod observatory;
 mod support;
 #[cfg(test)]
 use support::block_on;
+mod hdr;
+pub use hdr::{HdrOptics, HdrSettings};
 mod livery;
 #[cfg(all(test, feature = "performance"))]
 mod optics;
 mod rail;
 pub use livery::{Grade, Livery, Panel};
+mod medium;
+pub use medium::MediumProfile;
 mod options;
-pub use options::{GeometryPolicy, MeterScope, RendererOptions, RendererStartup};
+pub use options::{GeometryPolicy, LightColors, MeterScope, RendererOptions, RendererStartup};
 pub use render::{DepthPolicy, SurfaceRequirements};
 mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;
-pub use rail::{Course, Matter, ShellAnchor, TILE_BYTES};
+pub use rail::{Course, Matter, RailLayer, ShellAnchor, TILE_BYTES};
 pub use render::{
     Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish,
     ViewRole,
+};
+pub use render::{
+    FacingCapture, GravelLayer, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts,
+    Lens, PlanarCapture, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
 };
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
@@ -500,6 +561,7 @@ pub use render::{
 pub struct Sun {
     pub bend: Bend,
     pub shaft: [f32; 4],
+    /// Unit vector from the scene toward the sun, including directly above or below.
     pub direction: Vec3,
     pub time: f32,
     pub speed: f32,
@@ -530,31 +592,142 @@ mod bend;
 mod route;
 pub use bend::Bend;
 
-impl Camera {
-    pub fn matrix(self, aspect: f32) -> glam::Mat4 {
-        prism_core::camera::Space::Left.matrix(
-            self.eye,
-            self.target,
-            self.fov_y,
-            aspect,
-            [0.04, 180.],
-        )
+// Rotate in pixel coordinates about the optical centre. Leave zero roll
+// untouched, including the exact forward and reverse depth cache keys.
+fn roll_projection(view: glam::Mat4, aspect: f32, roll: f32) -> glam::Mat4 {
+    if roll == 0. || !roll.is_finite() {
+        return view;
     }
+    let scale = glam::Mat4::from_scale(Vec3::new(aspect, 1., 1.));
+    scale.inverse() * glam::Mat4::from_rotation_z(-roll) * scale * view
+}
+
+/// Finite clipping distances along the camera axis, in metres. Assign a
+/// range to a slot of [`Renderer::clip`] and use it for that shot's picks.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ClipRange {
+    near: f32,
+    far: f32,
+}
+
+impl Default for ClipRange {
+    fn default() -> Self {
+        Self {
+            near: 0.04,
+            far: 180.,
+        }
+    }
+}
+
+impl ClipRange {
+    /// Both planes must be positive, ordered and representable in the
+    /// single-precision perspective transform.
+    pub fn new(near: f32, far: f32) -> Option<Self> {
+        if !(near > 0. && far > near && far.is_finite()) {
+            return None;
+        }
+        let scale = (far - near).recip();
+        let offset = near * far * scale;
+        (offset > 0. && offset.is_finite() && far * scale > 1.).then_some(Self { near, far })
+    }
+
+    /// World to clip space, with clockwise roll in radians. Swap the
+    /// planes before projection to preserve reversed depth precision.
+    pub fn matrix(self, camera: Camera, aspect: f32, roll: f32, reversed: bool) -> glam::Mat4 {
+        let planes = if reversed {
+            [self.far, self.near]
+        } else {
+            [self.near, self.far]
+        };
+        let view = prism_core::camera::Space::Left.matrix(
+            camera.eye,
+            camera.target,
+            camera.fov_y,
+            aspect,
+            planes,
+        );
+        roll_projection(view, aspect, roll)
+    }
+
+    /// Pick the visible portion of the course at normalized screen UV.
+    /// Both depth conventions use the same ray and axial distances.
+    pub fn course_hit(
+        self,
+        camera: Camera,
+        aspect: f32,
+        [u, v]: [f32; 2],
+        bend: Bend,
+        roll: f32,
+    ) -> Option<[f32; 2]> {
+        // Construct a unit-depth ray in eye space. Subtracting the eye
+        // after unprojection loses precision for distant cameras.
+        let uv = Vec3::new(2. * u - 1., 1. - 2. * v, 1.);
+        let local = roll_projection(glam::Mat4::IDENTITY, aspect, -roll).transform_vector3(uv);
+        let h = (camera.fov_y * 0.5).tan();
+        let view = prism_core::camera::Space::Left.view(camera.eye, camera.target);
+        let ray = glam::Mat3::from_mat4(view).transpose() * (local * Vec3::new(aspect * h, h, 1.));
+        camera.course_intersection(ray, bend, Some(self))
+    }
+}
+
+impl Camera {
+    /// Screen length of a camera-parallel segment centred at a world point.
+    /// Useful for detail selection. A centre behind the eye returns zero.
+    /// This is not a visibility test for the object's bounding volume.
+    pub fn projected_span(self, center: Vec3, metres: f32, height: u32) -> f32 {
+        let depth = (center - self.eye).dot((self.target - self.eye).normalize_or_zero());
+        if depth <= 0. {
+            return 0.;
+        }
+        metres.abs() * height as f32 / (2. * depth * (self.fov_y * 0.5).tan())
+    }
+
+    pub fn matrix(self, aspect: f32) -> glam::Mat4 {
+        ClipRange::default().matrix(self, aspect, 0., false)
+    }
+    /// Forward projection with clockwise image rotation in radians.
+    pub fn matrix_with_roll(self, aspect: f32, roll: f32) -> glam::Mat4 {
+        roll_projection(self.matrix(aspect), aspect, roll)
+    }
+
     /// Intersect a normalized screen point with the undisturbed pool.
     pub fn water_hit(self, aspect: f32, [u, v]: [f32; 2]) -> Option<[f32; 2]> {
         self.course_hit(aspect, [u, v], Bend::default())
     }
 
-    pub fn course_hit(self, aspect: f32, [u, v]: [f32; 2], bend: Bend) -> Option<[f32; 2]> {
-        let p =
-            self.matrix(aspect)
-                .inverse()
-                .project_point3(Vec3::new(2. * u - 1., 1. - 2. * v, 0.5));
-        let ray = p - self.eye;
+    pub fn course_hit(self, aspect: f32, point: [f32; 2], bend: Bend) -> Option<[f32; 2]> {
+        self.course_hit_with_roll(aspect, point, bend, 0.)
+    }
+
+    /// Pick through the same roll as the corresponding renderer slot.
+    pub fn course_hit_with_roll(
+        self,
+        aspect: f32,
+        [u, v]: [f32; 2],
+        bend: Bend,
+        roll: f32,
+    ) -> Option<[f32; 2]> {
+        let p = self
+            .matrix_with_roll(aspect, roll)
+            .inverse()
+            .project_point3(Vec3::new(2. * u - 1., 1. - 2. * v, 0.5));
+        self.course_intersection(p - self.eye, bend, None)
+    }
+
+    fn course_intersection(
+        self,
+        ray: Vec3,
+        bend: Bend,
+        range: Option<ClipRange>,
+    ) -> Option<[f32; 2]> {
         if ray.y >= 0. {
             return None;
         }
-        let hit = bend.inverse(self.eye - ray * (self.eye.y / ray.y));
+        let t = -self.eye.y / ray.y;
+        if range.is_some_and(|r| !(r.near..=r.far).contains(&t)) {
+            return None;
+        }
+        let hit = bend.inverse(self.eye + ray * t);
         (hit.x.abs() <= 6. && (-12.0..=39.).contains(&hit.z)).then_some([hit.x, hit.z])
     }
 }

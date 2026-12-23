@@ -67,6 +67,14 @@ pub(super) struct Mounted {
 }
 
 impl Mounted {
+    pub(super) fn matches_source(&self, source: &Arc<Mesh>) -> bool {
+        Arc::ptr_eq(&self.model.geometry.source, source)
+    }
+
+    pub(super) fn unchanged_placement(&self, assembly: &crate::Assembly) -> bool {
+        self.origin == assembly.translation && self.matches_source(&assembly.source)
+    }
+
     pub(super) fn uses_water(&self) -> bool {
         self.model.geometry.water
     }
@@ -135,7 +143,7 @@ impl Renderer {
         for (i, pose) in mesh.assemblies.iter().enumerate() {
             // Common case is already ordered. Reuse an unused slot after a
             // reorder, including for repeated instances of the same source.
-            let matches = |m: &Mounted| Arc::ptr_eq(&m.model.geometry.source, &pose.source);
+            let matches = |m: &Mounted| m.matches_source(&pose.source);
             if let Some(next) = self.assemblies[i..].iter().position(matches) {
                 if next != 0 {
                     self.assemblies.swap(i, i + next);

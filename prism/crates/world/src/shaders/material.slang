@@ -1,0 +1,19 @@
+// Generated from material.rs by materials.py. Run compile.sh.
+static const float WorldOffset = 32.;
+static const float MatOpaque = 0.;
+static const float MatWater = 1.;
+static const float MatDroplet = 2.;
+static const float MatMetal = 3.;
+static const float MatTrackside = 5.;
+static const float MatFoam = 6.;
+static const float MatRibbed = 7.;
+static const float MatFibreBase = 8.;
+static const float MatStrand = 9.;
+static const float MatEnamel = 20.;
+static const float MatWindow = 21.;
+static const float MatWheelHousing = 23.;
+static const float MatSoil = 24.;
+static const float MatRock = 25.;
+static const float MatPanel = 10.;
+static const float MatPlate = 15.;
+static const float MatDisplay = 30.;

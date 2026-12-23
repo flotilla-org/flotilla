@@ -33,7 +33,7 @@ pub(super) fn exhaust(m: &mut Model, p: Vec3, i: usize) {
         ],
     );
     for n in 0..24 {
-        let (s, c) = (TAU * n as f32 / 24.).sin_cos();
+        let (s, c) = surface::sin_cos(TAU * n as f32 / 24.);
         let radial = v(c, s, 0.);
         let root = p + radial * 0.066;
         m.blade(
@@ -57,7 +57,7 @@ pub(super) fn rear_aero(m: &mut Model, side: usize, trim: Finish) {
             let p = v(x, y, -2.069);
             let ring = |r| {
                 std::array::from_fn::<_, 6, _>(|i| {
-                    let (s, c) = (TAU * i as f32 / 6.).sin_cos();
+                    let (s, c) = surface::sin_cos(TAU * i as f32 / 6.);
                     p + v(s, c, 0.) * r
                 })
             };

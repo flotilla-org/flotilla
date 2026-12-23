@@ -1,6 +1,7 @@
 use crate::{Camera, Mesh, Vertex};
 mod topology;
 use glam::{camera::lh, Vec3};
+use prism_core::camera::Space;
 use wgpu::*;
 
 const HDR: TextureFormat = TextureFormat::Rgba16Float;
@@ -12,6 +13,11 @@ const AA: u32 = if cfg!(all(target_arch = "wasm32", feature = "single-sample")) 
 };
 const MAP: u32 = 2048;
 const DEPTH: TextureFormat = TextureFormat::Depth32Float;
+
+fn stock_shadow(center: Vec3, sun: Vec3) -> glam::Mat4 {
+    lh::proj::directx::orthographic(-22., 22., -15., 15., 1., 85.)
+        * Space::Left.view(center + sun * 42., center)
+}
 
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 #[repr(C)]
@@ -31,6 +37,7 @@ struct Frame {
     eye: [f32; 4],
     sun: [f32; 4],
     motion: [f32; 4],
+    light_colors: [[f32; 4]; 4],
     patch: [f32; 4],
     optics: [f32; 4],
     shaft: [f32; 4],
@@ -48,6 +55,7 @@ struct Frame {
     grade: [f32; 4],
     equipment_finish: [f32; 4],
     water_plane: [f32; 4],
+    downwelling: [f32; 4],
 }
 
 #[cfg(feature = "water")]
@@ -61,7 +69,14 @@ struct FluidPasses {
 }
 
 mod grit;
+pub use grit::GravelLayer;
+mod axial;
 mod lake;
+mod layer;
+pub use layer::{
+    FacingCapture, Layer, LayerEncoder, LayerFormats, LayerGeneration, LayerLayouts, Lens,
+    PlanarCapture, SampleInputs, ShadowVolume, Solid, WorldSamples, LAYER_FORMATS,
+};
 // Both direct and reconstructed shading must use the same light bindings.
 macro_rules! world_shader {
     ($prefix:literal) => {{
@@ -292,6 +307,7 @@ impl StaticGeometry {
 }
 #[derive(Clone, Copy)]
 struct Prepared {
+    shadow: Option<ShadowVolume>,
     shallow: Option<crate::ShallowWater>,
     scene_lighting: SceneLighting,
     rings: [[f32; 4]; 4],
@@ -429,19 +445,28 @@ pub struct ViewFinish {
 }
 
 struct Resolve {
+    layer_camera: Option<Camera>,
     lighting: Frame,
     station: Option<u32>,
     coverage: [u32; 4],
 }
 
 impl Resolve {
-    fn new(mut lighting: Frame, station: Option<u32>, coverage: [u32; 4]) -> Self {
-        // Only develop() and reveal() consume these. The uploaded frame keeps
-        // the actual values, including on a cache hit.
-        lighting.grade = [0.; 4];
-        lighting.aperture = [0.; 4];
-        lighting.crop = [0.; 4];
+    fn new(
+        mut lighting: Frame,
+        station: Option<u32>,
+        coverage: [u32; 4],
+        layer_camera: Option<Camera>,
+    ) -> Self {
+        // Stock geometry ignores these develop controls. A host shader can
+        // read the entire frame and filter beyond the stock bloom margin.
+        if layer_camera.is_none() {
+            lighting.grade = [0.; 4];
+            lighting.aperture = [0.; 4];
+            lighting.crop = [0.; 4];
+        }
         Self {
+            layer_camera,
             lighting,
             station,
             coverage,
@@ -453,12 +478,14 @@ impl Resolve {
         let [a, b, u, v] = next.coverage;
         // Velocity-dependent taps can reach beyond the usual bloom margin.
         let covered = self.coverage == next.coverage
-            || (next.lighting.motion[1] == 0.
+            || (next.layer_camera.is_none()
+                && next.lighting.motion[1] == 0.
                 && x <= a
                 && y <= b
                 && x + w >= a + u
                 && y + h >= b + v);
         covered
+            && self.layer_camera == next.layer_camera
             && self.station == next.station
             && bytemuck::bytes_of(&self.lighting) == bytemuck::bytes_of(&next.lighting)
     }
@@ -482,13 +509,23 @@ pub struct Renderer {
     topology_limit: usize,
     depth: depth::Policy,
     trace_depth: [bool; 2],
-    grit: Option<grit::Grit>,
+    builtins: layer::Builtins,
     lake: Option<lake::Lake>,
     surfels: Option<surfel::Resolver>,
     /// First and second shots, independent of observer submission order.
     pub finishes: [ViewFinish; 2],
+    /// Clockwise image rotation in radians by composition slot. Single
+    /// views use slot zero. Non-finite values leave the shot unchanged.
+    pub roll: [f32; 2],
+    /// World clip planes by composition slot, like [`Self::roll`]. None
+    /// preserves 0.04–180 m forward and 0.04–infinity reversed. Authored
+    /// study and shell cameras keep their own projection.
+    pub clip: [Option<crate::ClipRange>; 2],
     livery: crate::Livery,
     grade: crate::Grade,
+    /// Stock material lighting, included in each held view's HDR cache key.
+    pub light_colors: crate::LightColors,
+    medium: crate::MediumProfile,
     pub panels: [Option<crate::Panel>; 2],
     pub grading: Option<[f32; 4]>,
     pub equipment_finish: [f32; 4],
@@ -497,6 +534,7 @@ pub struct Renderer {
     lens_upload: Buffer,
     lens_offset: u64,
     prepare_count: u64,
+    shadow_passes: u64,
     dynamic_mesh_bytes: u64,
     assembly_upload_bytes: u64,
     assembly_pool: Option<AssemblyPool>,
@@ -507,6 +545,11 @@ pub struct Renderer {
     first_lens_pending: bool,
     prepared: Option<Prepared>,
     audience: Option<Views>,
+    layer_groups: Option<layer::Groups>,
+    axial: Option<axial::Projector>,
+    layer_cache: layer::Cache,
+    dither: bool,
+    host_halo: bool,
     composite: Option<composite::Composite>,
     water_filter: bool,
     contour: bool,
@@ -534,7 +577,6 @@ pub struct Renderer {
     resolved_reuses: u64,
     #[cfg(test)]
     force_fresh: bool,
-    rails: [Option<crate::rail::Rail>; 2],
     offsets: Buffer,
     parts: Parts,
     pair: crate::FacingPair,
@@ -582,8 +624,12 @@ struct Views {
     // A second lens needs only its resolved colour. All scratch attachments
     // remain shared, including multisample colour, depth and water targets.
     spare: Option<Box<OpticalImage>>,
+    // Layers that resolve alternate between the lit image and this one.
+    layered: Option<Box<OpticalImage>>,
     evicted: Option<Resolve>,
     water: Option<WaterTargets>,
+    axial: Option<axial::Field>,
+    retain_samples: SampleInputs,
     ms_depth: TextureView,
     ms_color: Option<TextureView>,
 }
@@ -677,8 +723,11 @@ impl Views {
         Self {
             image: Box::new(OpticalImage::new(d, w, h, finish, reveal)),
             spare: None,
+            layered: None,
             evicted: None,
             water: None,
+            axial: None,
+            retain_samples: SampleInputs::default(),
             ms_depth: attachment(d, w, h, DEPTH, AA),
             ms_color: (AA > 1).then(|| attachment(d, w, h, HDR, AA)),
         }
@@ -775,6 +824,16 @@ impl Renderer {
         self.adaptive.is_some()
     }
 
+    /// Reserve time already spent outside this observer group's GPU interval.
+    /// Set the total non-overlapping cost after composing and before sealing.
+    /// It travels with this sample, defaults to zero on each new group, and
+    /// affects resolution only. The GPU reading remains the raw pass interval.
+    pub fn set_external_work(&mut self, elapsed: std::time::Duration) {
+        if let Some(adaptive) = &mut self.adaptive {
+            adaptive.set_external(elapsed);
+        }
+    }
+
     /// Tag this group before sealing. Return the origin of the latest result.
     pub fn tag_budget(&mut self, draw: u64) -> u64 {
         self.adaptive.as_mut().map_or(0, |a| a.tag(draw))
@@ -792,6 +851,15 @@ impl Renderer {
     /// scale in eighths last. Repeated observations may share a sample.
     pub fn budget_reading(&self) -> Option<(u64, f32, u32)> {
         self.adaptive.as_ref()?.reading()
+    }
+
+    /// Stock submerged materials and host layers share this optical profile.
+    /// Changes may affect a resolve even when attenuation stays constant.
+    pub fn set_medium(&mut self, medium: crate::MediumProfile) {
+        if self.medium != medium {
+            self.medium = medium;
+            self.invalidate_resolves();
+        }
     }
 
     fn invalidate_resolves(&mut self) {
@@ -817,27 +885,7 @@ impl Renderer {
     ) -> bool {
         self.invalidate_resolves();
         self.shadows.invalidate();
-        if banks[0].is_none()
-            || banks
-                .iter()
-                .flatten()
-                .any(|(m, _, _)| m.bins.len() != crate::TILE_BYTES)
-        {
-            self.rails = [None, None];
-            return false;
-        }
-        for (slot, source) in self.rails.iter_mut().zip(banks) {
-            if let Some((m, sec, scale)) = source {
-                if slot.as_ref().is_some_and(|r| r.course != course) {
-                    *slot = None;
-                }
-                slot.get_or_insert_with(|| crate::rail::Rail::new(d, course, &self.frame))
-                    .update(q, e, m, sec, scale, offset);
-            } else {
-                *slot = None;
-            }
-        }
-        true
+        self.builtins.rails.update(d, q, e, course, offset, banks)
     }
     /// Compile reconstruction on the existing pipeline worker when a scene
     /// expects discs. Visibility buffers still wait for a real lens and extent.
@@ -956,7 +1004,11 @@ impl Renderer {
             size_of::<Frame>() as u64,
             BufferUsages::UNIFORM | BufferUsages::STORAGE | BufferUsages::COPY_SRC,
         );
-        let map = texture(device, MAP, MAP, DEPTH);
+        let side = options
+            .shadow_size
+            .unwrap_or(MAP)
+            .clamp(1, device.limits().max_texture_dimension_2d);
+        let map = texture(device, side, side, DEPTH);
         let sampler = device.create_sampler(&SamplerDescriptor {
             compare: Some(CompareFunction::LessEqual),
             mag_filter: FilterMode::Linear,
@@ -1085,8 +1137,12 @@ impl Renderer {
             #[cfg(feature = "pass-timing")]
             timing: None,
             finishes: Default::default(),
+            roll: [0.; 2],
+            clip: [None; 2],
             livery: options.livery,
             grade: options.grade,
+            light_colors: options.light_colors,
+            medium: Default::default(),
             panels: [None; 2],
             grading: None,
             equipment_finish: [0.; 4],
@@ -1098,11 +1154,12 @@ impl Renderer {
             ),
             lens_offset: 0,
             prepare_count: 0,
+            shadow_passes: 0,
             dynamic_mesh_bytes: 0,
             assembly_upload_bytes: 0,
             assembly_pool: None,
             assembly_pool_hits: 0,
-            grit: None,
+            builtins: Default::default(),
             lake: None,
             surfels: None,
             vertex_count: 0,
@@ -1120,6 +1177,11 @@ impl Renderer {
             first_lens_pending: false,
             prepared: None,
             audience: None,
+            layer_groups: None,
+            axial: None,
+            layer_cache: layer::Cache::default(),
+            dither: options.dither,
+            host_halo: options.host_halo,
             views: Views::new(device, 1, 1, &finish, &reveal),
             dry_inputs: WaterTargets::dry(device, &surface),
             guide: factory.make("projectWorld", Some("guide"), true, &bindings[..1], AA, HDR),
@@ -1227,7 +1289,6 @@ impl Renderer {
             #[cfg(test)]
             force_fresh: false,
             // Instance zero is the world origin. wgpu initializes it to zero.
-            rails: [None, None],
             offsets: buffer(device, parts::STRIDE, BufferUsages::VERTEX),
             parts: Parts::default(),
             pair: Default::default(),
@@ -1324,6 +1385,25 @@ impl Renderer {
         layout: Composition,
         role: ViewRole,
     ) -> bool {
+        self.compose_layered(d, q, e, target, size, update, layout, role, &mut [])
+    }
+
+    /// [Self::compose_for] with host passes inside every lens. The host owns
+    /// the layers and their state. Reuse requires [Layer::generation] from
+    /// every layer, in the same order, on a matching held lens.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compose_layered(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        target: &TextureView,
+        size: [u32; 2],
+        update: Option<(&Mesh, crate::Sun)>,
+        layout: Composition,
+        role: ViewRole,
+        layers: &mut [&mut dyn Layer],
+    ) -> bool {
         if size.contains(&0) {
             return false;
         }
@@ -1340,39 +1420,26 @@ impl Renderer {
             if let Some(adaptive) = &mut self.adaptive {
                 adaptive.begin(d, e);
             }
-            // Build once before any observer reads the snapshot. Include
-            // compute in the same query interval as its consuming passes.
-            if let Some(grit) = self.grit.as_ref().filter(|g| g.count > 0) {
-                let writes = self
-                    .adaptive
-                    .as_mut()
-                    .and_then(|a| a.mark("Prism gravel", false))
-                    .map(|w| ComputePassTimestampWrites {
-                        query_set: w.query_set,
-                        beginning_of_pass_write_index: w.beginning_of_pass_write_index,
-                        end_of_pass_write_index: w.end_of_pass_write_index,
-                    });
-                grit.construct(e, writes);
+            let mut commands = LayerEncoder {
+                encoder: e,
+                opening: self.adaptive.as_mut(),
+                secondary: false,
+                #[cfg(feature = "pass-timing")]
+                timing: self.timing.as_mut(),
+            };
+            for layer in self.builtins.active() {
+                layer.snapshot(q, &mut commands);
+            }
+            for layer in layers.iter_mut() {
+                layer.snapshot(q, &mut commands);
             }
         } else if let Some(adaptive) = &mut self.adaptive {
             adaptive.begin_held(d, e);
         }
         match layout {
             Composition::Single { camera, original } => self.encode(
-                d,
-                q,
-                e,
-                target,
-                size,
-                frame,
-                camera,
-                original,
-                self.finishes[0],
-                role,
-                secondary,
-                None,
-                None,
-                None,
+                d, q, e, target, size, frame, camera, original, 0, role, secondary, None, None,
+                None, layers,
             ),
             Composition::Reveal {
                 cameras,
@@ -1391,7 +1458,7 @@ impl Renderer {
                         frame,
                         cameras[0],
                         false,
-                        self.finishes[0],
+                        0,
                         role,
                         secondary,
                         None,
@@ -1401,6 +1468,7 @@ impl Renderer {
                             incoming: false,
                         }),
                         None,
+                        layers,
                     );
                 }
                 if arriving {
@@ -1413,7 +1481,7 @@ impl Renderer {
                         frame,
                         cameras[1],
                         false,
-                        self.finishes[1],
+                        1,
                         role,
                         secondary,
                         None,
@@ -1423,6 +1491,7 @@ impl Renderer {
                             incoming: true,
                         }),
                         anchor,
+                        layers,
                     );
                 }
             }
@@ -1452,12 +1521,13 @@ impl Renderer {
                         frame,
                         camera,
                         false,
-                        self.finishes[i],
+                        i,
                         role,
                         secondary,
                         Some((origin, span)),
                         None,
                         None,
+                        layers,
                     );
                 }
             }
@@ -1467,6 +1537,11 @@ impl Renderer {
 
     pub fn prepare_count(&self) -> u64 {
         self.prepare_count
+    }
+
+    /// Number of sun maps encoded, including alternate stations.
+    pub fn shadow_passes(&self) -> u64 {
+        self.shadow_passes
     }
 
     #[cfg(feature = "equipment")]
@@ -1487,6 +1562,19 @@ impl Renderer {
         e: &mut CommandEncoder,
         mesh: &Mesh,
         lighting: crate::Sun,
+    ) {
+        self.prepare_with_shadow(d, q, e, mesh, lighting, None);
+    }
+
+    /// One light volume applies to all observers of this snapshot.
+    pub fn prepare_with_shadow(
+        &mut self,
+        d: &Device,
+        q: &Queue,
+        e: &mut CommandEncoder,
+        mesh: &Mesh,
+        lighting: crate::Sun,
+        shadow: Option<ShadowVolume>,
     ) {
         self.lens_offset = 0;
         self.rigid_active = false;
@@ -1510,10 +1598,7 @@ impl Renderer {
         if let Some(s) = &mut self.surfels {
             s.prepare(d, q, mesh, bank);
         }
-        if !mesh.gravel.anchors.is_empty() || self.grit.is_some() {
-            let grit = self.grit.get_or_insert_with(|| grit::Grit::new(d, q));
-            grit.prepare(q, &mesh.gravel);
-        }
+        self.builtins.prepare(d, q, mesh);
         if let Some(state) = &mesh.lake {
             if self
                 .lake
@@ -1621,6 +1706,7 @@ impl Renderer {
         self.prepare_lighting(d, q, mesh);
         self.prepare_pairs(d, q, mesh);
         let frame = Prepared {
+            shadow,
             shallow: mesh.shallow,
             scene_lighting: SceneLighting {
                 strips: mesh.lights.len() as u32,
@@ -1643,6 +1729,17 @@ impl Renderer {
         self.shadows.invalidate();
         self.prepared = Some(frame);
         self.first_lens_pending = true;
+    }
+
+    /// Replace visible rigid models without touching the prepared shadow
+    /// or facing atlas. Keep poses, material classes and conservative bounds.
+    pub fn select_rigid_detail(&mut self, d: &Device, mesh: &Mesh) {
+        assert!(
+            self.prepared.is_some(),
+            "prepare before changing rigid detail"
+        );
+        self.parts.select_detail(d, mesh);
+        self.invalidate_resolves();
     }
 
     /// Encode in-place deformation before any lens is submitted. Use the same
@@ -1717,6 +1814,7 @@ impl Renderer {
     pub fn release_audience(&mut self) {
         self.shadows.release();
         self.views.spare = None;
+        self.views.layered = None;
         self.views.evicted = None;
         self.audience = None;
     }
@@ -1756,12 +1854,13 @@ impl Renderer {
         frame: Prepared,
         camera: Camera,
         original: bool,
-        finish: ViewFinish,
+        slot: usize,
         role: ViewRole,
         secondary: bool,
         viewport: Option<([u32; 2], [u32; 2])>,
         aperture: Option<Mask>,
         anchor: Option<crate::ShellAnchor>,
+        layers: &mut [&mut dyn Layer],
     ) {
         // Keep the projection fixed as the seam travels. Read a centred
         // pixel-aligned window from the existing lens, including for odd sizes.
@@ -1775,6 +1874,7 @@ impl Renderer {
         let continuation = aperture.is_some_and(|m| m.incoming)
             || viewport.is_some_and(|(origin, _)| origin != [0, 0]);
         let Prepared {
+            shadow,
             shallow,
             scene_lighting,
             rings,
@@ -1800,7 +1900,11 @@ impl Renderer {
         } else {
             None
         };
-        let cacheable = study.is_none() && anchor.is_none();
+        if self.layer_cache.update(layers) {
+            self.invalidate_resolves();
+            self.shadows.invalidate();
+        }
+        let cacheable = study.is_none() && anchor.is_none() && self.layer_cache.cacheable();
         #[cfg(test)]
         let cacheable = cacheable && !self.force_fresh;
         let output = [w, h];
@@ -1834,19 +1938,27 @@ impl Renderer {
         {
             eprintln!("Prism lens {role:?} {w}x{h} reversed={reverse} secondary={secondary}");
         }
-        let view = match study {
-            _ if reverse => depth::projection(camera, aspect),
-            Some(study) if original => study.projection(camera, aspect),
-            _ => camera.matrix(aspect),
+        let roll = self.roll[slot];
+        let view = match (study, anchor, self.clip[slot]) {
+            (None, None, Some(range)) => range.matrix(camera, aspect, roll, reverse),
+            (Some(study), _, _) if original => {
+                crate::roll_projection(study.projection(camera, aspect), aspect, roll)
+            }
+            _ if reverse => crate::roll_projection(depth::projection(camera, aspect), aspect, roll),
+            _ => camera.matrix_with_roll(aspect, roll),
         };
+        let finish = self.finishes[slot];
         let sun = lighting.direction;
         let center = if lighting.shaft[3] > 0. {
             Vec3::from_slice(&lighting.shaft)
         } else {
             Vec3::new(0., 2., 13.)
         };
-        let light = lh::proj::directx::orthographic(-22., 22., -15., 15., 1., 85.)
-            * lh::view::look_at_mat4(center + sun * 42., center, Vec3::Y);
+        let shadow_size = self.map.texture().width();
+        let light = shadow.map_or_else(
+            || stock_shadow(center, sun),
+            |volume| volume.matrix(sun, shadow_size),
+        );
         let [a, b] = self.livery.panels();
         let panels = [
             finish.panels[0].or(self.panels[0]).or(a),
@@ -1861,7 +1973,11 @@ impl Renderer {
             self.lens_upload = buffer(d, self.lens_upload.size(), BufferUsages::COPY_SRC);
             self.lens_offset = 0;
         }
+        let colors = self.light_colors;
         let mut uniform = Frame {
+            downwelling: self.medium.rows()[0],
+            light_colors: [colors.direct, colors.ground, colors.sky, colors.rim]
+                .map(|[r, g, b]| [r, g, b, 0.]),
             water_plane: shallow.map_or([0.; 4], |p| [p.level, p.crest, 1., 0.]),
             scene_lighting,
             rings,
@@ -1899,9 +2015,11 @@ impl Renderer {
             light: light.to_cols_array_2d(),
             eye: camera.eye.extend(self.srgb as u8 as f32).to_array(),
             motion: [lighting.time, lighting.speed, 1. / w as f32, 1. / h as f32],
-            sun: sun.extend(1. / MAP as f32).to_array(),
+            sun: sun.extend(1. / shadow_size as f32).to_array(),
         };
         uniform.detail[0][2] = u8::from(self.water_filter) as f32;
+        uniform.detail[1][2] = u8::from(self.dither) as f32;
+        uniform.detail[1][3] = u8::from(self.host_halo) as f32;
         uniform.detail[0][3] = u8::from(self.contour && study.is_none()) as f32;
         if anchor.is_some() {
             // Rail aiming runs on the GPU and may change the lens uniform.
@@ -1928,6 +2046,62 @@ impl Renderer {
                 )
             });
         }
+        let mut retain = SampleInputs::default();
+        let mut axial = false;
+        let mut resolving = 0;
+        let mut display_linear = false;
+        for layer in layers.iter().filter(|l| l.resolves()) {
+            resolving += 1;
+            display_linear = layer.display_linear_output();
+            axial |= layer.axial_depth();
+            if AA > 1 {
+                let inputs = layer.sample_inputs();
+                retain.color |= inputs.color;
+                retain.depth |= inputs.depth;
+            }
+        }
+        if display_linear {
+            // Part of the lens cache key, including deferred and masked views.
+            uniform.optics[1] = 2.;
+        }
+        let attachment_usage = |store| {
+            if store {
+                TextureUsages::TEXTURE_BINDING
+            } else {
+                TextureUsages::TRANSIENT_ATTACHMENT
+            }
+        };
+        retain.depth |= axial;
+        if retain.depth != v.retain_samples.depth {
+            v.ms_depth = target_view(d, w, h, DEPTH, AA, attachment_usage(retain.depth));
+        }
+        if retain.color != v.retain_samples.color {
+            v.ms_color = Some(target_view(
+                d,
+                w,
+                h,
+                HDR,
+                AA,
+                attachment_usage(retain.color),
+            ));
+        }
+        v.retain_samples = retain;
+        if axial {
+            let projector = self.axial.get_or_insert_with(|| axial::Projector::new(d));
+            v.axial
+                .get_or_insert_with(|| projector.field(d, &v.ms_depth, w, h));
+        } else {
+            v.axial = None;
+        }
+        if resolving > 0 && v.layered.is_none() {
+            v.layered = Some(Box::new(OpticalImage::new(
+                d,
+                w,
+                h,
+                &self.finish,
+                &self.reveal,
+            )));
+        }
         // Keep the cache footprint identical to the actual world scissor.
         let margin = if lighting.speed > 0. { 64 } else { 8 };
         let coverage = if let Some(mask) = aperture.filter(|m| m.incoming && lighting.speed == 0.) {
@@ -1937,7 +2111,12 @@ impl Renderer {
             let y = ((h - sh) / 2).saturating_sub(margin);
             [x, y, w - 2 * x, h - 2 * y]
         };
-        let key = Resolve::new(uniform, station, coverage);
+        let key = Resolve::new(
+            uniform,
+            station,
+            coverage,
+            (!layers.is_empty()).then_some(camera),
+        );
         let reuse = if cacheable {
             v.select(key, || {
                 OpticalImage::new(d, w, h, &self.finish, &self.reveal)
@@ -1964,8 +2143,16 @@ impl Renderer {
             self.lens_offset += bytes;
         }
         // The incoming lens must be in frame before the GPU can correct it.
-        if let (Some(anchor), Some(rail)) = (anchor, &self.rails[0]) {
-            rail.aim(q, e, anchor);
+        if let Some(anchor) = anchor.filter(|a| a.weight > 0.) {
+            for layer in self
+                .builtins
+                .active()
+                .chain(layers.iter_mut().map(|l| &mut **l as &mut dyn Layer))
+            {
+                if layer.aim(d, q, e, &self.frame, anchor) {
+                    break;
+                }
+            }
         }
         let plan = self.plan_shadow(d, station, study.is_some(), reuse);
         self.sync_pairs(d, e, plan.alternate);
@@ -1981,21 +2168,112 @@ impl Renderer {
         } else {
             self.audience.as_ref().unwrap()
         };
+        // Handles are reference counted. Detach them from self for the passes.
+        let layer_groups = (!layers.is_empty()).then(|| {
+            let groups = self.layer_groups.get_or_insert_with(|| {
+                layer::Groups::new(d, &self.frame, &self.map, &self.sampling.shadow)
+            });
+            let alternate = (!primary_light).then_some(lighting_pass.map);
+            (
+                groups.frame.clone(),
+                groups.lit(d, &self.frame, alternate, &self.sampling.shadow),
+            )
+        });
+        let lens = layer_groups.as_ref().map(|(frame, lit)| Lens {
+            device: d,
+            queue: q,
+            camera,
+            view_projection: view,
+            sun: lighting,
+            medium: self.medium,
+            size: [w, h],
+            reversed: reverse,
+            samples: WorldSamples::default(),
+            first: !secondary && !continuation,
+            water: (water[0] < water[1] && water[1] <= end).then_some((
+                &self.vertices,
+                &self.indices,
+                water,
+            )),
+            frame,
+            lit,
+        });
+        if let Some(lens) = lens.as_ref().filter(|_| !reuse) {
+            let mut e = LayerEncoder {
+                opening: self.adaptive.as_mut(),
+                secondary,
+                encoder: &mut *e,
+                #[cfg(feature = "pass-timing")]
+                timing: self.timing.as_mut(),
+            };
+            for layer in &mut *layers {
+                layer.compute(lens, &mut e);
+            }
+        }
+        // The final HDR result must travel with its cache key, even when
+        // a second camera evicts it into the spare slot. For an odd chain
+        // begin in scratch so the last resolve always lands in image.
+        let scratch_first = cacheable && resolving % 2 == 1;
+        let world_color = if scratch_first {
+            &v.layered.as_ref().unwrap().lit
+        } else {
+            &v.image.lit
+        };
+        let developed = if !cacheable && resolving % 2 == 1 {
+            v.layered.as_ref().unwrap()
+        } else {
+            &v.image
+        };
         let proxy_only = original
             && instances == 0
             && self.assemblies.is_empty()
             && study.is_some_and(|s| s.proxy_end == end);
+        // After removal, rebuild once without the previous custom casters.
+        let custom_facing = self.facing_depth.is_some() && layers.iter().any(|l| l.casts_facing());
         let needs = plan::Needs {
             shadow: lighting_pass.draw && !proxy_only,
-            facing: self.capture_environment,
+            facing: self.capture_environment || custom_facing,
             water: needs_water && !proxy_only,
         };
         for step in needs.steps(reuse) {
+            if let (Step::Develop, true, Some(lens)) = (step, !reuse && resolving > 0, &lens) {
+                let mut e = LayerEncoder {
+                    opening: None, // Already within the measured world-to-develop interval.
+                    secondary,
+                    encoder: &mut *e,
+                    #[cfg(feature = "pass-timing")]
+                    timing: self.timing.as_mut(),
+                };
+                if let Some(field) = &v.axial {
+                    self.axial.as_ref().unwrap().resolve(field, lens, &mut e);
+                }
+                let mut images = [&v.image.lit, &v.layered.as_ref().unwrap().lit];
+                if scratch_first {
+                    images.swap(0, 1);
+                }
+                for layer in layers.iter_mut().filter(|l| l.resolves()) {
+                    let request = layer.sample_inputs();
+                    let samples = WorldSamples {
+                        color: v
+                            .ms_color
+                            .as_ref()
+                            .filter(|_| retain.color && request.color),
+                        depth: (AA > 1 && request.depth).then_some(&v.ms_depth),
+                        axial: v
+                            .axial
+                            .as_ref()
+                            .filter(|_| layer.axial_depth())
+                            .map(|field| &field.image),
+                    };
+                    layer.resolve(&Lens { samples, ..*lens }, &mut e, images[0], images[1]);
+                    images.swap(0, 1);
+                }
+            }
             let (label, pass, color, depth) = match step {
                 Step::Shadow => ("Prism shadow", &self.shadow, None, Some(lighting_pass.map)),
                 Step::Facing => {
-                    self.capture_environment = false;
-                    self.capture_surfaces(e, water, &faces);
+                    self.capture_environment = custom_facing;
+                    self.capture_surfaces(e, water, &faces, layers);
                     continue;
                 }
                 Step::Reflection | Step::Refraction => {
@@ -2023,7 +2301,7 @@ impl Renderer {
                     } else {
                         &self.surface
                     },
-                    Some(v.ms_color.as_ref().unwrap_or(&v.image.lit)),
+                    Some(v.ms_color.as_ref().unwrap_or(world_color)),
                     Some(&v.ms_depth),
                 ),
                 Step::Develop => (
@@ -2045,7 +2323,7 @@ impl Renderer {
                 && self
                     .composite
                     .as_mut()
-                    .is_some_and(|c| c.capture(e, &self.frame, &v.image.develop))
+                    .is_some_and(|c| c.capture(e, &self.frame, &developed.develop))
             {
                 continue;
             }
@@ -2061,14 +2339,14 @@ impl Renderer {
             let colors = [color.map(|view| RenderPassColorAttachment {
                 view,
                 depth_slice: None,
-                resolve_target: (world && AA > 1).then_some(&v.image.lit),
+                resolve_target: (world && AA > 1).then_some(world_color),
                 ops: Operations {
                     load: if continuation && depth.is_none() {
                         LoadOp::Load
                     } else {
                         LoadOp::Clear(Color::TRANSPARENT)
                     },
-                    store: if world && AA > 1 {
+                    store: if world && AA > 1 && !retain.color {
                         StoreOp::Discard
                     } else {
                         StoreOp::Store
@@ -2093,7 +2371,7 @@ impl Renderer {
                     view,
                     depth_ops: Some(Operations {
                         load: LoadOp::Clear(if reversed { 0. } else { 1. }),
-                        store: if color.is_none() {
+                        store: if color.is_none() || (world && retain.depth) {
                             StoreOp::Store
                         } else {
                             StoreOp::Discard
@@ -2109,6 +2387,9 @@ impl Renderer {
             if omitted(label) {
                 continue;
             }
+            if step == Step::Shadow {
+                self.shadow_passes += 1;
+            }
             r.set_pipeline(pass.lens(reversed));
             r.set_bind_group(0, lighting_pass.group(pass), &[]);
             let incoming = aperture.filter(|m| m.incoming);
@@ -2123,9 +2404,9 @@ impl Renderer {
                 r.set_bind_group(
                     1,
                     if aperture.is_some() {
-                        &v.image.reveal
+                        &developed.reveal
                     } else {
-                        &v.image.develop
+                        &developed.develop
                     },
                     &[],
                 );
@@ -2249,8 +2530,13 @@ impl Renderer {
                 continue;
             }
             if !self.parts.empty() {
+                let surface = if step == Step::Shadow {
+                    parts::SurfacePass::Shadow
+                } else {
+                    parts::SurfacePass::Opaque
+                };
                 self.parts
-                    .draw_pass(&mut r, false, pass_clip, water_pass, &faces, pass);
+                    .draw_pass(&mut r, surface, pass_clip, water_pass, &faces, pass);
                 r.set_vertex_buffer(0, self.vertices.slice(..));
                 r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             }
@@ -2258,10 +2544,16 @@ impl Renderer {
             // spray and receivers appended after it in all passes.
             let [start, stop] = posed;
             let prefix = if instances == 0 { end } else { start };
-            if let Some(grit) = self.grit.as_ref().filter(|g| g.count > 0) {
-                r.set_vertex_buffer(0, grit.vertices.slice(..));
-                r.set_index_buffer(grit.indices.slice(..), IndexFormat::Uint32);
-                r.draw_indexed(0..grit.count, 0, 0..1);
+            let stock = self.builtins.active().filter_map(|layer| layer.solid());
+            let external = layers.iter().filter_map(|layer| layer.solid());
+            let mut restore = false;
+            for solid in stock.chain(external) {
+                r.set_vertex_buffer(0, solid.vertices.slice(..));
+                r.set_index_buffer(solid.indices.slice(..), IndexFormat::Uint32);
+                r.draw_indexed(0..solid.count, 0, 0..1);
+                restore = true;
+            }
+            if restore {
                 r.set_vertex_buffer(0, self.vertices.slice(..));
                 r.set_index_buffer(self.indices.slice(..), IndexFormat::Uint32);
             }
@@ -2353,23 +2645,45 @@ impl Renderer {
                     }
                 }
             }
-            if let Some(left) = &self.rails[0] {
-                if let Some(right) = &self.rails[1] {
-                    left.draw(&mut r, 0..1, submerged);
-                    right.draw(&mut r, 1..2, submerged);
-                } else {
-                    left.draw(&mut r, 0..2, submerged);
+            for layer in self
+                .builtins
+                .active()
+                .chain(layers.iter_mut().map(|l| &mut **l as &mut dyn Layer))
+            {
+                layer.instances(submerged, &mut |solid, poses, range| {
+                    r.set_vertex_buffer(0, solid.vertices.slice(..));
+                    r.set_vertex_buffer(1, poses.slice(..));
+                    r.set_index_buffer(solid.indices.slice(..), IndexFormat::Uint32);
+                    r.draw_indexed(0..solid.count, 0, range);
+                });
+            }
+            if let Some(lens) = &lens {
+                for layer in layers.iter() {
+                    match (step, water_pass) {
+                        (Step::Shadow, _) => layer.shadow(lens, &mut r),
+                        (Step::World, _) => layer.world(lens, &mut r),
+                        (_, WaterPass::Reflection(level)) => {
+                            layer.planar(lens, PlanarCapture::Reflection { level }, &mut r);
+                        }
+                        (_, WaterPass::Refraction(limit)) => {
+                            let level = uniform.water_plane[0];
+                            layer.planar(lens, PlanarCapture::Refraction { level, limit }, &mut r);
+                        }
+                        _ => {}
+                    }
                 }
             }
             if world {
                 if computed {
                     self.surfels.as_ref().unwrap().draw(&mut r, reverse);
                 }
-                r.set_pipeline(self.sky.lens(reverse));
-                r.set_bind_group(0, lighting_pass.group(&self.sky), &[]);
-                r.draw(0..3, 0..1);
+                if !layers.iter().any(|layer| layer.fills_sky()) {
+                    r.set_pipeline(self.sky.lens(reverse));
+                    r.set_bind_group(0, lighting_pass.group(&self.sky), &[]);
+                    r.draw(0..3, 0..1);
+                }
             }
-            if (world || mirror) && (self.pane_count > 0 || !self.parts.empty()) {
+            if (world || mirror) && (self.pane_count > 0 || self.parts.has_glass()) {
                 r.set_vertex_buffer(0, self.vertices.slice(..));
                 r.set_vertex_buffer(1, self.offsets.slice(..));
                 let panes = if mirror {
@@ -2380,8 +2694,14 @@ impl Renderer {
                 for pane in panes {
                     r.set_pipeline(pane.lens(reverse));
                     r.set_bind_group(0, lighting_pass.group(pane), &[]);
-                    self.parts
-                        .draw_pass(&mut r, true, pass_clip, water_pass, &faces, pane);
+                    self.parts.draw_pass(
+                        &mut r,
+                        parts::SurfacePass::Glass,
+                        pass_clip,
+                        water_pass,
+                        &faces,
+                        pane,
+                    );
                     if self.pane_count > 0 {
                         r.set_vertex_buffer(0, self.vertices.slice(..));
                         r.set_index_buffer(self.glazing.slice(..), IndexFormat::Uint32);

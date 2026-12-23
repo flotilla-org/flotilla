@@ -37,7 +37,7 @@ pub(super) fn place(mesh: &mut Mesh, g: &Ground, travel: f32) {
     static POSTS: [OnceLock<Mesh>; 2] = [OnceLock::new(), OnceLock::new()];
     let mut stamp = |source: &'static Mesh, origin: Vec3| {
         mesh.trackside.push(crate::Rigid {
-            source,
+            source: crate::RigidSource::Static(source),
             origin,
             axes: Mat3::IDENTITY,
             world_space: false,

@@ -43,11 +43,18 @@ impl Renderer {
         };
         #[cfg(feature = "equipment")]
         if self.surface_start != mesh.assemblies.len() + 1
-            || self.contacts.len() != self.surface_start + mesh.surface_contacts.len()
+            || self.contacts.len() != receivers::row_count(mesh)
         {
             return false;
         }
+        // Even equal-sized replacements may move material addresses.
         frame.sun == sun
+            && self.assemblies.len() == mesh.assemblies.len()
+            && self
+                .assemblies
+                .iter()
+                .zip(mesh.assemblies.iter())
+                .all(|(old, new)| old.unchanged_placement(new))
             && frame.end as usize == mesh.indices.len()
             && self.vertex_count == mesh.vertices.len()
             && (ranges.is_empty() || self.accepts_vertices())
