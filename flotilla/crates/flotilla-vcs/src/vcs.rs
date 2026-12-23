@@ -4681,8 +4681,11 @@ mod tests {
 
         // Both are removed at once, into the one host clone that keeps both.
         let host = flotilla_provider_runtime::ProcessCommandRunner;
-        let keeper = Some(SavedWorkKeeper { runner: &host, clone: &reference_dir });
-        let contexts = crews.each_ref().map(|(crew, _, _)| RemovalContext { checkout: crew, keeper, ..TEARDOWN });
+        // It is named by its Git directory, as a reference mount's host path is, or by its root, as a
+        // managed clone is (#5106).
+        let keepers = [&reference_dir, &source].map(|clone| SavedWorkKeeper { runner: &host, clone });
+        let context = |index: usize| RemovalContext { checkout: crews[index].0, keeper: Some(keepers[index]), ..TEARDOWN };
+        let contexts = [context(0), context(1)];
         let (first, second) = tokio::join!(
             vcs.remove_materialised_checkout(&crews[0].1, &crews[0].2, &contexts[0]),
             vcs.remove_materialised_checkout(&crews[1].1, &crews[1].2, &contexts[1]),
