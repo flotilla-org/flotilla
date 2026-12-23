@@ -42,7 +42,7 @@ use self::{
 mod harness;
 pub(super) mod status;
 
-use super::account_access::{AccountLaunch, BoundAccount};
+use super::account_access::{forget_landed, AccountLaunch, BoundAccount};
 use super::credentials::agent_material_environment;
 use super::state::ControllerRuntimeState;
 
@@ -190,11 +190,16 @@ async fn deliver_crew(
     if let Some(bound) = &bound {
         // The token stays off the durable home: a reboot may clear it, with the record that
         // it landed, and the next launch delivers it again.
-        needs.push(home(SECRETS, requester_material(Path::new(""), convoy, role, harness.name), HomeBase::Runtime)?);
+        let key = requester_material(Path::new(""), convoy, role, harness.name);
+        let dir = agent.writable_base().await.map_err(failed_at(ACCOUNT))?.join(&key).display().to_string();
+        if !bound.recorded(state, &launch.account, &dir).await.map_err(failed_at(ACCOUNT))? {
+            forget_landed(&dir, &*agent.commands()).await.map_err(failed_at(ACCOUNT))?;
+        }
+        needs.push(home(SECRETS, key, HomeBase::Runtime)?);
         tree(
             &mut needs,
             ACCOUNT,
-            bound.digest(state, &launch.account).await.map_err(failed_at(ACCOUNT))?,
+            bound.digest(),
             (SECRETS, flotilla_agent::account_access::CLAUDE_OAUTH_TOKEN_FILE),
             TreeSources { controller: true, ..TreeSources::default() },
             Delivery::Placed(Arc::new(AccountDelivery {

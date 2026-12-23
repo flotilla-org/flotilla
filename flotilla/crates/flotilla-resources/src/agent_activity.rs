@@ -303,9 +303,15 @@ pub enum AgentSessionChange {
 
 /// Live monitoring state for a crew session: delivery holds first, then what the terminal
 /// shows that needs an operator, then what the agent's AgentSession says it is doing. A session
-/// that is not running, or has no AgentSession yet, has none.
+/// whose launch failed needs a person, for the reason [`crew_attention_reason`] gives (#5169); any
+/// other that is not running, or has no AgentSession yet, has none.
 pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&AgentActivityView>) -> Option<CrewAttention> {
-    let status = status.filter(|status| status.phase == TerminalSessionPhase::Running)?;
+    let status = status?;
+    match status.phase {
+        TerminalSessionPhase::Running => {}
+        TerminalSessionPhase::Failed => return Some(CrewAttention::NeedsInput),
+        _ => return None,
+    }
     if status.delivery_unconfirmed_since.is_some() {
         return Some(CrewAttention::DeliveryUnconfirmed);
     }
@@ -331,6 +337,12 @@ pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&Age
         AgentActivity::NeedsInput => CrewAttention::NeedsInput,
         AgentActivity::Idle | AgentActivity::Interrupted => CrewAttention::Idle,
     })
+}
+
+/// Why [`crew_attention`] says a person is needed, where the session itself says why: its launch
+/// failed.
+pub fn crew_attention_reason(status: Option<&TerminalSessionStatus>) -> Option<String> {
+    status.filter(|status| status.phase == TerminalSessionPhase::Failed)?.message.clone()
 }
 
 #[cfg(test)]
