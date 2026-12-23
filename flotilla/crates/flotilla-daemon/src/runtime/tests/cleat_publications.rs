@@ -20,6 +20,7 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchFacts, TerminalLaunchSource, TerminalRecord},
     ConditionValue,
 };
+use flotilla_schema::KindCode;
 use flotilla_test_support::TestSocketDir;
 use notify::{RecursiveMode, Watcher};
 use tender::daemon::{Daemon, Paths};
@@ -222,6 +223,11 @@ async fn a_vessels_cleat_daemon_is_published_until_its_vessel_ends_here() {
     assert_eq!(entry.expect("published again").publication.availability, Availability::Available);
     greets(&tender.paths.runtime, &binding, b"cleat default@1").await;
 
+    // A launch here that does not read (#5339) may be the one it carries: it stays.
+    let unread = flotilla_provisioning_testkit::unreadable::unreadable(KindCode::new("zz"), "terminal-work-coder#1", HOST, &[]);
+    publisher.pass(&[], Some(&unread), &sockets).await;
+    greets(&tender.paths.runtime, &binding, b"cleat default@1").await;
+
     publisher.pass(&[], None, &sockets).await;
     let (_, entry) = tender.listed(&id).await;
     assert!(entry.as_ref().is_none_or(|entry| entry.publication.availability == Availability::Withdrawn), "{entry:?}");
@@ -386,7 +392,8 @@ async fn an_environment_registered_after_the_first_pass_has_its_vessel_published
     let (_changed, changes) = broadcast::channel(16);
     let (_feeders_changed, feeder_changes) = broadcast::channel(16);
     let (registered, registrations) = watch::channel(());
-    let following = follow(&publisher, HOST, move || Ok(carried(launches.clone(), HOST)), changes, feeder_changes, registrations, &sockets);
+    let following =
+        follow(&publisher, HOST, move || Ok((carried(launches.clone(), HOST), None)), changes, feeder_changes, registrations, &sockets);
     let script = async {
         sockets.asked.notified().await;
         let (_, entry) = tender.listed(&publication()).await;

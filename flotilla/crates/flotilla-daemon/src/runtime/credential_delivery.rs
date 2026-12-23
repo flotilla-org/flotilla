@@ -58,7 +58,7 @@ use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
 
 use super::access_layer::redeliver_central_logins;
-use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, redeliver_codex_credentials};
+use super::credentials::{github_app_scope_from_grants, reconcile_credential_refresh_attention_in, redeliver_codex_credentials, Grants};
 use super::state::ControllerRuntimeState;
 
 /// The kind the loop's metrics are registered under, as the runtime starts it.
@@ -659,8 +659,7 @@ impl Deliveries {
                     &requirement.crew.iter().map(|crew| crew.role.clone()).collect(),
                     &repository_trust,
                     requirement.repository_refs.is_some(),
-                    &grants,
-                    &unread,
+                    Grants { read: &grants, unread: &unread },
                 );
                 // Only this environment's delivery waits for the grant.
                 let mut scope = match scope {

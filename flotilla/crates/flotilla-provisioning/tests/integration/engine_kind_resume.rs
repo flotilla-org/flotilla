@@ -7,7 +7,9 @@ use std::{sync::Arc, time::Duration};
 use flotilla_provisioning::engine::kinds::EngineKinds;
 use flotilla_provisioning_testkit::{other_home::OtherHome, serve};
 use flotilla_read_surface::{Fed, KindReads, ResourceReads};
-use flotilla_resources::{Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ReadWatchEvent, ResourceError};
+use flotilla_resources::{
+    Clock, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, InputMeta, ReadWatchEvent, Repository, RepositorySpec, ResourceError,
+};
 use flotilla_schema_sqlite::stream::Service;
 use flotilla_store_testkit::PausedClock;
 use futures::StreamExt;
@@ -102,8 +104,12 @@ async fn a_watch_opened_before_a_list_delivers_a_change_committed_between_them()
     assert!(delivered.is_ok(), "the change committed after the watch opened arrives as an event");
 }
 
+fn remote(repository: &str) -> RepositorySpec {
+    RepositorySpec::remote(format!("https://github.com/example/{repository}")).expect("spec")
+}
+
 /// What a watch hands on until it has nothing more: each event's name with what it says of it.
-async fn said(watch: &mut flotilla_read_surface::FedStream<FulfilmentKind>) -> Vec<(&'static str, String)> {
+async fn said(watch: &mut flotilla_read_surface::FedStream<Repository>) -> Vec<(&'static str, String)> {
     let mut said = Vec::new();
     while let Ok(fed) = tokio::time::timeout(Duration::from_secs(1), watch.next()).await {
         match fed.expect("watch open").expect("event") {
@@ -122,12 +128,12 @@ async fn said(watch: &mut flotilla_read_surface::FedStream<FulfilmentKind>) -> V
 // where it was unreadable from the start.
 #[tokio::test(start_paused = true)]
 async fn a_watch_tells_no_deletion_of_a_record_that_turns_unreadable() {
-    let records = flotilla_kind_records_testkit::memory_records::<FulfilmentKind>("alpha");
+    let records = flotilla_kind_records_testkit::memory_records::<Repository>("alpha");
     let reads = ResourceReads::new();
     reads.serve_in(NS);
-    reads.install::<FulfilmentKind>(records.clone());
-    let kinds = reads.of::<FulfilmentKind>().expect("FulfilmentKind served");
-    records.hold("beta", "held", host_direct("kiwi"), None);
+    reads.install::<Repository>(records.clone());
+    let kinds = reads.of::<Repository>().expect("Repository served");
+    records.hold("beta", "held", remote("kiwi"), None);
     records.hold_unreadable("beta", "never-read");
     let position = kinds.position().await.expect("position");
     let mut watch = kinds.follow_from(NS, &position).await.expect("watch");
@@ -139,7 +145,7 @@ async fn a_watch_tells_no_deletion_of_a_record_that_turns_unreadable() {
     let mut resumed = kinds.follow_from(NS, &position).await.expect("resume");
     assert_eq!(said(&mut resumed).await, [], "nor is a resumer told it is gone");
 
-    records.hold("beta", "held", host_direct("feta"), None);
+    records.hold("beta", "held", remote("feta"), None);
     let [(what, name)] = said(&mut watch).await.try_into().expect("one event");
     assert!(what != "deleted" && name == "held", "{what} {name}");
     records.hold_unreadable("beta", "held");

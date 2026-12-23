@@ -297,11 +297,11 @@ async fn a_record_that_does_not_decode_is_held_as_unreadable() {
 
         let home = service(&dir, "alpha");
         let read = views(&home).read().expect("the views hold the store");
-        let refused = read.get::<Resource<Message>>(&name, "alpha").err().expect("it does not read").to_string();
+        let refused = read.get::<Resource<Message>>(&name, "alpha").expect_err("it does not read").to_string();
         assert!(refused.contains(&name) && refused.contains(column), "{refused}");
         let pending = |inbox: &Address| read.query::<_, Resource<Message>>(&MessageSpec::by_inbox(inbox, &MessageLabel::Pending));
         assert!(pending(&inbox).err().expect("the index holds it").to_string().contains(&name));
-        assert_eq!(pending(&other).ok().expect("no part of it").len(), 1);
+        assert_eq!(pending(&other).expect("no part of it").len(), 1);
         let every = read.every::<Resource<Message>>("alpha");
         assert_eq!(every.found.iter().map(|found| found.name.clone()).collect::<Vec<_>>(), [beside]);
         let [held] = every.unreadable.as_slice() else { panic!("one is unreadable: {:?}", every.unreadable) };

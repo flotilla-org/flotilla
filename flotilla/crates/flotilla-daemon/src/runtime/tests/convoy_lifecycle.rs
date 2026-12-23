@@ -1,4 +1,4 @@
-use super::super::tasks::EnsureWake;
+use super::super::{credentials::Grants, tasks::EnsureWake};
 use super::*;
 use flotilla_resources::unreadable::UnreadableRecord;
 
@@ -28,8 +28,7 @@ fn live_github_scope_expands_only_project_grants_without_explicit_repositories()
         &roles,
         &trust,
         false,
-        std::slice::from_ref(&project_grant),
-        &[],
+        Grants { read: std::slice::from_ref(&project_grant), unread: &[] },
     )
     .expect("every grant reads");
     assert_eq!(dynamic.projects, BTreeSet::from(["island".to_string()]));
@@ -44,20 +43,44 @@ fn live_github_scope_expands_only_project_grants_without_explicit_repositories()
         )
         .credentials(BTreeSet::from(["github-app".to_string()]))
         .build();
-    let trusted = github_app_scope_from_grants("github-app", &repositories, Some("island"), &roles, &trust, false, &[own_only], &[])
-        .expect("every grant reads");
+    let trusted = github_app_scope_from_grants(
+        "github-app",
+        &repositories,
+        Some("island"),
+        &roles,
+        &trust,
+        false,
+        Grants { read: &[own_only], unread: &[] },
+    )
+    .expect("every grant reads");
     assert!(trusted.projects.is_empty(), "new project forks must not enter an own-only mint scope");
     assert_eq!(trusted.fixed_repositories, repositories);
 
     let whole_grant = non_project_grant.clone();
     for grant in [explicit_grant, non_project_grant] {
-        let scope = github_app_scope_from_grants("github-app", &repositories, Some("island"), &roles, &trust, false, &[grant], &[])
-            .expect("every grant reads");
+        let scope = github_app_scope_from_grants(
+            "github-app",
+            &repositories,
+            Some("island"),
+            &roles,
+            &trust,
+            false,
+            Grants { read: &[grant], unread: &[] },
+        )
+        .expect("every grant reads");
         assert!(scope.projects.is_empty());
         assert_eq!(scope.fixed_repositories, repositories);
     }
-    let pinned = github_app_scope_from_grants("github-app", &repositories, Some("island"), &roles, &trust, true, &[project_grant], &[])
-        .expect("every grant reads");
+    let pinned = github_app_scope_from_grants(
+        "github-app",
+        &repositories,
+        Some("island"),
+        &roles,
+        &trust,
+        true,
+        Grants { read: &[project_grant], unread: &[] },
+    )
+    .expect("every grant reads");
     assert!(pinned.projects.is_empty());
     assert_eq!(pinned.fixed_repositories, repositories);
 
@@ -76,7 +99,15 @@ fn live_github_scope_expands_only_project_grants_without_explicit_repositories()
         sets: BTreeMap::from([("credentials".into(), BTreeSet::from([credential.to_owned()]))]),
     };
     let scope = |grants: &[flotilla_resources::CredentialGrantSpec], unread: UnreadableRecord| {
-        github_app_scope_from_grants("github-app", &repositories, Some("island"), &roles, &trust, false, grants, &[unread])
+        github_app_scope_from_grants(
+            "github-app",
+            &repositories,
+            Some("island"),
+            &roles,
+            &trust,
+            false,
+            Grants { read: grants, unread: &[unread] },
+        )
     };
     assert!(scope(&[], unread("github-app")).expect_err("it may limit the scope").contains("CredentialGrant `later` of home host-1"));
     assert!(scope(&[], unread("other")).is_ok(), "it gives another credential");

@@ -228,3 +228,42 @@ async fn a_standing_role_whose_convoy_does_not_read_is_admitted_no_second() {
         convoys.iter().filter(|convoy| role(convoy).as_ref() == Some(&launch_of)).map(|c| c.metadata.name.as_str()).collect();
     assert_eq!(launches, [held.as_str()], "the role keeps its one convoy");
 }
+
+// Behaviour (#5339): a message that does not read leaves its own seat's inbox unknown, naming it, so
+// a reader that acts on what a seat does not hold waits for that seat; another seat's messages read.
+#[tokio::test(start_paused = true)]
+async fn an_unreadable_message_costs_its_own_seat() {
+    use flotilla_engine_messages_testkit::{intent, EngineMessagesHome};
+    use flotilla_schema_sqlite::stream::Service;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let open = || {
+        let kinds = flotilla_provisioning::stored::decided_registry().expect("kinds");
+        let service = Service::open(&dir.path().join("decided.sqlite"), "home", kinds).expect("store");
+        let reads = flotilla_read_surface::ResourceReads::new();
+        reads.serve_in(NAMESPACE);
+        EngineMessagesHome::over(std::sync::Arc::new(service), NAMESPACE, &reads)
+    };
+    let [broken, whole] = ["broken", "whole"].map(|convoy| format!("fleet/{convoy}/work/coder"));
+    let home = open();
+    for (name, seat) in [("one", &broken), ("two", &whole)] {
+        let inbox = flotilla_resources::convoy::engine::role_inbox(seat).expect("the seat's inbox");
+        let sent = intent("project:fleet/role:turn-rules", inbox.as_str(), flotilla_resources::MessageRelation::System, name);
+        home.primitives().admit(name, &sent).await.expect("admitted");
+    }
+    drop(home);
+    let store = Connection::open(dir.path().join("decided.sqlite")).expect("open the store");
+    let changed = store.execute(
+        "UPDATE message SET admitted_seq = -1 WHERE id IN (SELECT i.id FROM resource_identity i JOIN strings n ON n.id = i.name
+         WHERE n.s LIKE '%broken%')",
+        [],
+    );
+    assert_eq!(changed.expect("rewrite"), 1);
+
+    let home = open();
+    let seats = [broken.clone(), whole.clone()];
+    let unread = home.primitives().unread_seats(NAMESPACE, &seats).await.expect("read");
+    assert_eq!(unread.keys().collect::<Vec<_>>(), [&broken]);
+    assert!(unread[&broken].contains("broken"), "{unread:?}");
+    let held = home.messages().seat_standings(NAMESPACE, &seats, &[]).await.expect("the other seat reads");
+    assert_eq!(held.iter().map(|message| message.seat.as_str()).collect::<Vec<_>>(), [whole.as_str()]);
+}

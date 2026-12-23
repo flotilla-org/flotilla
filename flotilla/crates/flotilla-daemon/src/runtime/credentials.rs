@@ -114,6 +114,13 @@ impl WorkCredentialReconciler for RuntimeWorkCredentialReconciler {
     }
 }
 
+/// The credential grants held: those that read, and those that do not.
+#[derive(Clone, Copy)]
+pub(super) struct Grants<'a> {
+    pub(super) read: &'a [flotilla_resources::CredentialGrantSpec],
+    pub(super) unread: &'a [UnreadableRecord],
+}
+
 pub(super) fn github_app_scope_from_grants(
     credential: &str,
     repositories: &BTreeSet<flotilla_resources::RepositoryKey>,
@@ -121,12 +128,11 @@ pub(super) fn github_app_scope_from_grants(
     roles: &BTreeSet<String>,
     repository_trust: &BTreeMap<flotilla_resources::RepositoryKey, RepositoryTrust>,
     vessel_repositories_pinned: bool,
-    grants: &[flotilla_resources::CredentialGrantSpec],
-    unread: &[UnreadableRecord],
+    grants: Grants<'_>,
 ) -> Result<GithubAppScope, String> {
     let mut scope = GithubAppScope::default();
     let mut matched = false;
-    for grant in grants {
+    for grant in grants.read {
         let selected = repositories.iter().filter_map(|key| repository_trust.get(key).map(|trust| (key.clone(), *trust))).collect();
         let matches = (roles.is_empty() && grant.selector.roles.is_empty() && grant.selector.matches(project, &selected, ""))
             || roles.iter().any(|role| grant.selector.matches(project, &selected, role));
@@ -155,7 +161,7 @@ pub(super) fn github_app_scope_from_grants(
         let concerns = |grant: &&UnreadableRecord| {
             grant.may_select("credentials", credential) && project.is_none_or(|project| grant.may_select("projects", project))
         };
-        unreadable::none(unread.iter().filter(concerns).cloned())?;
+        unreadable::none(grants.unread.iter().filter(concerns).cloned())?;
     }
     if !matched {
         scope.fixed_repositories.extend(repositories.iter().cloned());
