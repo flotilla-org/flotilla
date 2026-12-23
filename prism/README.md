@@ -52,3 +52,11 @@ RGBA8 in order, sampled at beats 7.5 through 9.5 in quarter-beat steps.
 The out-of-tree Orbit application consumes the core camera, detail,
 signal, spatial, scheduling and object APIs. Keep the CPU-only parts
 available to consumers without a rendering device.
+
+Equipment geometry may be consumed by renderers on different devices.
+The default retains an upload per resident model in each renderer.
+Set RendererOptions.single_device_models only when every clone of a
+model stays on one device. This lets multiple passes reuse the same
+model buffer, including a separate Studio pass using Geometry::buffer.
+A second device must leave the option off or use fresh model data.
+Device IDs can repeat across independent wgpu instances.

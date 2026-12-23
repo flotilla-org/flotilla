@@ -63,7 +63,7 @@ mod soundstage;
 pub(crate) const BANK: f32 = 5.1;
 const SPEED: f32 = crate::rail::SWELL_SPEED;
 mod wet;
-pub use wet::{BankSource, BankWaves, Pool, SwellFrame};
+pub use wet::{BankSource, BankWaves, BasinSurface, Pool, SwellFrame};
 #[cfg(feature = "performance")]
 impl Sun {
     pub fn performance(state: [f32; 8]) -> Self {
