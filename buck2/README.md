@@ -331,6 +331,16 @@ job's summary shows the split.
   dependency on the host goes there, or the job that builds it fails.
 - **Targets no test needs** (examples, release variants) are built by one of the jobs.
 
+`Test` fails when a test job failed, was cancelled or never started. GitHub's "Re-run failed
+jobs" reruns those and `Test` alone, on the same split. The jobs are named
+`Buck2: tests <n> (<projects>)`, and `<n>`'s targets are in the run's `linux-test-plan` artifact.
+To list the ones that did not pass:
+
+```sh
+gh api --paginate "repos/flotilla-org/flotilla/actions/runs/$run/jobs?per_page=100" --jq \
+  '.jobs[] | select((.name | startswith("Buck2: tests ")) and .status == "completed" and .conclusion != "success" and .conclusion != "skipped") | .name'
+```
+
 To see a split without running it:
 
 ```sh
