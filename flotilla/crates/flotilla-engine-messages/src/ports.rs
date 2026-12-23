@@ -69,6 +69,14 @@ impl HeldLaunch {
         }
     }
 
+    /// The environment it runs in.
+    pub fn environment(&self) -> &str {
+        match self {
+            Self::Terminal { launch, .. } => &launch.environment,
+            Self::Feeder(launch) => &launch.environment,
+        }
+    }
+
     /// What a turn in flight to it is keyed by: the pool session a terminal is typed into, or the
     /// feeder's launch.
     pub fn delivery_key(&self) -> &str {

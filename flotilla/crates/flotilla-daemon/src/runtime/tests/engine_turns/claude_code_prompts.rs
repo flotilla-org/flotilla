@@ -15,6 +15,9 @@ use flotilla_environment::environment::{
     EntryKind, EnvironmentTool, VesselAgent,
 };
 
+#[cfg(unix)]
+mod containers;
+
 const HOLD: Duration = Duration::from_secs(5 * 60);
 
 struct Event {
@@ -651,40 +654,6 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
         crew.settle().await;
         assert_eq!(crew.typed().await.len(), 2, "restart {restart}: neither is typed again");
         crew.assert_told(&crew.crew.launch, &["first", "second"], "cannot follow the files", &format!("restart {restart}")).await;
-    }
-}
-
-// A roll restarts the daemon before a container's agent answers, or before its session is identified;
-// or the agent goes away while the daemon runs.
-#[tokio::test(start_paused = true)]
-async fn messages_wait_for_a_vessels_agent_and_are_then_typed_once() {
-    for (restart, identified) in [(true, false), (true, true), (false, true)] {
-        let case = format!("restart {restart}, identified {identified}");
-        let mut crew = Playback::of("idle").await;
-        if identified {
-            crew.play_through("SessionStart").await;
-        }
-        let away = Arc::new(UnavailableAgent("the container's agent has not answered".into()));
-        let environment = crew.environment();
-        let state = if restart {
-            crew.stop_daemon().await;
-            crew.send_unseen(&["first", "second"]).await;
-            let delivery = crew.crew.restarted_delivery();
-            let state = Arc::clone(&delivery.state);
-            crew.vessel(&state, &environment, away).await;
-            crew.start(delivery).await;
-            state
-        } else {
-            let state = Arc::clone(&crew.crew.state);
-            crew.vessel(&state, &environment, away).await;
-            crew.send_unseen(&["first", "second"]).await;
-            state
-        };
-        tokio::time::sleep(HOLD).await;
-        crew.assert_waiting(&["first", "second"], &case).await;
-        crew.vessel(&state, &environment, Arc::new(HostVesselAgent::new(crew.runner()))).await;
-        tokio::time::sleep(HOLD).await;
-        crew.assert_taken_up(&["first", "second"], &case).await;
     }
 }
 

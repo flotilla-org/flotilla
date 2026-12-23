@@ -380,6 +380,10 @@ pub(super) async fn reconcile_provisioned_environment(
         info!(environment = %env_id, container = %container_id, "restored provisioned environment registration");
     }
     state.adopt_provisioned_environment(container_id, handle).await;
+    if agent_ready {
+        // No receiver is no delivery to wake.
+        let _ = state.agents_answering.send(env_id.clone());
+    }
     Ok(agent_unready
         .map(|reason| format!("environment {env_id}: its agent is not ready ({reason}); its host tools and daemon forward wait for it")))
 }
