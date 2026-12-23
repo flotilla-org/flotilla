@@ -204,8 +204,14 @@ impl PtyChild {
         self.pid.as_raw() as u32
     }
 
+    /// The terminal's foreground group. Linux reports a terminal without one
+    /// as group 0, which `killpg` would take to mean the caller's own group.
+    fn foreground_group(&self) -> Result<Option<Pid>, Errno> {
+        tcgetpgrp(self.master_fd.as_fd()).map(|pgid| Some(pgid).filter(|pgid| pgid.as_raw() > 0))
+    }
+
     pub fn foreground_pgid(&self) -> Option<u32> {
-        tcgetpgrp(self.master_fd.as_fd()).ok().map(|pid| pid.as_raw() as u32)
+        self.foreground_group().ok().flatten().map(|pgid| pgid.as_raw() as u32)
     }
 
     pub fn leader_cwd(&self) -> Option<PathBuf> {
@@ -232,7 +238,10 @@ impl PtyChild {
 
         match target {
             SignalTarget::Foreground => {
-                let fg_pgid = tcgetpgrp(self.master_fd.as_fd()).map_err(|err| format!("tcgetpgrp: {err}"))?;
+                let fg_pgid = self
+                    .foreground_group()
+                    .map_err(|err| format!("tcgetpgrp: {err}"))?
+                    .ok_or("the session's terminal has no foreground process group")?;
                 killpg(fg_pgid, signal).map_err(|err| format!("killpg: {err}"))
             }
             SignalTarget::Leader => nix::sys::signal::kill(self.pid, signal).map_err(|err| format!("kill: {err}")),
@@ -261,7 +270,7 @@ impl PtyChild {
         self.ensure_may_signal()?;
         // Capture the foreground group before signaling anything: terminating
         // the leader may make tcgetpgrp fail as the controlling tty hangs up.
-        let foreground = tcgetpgrp(self.master_fd.as_fd()).ok();
+        let foreground = self.foreground_group().ok().flatten();
         let groups = [self.leader_pid(), foreground.map_or(self.leader_pid(), |pgid| pgid.as_raw() as u32)];
         let descendants = tree.signal_outside_groups(signal, &groups);
         let foreground = match foreground {
@@ -1083,6 +1092,36 @@ mod tests {
             assert!(Instant::now() < deadline, "dropped PtyChild left an unreaped child (pid {pid})");
             std::thread::sleep(Duration::from_millis(20));
         }
+    }
+
+    // Signalling a session whose terminal has no foreground process group
+    // reaches the session's own processes and never the caller's group (#5199).
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn a_terminal_without_a_foreground_group_never_signals_the_caller() {
+        use std::os::unix::process::{CommandExt, ExitStatusExt};
+        const ISOLATED: &str = "CLEAT_TEST_ISOLATED_NO_FOREGROUND";
+        if std::env::var_os(ISOLATED).is_none() {
+            // The caller leads a group of its own, so a stray signal ends it and not the test run.
+            let status = std::process::Command::new(std::env::current_exe().expect("current test executable"))
+                .args(["--exact", "platform::unix::tests::a_terminal_without_a_foreground_group_never_signals_the_caller", "--nocapture"])
+                .env(ISOLATED, "1")
+                .process_group(0)
+                .status()
+                .expect("run isolated foreground test");
+            assert!(status.success(), "the isolated caller ended with {status}");
+            return;
+        }
+
+        // A new terminal, which no session has taken as its controlling one.
+        let pty = nix::pty::openpty(None, None).expect("open pty");
+        let mut leader = std::process::Command::new("sleep").arg("60").process_group(0).spawn().expect("spawn leader");
+        let mut child = super::PtyChild::adopt(pty.master, leader.id(), None, None).expect("adopt leader");
+        child.arm();
+        assert_eq!(child.foreground_pgid(), None);
+        assert!(child.dispatch_signal(libc::SIGTERM, crate::protocol::SignalTarget::Foreground).is_err());
+        child.terminate_tree().expect("terminate tree").delivery.expect("deliver to the leader");
+        assert_eq!(leader.wait().expect("wait for leader").signal(), Some(libc::SIGTERM));
     }
 
     #[cfg(any(target_os = "macos", target_os = "linux"))]

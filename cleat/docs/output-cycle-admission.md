@@ -74,11 +74,14 @@ not reuse an external connection to forward output into a session.
 The graph stores dependencies from containing source session to watched target.
 Before inserting an edge, admission searches for a path from target back to
 source. A per-user OS file lock serializes the check plus lease publication
-across local daemons and runtime roots. Acquisition is nonblocking: contention
-returns a `coordinator busy; retry output admission` error without stalling
-the daemon event loop. Activity membership checks retry on the next daemon
-tick when busy, retaining their leases and emitting no activity events until
-admission succeeds. A real cycle stops the subscription with an error. Each
+across local daemons and runtime roots. A daemon that finds the lock held never
+blocks its event loop and never refuses for it: a thread waits for the lock,
+decides when it is released, and hands the verdict to the daemon. Until then a
+stream upgrade gets no response, a channel open and the frames that depend on it
+stay in order behind it, and an activity subscription keeps its leases and emits
+no activity events. There is no time limit: a daemon stopped while it holds the
+lock delays every new subscription with a local session source until it runs
+again or dies, which releases the lock. A real cycle stops the subscription with an error. Each
 stream or packet channel owns a
 separate locked lease, including duplicate subscriptions. Role changes keep
 that lease; channel close, detach, connection failure, session exit, and failed

@@ -290,13 +290,16 @@ fn actual_attach_output_reparses_in_real_ghostty() {
         assert!(cleat_session_set_role(s, CLEAT_ROLE_WATCHER, false));
     }
     wait(|| unsafe { cleat_session_role(s) == CLEAT_ROLE_WATCHER });
-    let mut output = tempfile::tempfile().unwrap();
+    // Opened twice: a duplicated descriptor would share its position with the
+    // CLI, whose writes would then land wherever this test last sought.
+    let written = tempfile::NamedTempFile::new().unwrap();
+    let mut output = written.reopen().unwrap();
     let mut cli = Command::new(env!("CARGO_BIN_EXE_cleat"))
         .args(["--runtime-root", f.temp.path().to_str().unwrap(), "attach", "clip", "--no-create", "--no-record"])
         .env_remove("CLEAT_DAEMON")
         .env_remove("CLEAT_SESSION")
         .stdin(Stdio::piped())
-        .stdout(output.try_clone().unwrap())
+        .stdout(written.reopen().unwrap())
         .stderr(Stdio::inherit())
         .spawn()
         .unwrap();
