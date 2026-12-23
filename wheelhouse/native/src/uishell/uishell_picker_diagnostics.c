@@ -1,9 +1,10 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// The picker (#4962): + opens it in a workspace of its own, leaving it
-// without starting anything closes it, and a local kind is made in its
-// workspace. Runs after the other sidebar diagnostics on their window.
+// The picker's workspace: + opens it, leaving it without starting anything
+// closes it, and a local kind is made in it. Runs after the other sidebar
+// diagnostics on their window; the picker's page has its own
+// (uishell_picker_page_diagnostics.c).
 
 #define PickerCheck(cond, msg) do { if(!(cond)) { ok = 0; fprintf(stderr, "FAIL picker: %s\n", msg); } } while(0)
 
@@ -32,14 +33,6 @@ uishell_picker_diagnostics(CFG_Node *window)
   PickerCheck(state && state->core, "sidebar fixture core");
   if(!ok) { return 0; }
   CFG_ID before = ws->root_controlled_split_selected_workspace_id;
-  U64 terminal = WHEELHOUSE_NONE;
-  for(U64 i = 0; i < wheelhouse_picker_entry_count(); i++)
-  {
-    WheelhousePickerEntry entry = {0};
-    wheelhouse_picker_entry(i, &entry);
-    if(entry.kind == WHEELHOUSE_PICKER_TERMINAL) { terminal = i; }
-  }
-  PickerCheck(terminal != WHEELHOUSE_NONE, "the dropdown offers a terminal");
 
   //- + opens the picker, selected, its one View.
   CFG_Node *picker = uishell_picker_open(window, str8_zero(), str8_zero());
@@ -48,6 +41,7 @@ uishell_picker_diagnostics(CFG_Node *window)
   PickerCheck(picker != &cfg_nil_node && ws->root_controlled_split_selected_workspace_id == picker_id, "+ opens the picker selected");
   PickerCheck(uishell_picker_diagnostics_has(picker, str8_lit("picker"), str8_zero()) &&
               !uishell_picker_diagnostics_has(picker, str8_lit("text"), str8_zero()), "its workspace shows only the picker");
+  PickerCheck(str8_match(rd_label_from_cfg(picker), str8_lit("New…"), 0), "its row says so until something is started");
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "a picker stays while it is shown");
 
@@ -70,21 +64,25 @@ uishell_picker_diagnostics(CFG_Node *window)
   id = uishell_workspace_id_from_cfg(picker);
   UIShell_Picker *entry = uishell_picker_find(window->id, id);
   PickerCheck(entry != 0, "the picker is tracked");
-  if(entry)
-  {
-    String8 command = str8_lit("echo picked");
-    entry->make = 1;
-    entry->entry = terminal;
-    entry->size = command.size;
-    MemoryCopy(entry->text, command.str, command.size);
-  }
+  if(entry) { entry->make = UIShell_PickerMake_Terminal; }
   uishell_picker_tick();
   picker = uishell_workspace_node_from_id(window, id);
-  PickerCheck(picker != &cfg_nil_node && uishell_picker_diagnostics_has(picker, str8_lit("terminal"), str8_lit("echo picked")) &&
-              !uishell_picker_diagnostics_has(picker, str8_lit("picker"), str8_zero()), "Terminal replaces the picker with a terminal running the command");
+  PickerCheck(picker != &cfg_nil_node && uishell_picker_diagnostics_has(picker, str8_lit("terminal"), str8_zero()) &&
+              !uishell_picker_diagnostics_has(picker, str8_lit("picker"), str8_zero()), "Terminal replaces the picker with a terminal");
+  PickerCheck(str8_match(rd_label_from_cfg(picker), str8_lit("Terminal"), 0), "it is named for what was made");
   ws->root_controlled_split_selected_workspace_id = before;
   uishell_picker_tick();
   PickerCheck(uishell_workspace_node_from_id(window, id) != &cfg_nil_node, "what the picker made stays when left");
+
+  //- An empty workspace loses the picker's name for a new workspace's.
+  picker = uishell_picker_open(window, str8_zero(), str8_zero());
+  id = uishell_workspace_id_from_cfg(picker);
+  entry = uishell_picker_find(window->id, id);
+  if(entry) { entry->make = UIShell_PickerMake_Workspace; }
+  uishell_picker_tick();
+  String8 named = rd_label_from_cfg(uishell_workspace_node_from_id(window, id));
+  PickerCheck(str8_match(str8_prefix(named, 9), str8_lit("Workspace"), 0), "an empty workspace is named as a new one is");
+  ws->root_controlled_split_selected_workspace_id = before;
   fprintf(stderr, "Picker diagnostics: %s (opens selected, vanishes unstarted keeping a draft, makes a terminal in place)\n", ok ? "passed" : "FAILED");
   return ok;
 }
