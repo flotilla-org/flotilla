@@ -1,50 +1,133 @@
-//! A verb's command, and the way to a subject's home. The verb route runs a verb at the home
-//! holding its subject, so a verb's command runs here as the caller, whom the route checked
-//! against the subject (#4967), and answers with the value it came to. A verb about a subject homed elsewhere
-//! is called at that home through its front door, as a command is.
+//! What the crew and convoy verbs run on here, and the way to a subject's home. The verb route
+//! runs a verb at the home holding its subject, so its operation runs here as the caller, whom the
+//! route checked against the subject (#4967). A verb about a subject homed elsewhere is called at
+//! that home through its front door, as a command is.
 use std::{sync::Arc, time::Duration};
 
 use async_trait::async_trait;
 use flotilla_address::Address;
-use flotilla_core::{in_process::InProcessDaemon, owner_calls::Called};
-use flotilla_crew::verbs::{ConvoyCommands, MessageCall};
+use flotilla_core::{command_target::TargetHost, in_process::InProcessDaemon, owner_calls::Called};
+use flotilla_crew::{
+    crew_operations::CrewOperations,
+    verbs::{ConvoyCommands, MessageCall},
+};
 use flotilla_protocol::{
     call::CommandCall,
     verbs::{Invocation, Invoked},
-    Command, CommandAction, CommandCaller, CommandValue, Message, Request, Response, ResponseResult,
+    Command, CommandAction, CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse,
+    DispatchQueueResponse, FleetListResponse, Message, NodeId, Request, Response, ResponseResult, SessionLogListing, SessionLogPage,
 };
+use flotilla_verbs::Failure;
+use futures::future::BoxFuture;
 use serde_json::{Map, Value};
 
 use super::invoke::{Homes, NotRun};
 use crate::server::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
 
-/// Convoy commands run here, where the verb route runs the verb: a command whose record is
-/// homed elsewhere is refused naming that home, not passed on. A convoy start, whose project is
-/// held everywhere, runs at the project's home, and a capabilities query at its session's home.
+/// This host's crew operations and reads, where the verb route runs the verb. Two verbs may still
+/// run elsewhere, by a command to that home's front door: a convoy start, whose project is held
+/// everywhere, at the project's home, and a capability card at its session's home.
 pub(crate) struct RoutedCommands {
     pub router: RemoteCommandRouter,
     pub daemon: Arc<InProcessDaemon>,
 }
 
+impl RoutedCommands {
+    /// The home `intent`'s convoy is admitted at, when that is not this host.
+    async fn project_home(&self, intent: &ConvoyStartIntent) -> Result<Option<NodeId>, String> {
+        let namespace = match &intent.namespace {
+            Some(namespace) => namespace.clone(),
+            None => self.daemon.provisioning_namespace().await,
+        };
+        Ok(match self.daemon.project_home_target(&namespace, &intent.project_ref).await? {
+            TargetHost::Node(home) => Some(home),
+            _ => None,
+        })
+    }
+}
+
 #[async_trait]
 impl ConvoyCommands for RoutedCommands {
-    async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String> {
-        let command = Command { node_id: None, provisioning_target: None, context_repo: None, action };
-        if matches!(command.action, CommandAction::ConvoyStart { .. }) {
-            // A start's subject is its project, a definition every host holds, so the route runs
-            // it where it was called; its convoy is admitted at the project's home, which need
-            // not be this host (#5078). It is called there as the command route calls it, with
-            // the caller's starter stamped here, where the caller's session is read.
-            let command = self.daemon.with_starter(command, Some(caller)).await;
-            return self.router.run_at_home(command, caller.clone()).await;
+    fn operations(&self) -> Result<CrewOperations, String> {
+        Ok(self.daemon.crew_operations())
+    }
+
+    async fn to_its_end(&self, work: BoxFuture<'static, Result<CommandValue, String>>) -> Result<CommandValue, Failure> {
+        match self.daemon.spawn_crew_work(work).await {
+            Ok(ran) => ran.map_err(Failure::Refused),
+            Err(_) => Err(Failure::Failed("the daemon stopped before the command finished".into())),
         }
-        if matches!(command.action, CommandAction::QueryCrewCapabilities { .. }) {
-            // A capability card is its session's delivery, read where the session runs, which
-            // need not be the convoy's home where the route runs the verb (#5116). The home asks
-            // the session's home for it on the caller's behalf, as the command route does.
-            return self.router.run_at_home(command, caller.clone()).await;
+    }
+
+    /// A start's subject is its project, a definition every host holds, so the route runs it
+    /// where it was called; its convoy is admitted at the project's home, which need not be this
+    /// host (#5078). It is called there as the command route calls it, with the caller's starter
+    /// stamped here, where the caller's session is read.
+    async fn start(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<CommandValue, String> {
+        if let Some(home) = self.project_home(&intent).await.transpose() {
+            return match home {
+                Ok(_) => {
+                    let command = Command::builder().action(CommandAction::ConvoyStart { intent: Box::new(intent) }).build();
+                    self.router.run_at_home(self.daemon.with_starter(command, Some(caller)).await, caller.clone()).await
+                }
+                Err(message) => Ok(CommandValue::Error { message }),
+            };
         }
-        self.router.run_here(command, caller.clone()).await
+        Ok(self.daemon.start_convoy(intent, caller).await)
+    }
+
+    async fn preview(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<Value, String> {
+        // One that names no project previews a start in the fleet's own, which any host answers.
+        if !intent.project_ref.is_empty() {
+            if let Some(home) = self.project_home(&intent).await? {
+                return Err(self.router.runs_at("Previewing convoy start", &home).await);
+            }
+        }
+        self.daemon.preview_convoy(&intent, caller).await
+    }
+
+    /// A capability card is its session's delivery, read where the session runs, which need not be
+    /// the convoy's home where the route runs the verb (#5116). The session's home is asked for it
+    /// on the caller's behalf, as the command route does.
+    async fn capabilities(&self, caller: &CommandCaller, context: CrewCommandContext) -> Result<CommandValue, String> {
+        let card = match self.daemon.crew_session_home(&context).await {
+            Ok(TargetHost::Local) => self.daemon.crew_operations().crew.query_capabilities(&context).await,
+            Ok(_) => {
+                let command = Command::builder().action(CommandAction::QueryCrewCapabilities { context }).build();
+                return self.router.run_at_home(command, caller.clone()).await;
+            }
+            Err(message) => Err(message),
+        };
+        Ok(card.map_or_else(|message| CommandValue::Error { message }, |card| CommandValue::CrewCapabilities { card }))
+    }
+
+    async fn explain_project(&self, name: &str) -> Result<Value, String> {
+        self.daemon.projections_actions().await.explain_project(name).await
+    }
+
+    async fn dispatch_board(&self, project: &str) -> Result<DispatchBoardResponse, String> {
+        self.daemon.dispatch_board_projection().await.dispatch_board_internal(Some(project)).await
+    }
+
+    async fn dispatch_queue(&self, project: &str) -> Result<DispatchQueueResponse, String> {
+        self.daemon.projections_actions().await.dispatch_queue(Some(project)).await
+    }
+
+    async fn fleet(&self, project: &str, convoy: Option<&str>) -> Result<FleetListResponse, String> {
+        let projections = self.daemon.projections_actions().await;
+        projections.read.fleet_request(&projections.namespace, Some(project), None, convoy).await
+    }
+
+    async fn stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
+        self.daemon.projections_actions().await.crew_stalls(full).await
+    }
+
+    async fn session_logs(&self, convoy: &str) -> Result<Vec<SessionLogListing>, String> {
+        self.daemon.session_logs()?.list(Some(convoy)).await
+    }
+
+    async fn session_log(&self, convoy: &str, harness: &str, thread: &str, from: Option<&str>) -> Result<SessionLogPage, String> {
+        self.daemon.session_logs()?.read(harness, thread, from, Some(convoy)).await
     }
 
     /// An artifact's put or listing, served as the request route serves a client's: a crew's

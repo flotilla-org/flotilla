@@ -52,7 +52,7 @@ CACHED = 0.2  # seconds for an action from the cache, whose own time is mostly i
 SHARED = 2.0  # seconds: cheaper targets do not decide where a test goes
 WEIGHTS = (1, 3)  # tries at the split, by how far shared building outweighs evenness
 MOVES = 100  # at most, after each try
-ARTIFACT = "linux-test-times"
+ARTIFACT = "linux-test-times"  # read across branches: rename it (here and in buck2.yml) to change its shape
 
 # The system packages a target needs, by a target below it: a shard installs
 # those of its tests and no others. `browsers` stands for the libraries
@@ -198,6 +198,13 @@ def ease(shards):
         best[2].add(best[1])
 
 
+def minutes(shard, units, build):
+    """What the shard's building and testing should take."""
+    names = [n for b in shard.bundles for n in b[2]]
+    needs = set().union(*(units[n][1] for n in names))
+    return (sum(units[n][0] for n in names) + sum(build[t] for t in needs)) / CORES / 60
+
+
 def plan(tests, targets, deps, times):
     """The shards for the selected tests and targets, and the targets left out
     because they are incompatible with this host."""
@@ -218,7 +225,8 @@ def plan(tests, targets, deps, times):
     bundles = bundle(units, build)
     for count in range(1, MAX_SHARDS + 1):
         shards = [s for s in split(bundles, build, count) if s.bundles]
-        if max(s.cost for s in shards) / CORES / 60 <= GOAL:
+        # With the cheap targets too, which are minutes together.
+        if max(minutes(s, units, build) for s in shards) <= GOAL:
             break
     out = []
     for shard in sorted(shards, key=lambda s: -s.cost):
@@ -245,14 +253,8 @@ def plan(tests, targets, deps, times):
 # --- the times ---------------------------------------------------------------
 
 def read_times(path):
-    """A times file's {"tests": {target: seconds}, "builds": ...}; empty for
-    one that is missing or not that."""
-    try:
-        data = json.loads(Path(path).read_text(encoding="utf-8")) if not isinstance(path, dict) else path
-        return {kind: {t: float(s) for t, s in data[kind].items() if 0 <= float(s) < 86400} for kind in ("tests", "builds")}
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        print(f"test_shards: no times from {path}: {error!r}", file=sys.stderr)
-        return {"tests": {}, "builds": {}}
+    """A times file: {"tests": {target: seconds}, "builds": {target: seconds}}."""
+    return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
 def overlay(tables):
@@ -282,6 +284,7 @@ def record(old, measured):
 
 def fetch_times(repo):
     """The newest five tables of the repository's own runs, joined."""
+    # The select job has no time limit of its own, and the times are not worth waiting for.
     def api(path):
         return subprocess.run(["gh", "api", path], check=True, stdout=subprocess.PIPE, timeout=60).stdout
     found = json.loads(api(f"repos/{repo}/actions/artifacts?name={ARTIFACT}&per_page=30"))["artifacts"]
@@ -289,7 +292,7 @@ def fetch_times(repo):
     tables = []
     for artifact in sorted(ours, key=lambda a: a["created_at"])[-5:]:
         with zipfile.ZipFile(io.BytesIO(api(f"repos/{repo}/actions/artifacts/{artifact['id']}/zip"))) as archive:
-            tables.append(read_times(json.loads(archive.read("times.json"))))
+            tables.append(json.loads(archive.read("times.json")))
     return overlay(tables)
 
 
@@ -335,7 +338,7 @@ def plan_command(args):
     write(every, "".join(f"{t}\n" for t in sorted(set(tests) | set(targets))))
     times = read_times(args.times)
     shards, left_out = plan(tests, targets, graph(every) if tests or targets else {}, times)
-    write(args.out, json.dumps({"shards": shards, "left_out": left_out}, indent=1))
+    write(args.out, json.dumps(shards, indent=1))
     unmeasured = [t for s in shards for t in s["tests"] if t not in times["tests"]]
     report = [f"{len(shards)} test jobs for {sum(len(s['tests']) for s in shards)} test targets, {len(unmeasured)} of them not timed before",
               "", "| job | tests | test min | build min | expected min | packages |", "|---|---:|---:|---:|---:|---|"]
@@ -354,7 +357,7 @@ def plan_command(args):
 
 
 def shard_command(args):
-    [shard] = [s for s in json.loads(Path(args.plan).read_text(encoding="utf-8"))["shards"] if s["id"] == args.number]
+    [shard] = [s for s in json.loads(Path(args.plan).read_text(encoding="utf-8")) if s["id"] == args.number]
     for name in ("tests", "targets"):
         write(Path(args.out) / f"{name}.txt", "".join(f"{t}\n" for t in shard[name]))
         print(f"{len(shard[name])} {name}")

@@ -6,7 +6,7 @@ use flotilla_address::{Address, Kind};
 use flotilla_protocol::{
     table::Row,
     verbs::{Invocation, Invoked, Status},
-    CommandAction, CommandCaller, CommandValue, PrincipalRef,
+    CommandCaller, PrincipalRef,
 };
 use flotilla_schema::Table;
 use flotilla_verbs::{Call, Failure, NativeVerb, ParamPresentation, Picks, Presentation, Verb, VerbRegistry};
@@ -453,8 +453,4 @@ async fn parameter_values_must_fit_their_declared_types() {
 struct Unrouted;
 
 #[async_trait]
-impl flotilla_crew::verbs::ConvoyCommands for Unrouted {
-    async fn run(&self, _caller: &CommandCaller, _action: CommandAction) -> Result<CommandValue, String> {
-        unreachable!("the load check runs no verb")
-    }
-}
+impl flotilla_crew::verbs::ConvoyCommands for Unrouted {}

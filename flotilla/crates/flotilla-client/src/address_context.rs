@@ -12,7 +12,8 @@ use flotilla_resources::launch_name::LaunchName;
 /// An ADR 0066 address (`convoy:lander`, `project:flotilla/convoy:lander`) is written in that
 /// form; the CLI's `<name>@<project>`, `<name>@` (of no project) and a plain `<name>` go as typed.
 pub fn convoy_reference(typed: &str) -> Result<String, String> {
-    if !typed.contains(':') {
+    // Only a leading kind makes it an address: a name may hold a colon of its own (#5269).
+    if !typed.split_once(':').is_some_and(|(kind, _)| kind.parse::<Kind>().is_ok()) {
         return Ok(typed.to_owned());
     }
     // A standing role's launch record (`project:P/convoy:R#<n>`), as a lookup refusal lists it,
@@ -43,7 +44,7 @@ mod tests {
     // goes as typed, whatever the caller's checkout or vessel.
     #[test]
     fn convoy_references_go_as_typed() {
-        for typed in ["lander", "lander@flotilla", "lander@", "convoy-2", "missing"] {
+        for typed in ["lander", "lander@flotilla", "lander@", "convoy-2", "missing", "fix: the thing"] {
             assert_eq!(convoy_reference(typed), Ok(typed.into()), "{typed}");
         }
         assert_eq!(convoy_reference("convoy:lander"), Ok("lander".into()));

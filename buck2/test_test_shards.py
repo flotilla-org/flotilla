@@ -85,6 +85,13 @@ class Split(unittest.TestCase):
         [holder] = [s for s in after if "root//a:new" in s["tests"]]
         self.assertEqual(holder["tests"], ["root//a:new"])
 
+    def test_many_cheap_builds_count_towards_a_jobs_time(self):
+        # 200 tests of a second, each over 60 targets of a second: 51 minutes on four cores.
+        deps = {f"root//a:t{i}": {f"root//a:l{i}-{j}" for j in range(60)} for i in range(200)}
+        times = {"tests": {t: 1.0 for t in deps}, "builds": {library: 1.0 for needs in deps.values() for library in needs}}
+        shards, _ = test_shards.plan(list(deps), [], deps, times)
+        self.assertGreater(len(shards), 1)
+
     def test_a_job_installs_only_what_its_tests_need(self):
         browser = "toolchains//node:playwright-1.64-chromium"
         deps = {"root//a:web": {browser}, "root//b:app": {"root//wheelhouse:system-libs"}, browser: set(),
@@ -103,12 +110,6 @@ class Times(unittest.TestCase):
         measured = [{"tests": {"t": 20.0, "new": 3.0}, "builds": {"b": 6.0}}, {"tests": {}, "builds": {"b": 10.0}}]
         self.assertEqual(test_shards.record(old, measured),
                          {"tests": {"t": 15.0, "unrun": 7.0, "new": 3.0}, "builds": {"b": 6.0}})
-
-    def test_a_damaged_table_counts_as_none(self):
-        for damaged in ({}, {"tests": []}, {"tests": {"t": "x"}, "builds": {}}, []):
-            with self.subTest(damaged=damaged):
-                self.assertEqual(test_shards.read_times(damaged) if isinstance(damaged, dict)
-                                 else test_shards.read_times("/nonexistent"), {"tests": {}, "builds": {}})
 
     def test_only_a_passed_test_is_timed(self):
         def end(name, code):

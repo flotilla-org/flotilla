@@ -1,7 +1,7 @@
 use crate::resource_validate;
 use color_eyre::Result;
 use flotilla_cli::cli::args::{Cli, ResourceSubCommand};
-pub(crate) use flotilla_cli::frontend::resource::{dispatch, exit_command_error, run_artifact_command, run_control_command};
+pub(crate) use flotilla_cli::frontend::resource::{exit_command_error, run_artifact_command, run_control_command, run_domain_command};
 use flotilla_config::ConfigStore;
 use flotilla_paths::path_context::DaemonHostPath;
 use flotilla_protocol::output::OutputFormat;

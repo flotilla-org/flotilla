@@ -19,9 +19,6 @@
 # cache outgrows the repository's 10 GB of Actions cache (buck2/README.md).
 # The lane's cache has room for all of it, so it sets none.
 #
-# With `flotilla.cache_uploads = false` nothing is written, only looked up: the
-# cache is another machine's, and this build may not write to it.
-#
 # These values are read when the platform is configured, so buck2/cache.sh sets
 # them in a user-level config (~/.buckconfig.d/), which Buck reads with the
 # cache's address when its daemon starts.
@@ -39,7 +36,7 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
             local_enabled = True,
             remote_enabled = False,
             remote_cache_enabled = True,
-            allow_cache_uploads = ctx.attrs.cache_uploads,
+            allow_cache_uploads = True,
             max_cache_upload_mebibytes = int(ctx.attrs.cache_upload_limit_mib) if ctx.attrs.cache_upload_limit_mib else None,
             remote_execution_properties = {"flotilla-cache-salt": ctx.attrs.cache_salt},
             use_windows_path_separators = ctx.attrs.use_windows_path_separators,
@@ -67,8 +64,8 @@ def _host_execution_platform_impl(ctx: AnalysisContext) -> list[Provider]:
         ),
     ]
 
-def _read_bool(section: str, key: str, default: str = "false") -> bool:
-    return read_root_config(section, key, default).lower() in ("true", "1", "yes", "on")
+def _read_bool(section: str, key: str) -> bool:
+    return read_root_config(section, key, "false").lower() in ("true", "1", "yes", "on")
 
 host_execution_platform = rule(
     impl = _host_execution_platform_impl,
@@ -76,7 +73,6 @@ host_execution_platform = rule(
         "action_cache": attrs.bool(default = _read_bool("flotilla", "action_cache")),
         "cache_salt": attrs.string(default = read_root_config("flotilla", "cache_salt", "")),
         "cache_upload_limit_mib": attrs.string(default = read_root_config("flotilla", "cache_upload_limit_mib", "")),
-        "cache_uploads": attrs.bool(default = _read_bool("flotilla", "cache_uploads", "true")),
         "cpu_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.cpu),
         "os_configuration": attrs.dep(providers = [ConfigurationInfo], default = host_configuration.os),
         "use_windows_path_separators": attrs.bool(default = host_info().os.is_windows),

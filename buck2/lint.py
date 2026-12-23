@@ -67,9 +67,7 @@ def build(targets):
     with tempfile.TemporaryDirectory() as tmp:
         args, report = os.path.join(tmp, "targets"), os.path.join(tmp, "report.json")
         open(args, "w").write("\n".join(targets) + "\n")
-        status = subprocess.run(["buck2", "build", "--keep-going", f"@{args}", "--build-report", report,
-                                 # Its outputs are read here, wherever they come from (buck2/cache.sh remote).
-                                 "--materializations", "all"],
+        status = subprocess.run(["buck2", "build", "--keep-going", f"@{args}", "--build-report", report],
                                 cwd=ROOT).returncode
         data = json.load(open(report)) if os.path.exists(report) else {}
     outputs = {}

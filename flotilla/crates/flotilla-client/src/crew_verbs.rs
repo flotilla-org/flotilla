@@ -2,17 +2,18 @@
 //! `POST /verbs/{name}`, as itself: each command `flotilla crew …`, `flotilla convoy …`,
 //! `flotilla project …`, `flotilla artifact …`, `flotilla session-log …` or
 //! `flotilla message acknowledge|answer` (#5002) ran for it through the
-//! crew allowlists is the verb here, on the subject the command named, and the verb's answer reads
-//! back as the command's value. Over a forwarded environment socket the daemon cannot read the
+//! crew allowlists is an [`Ask`] here, built from the command's own arguments, and the verb's
+//! answer reads back as the value the command prints. An operator's `flotilla` asks the same way. Over a forwarded environment socket the daemon cannot read the
 //! calling process's environment, so the call states its crew identity in the claims header, as a
 //! framed client's Hello did.
 use std::collections::BTreeMap;
 
-use flotilla_address::{Address, Kind};
+use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
     verbs::{Invocation, Invoked, Outcome, Status},
-    CommandAction, CommandValue, CrewCommandContext, Response, CREW_CLAIMS_HEADER,
+    CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, StallProposedDisposition, StallReason,
+    CREW_CLAIMS_HEADER,
 };
 use serde_json::{json, Map, Value};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
@@ -35,10 +36,7 @@ pub struct CrewCall {
 
 impl CrewCall {
     fn new(verb: &'static str, subject: String, params: Value) -> Self {
-        let Value::Object(params) = params else { unreachable!("parameters are an object") };
-        // An unset parameter is left out, as a client leaves out one it was not given.
-        let params = params.into_iter().filter(|(_, value)| !value.is_null()).collect();
-        Self { verb, subject, params }
+        Self { verb, subject, params: given(params) }
     }
 
     /// This call with a fresh invocation id.
@@ -47,130 +45,255 @@ impl CrewCall {
     }
 }
 
-/// Whether `action` names no project where its verb's subject is one, so the crew's own
-/// project ([`Seat::project`]) is needed first.
-pub fn needs_project(action: &CommandAction) -> bool {
-    matches!(
-        action,
-        CommandAction::QueryDispatchBoard { project: None }
-            | CommandAction::QueryDispatchQueue { project: None }
-            | CommandAction::QueryFleetList { project: None, .. }
-            | CommandAction::QueryCrewStalls { .. }
-    )
+/// `params` without those left unset, as a client leaves out one it was not given.
+fn given(params: Value) -> Map<String, Value> {
+    let Value::Object(params) = params else { unreachable!("parameters are an object") };
+    params.into_iter().filter(|(_, value)| !value.is_null()).collect()
 }
 
-/// The verb a crew calls for `action`, on the subject it names; the crew's own convoy where it
-/// names none. None for a command no crew verb is.
-pub fn crew_call(action: &CommandAction, seat: &Seat) -> Result<Option<CrewCall>, String> {
-    let own = || convoy_address(&seat.convoy);
-    let project = |named: Option<&String>| -> Result<String, String> {
-        let name = named.or(seat.project.as_ref()).ok_or("the crew's project is not known; name it with --project")?;
-        Address::project(name).map(|address| address.to_string()).map_err(|error| error.to_string())
-    };
-    let member = |context: &CrewCommandContext| -> Result<(String, Value), String> {
-        let subject = context.convoy.as_deref().map_or_else(own, convoy_address)?;
-        Ok((subject, json!({ "vessel_ref": context.vessel_ref, "role": context.role })))
-    };
-    let call = match action {
-        CommandAction::CrewStall { reason, proposed_disposition, message, .. } => {
-            CrewCall::new("convoy.stall", own()?, json!({ "reason": reason, "propose": proposed_disposition, "message": message }))
-        }
-        CommandAction::CrewPromise { operation, .. } => match operation {
-            CrewPromiseOperation::Promise { id, kind } => CrewCall::new("convoy.promise", own()?, json!({ "promise": id, "kind": kind })),
-            CrewPromiseOperation::Submit { promise, kind, reference, metadata } => CrewCall::new(
+/// What a command asks of the daemon: a verb, its subject as the caller names it, its parameters
+/// and how its answer reads. One constructor per verb takes that verb's own arguments.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Ask {
+    pub verb: &'static str,
+    subject: Subject,
+    params: Map<String, Value>,
+    answer: Answer,
+}
+
+/// The subject of an [`Ask`]; the caller's own where it names none.
+#[derive(Debug, Clone, PartialEq)]
+enum Subject {
+    Convoy(Option<String>),
+    Project(Option<String>),
+    Message(String),
+}
+
+/// How a done verb's result reads as the value its command prints.
+#[derive(Debug, Clone, PartialEq)]
+enum Answer {
+    /// The value itself; `Ok` when it answers nothing.
+    Value,
+    Abandoned(String),
+    Started,
+    Previewed,
+    /// `convoy.explain` answers the explanation itself, as the tables' verb does.
+    Explained,
+}
+
+impl Ask {
+    fn new(verb: &'static str, subject: Subject, params: Value) -> Self {
+        Self { verb, subject, params: given(params), answer: Answer::Value }
+    }
+
+    fn answering(self, answer: Answer) -> Self {
+        Self { answer, ..self }
+    }
+
+    fn own(verb: &'static str, params: Value) -> Self {
+        Self::new(verb, Subject::Convoy(None), params)
+    }
+
+    fn convoy(verb: &'static str, convoy: impl Into<String>, params: Value) -> Self {
+        Self::new(verb, Subject::Convoy(Some(convoy.into())), params)
+    }
+
+    fn project(verb: &'static str, project: Option<String>, params: Value) -> Self {
+        Self::new(verb, Subject::Project(project), params)
+    }
+
+    pub fn stall(reason: StallReason, propose: Option<StallProposedDisposition>, message: &str) -> Self {
+        Self::own("convoy.stall", json!({ "reason": reason, "propose": propose, "message": message }))
+    }
+
+    pub fn promise(operation: &CrewPromiseOperation) -> Result<Self, String> {
+        Ok(match operation {
+            CrewPromiseOperation::Promise { id, kind } => Self::own("convoy.promise", json!({ "promise": id, "kind": kind })),
+            CrewPromiseOperation::Submit { promise, kind, reference, metadata } => Self::own(
                 "convoy.submit",
-                own()?,
                 json!({ "promise": promise, "kind": kind, "reference": reference, "metadata": pairs(metadata)? }),
             ),
-            CrewPromiseOperation::Retract { id, reason } => {
-                CrewCall::new("convoy.retract", own()?, json!({ "promise": id, "reason": reason }))
+            CrewPromiseOperation::Retract { id, reason } => Self::own("convoy.retract", json!({ "promise": id, "reason": reason })),
+        })
+    }
+
+    pub fn handoff(target: &str, message: &str, carries: &[Reference], reassign: &[String]) -> Self {
+        let carries = list(carries.iter().map(ToString::to_string));
+        let reassign = list(reassign.iter().cloned());
+        Self::own("convoy.handoff", json!({ "target": target, "message": message, "carries": carries, "reassign": reassign }))
+    }
+
+    /// A read about the crew member `context` names, the caller's own where it names none.
+    fn member(verb: &'static str, context: &CrewCommandContext, title: Option<&str>) -> Self {
+        let params = json!({ "vessel_ref": context.vessel_ref, "role": context.role, "title": title });
+        Self::new(verb, Subject::Convoy(context.convoy.clone()), params)
+    }
+
+    pub fn crew(context: &CrewCommandContext) -> Self {
+        Self::member("convoy.crew", context, None)
+    }
+
+    pub fn capabilities(context: &CrewCommandContext) -> Self {
+        Self::member("convoy.capabilities", context, None)
+    }
+
+    pub fn contacts(context: &CrewCommandContext, title: Option<&str>) -> Self {
+        Self::member("convoy.contacts", context, title)
+    }
+
+    pub fn explain(convoy: &str) -> Self {
+        Self::convoy("convoy.explain", convoy, json!({})).answering(Answer::Explained)
+    }
+
+    pub fn rename(convoy: &str, title: &str) -> Self {
+        Self::convoy("convoy.rename", convoy, json!({ "title": title }))
+    }
+
+    pub fn abandon(convoy: &str, reason: &str) -> Self {
+        Self::convoy("convoy.abandon", convoy, json!({ "reason": reason })).answering(Answer::Abandoned(convoy.to_owned()))
+    }
+
+    pub fn end(convoy: &str, reason: Option<&str>) -> Self {
+        Self::convoy("convoy.end", convoy, json!({ "reason": reason }))
+    }
+
+    pub fn resume(convoy: &str, prompt: &str, vessel: Option<&str>, role: Option<&str>) -> Self {
+        Self::convoy("convoy.resume", convoy, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
+    }
+
+    pub fn supervise(convoy: &str, vessel: &str, role: &str, operation: CrewSupervisionAction, message: &str) -> Self {
+        let params = json!({ "vessel": vessel, "role": role, "operation": operation, "message": message });
+        Self::convoy("convoy.supervise", convoy, params)
+    }
+
+    /// Fails a stalled member's work by its supervisor's ruling, never an operator's override.
+    pub fn fail(context: &CrewCommandContext, message: &str) -> Result<Self, String> {
+        let convoy = context.convoy.as_deref().ok_or("crew fail from a crew names the stalled member's --convoy")?;
+        let params = json!({
+            "vessel_ref": context.vessel_ref, "role": context.role, "operation": CrewSupervisionAction::Fail, "message": message,
+        });
+        Ok(Self::convoy("convoy.supervise", convoy, params))
+    }
+
+    pub fn promise_verdict(convoy: &str, promise: &str, keep: bool, reason: &str) -> Self {
+        let ruling = if keep { "keep" } else { "retract" };
+        Self::convoy("convoy.promise_verdict", convoy, json!({ "promise": promise, "ruling": ruling, "reason": reason }))
+    }
+
+    pub fn start(intent: &ConvoyStartIntent) -> Result<Self, String> {
+        Ok(Self::admission("convoy.start", intent)?.answering(Answer::Started))
+    }
+
+    pub fn preview(intent: &ConvoyStartIntent) -> Result<Self, String> {
+        Ok(Self::admission("convoy.preview", intent)?.answering(Answer::Previewed))
+    }
+
+    /// `verb` on `intent`'s project, with the whole intent but the project its subject names.
+    fn admission(verb: &'static str, intent: &ConvoyStartIntent) -> Result<Self, String> {
+        let mut whole = serde_json::to_value(intent).map_err(|error| error.to_string())?;
+        if let Value::Object(fields) = &mut whole {
+            fields.remove("project_ref");
+        }
+        let brief = intent.instruction.as_deref().unwrap_or_default();
+        Ok(Self::project(verb, Some(intent.project_ref.clone()), json!({ "brief": brief, "intent": whole })))
+    }
+
+    pub fn session_logs(convoy: Option<String>) -> Self {
+        Self::new("convoy.session_logs", Subject::Convoy(convoy), json!({}))
+    }
+
+    pub fn session_log(convoy: Option<String>, harness: &str, thread: &str, from: Option<&str>) -> Self {
+        Self::new("convoy.session_log", Subject::Convoy(convoy), json!({ "harness": harness, "thread": thread, "from": from }))
+    }
+
+    pub fn explain_project(name: &str) -> Self {
+        Self::project("project.explain", Some(name.to_owned()), json!({}))
+    }
+
+    pub fn dispatch_board(project: Option<String>) -> Self {
+        Self::project("project.dispatch_board", project, json!({}))
+    }
+
+    pub fn dispatch_queue(project: Option<String>) -> Self {
+        Self::project("project.dispatch_queue", project, json!({}))
+    }
+
+    pub fn fleet(project: Option<String>, convoy: Option<&str>) -> Self {
+        Self::project("project.fleet", project, json!({ "convoy": convoy }))
+    }
+
+    pub fn stalls(full: bool) -> Self {
+        Self::project("project.stalls", None, json!({ "full": full }))
+    }
+
+    /// Takes a message, named by its address, as the caller (#5002).
+    pub fn acknowledge(message: &str) -> Self {
+        Self::new("message.acknowledge", Subject::Message(message.to_owned()), json!({}))
+    }
+
+    pub fn answer(message: &str, text: &str) -> Self {
+        Self::new("message.answer", Subject::Message(message.to_owned()), json!({ "text": text }))
+    }
+
+    /// Whether this ask is about the caller's project, which its seat must then name.
+    pub fn needs_project(&self) -> bool {
+        self.subject == Subject::Project(None)
+    }
+
+    /// The message this ask is about, as its caller named it.
+    pub fn message_mut(&mut self) -> Option<&mut String> {
+        match &mut self.subject {
+            Subject::Message(message) => Some(message),
+            _ => None,
+        }
+    }
+
+    /// The call this ask is, from `seat`, whose convoy and project an unnamed subject is.
+    pub fn from(&self, seat: &Seat) -> Result<CrewCall, String> {
+        let subject = match &self.subject {
+            Subject::Convoy(named) => convoy_address(named.as_deref().unwrap_or(&seat.convoy))?,
+            Subject::Project(named) => project_address(seat, named.as_deref())?,
+            Subject::Message(message) => message_address(message)?,
+        };
+        Ok(CrewCall { verb: self.verb, subject, params: self.params.clone() })
+    }
+
+    /// The one outcome as the value the command prints: `done` as what was done, anything else as
+    /// an error naming why.
+    pub fn value(&self, invoked: Invoked) -> CommandValue {
+        done(invoked).and_then(|result| self.answer.read(result)).unwrap_or_else(|message| CommandValue::Error { message })
+    }
+}
+
+impl Answer {
+    fn read(&self, result: Option<Value>) -> Result<CommandValue, String> {
+        Ok(match self {
+            Self::Value => result.and_then(|result| serde_json::from_value(result).ok()).unwrap_or(CommandValue::Ok),
+            Self::Abandoned(name) => CommandValue::ConvoyAbandoned { name: name.clone() },
+            Self::Started => {
+                let result = result.unwrap_or_default();
+                CommandValue::ConvoyStarted {
+                    name: result["name"].as_str().ok_or("the start's answer names no convoy")?.to_owned(),
+                    warnings: serde_json::from_value(result["warnings"].clone()).unwrap_or_default(),
+                    naming: serde_json::from_value(result["naming"].clone()).ok().flatten(),
+                }
             }
-        },
-        CommandAction::CrewHandoff { target, message, carries, reassign, .. } => CrewCall::new(
-            "convoy.handoff",
-            own()?,
-            json!({
-                "target": target,
-                "message": message,
-                "carries": list(carries.iter().map(ToString::to_string)),
-                "reassign": list(reassign.iter().cloned()),
-            }),
-        ),
-        CommandAction::QueryCrewList { context } => {
-            let (subject, params) = member(context)?;
-            CrewCall::new("convoy.crew", subject, params)
-        }
-        CommandAction::QueryCrewCapabilities { context } => {
-            let (subject, params) = member(context)?;
-            CrewCall::new("convoy.capabilities", subject, params)
-        }
-        CommandAction::QueryMessageContacts { context, title } => {
-            let (subject, mut params) = member(context)?;
-            params["title"] = json!(title);
-            CrewCall::new("convoy.contacts", subject, params)
-        }
-        CommandAction::QueryExplainConvoy { name, .. } => CrewCall::new("convoy.explain", convoy_address(name)?, json!({})),
-        CommandAction::ConvoyRename { name, title, .. } => CrewCall::new("convoy.rename", convoy_address(name)?, json!({ "title": title })),
-        CommandAction::ConvoyAbandon { name, reason, .. } => {
-            CrewCall::new("convoy.abandon", convoy_address(name)?, json!({ "reason": reason }))
-        }
-        CommandAction::ConvoyEnd { name, reason, .. } => CrewCall::new("convoy.end", convoy_address(name)?, json!({ "reason": reason })),
-        CommandAction::ConvoyResume { name, prompt, vessel, role, reopen: false, .. } => {
-            CrewCall::new("convoy.resume", convoy_address(name)?, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
-        }
-        CommandAction::CrewSupervise { convoy, vessel, role, operation, message, .. } => CrewCall::new(
-            "convoy.supervise",
-            convoy_address(convoy)?,
-            json!({ "vessel": vessel, "role": role, "operation": operation, "message": message }),
-        ),
-        // A supervisor fails a stalled member's work by its ruling, never an operator's override.
-        CommandAction::CrewFail { context, message, .. } => {
-            let convoy = context.convoy.as_deref().ok_or("crew fail from a crew names the stalled member's --convoy")?;
-            CrewCall::new(
-                "convoy.supervise",
-                convoy_address(convoy)?,
-                json!({ "vessel_ref": context.vessel_ref, "role": context.role, "operation": "fail", "message": message }),
-            )
-        }
-        CommandAction::ConvoyStart { intent } | CommandAction::ConvoyPreview { intent } => {
-            let mut whole = serde_json::to_value(intent).map_err(|error| error.to_string())?;
-            if let Value::Object(fields) = &mut whole {
-                fields.remove("project_ref");
+            Self::Previewed => CommandValue::ConvoyPreviewed { preview: result.unwrap_or_default() },
+            Self::Explained => {
+                let explanation = serde_json::from_value(result.ok_or("the explanation is empty")?);
+                CommandValue::ConvoyExplanation(Box::new(explanation.map_err(|error| format!("the explanation: {error}"))?))
             }
-            let verb = if matches!(action, CommandAction::ConvoyStart { .. }) { "convoy.start" } else { "convoy.preview" };
-            CrewCall::new(
-                verb,
-                project(Some(&intent.project_ref))?,
-                json!({ "brief": intent.instruction.clone().unwrap_or_default(), "intent": whole }),
-            )
-        }
-        CommandAction::QuerySessionLogs { convoy } => {
-            CrewCall::new("convoy.session_logs", convoy.as_deref().map_or_else(own, convoy_address)?, json!({}))
-        }
-        CommandAction::QuerySessionLog { harness, thread, from, convoy } => CrewCall::new(
-            "convoy.session_log",
-            convoy.as_deref().map_or_else(own, convoy_address)?,
-            json!({ "harness": harness, "thread": thread, "from": from }),
-        ),
-        CommandAction::QueryExplainProject { name } => CrewCall::new("project.explain", project(Some(name))?, json!({})),
-        CommandAction::QueryDispatchBoard { project: named } => {
-            CrewCall::new("project.dispatch_board", project(named.as_ref())?, json!({}))
-        }
-        CommandAction::QueryDispatchQueue { project: named } => {
-            CrewCall::new("project.dispatch_queue", project(named.as_ref())?, json!({}))
-        }
-        CommandAction::QueryFleetList { project: named, convoy, crew_id: None } => {
-            CrewCall::new("project.fleet", project(named.as_ref())?, json!({ "convoy": convoy }))
-        }
-        CommandAction::QueryCrewStalls { full } => CrewCall::new("project.stalls", project(None)?, json!({ "full": full })),
-        // A crew takes a message as itself (#5002), named by its address.
-        CommandAction::PersonAcknowledge { message, .. } => CrewCall::new("message.acknowledge", message_address(message)?, json!({})),
-        CommandAction::PersonAnswer { message, body, .. } => {
-            CrewCall::new("message.answer", message_address(message)?, json!({ "text": body }))
-        }
-        _ => return Ok(None),
-    };
-    Ok(Some(call))
+        })
+    }
+}
+
+/// The caller's convoy's project, as its crew list ([`Ask::crew`] on its own convoy) answered it.
+pub fn crew_project(crew: CommandValue) -> Result<Option<String>, String> {
+    match crew {
+        CommandValue::CrewList(list) => Ok(list.project.map(|project| project.name)),
+        CommandValue::Error { message } => Err(message),
+        _ => Err("the crew list did not answer".into()),
+    }
 }
 
 /// `artifact put` as the crew's verb on its own convoy; the file is read where the crew runs.
@@ -235,48 +358,40 @@ pub fn response(invoked: Invoked) -> Result<Response, String> {
     serde_json::from_value(result).map_err(|error| format!("the daemon's answer is not a response: {error}"))
 }
 
-/// The one outcome as `action`'s value: `done` as what was done, anything else as an error
-/// naming why.
-pub fn value_of(action: &CommandAction, invoked: Invoked) -> CommandValue {
-    let result = match done(invoked) {
-        Ok(result) => result,
-        Err(message) => return CommandValue::Error { message },
-    };
-    match action {
-        CommandAction::ConvoyAbandon { name, .. } => CommandValue::ConvoyAbandoned { name: name.clone() },
-        CommandAction::ConvoyStart { .. } => {
-            let result = result.unwrap_or_default();
-            let Some(name) = result["name"].as_str() else {
-                return CommandValue::Error { message: "the start's answer names no convoy".into() };
-            };
-            CommandValue::ConvoyStarted {
-                name: name.to_owned(),
-                warnings: serde_json::from_value(result["warnings"].clone()).unwrap_or_default(),
-                naming: serde_json::from_value(result["naming"].clone()).ok().flatten(),
-            }
-        }
-        CommandAction::ConvoyPreview { .. } => CommandValue::ConvoyPreviewed { preview: result.unwrap_or_default() },
-        // `convoy.explain` answers the explanation itself, as the tables' verb does.
-        CommandAction::QueryExplainConvoy { .. } => match result.map(serde_json::from_value) {
-            Some(Ok(explanation)) => CommandValue::ConvoyExplanation(Box::new(explanation)),
-            Some(Err(error)) => CommandValue::Error { message: format!("the explanation: {error}") },
-            None => CommandValue::Error { message: "the explanation is empty".into() },
-        },
-        _ => result.and_then(|result| serde_json::from_value(result).ok()).unwrap_or(CommandValue::Ok),
+/// Why an outcome is not done.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NotDone {
+    /// What became of it: `not applicable`, `refused` or `failed`.
+    pub status: &'static str,
+    pub why: String,
+}
+
+impl std::fmt::Display for NotDone {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{}: {}", self.status, self.why)
     }
 }
 
-/// The result of the one outcome, when it is done; else why not.
-fn done(invoked: Invoked) -> Result<Option<Value>, String> {
-    let Some(Outcome { status, condition, reason, error, result, .. }) = invoked.outcomes.into_iter().next() else {
-        return Err("the daemon answered with no outcome".into());
-    };
-    match status {
-        Status::Done => Ok(result),
-        Status::NotApplicable => Err(format!("not applicable: `{}` does not hold", condition.unwrap_or_default())),
-        Status::Refused => Err(reason.unwrap_or_else(|| "refused".into())),
-        Status::Failed => Err(error.unwrap_or_else(|| "failed".into())),
+/// `outcome`'s result when it is done, else why it is not: what every client reads an outcome by.
+pub fn read_outcome(outcome: &Outcome) -> Result<Option<&Value>, NotDone> {
+    let why = |given: &Option<String>, status: &'static str| NotDone { status, why: given.as_deref().unwrap_or(status).to_owned() };
+    match outcome.status {
+        Status::Done => Ok(outcome.result.as_ref()),
+        Status::NotApplicable => {
+            Err(NotDone { status: "not applicable", why: format!("`{}` does not hold", outcome.condition.as_deref().unwrap_or_default()) })
+        }
+        Status::Refused => Err(why(&outcome.reason, "refused")),
+        Status::Failed => Err(why(&outcome.error, "failed")),
     }
+}
+
+/// The result of the one outcome, when it is done; else why not, in the daemon's own words.
+fn done(invoked: Invoked) -> Result<Option<Value>, String> {
+    let outcome = invoked.outcomes.first().ok_or("the daemon answered with no outcome")?;
+    read_outcome(outcome).map(|result| result.cloned()).map_err(|not_done| match outcome.status {
+        Status::NotApplicable => not_done.to_string(),
+        _ => not_done.why,
+    })
 }
 
 /// A message as a crew names it: its address under the inbox that received it.
@@ -435,64 +550,74 @@ mod tests {
         Seat { convoy: "convoy-abc#1".into(), project: Some("flotilla".into()) }
     }
 
-    // Behaviour: each command a crew ran through its allowlists is a verb on the subject it
-    // names, the crew's own convoy where it names none; its unset parameters are left out.
+    // Behaviour: an ask is a verb on the subject it names, the crew's own convoy or project where
+    // it names none; its unset parameters are left out.
     #[test]
-    fn crew_commands_are_verbs_on_their_subjects() {
+    fn asks_are_verbs_on_their_subjects() {
+        let call = |ask: Ask| ask.from(&seat()).unwrap();
         let own = convoy_address("convoy-abc#1").unwrap();
         assert_eq!(own, "convoy:convoy-abc%231");
-        let context = CrewCommandContext::default();
-        let stall = CommandAction::CrewStall {
-            context: context.clone(),
-            reason: flotilla_protocol::StallReason::Decision,
-            proposed_disposition: None,
-            message: "which?".into(),
-        };
-        assert_eq!(
-            crew_call(&stall, &seat()).unwrap(),
-            Some(CrewCall::new("convoy.stall", own.clone(), json!({"reason": "decision", "message": "which?"})))
-        );
-        let submit = CommandAction::CrewPromise {
-            context: context.clone(),
-            operation: CrewPromiseOperation::Submit {
+        let stall = call(Ask::stall(StallReason::Decision, None, "which?"));
+        assert_eq!(stall, CrewCall::new("convoy.stall", own.clone(), json!({"reason": "decision", "message": "which?"})));
+        let submit = |metadata: &[(&str, &str)]| {
+            Ask::promise(&CrewPromiseOperation::Submit {
                 promise: None,
                 kind: "pr".into(),
                 reference: "https://example/pr/1".into(),
-                metadata: BTreeMap::from([("a".into(), "1".into()), ("b".into(), "2".into())]),
-            },
+                metadata: metadata.iter().map(|(key, value)| ((*key).into(), (*value).into())).collect(),
+            })
         };
-        let call = crew_call(&submit, &seat()).unwrap().unwrap();
-        assert_eq!((call.verb, call.params["metadata"].clone()), ("convoy.submit", json!("a=1,b=2")));
-        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@other".into(), reason: "done".into() };
-        assert_eq!(crew_call(&abandon, &seat()).unwrap().unwrap().subject, "project:other/convoy:fix");
-        let end = CommandAction::ConvoyEnd { namespace: None, name: "convoy-abc#1".into(), reason: None };
-        assert_eq!(crew_call(&end, &seat()).unwrap(), Some(CrewCall::new("convoy.end", own.clone(), json!({}))));
-        let stalls = CommandAction::QueryCrewStalls { full: true };
-        assert!(needs_project(&stalls));
-        assert_eq!(crew_call(&stalls, &seat()).unwrap().unwrap().subject, "project:flotilla");
-        assert!(crew_call(&stalls, &Seat { project: None, ..seat() }).is_err());
-        let fail = CommandAction::CrewFail {
-            context: CrewCommandContext {
-                convoy: Some("target".into()),
-                vessel_ref: Some("target-work".into()),
-                role: Some("coder".into()),
-                ..Default::default()
-            },
-            message: "no".into(),
-            force: false,
+        assert_eq!(call(submit(&[("a", "1"), ("b", "2")]).unwrap()).params["metadata"], json!("a=1,b=2"));
+        assert!(submit(&[("a", "1,2")]).is_err(), "a comma cannot be said in a list parameter");
+        assert_eq!(call(Ask::abandon("fix@other", "done")).subject, "project:other/convoy:fix");
+        assert_eq!(call(Ask::end("convoy-abc#1", None)), CrewCall::new("convoy.end", own, json!({})));
+        let stalls = Ask::stalls(true);
+        assert!(stalls.needs_project());
+        assert!(stalls.from(&Seat { project: None, ..seat() }).is_err());
+        assert_eq!(call(stalls).subject, "project:flotilla");
+        let context = CrewCommandContext {
+            convoy: Some("target".into()),
+            vessel_ref: Some("target-work".into()),
+            role: Some("coder".into()),
+            ..Default::default()
         };
-        let call = crew_call(&fail, &seat()).unwrap().unwrap();
-        assert_eq!(
-            (call.verb, call.params["operation"].clone(), call.subject.as_str()),
-            ("convoy.supervise", json!("fail"), "convoy:target")
-        );
-        assert!(crew_call(&CommandAction::Refresh { repo: None }, &seat()).unwrap().is_none());
+        let fail = json!({"vessel_ref": "target-work", "role": "coder", "operation": "fail", "message": "no"});
+        assert_eq!(call(Ask::fail(&context, "no").unwrap()), CrewCall::new("convoy.supervise", "convoy:target".into(), fail));
+        assert!(Ask::fail(&CrewCommandContext::default(), "no").is_err());
         // A crew takes a message by its address (#5002); a bare record name is not one.
         let message = "project:flotilla/convoy:convoy-abc%231/role:coder/message:message-1";
-        let answer = CommandAction::PersonAnswer { namespace: None, message: message.into(), body: "done".into() };
-        assert_eq!(crew_call(&answer, &seat()).unwrap(), Some(CrewCall::new("message.answer", message.into(), json!({"text": "done"}))));
-        let acknowledge = CommandAction::PersonAcknowledge { namespace: None, message: "message-1".into() };
-        assert!(crew_call(&acknowledge, &seat()).unwrap_err().contains("by its address"));
+        assert_eq!(call(Ask::answer(message, "done")), CrewCall::new("message.answer", message.into(), json!({"text": "done"})));
+        assert!(Ask::acknowledge("message-1").from(&seat()).unwrap_err().contains("by its address"));
+    }
+
+    // Behaviour: one reader says what became of an outcome: its result when done, else its
+    // condition, reason or error, or only its status where the daemon gave none.
+    #[test]
+    fn an_outcome_reads_as_its_result_or_why_not() {
+        let outcome = |status: &str, field: &str, text: Value| -> Outcome {
+            serde_json::from_value(json!({"subject": "convoy:a", "status": status, field: text})).unwrap()
+        };
+        let one = |outcome: Outcome| Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![outcome] });
+        let error = |message: &str| CommandValue::Error { message: message.into() };
+        let done = outcome("done", "result", json!("r"));
+        assert_eq!(read_outcome(&done), Ok(Some(&json!("r"))));
+        for (given, read, value) in [
+            (
+                outcome("not_applicable", "condition", json!("open")),
+                "not applicable: `open` does not hold",
+                "not applicable: `open` does not hold",
+            ),
+            (outcome("refused", "reason", json!("not yours")), "refused: not yours", "not yours"),
+            (outcome("failed", "error", json!("lost")), "failed: lost", "lost"),
+            (outcome("refused", "reason", Value::Null), "refused: refused", "refused"),
+        ] {
+            assert_eq!(read_outcome(&given).unwrap_err().to_string(), read);
+            assert_eq!(one(given), error(value));
+        }
+        assert_eq!(
+            Ask::rename("a", "t").value(Invoked { invocation: "i".into(), outcomes: vec![] }),
+            error("the daemon answered with no outcome")
+        );
     }
 
     // Behaviour: an answer reads whole, its body de-chunked when the daemon chunks it.

@@ -11,9 +11,9 @@ mod cli;
 mod fleet_prune;
 mod resource_validate;
 use cli::{
-    dispatch, query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
-    run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_ensure_command, run_fleet_health, run_fleet_list, run_hook,
-    run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command, run_resource_command, run_status,
+    query_installer_health, run_artifact_command, run_attach, run_complete, run_completions, run_control_command, run_daemon,
+    run_daemon_bridge, run_daemon_dev_mode, run_daemon_stop, run_domain_command, run_ensure_command, run_fleet_health, run_fleet_list,
+    run_hook, run_hooks_command, run_image_command, run_logs, run_manifest_command, run_mcp_command, run_resource_command, run_status,
     run_table_command, run_tui, run_verb_command, run_wait, run_watch, run_web_command,
 };
 
@@ -143,7 +143,7 @@ async fn run_command(cli: Cli, command: Option<SubCommand>, format: OutputFormat
             flotilla_cli::frontend::session_log::run_session_log_command(&cli, command, format).await
         }
         Some(SubCommand::Domain(DomainCommand::Image(noun))) => run_image_command(&cli, noun, format).await,
-        Some(SubCommand::Domain(command)) => dispatch(command.resolve()?, &cli, format).await,
+        Some(SubCommand::Domain(command)) => run_domain_command(&cli, command, format).await,
 
         Some(SubCommand::DaemonBridge) => run_daemon_bridge(&cli).await,
         Some(SubCommand::Complete(CompleteArgs { line, cursor_pos })) => {
