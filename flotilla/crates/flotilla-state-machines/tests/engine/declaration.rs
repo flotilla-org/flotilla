@@ -481,12 +481,11 @@ fn validate_rejects_duplicate_codes() {
             &[]
         }
     }
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct Go;
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub struct Back;
-    #[expect(dead_code, reason = "the fixture is validated, never stepped")]
-    #[derive(Clone, Debug, PartialEq, Eq)]
+    #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     pub enum TwinEdge {
         Go(Go),
         Back(Back),

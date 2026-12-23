@@ -231,7 +231,7 @@ class SelectionContract(unittest.TestCase):
         edges = {(names[a], names[b]) for a, b in reads.edges}
         self.assertNotIn(("flotilla", "flotilla-tracing"), edges)
         self.assertIn(("flotilla-store-testkit", "flotilla-provisioning"), edges)
-        self.assertIn("-p flotilla-provisioning", select(metadata, [at("crates/flotilla-store-testkit/tests/fixtures/stored-records/r355/Host.json")], reads))
+        self.assertIn("-p flotilla-provisioning", select(metadata, [at("crates/flotilla-store-testkit/tests/fixtures/stored-records/r1144/Host.json")], reads))
         self.assertEqual(select(metadata, [at("crates/flotilla-protocol/Cargo.toml")], reads), "all")
         # The shared integration-test registration selects every package whose tests include it.
         self.assertIn("-p flotilla-daemon ", select(metadata, [at("tests/support/integration_modules.rs")], reads))

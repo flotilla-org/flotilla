@@ -311,6 +311,14 @@ impl Event {
     }
 }
 
+/// Decodes an edge entry's arguments as `P`, as [`Event::arguments`] reads them, discarding the
+/// value: a kind's [`Kind::ARGUMENTS`](crate::Kind::ARGUMENTS).
+pub fn decode_arguments<P: Cbor>(bytes: &[u8]) -> Result<(), crate::DecodeError> {
+    flotilla_cbor::from_slice::<P>(bytes, &INLINE_LIMITS)
+        .map(drop)
+        .map_err(|error| crate::DecodeError::Cbor { column: "arguments".into(), kind: error.kind() })
+}
+
 /// An entry or effect that could not be encoded within [`LOG_LIMITS`], or bytes that are not one.
 #[derive(Debug, thiserror::Error)]
 #[error("log entry: {0}")]

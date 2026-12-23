@@ -101,7 +101,10 @@ pub use edge::{
     AppendTo, ColumnOf, Edge, EdgeAppend, EdgeCollection, EdgeError, EdgeHeader, EdgeParts, EdgeRow, EdgeSet, FieldOf, HistoryOf,
     LabelCheck, RecordsOf, RowPath, StateOf,
 };
-pub use event::{whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step, LOG_LIMITS};
+pub use event::{
+    decode_arguments, whole_log_topic, Cause, Change, ChangeHeader, ChangeItem, Effect, Event, EventError, Named, NewChange, Step,
+    LOG_LIMITS,
+};
 pub use filter::{condition_type, where_operators, Filterable};
 pub use flotilla_address::{Address, Kind as AddressKind};
 pub use flotilla_schema_derive::{Describe, Stored};
@@ -119,7 +122,9 @@ pub use state::{RowEdit, State};
 pub use text::{Interner, Text};
 pub use time::{CreatedAt, Timestamp};
 pub use token::{Token, Tokens};
-pub use traits::{CodeEnum, Column, Columns, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES};
+pub use traits::{
+    CodeEnum, Column, Columns, DecodeArguments, Element, Flat, Intern, KeyColumn, Kind, KindSpec, StateData, SUPPORTED_ATTRIBUTES,
+};
 pub use value::{Hash, Identity, KindCode, Row, Rows, Value};
 pub use view::{column_count, enum_columns, render_table_view, render_view, state_data, WIDE};
 
