@@ -18,6 +18,14 @@ impl drydock::launch::ImageResolver for Digests {
         Ok(image.into())
     }
 }
+/// The agent build put in a vessel that takes one: no vessel here can run it.
+struct Build;
+#[async_trait::async_trait]
+impl drydock::daemon::AgentBuilds for Build {
+    async fn build(&self, _: &Platform) -> Result<Vec<u8>, String> {
+        Ok(b"agent".into())
+    }
+}
 /// drydockd on a socket, over a host that outlives it, as vendors do.
 pub struct Drydock {
     pub config: String,
@@ -29,6 +37,10 @@ pub struct Drydock {
 }
 impl Drydock {
     pub async fn start(config: &str, tender: Option<&Tender>) -> Self {
+        Self::start_with(config, tender, Default::default()).await
+    }
+    /// As [`start`](Self::start), over a host that also loads `modules`.
+    pub async fn start_with(config: &str, tender: Option<&Tender>, modules: drydock_host::module::Registry) -> Self {
         let dir = private_dir();
         let host = dir.path().join("host.sock");
         let mut registry = drydock_host::reference::registry();
@@ -39,6 +51,7 @@ impl Drydock {
         };
         registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule));
         registry.insert("engine".into(), Arc::new(drydock_host::reference::CarriedReference(recipe)));
+        registry.extend(modules);
         let (served, at) = (drydock_host::Host::new(registry), host.clone());
         tokio::spawn(async move { served.serve_unix(at, std::future::pending()).await.unwrap() });
         let answering = Client::local(&host).unwrap();
@@ -52,7 +65,7 @@ impl Drydock {
         let run = self.dir.path().join("run");
         let connection = HostConnection::ExternalUnix { path: self.host.clone() };
         let option = HostOption { optional: false, name: "rust".into(), connection };
-        let seams = Seams { tender: self.tender.clone(), ..Seams::new(Arc::new(Digests)) };
+        let seams = Seams { tender: self.tender.clone(), builds: Arc::new(Build), ..Seams::new(Arc::new(Digests)) };
         let config = Config::parse(&self.config).unwrap();
         let daemon = Daemon::start_with_seams(config, &run, run.join("keys"), vec![option], seams).await.unwrap();
         let (stop, stopped) = oneshot::channel::<()>();

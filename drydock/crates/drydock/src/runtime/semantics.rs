@@ -294,9 +294,9 @@ impl Added {
 
 /// One provision of a request's [`holder`](ProvisionRequest::holder) at a time, within this drydockd.
 #[derive(Default)]
-pub(super) struct Labels(Mutex<BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
+pub(crate) struct Labels(Mutex<BTreeMap<String, std::sync::Weak<tokio::sync::Mutex<()>>>>);
 impl Labels {
-    pub(super) async fn hold(&self, holder: String) -> tokio::sync::OwnedMutexGuard<()> {
+    pub(crate) async fn hold(&self, holder: String) -> tokio::sync::OwnedMutexGuard<()> {
         let lock = {
             let mut locks = self.0.recover();
             locks.retain(|_, lock| lock.strong_count() > 0);
