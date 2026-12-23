@@ -2,6 +2,9 @@
 //! its conversation carries on wherever it is launched: the thread it resumes, whole and checked
 //! against its hash chain, and the newest version of each of its memory files.
 //!
+//! Nothing is read until the crew's launch aboard its last vessel, at whichever home, has ended and
+//! closed its log ([`predecessor_ended`]).
+//!
 //! A launch where the crew last ran finds its home as its harness left it, which nothing newer
 //! replaces: nothing is read back. Anywhere else what the home already holds, from an older
 //! launch there or storage mounted into it, only saves a write.
@@ -9,18 +12,25 @@
 //! A thread that does not come back whole is not resumed. The launch starts a new one, and says
 //! why.
 
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+    sync::Arc,
+    time::Duration,
+};
 
 use flotilla_agent::adapter::ResumedThread;
-use flotilla_agent_connector::{log_set, LogRole, MemoryKey, SessionLog, ShapeId, ThreadId};
+use flotilla_agent_connector::{log_set, LogRole, MemoryKey, SessionLog, ShapeId, StreamKey, ThreadId};
 use flotilla_engine_messages::{CrewSeat, EarlierThread};
 use flotilla_environment::environment::VesselAgent;
 use flotilla_protocol::agent_choice;
 use flotilla_provider_runtime::ChannelLabel;
-use flotilla_resources::lifecycle_reads::LifecycleReads;
+use flotilla_resources::{lifecycle_reads::LifecycleReads, vessel_records::VesselRecord};
 use flotilla_schema::reads::carry;
-use flotilla_session_log_shipper::{newest_memory, restore_set, ByteSource, Follow, MemoryFile, Restored};
+use flotilla_session_log_shipper::{newest_memory, restore_set, summary, ByteSource, Follow, MemoryFile, Restored};
 use flotilla_state_machines::machines::convoy::ConvoyId;
+use futures::StreamExt;
+use object_store::ObjectStore;
 use tokio::time::timeout;
 use tracing::{info, warn};
 
@@ -32,6 +42,10 @@ use super::{
 
 /// The mode of a file written back: a harness's own, for its user alone.
 const FILE_MODE: u32 = 0o600;
+
+/// How long a launch waits for its crew's last one to end: that one's home may itself take
+/// [`CLOSE_BOUND`] to close its log.
+const PREDECESSOR_BOUND: Duration = CLOSE_BOUND.saturating_mul(2);
 
 /// A crew's launch about to start its harness.
 pub(super) struct Launching<'a> {
@@ -98,6 +112,17 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
     let (launch, harness) = (launching.launch, launching.harness);
     let resumes = agent_choice::launcher(harness).is_some_and(|launcher| launcher.resumes(&ShapeId::new(launching.shape)));
     let mut rebuilt = Rebuilt::default();
+    let ended = match timeout(PREDECESSOR_BOUND, predecessor_ended(state, launching)).await {
+        Ok(Ok(())) => true,
+        Ok(Err(error)) => {
+            warn!(%launch, %error, "the crew's last launch could not be followed; the end of its conversation may be missing");
+            false
+        }
+        Err(_) => {
+            warn!(%launch, "the crew's last launch did not end and close its session log in time; the end of its conversation may be missing");
+            false
+        }
+    };
     let (conversation, earlier) = match find_earlier(state, launching).await {
         Ok(found) => found,
         Err(error) => (None, Err(error)),
@@ -115,6 +140,7 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
         agent,
         stores: state.session_log_stores.get().unwrap_or(&none),
         in_place: last_ran_in == Some(launching.environment),
+        ended,
     };
     match earlier {
         Ok(Some(earlier)) => match home.resumable(state, earlier, resumes).await {
@@ -131,6 +157,39 @@ pub(super) async fn rebuild_home(state: &ControllerRuntimeState, launching: &Lau
     }
     rebuilt.conversation = conversation;
     rebuilt
+}
+
+/// Waits until the crew's newest AgentSession aboard an earlier vessel launch, wherever it ran, has
+/// ended: its home ends it once its harness has, and its log is closed.
+async fn predecessor_ended(state: &ControllerRuntimeState, launching: &Launching<'_>) -> Result<(), String> {
+    let messages = state.daemon.message_primitives();
+    let here = messages.home().to_owned();
+    let (reads, following) = (state.daemon.lifecycle_reads(), state.daemon.lifecycle_reads());
+    let sessions = following.agent_sessions()?;
+    let mut changes = sessions.changes()?;
+    let (vessel, role) = (launching.vessel.to_owned(), launching.role.to_owned());
+    // Store reads: off the async workers.
+    let newest = tokio::task::spawn_blocking(carry(move || {
+        let vessels = reads.vessels()?;
+        let Some(own) = vessels.get(&vessel, None)? else { return Ok(None) };
+        let requested = |vessel: &VesselRecord| (vessel.requested_at, vessel.launch_number(), vessel.home.clone());
+        let work = vessels
+            .of_convoy(&own.convoy)?
+            .into_iter()
+            .filter(|other| (&other.convoy_home, &other.launch_of) == (&own.convoy_home, &own.launch_of));
+        let earlier: BTreeSet<_> = work.filter(|other| requested(other) < requested(&own)).map(|other| (other.name, other.home)).collect();
+        messages.newest_session(&ConvoyId::new(own.convoy.as_str(), own.convoy_home.as_str()), &role, &earlier)
+    }));
+    let Some((name, home)) = newest.await.map_err(|error| error.to_string())?? else { return Ok::<_, String>(()) };
+    let origin = (home != here).then_some(home.as_str());
+    let mut told = false;
+    while sessions.read(&name, origin)?.is_some_and(|session| session.reading.ended.is_none()) {
+        if !std::mem::replace(&mut told, true) {
+            info!(launch = %launching.launch, predecessor = %name, %home, "the launch waits for its crew's last one to end and close its log");
+        }
+        changes.next().await.ok_or("the AgentSessions are no longer followed")?;
+    }
+    Ok(())
 }
 
 /// What [`find_earlier`] finds.
@@ -189,6 +248,9 @@ struct Home<'a> {
     stores: &'a Stores,
     /// The crew's newest earlier launch ran in this environment, and left its home here.
     in_place: bool,
+    /// The crew's last launch was seen to end; one that was not is already warned of, and waited
+    /// for no longer.
+    ended: bool,
 }
 
 impl Home<'_> {
@@ -212,8 +274,10 @@ impl Home<'_> {
                 Err(error) => info!(%launch, %error, "the home the crew last ran in cannot be looked at; it is taken as it is"),
             }
         }
-        if let (false, false, Some(logs)) = (self.in_place, self.stores.is_empty(), state.session_logs.get()) {
-            // What the crew's last launch here still ships is the end of what this one restores.
+        let restores = self.ended && !self.in_place && !self.stores.is_empty();
+        if let Some(logs) = state.session_logs.get().filter(|_| restores) {
+            // An earlier launch aboard this same vessel is not one [`predecessor_ended`] waits for:
+            // what it still ships is the end of what this one restores.
             if timeout(CLOSE_BOUND, logs.settle(&earlier.last_run_by)).await.is_err() {
                 warn!(%launch, "the crew's earlier session log did not close in time; what the store holds of it is restored");
             }
@@ -278,13 +342,13 @@ impl Home<'_> {
     /// `thread`'s restore set, from the store that holds the most of it; none where none holds
     /// any. A store that does not hold it whole is passed over for one that does.
     async fn stored(&self, thread: &ThreadId, log: &dyn SessionLog) -> Result<Option<Restored>, String> {
-        let (mut fullest, mut broken): (Option<(usize, Restored)>, _) = (None, None);
+        let (mut fullest, mut broken): (Option<(usize, &dyn ObjectStore, Restored)>, _) = (None, None);
         for (location, store) in self.stores {
             match restore_set(store.as_ref(), self.harness, thread, log).await {
                 Ok(Some(files)) => {
                     let size = files.values().map(Vec::len).sum();
-                    if fullest.as_ref().is_none_or(|(held, _)| size > *held) {
-                        fullest = Some((size, files));
+                    if fullest.as_ref().is_none_or(|(held, ..)| size > *held) {
+                        fullest = Some((size, store.as_ref(), files));
                     }
                 }
                 Ok(None) => {}
@@ -295,10 +359,21 @@ impl Home<'_> {
             }
         }
         match (fullest, broken) {
-            (Some((_, files)), _) => Ok(Some(files)),
+            (Some((_, store, files)), _) => {
+                if self.ended && !self.closed(store, thread).await {
+                    warn!(launch = %self.launch, %thread, "the crew's earlier session log was never closed; the end of its conversation may be missing");
+                }
+                Ok(Some(files))
+            }
             (None, Some(reason)) => Err(reason),
             (None, None) => Ok(None),
         }
+    }
+
+    /// Whether `store` holds the end of `thread`'s log: its newest generation is closed.
+    async fn closed(&self, store: &dyn ObjectStore, thread: &ThreadId) -> bool {
+        let Ok(key) = StreamKey::new(self.harness, thread.clone()) else { return false };
+        matches!(summary(store, &key).await, Ok(Some(summary)) if summary.closed)
     }
 
     /// Whether the file at `path` reads back as one `wanted` accepts.
@@ -319,11 +394,13 @@ impl Home<'_> {
         }
         // Each file's newest version in any store: versions are numbered in each store alone.
         let mut newest = BTreeMap::<String, MemoryFile>::new();
+        let mut unread = false;
         for (location, store) in self.stores {
             let files = match newest_memory(store.as_ref(), key).await {
                 Ok(files) => files,
                 Err(error) => {
                     warn!(launch = %self.launch, store = %location, %error, "the crew's memory files could not be read");
+                    unread = true;
                     continue;
                 }
             };
@@ -361,7 +438,9 @@ impl Home<'_> {
                 Err(error) => warn!(launch = %self.launch, %file, %error, "a memory file was not restored"),
             }
         }
-        info!(launch = %self.launch, files = restored, "the crew's memory files are restored");
+        if !unread {
+            info!(launch = %self.launch, files = restored, "the crew's memory files are restored");
+        }
         project
     }
 

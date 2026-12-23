@@ -1035,6 +1035,26 @@ impl MessagePrimitives {
             last_run_at: newest.home.to_string(),
         }))
     }
+    /// The newest AgentSession of `role`'s crew in `convoy` aboard one of `vessels`, each its name
+    /// and home: the session's own name and home.
+    pub fn newest_session(
+        &self,
+        convoy: &ConvoyId,
+        role: &str,
+        vessels: &BTreeSet<(String, String)>,
+    ) -> Result<Option<(String, String)>, String> {
+        let views = Views::of(&self.service.store()).and_then(|views| views.read()).map_err(|error| error.to_string())?;
+        let sessions = views
+            .query::<_, Resource<AgentSession>>(&AgentSessionSpec::by_convoy(convoy))
+            .map_err(|error| format!("AgentSessions of convoy {}: {error}", convoy.name))?;
+        let aboard = sessions.iter().filter(|session| {
+            let spec = session.value.spec();
+            let vessel = spec.vessel.as_ref().map(|vessel| (vessel.name.to_string(), vessel.home.to_string()));
+            spec.role.as_deref() == Some(role) && vessel.is_some_and(|vessel| vessels.contains(&vessel))
+        });
+        Ok(aboard.max_by_key(|session| session.created_at).map(|session| (session.name.clone(), session.home.to_string())))
+    }
+
     /// A tick for each commit after this call that writes a Message, this home's or one applied
     /// from another home's log, read from the log rather than by listing the messages.
     pub fn changes(&self) -> Result<futures::stream::BoxStream<'static, ()>, ResourceError> {

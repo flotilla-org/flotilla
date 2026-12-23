@@ -646,14 +646,20 @@ async fn drop_message(inbox: &flotilla_inbox::sqlite::SqliteInbox, message: &str
 /// receipt can also repeat a turn, which adapters ignore by message id.
 #[derive(Debug, Default)]
 pub struct TurnHolds {
-    until: BTreeMap<String, tokio::time::Instant>,
+    /// None holds a message until it is released.
+    until: BTreeMap<String, Option<tokio::time::Instant>>,
 }
 
 impl TurnHolds {
     pub fn hold(&mut self, messages: impl IntoIterator<Item = String>, until: tokio::time::Instant) {
         for message in messages {
-            self.until.insert(message, until);
+            self.until.insert(message, Some(until));
         }
+    }
+
+    /// Holds `messages` until each is released, however long that is.
+    pub fn hold_open(&mut self, messages: impl IntoIterator<Item = String>) {
+        self.until.extend(messages.into_iter().map(|message| (message, None)));
     }
 
     pub fn release(&mut self, message: &str) {
@@ -668,7 +674,7 @@ impl TurnHolds {
     pub fn expire(&mut self, now: tokio::time::Instant) -> Vec<String> {
         let mut expired = Vec::new();
         self.until.retain(|message, until| {
-            let held = *until > now;
+            let held = until.is_none_or(|until| until > now);
             if !held {
                 expired.push(message.clone());
             }
@@ -679,7 +685,7 @@ impl TurnHolds {
 
     /// When the next hold runs out.
     pub fn next_expiry(&self) -> Option<tokio::time::Instant> {
-        self.until.values().min().copied()
+        self.until.values().copied().flatten().min()
     }
 }
 

@@ -260,6 +260,29 @@ pub(super) struct Shipments {
     streams: tokio::sync::Mutex<Streams>,
     /// Closes under way: a close's sender goes when it ends.
     closing: Mutex<Vec<(Closing, watch::Receiver<()>)>>,
+    ends: Mutex<Ends>,
+    /// Changes each time a launch's log may have come to its end.
+    ended: watch::Sender<()>,
+}
+
+/// How far each launch's log is from its end.
+#[derive(Default)]
+struct Ends {
+    /// The launches last found running, whose logs are not closed yet.
+    running: BTreeSet<String>,
+    /// The launches that stopped with lines the stores may not hold.
+    unclosed: BTreeSet<String>,
+}
+
+/// What the stores hold of a stopped launch's log.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum LogEnd {
+    /// It is still shipped, or being closed.
+    Pending,
+    /// All of it, or nothing where this host ships no log of it.
+    Closed,
+    /// Its close failed: the last lines may be missing.
+    Unclosed,
 }
 
 /// Whose close is under way.
@@ -279,7 +302,7 @@ struct Streams {
 impl Shipments {
     /// Closes the logs of the crews in `environment` and waits for those closes, and any under
     /// way there, to end.
-    pub(super) async fn close_environment(&self, environment: &str) {
+    pub(super) async fn close_environment(self: &Arc<Self>, environment: &str) {
         {
             let mut streams = self.streams.lock().await;
             let names: Vec<String> =
@@ -294,7 +317,7 @@ impl Shipments {
 
     /// Closes what is still shipped of ended launch `launch`, and waits for its closes to end: the
     /// store then holds all it will of it.
-    pub(super) async fn settle(&self, launch: &str) {
+    pub(super) async fn settle(self: &Arc<Self>, launch: &str) {
         {
             let mut streams = self.streams.lock().await;
             if streams.shipped.contains_key(launch) {
@@ -303,6 +326,46 @@ impl Shipments {
             }
         }
         self.closed(|closing| closing.launch == launch).await;
+    }
+
+    /// Where stopped launch `launch`'s log stands, without waiting for it.
+    pub(super) fn end_of(&self, launch: &str) -> LogEnd {
+        // The ends first: a launch leaves them only once its close is listed.
+        {
+            let ends = self.ends();
+            if ends.running.contains(launch) {
+                return LogEnd::Pending;
+            }
+        }
+        let closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
+        if closing.iter().any(|(closing, close)| closing.launch == launch && close.has_changed().is_ok()) {
+            return LogEnd::Pending;
+        }
+        drop(closing);
+        if self.ends().unclosed.contains(launch) {
+            LogEnd::Unclosed
+        } else {
+            LogEnd::Closed
+        }
+    }
+
+    /// Launch `launch`'s session has ended: how its log ended is not asked again.
+    pub(super) fn forget(&self, launch: &str) {
+        self.ends().unclosed.remove(launch);
+    }
+
+    #[cfg(test)]
+    pub(super) fn never_closes(&self, launch: &str) {
+        self.ends().unclosed.insert(launch.to_owned());
+    }
+
+    /// Changes each time a launch's log may have come to its end.
+    pub(super) fn ended(&self) -> watch::Receiver<()> {
+        self.ended.subscribe()
+    }
+
+    fn ends(&self) -> std::sync::MutexGuard<'_, Ends> {
+        self.ends.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// Waits for the closes under way that `which` selects.
@@ -320,40 +383,53 @@ impl Shipments {
 
     /// Ships the rest of launch `name`'s log and memory files, and closes its generation in each
     /// store, with those of the threads it left.
-    fn close(&self, streams: &mut Streams, name: String) {
+    fn close(self: &Arc<Self>, streams: &mut Streams, name: String) {
         let Some(stopped) = streams.shipped.remove(&name) else { return };
-        let shipping = stopped.left.into_iter().chain(stopped.shipping.into_values()).collect();
-        self.close_streams(Closing { launch: name, environment: stopped.environment }, shipping, stopped.memory);
+        let shipping = stopped.shipping.into_values().collect();
+        self.close_streams(Closing { launch: name, environment: stopped.environment }, stopped.left, shipping, stopped.memory);
     }
 
     /// Closes the streams of the threads launch `name`'s session has left.
-    fn close_left(&self, streams: &mut Streams, name: &str) {
+    fn close_left(self: &Arc<Self>, streams: &mut Streams, name: &str) {
         let Some(shipped) = streams.shipped.get_mut(name).filter(|shipped| !shipped.left.is_empty()) else { return };
         let left = std::mem::take(&mut shipped.left);
         let closing = Closing { launch: name.to_owned(), environment: shipped.environment.clone() };
-        self.close_streams(closing, left, Vec::new());
+        self.close_streams(closing, left, Vec::new(), Vec::new());
     }
 
-    /// Closing reads the transcripts' last lines and writes the close markers: not on the
-    /// caller's task.
-    fn close_streams(&self, closed: Closing, shipping: Vec<Shipping>, memory: Vec<Arc<MemoryShipping>>) {
+    /// Closes the streams of threads the launch `left`, and those of its `last` one, which hold its
+    /// log's end. Closing reads the transcripts' last lines and writes the close markers: not on
+    /// the caller's task.
+    fn close_streams(self: &Arc<Self>, closed: Closing, left: Vec<Shipping>, last: Vec<Shipping>, memory: Vec<Arc<MemoryShipping>>) {
         let (ending, ended) = watch::channel(());
         let name = closed.launch.clone();
+        let shipments = Arc::clone(self);
         tokio::spawn(async move {
-            let _ending = ending;
             let logs = async {
-                for shipping in shipping {
-                    if let Err(error) = shipping.close().await {
-                        warn!(launch = %name, %error, "session log: the generation was not closed");
-                    }
-                }
+                close_each(&name, left).await;
+                let ends = !last.is_empty();
+                (close_each(&name, last).await == 0 && ends).then(|| shipments.ends().unclosed.insert(name.clone()));
             };
             tokio::join!(logs, ship_memory(memory));
+            drop(ending);
+            shipments.ended.send_replace(());
         });
         let mut closing = self.closing.lock().unwrap_or_else(PoisonError::into_inner);
         closing.retain(|(_, close)| close.has_changed().is_ok());
         closing.push((closed, ended));
     }
+}
+
+/// Closes each of launch `name`'s streams, one after another: how many closed.
+async fn close_each(name: &str, shipping: Vec<Shipping>) -> usize {
+    let mut closed = 0;
+    for shipping in shipping {
+        match shipping.close().await {
+            Ok(()) => closed += 1,
+            Err(error) => warn!(launch = %name, %error, "session log: the generation was not closed"),
+        }
+    }
+    closed
 }
 
 async fn ship_memory(memory: Vec<Arc<MemoryShipping>>) {
@@ -444,8 +520,15 @@ impl Shippers {
             for name in stopped {
                 self.shipments.close(&mut streams, name);
             }
+            // Closed by its vessel's teardown, or still open in no store.
+            let unopened = self.unopened.keys().filter(|name| !streams.closed.contains(*name) && !streams.shipped.contains_key(*name));
+            let unopened: Vec<String> = unopened.filter(|name| !running.iter().any(|launch| &launch.name == *name)).cloned().collect();
             streams.closed.retain(|name| running.iter().any(|launch| &launch.name == name));
+            let mut ends = self.shipments.ends();
+            ends.unclosed.extend(unopened);
+            ends.running = running.iter().map(|launch| launch.name.clone()).collect();
         }
+        self.shipments.ended.send_replace(());
         self.unopened.retain(|name, _| running.iter().any(|launch| &launch.name == name));
         for launch in running {
             self.open(launch).await;
