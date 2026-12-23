@@ -1227,6 +1227,39 @@ async fn status_returns_running() {
     assert_eq!(args, &["inspect", "container-id"]);
 }
 
+/// The Docker CLI of a daemon that answers its inventory after a minute, and never starts an exec.
+struct SlowDocker;
+
+#[async_trait]
+impl CommandRunner for SlowDocker {
+    async fn run(&self, cmd: &str, args: &[&str], cwd: &Path, label: &ChannelLabel) -> Result<String, String> {
+        self.run_output(cmd, args, cwd, label).await?.into_result(cmd)
+    }
+    async fn run_output(&self, _cmd: &str, args: &[&str], _cwd: &Path, _label: &ChannelLabel) -> Result<CommandOutput, String> {
+        let stdout = match args[0] {
+            "ps" => {
+                tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+                "0a1b box\tenv\timage\t[]"
+            }
+            "inspect" => "[]",
+            _ => std::future::pending().await,
+        };
+        Ok(CommandOutput { stdout: stdout.into(), stderr: String::new(), exit_code: Some(0) })
+    }
+    async fn exists(&self, _cmd: &str, _args: &[&str]) -> bool {
+        true
+    }
+}
+
+// A command that hangs while a container's variables are read ends with an error naming it. A slow
+// inventory is still an answer.
+#[tokio::test(start_paused = true)]
+async fn a_hung_read_of_a_containers_variables_names_its_command() {
+    let listed = DockerEnvironmentProvider::new(Arc::new(SlowDocker)).list().await.expect("a slow inventory");
+    let error = listed[0].env_vars().await.expect_err("the exec never answers");
+    assert!(error.contains("docker exec box sh") && error.contains("timed out after 30s"), "{error}");
+}
+
 // #2790: read the container configuration, without login-shell mutations or
 // truncating empty, multiline, or equals-containing values. Docker's
 // runtime HOME fills an absent declaration, but never replaces explicit HOME.

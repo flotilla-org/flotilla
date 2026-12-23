@@ -755,7 +755,7 @@ impl DockerEnvironmentProviderInner {
     async fn env_vars(&self, container_name: &str) -> Result<HashMap<String, String>, String> {
         // Config.Env includes image defaults and docker-run declarations, without
         // importing host ambient values or running a login shell inside the vessel.
-        let output = look(self.runner.as_ref(), &["inspect", "--format", "{{json .Config.Env}}", container_name]).await?;
+        let output = look_for_variables(self.runner.as_ref(), &["inspect", "--format", "{{json .Config.Env}}", container_name]).await?;
         let entries: Option<Vec<String>> = serde_json::from_str(output.trim())
             .map_err(|error| format!("docker returned invalid environment for container {container_name}: {error}"))?;
         let entries = entries.unwrap_or_default();
@@ -774,7 +774,7 @@ impl DockerEnvironmentProviderInner {
             // Probe errors fail discovery rather than silently launching crew tools
             // with an unknown HOME. Images without a shell can declare HOME
             // explicitly and avoid this probe.
-            let home = look(self.runner.as_ref(), &["exec", container_name, "sh", "-c", "printf %s \"${HOME-}\""]).await?;
+            let home = look_for_variables(self.runner.as_ref(), &["exec", container_name, "sh", "-c", "printf %s \"${HOME-}\""]).await?;
             if !home.is_empty() {
                 environment.insert("HOME".to_string(), home);
             }
@@ -931,19 +931,23 @@ struct DockerHostConfig {
     cgroup_parent: String,
 }
 
-/// How long one command of a look at a container may take: well within the time an adoption has,
-/// so the error names the command and not the adoption.
-const LOOK_TIMEOUT: Duration = Duration::from_secs(30);
-
 /// The stdout of `docker args`, one command of a look at a container. `args` hold no secret: a
 /// failure's error states them.
 async fn look(runner: &dyn CommandRunner, args: &[&str]) -> Result<String, String> {
     let command = format!("docker {}", args.join(" "));
-    match tokio::time::timeout(LOOK_TIMEOUT, runner.run_output("docker", args, Path::new("/"), &ChannelLabel::Default)).await {
-        Ok(Ok(output)) => output.into_result(&command),
-        Ok(Err(error)) => Err(format!("`{command}`: {error}")),
-        Err(_) => Err(command_timeout_message(&format!("`{command}`"), LOOK_TIMEOUT)),
+    match runner.run_output("docker", args, Path::new("/"), &ChannelLabel::Default).await {
+        Ok(output) => output.into_result(&command),
+        Err(error) => Err(format!("`{command}`: {error}")),
     }
+}
+
+/// How long a [`look`] that reads a container's variables may take: within the time an adoption
+/// has, whose own timeout could not name the command that hangs.
+const VARIABLES_TIMEOUT: Duration = Duration::from_secs(30);
+
+async fn look_for_variables(runner: &dyn CommandRunner, args: &[&str]) -> Result<String, String> {
+    let timed_out = |_| command_timeout_message(&format!("`docker {}`", args.join(" ")), VARIABLES_TIMEOUT);
+    tokio::time::timeout(VARIABLES_TIMEOUT, look(runner, args)).await.map_err(timed_out)?
 }
 
 /// Full inspect is necessary: the OOM flag alone misses userspace oomd kills.
