@@ -156,10 +156,10 @@ impl Standing {
         message
     }
 
-    /// Waits until the crew's session in `convoy` is identified with a thread.
-    async fn crew_started(&self, convoy: &str) {
+    /// The crew's session in `convoy`, once it is identified with a thread.
+    async fn crew_started(&self, convoy: &str) -> Row {
         let started = |row: &Row| text(row, "convoy") == convoy && !text(row, "thread_id").is_empty();
-        self.fleet.wait_row("the crew started", "agent_session", "", started).await;
+        self.fleet.wait_row("the crew started", "agent_session", "", started).await
     }
 
     /// Where a crew with no repository starts on the role's host.
@@ -301,7 +301,8 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         let standing = Standing::over(fleet, kind.to_owned()).await;
         standing.declare(Vec::new(), choice).await;
         let convoy = standing.active_convoy().await;
-        standing.crew_started(&convoy).await;
+        let session = standing.crew_started(&convoy).await;
+        assert_ne!(text(&session, "cwd"), "/", "{kind} {choice}: the vessel's root is not the crew's");
         let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
         assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
     }
