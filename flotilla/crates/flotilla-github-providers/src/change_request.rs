@@ -423,7 +423,7 @@ impl GitHubChangeRequest {
         if output.response.status != 200 {
             return Err(format!("GitHub check page HTTP {}: {}", output.response.status, output.stderr).into());
         }
-        Ok(output.into_document()?)
+        output.into_document()
     }
 
     async fn observation_call(
