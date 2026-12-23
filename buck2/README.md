@@ -436,10 +436,10 @@ another toolchain misses instead of reusing a different compiler's output. Under
 rustc's incremental mode is off, as its actions are never cached.
 
 The staging lane (`flotilla/scripts/staging-lane/build-generation`) keeps the cache in its work
-directory, and its server runs in the build's container. CI's Linux test jobs restore main's
-from GitHub's Actions cache (keyed by the salt) to `/mnt` and save none, as the repository's
-caches share 10 GB, and build only the targets the change can affect
-(`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
+directory, and its server runs in the build's container. CI's Linux test jobs, where they have no
+shared cache (below), restore main's from GitHub's Actions cache (keyed by the salt) to `/mnt`
+and save none, as the repository's caches share 10 GB, and build only the targets the change can
+affect (`buck2/affected_tests.py --build`, by the rules that select the tests). On a push to main or a
 manual run the `Buck2: action cache` job, which nothing waits for, builds `//...`, saves the next
 one when it passes and drops the older ones on its ref. The test jobs install different system
 packages and share one cache, so its salt names what installing all of them would give
@@ -460,6 +460,28 @@ metadata Clippy reads, the proc macros and the build scripts' output, and
 result: the prelude never uploads one. A push writes what its own change affects, so a cache
 begun by a new salt (a new runner image, say) fills over the pushes that follow; a change to
 the toolchain lints every target and so fills it at once.
+
+### The shared cache
+
+With the repository secret `BUCK2_CACHE_AUTHORIZATION` set, the Linux jobs use one shared cache
+instead (#5290): `buck2/cache.sh remote --address grpcs://HOST:PORT` writes the same config for a
+server that runs elsewhere, any that speaks the Remote Execution cache protocol over gRPC. A push
+to main writes to it as it builds; every other run only reads, needs no password, and is given
+none. The secret is the authorization header's whole value (`Basic ` and the base64 of
+`user:password`), and only the step that starts Buck2's daemon has it. The daemon's build actions
+inherit its environment, so on main they could read it.
+
+Without the secret, or when the server doesn't answer the first question put to it, the jobs use
+GitHub's Actions cache as above, and the job summary says so. No run saves that cache while the
+shared one is in use, so GitHub's copy ages, and goes after a week unread. After the first
+question `buck2/cache_guard.py` watches: Buck2 fails a build whose found output it cannot fetch,
+and nothing in it ends the wait for a server that hangs. The guard then runs the command from the
+start without a cache.
+
+There is no upload limit, and builds do not fetch what nothing here reads
+(`materializations = deferred_skip_final_artifacts`): a test's binary is fetched when the test
+runs. A step that reads a build's output itself passes `--materializations all`, as
+`buck2/lint.py` does.
 
 A genrule's output is uploaded only with a label that prefers local execution
 (`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.
