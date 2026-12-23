@@ -48,7 +48,7 @@ mod change_stream;
 pub use change_stream::HOLD as CHANGE_STREAM_HOLD;
 mod environment_shell;
 mod generation_turnover;
-use flotilla_crew::crew_actions;
+use flotilla_crew::crew_operations::{ConvoySubjects, CrewOperations};
 use flotilla_crew::crew_ops::{ConvoyResumeOutcome, CrewRoutingContext, CrewService, CrewTurnDeliveryActuator, MessageAttribution};
 use flotilla_crew::ports::WorkCredentialReconciler;
 
@@ -1184,7 +1184,8 @@ impl InProcessDaemon {
         }
     }
 
-    async fn projections_actions(&self) -> projections_actions::ProjectionsActions<'_> {
+    /// The queries this host's read models answer.
+    pub async fn projections_actions(&self) -> projections_actions::ProjectionsActions<'_> {
         projections_actions::ProjectionsActions {
             read: self.read_projections(),
             namespace: self.provisioning_namespace().await,
@@ -3612,8 +3613,8 @@ impl InProcessDaemon {
     }
 
     /// An operator's subject and title edits of this home's convoys.
-    pub fn convoy_subjects(&self) -> crew_actions::ConvoySubjects {
-        crew_actions::ConvoySubjects {
+    pub fn convoy_subjects(&self) -> ConvoySubjects {
+        ConvoySubjects {
             convoys: self.keyed(),
             forges: self.listed(),
             projects: self.keyed(),
@@ -3622,14 +3623,25 @@ impl InProcessDaemon {
         }
     }
 
-    /// `command` with the convoy start's starter as its caller makes it (#4959): a crew's own
+    /// `command` with a convoy start's intent as [`Self::intent_with_starter`] makes it.
+    pub async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
+        if let CommandAction::ConvoyStart { intent } = &mut command.action {
+            self.intent_with_starter(intent, caller).await;
+        }
+        command
+    }
+
+    /// Sets the starter of a convoy start's `intent` as its caller makes it (#4959): a crew's own
     /// session and thread; cleared for anyone else, whose start records none. A host forwarding
     /// the command is trusted: the intent's starter, which the router at the host the caller
     /// called stamped before forwarding a command, else the starter that host read for the crew it
     /// acts for ([`Self::on_behalf_of`]), as a forwarded verb carries it. A client's own
     /// `started_by` never survives: the host it calls clears it.
-    pub async fn with_starter(&self, mut command: Command, caller: Option<&flotilla_protocol::CommandCaller>) -> Command {
-        let CommandAction::ConvoyStart { intent } = &mut command.action else { return command };
+    pub async fn intent_with_starter(
+        &self,
+        intent: &mut flotilla_protocol::ConvoyStartIntent,
+        caller: Option<&flotilla_protocol::CommandCaller>,
+    ) {
         intent.started_by = match caller {
             Some(caller) if caller.host.is_some() => {
                 intent.started_by.take().or_else(|| caller.crew.as_ref().and_then(|crew| crew.started_by.clone()))
@@ -3646,7 +3658,6 @@ impl InProcessDaemon {
             }
             _ => None,
         };
-        command
     }
 
     /// `caller` as a call this host forwards on its behalf names it (#4959): a crew this host
@@ -3796,7 +3807,49 @@ impl InProcessDaemon {
         }
     }
 
-    async fn supervise_convoy_start(&self, task: ConvoyStartTask) {
+    /// Admits a convoy of `intent` here, its project's home, for `caller`, and answers what the
+    /// start came to. The admission ends though nothing waits for it, as a commanded one does.
+    pub async fn start_convoy(
+        &self,
+        mut intent: flotilla_protocol::ConvoyStartIntent,
+        caller: &flotilla_protocol::CommandCaller,
+    ) -> CommandValue {
+        self.intent_with_starter(&mut intent, Some(caller)).await;
+        let id = self.next_command_id.fetch_add(1, Ordering::Relaxed);
+        let namespace = self.provisioning_namespace().await;
+        let (outcome, admitted) = tokio::sync::oneshot::channel();
+        match (
+            flotilla_admission::admission_actions::start_task(id, &namespace, &intent, Some(&caller.principal_ref)),
+            self.self_weak.upgrade(),
+        ) {
+            (Ok(task), Some(daemon)) => {
+                tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
+                    let _ = outcome.send(daemon.supervise_convoy_start(task).await);
+                }));
+            }
+            (Err(message), _) => return CommandValue::Error { message },
+            (_, None) => return CommandValue::Error { message: "convoy start worker is unavailable".into() },
+        }
+        admitted.await.unwrap_or_else(|_| CommandValue::Error { message: "the daemon stopped before the start finished".into() })
+    }
+
+    /// What a start of `intent` for `caller` would use and refuse here, its project's home.
+    pub async fn preview_convoy(
+        &self,
+        intent: &flotilla_protocol::ConvoyStartIntent,
+        caller: &flotilla_protocol::CommandCaller,
+    ) -> Result<serde_json::Value, String> {
+        flotilla_admission::admission_actions::preview(
+            &self.admission,
+            &self.provisioning_namespace().await,
+            intent,
+            Some(&caller.principal_ref),
+        )
+        .await
+    }
+
+    /// Runs a convoy start's admission to its end, and answers what it came to.
+    async fn supervise_convoy_start(&self, task: ConvoyStartTask) -> CommandValue {
         let ConvoyStartTask { command_id, intent, dispatching_principal_ref } = task;
         let cancelled = CancellationToken::new();
         self.active_commands.lock().await.insert(command_id, cancelled.clone());
@@ -3819,7 +3872,7 @@ impl InProcessDaemon {
         if let flotilla_protocol::CommandValue::Error { message } = &result {
             warn!(command_id, %message, "convoy admission refused");
         }
-        self.finish_context_free_command(command_id, empty_repo_identity(), result);
+        result
     }
 
     /// Waits, up to [`START_HOME_WAIT`], until every home this daemon links has been heard from
@@ -4476,7 +4529,7 @@ impl InProcessDaemon {
     ) -> Result<DispatchBoardInputs, String> {
         self.dispatch_board_projection().await.collect_dispatch_board_inputs(projects, running).await
     }
-    async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
+    pub async fn dispatch_board_projection(&self) -> flotilla_projections::dispatch_board::DispatchBoard<'_> {
         flotilla_projections::dispatch_board::DispatchBoard {
             projects: self.listed(),
             convoys: self.listed(),
@@ -4776,6 +4829,18 @@ impl InProcessDaemon {
 
     pub async fn resolve_crew_routing_context(&self, requested: &CrewCommandContext) -> Result<CrewRoutingContext, String> {
         self.crew.resolve_crew_routing_context(requested).await
+    }
+
+    /// Where the session of the crew member `context` names runs.
+    pub async fn crew_session_home(&self, context: &CrewCommandContext) -> Result<crate::command_target::TargetHost, String> {
+        let routing = self.resolve_crew_routing_context(context).await?;
+        let session = CommandAction::ResourceReconcileNow {
+            namespace: routing.command_context.namespace.expect("resolved namespace"),
+            kind: "TerminalSession".into(),
+            name: routing.session_name.ok_or("capabilities requires a live crew session")?,
+        };
+        let origin = self.resource_mutation_origin(&session).await?;
+        Ok(origin.map_or(crate::command_target::TargetHost::Local, crate::command_target::TargetHost::Node))
     }
 
     pub async fn set_session_capability_source(&self, source: Arc<dyn flotilla_capability_contract::SessionCapabilitySource>) {
@@ -5526,75 +5591,39 @@ impl InProcessDaemon {
         })
     }
 
-    /// Accepts a crew action: its command id answers at once, and the action, which may deliver
-    /// turns across many convoys, runs on its own and reports through `CommandFinished`.
-    fn accept_crew_action(
+    /// The crew and convoy operations of this host, which its verbs and its crew commands call.
+    pub fn crew_operations(&self) -> CrewOperations {
+        CrewOperations {
+            crew: Arc::clone(&self.crew),
+            subjects: self.convoy_subjects(),
+            convoys: self.resource_reads.queried(),
+            catalog: crew_catalog(&self.resource_reads),
+        }
+    }
+
+    /// Runs `work`, a crew operation's, on its own: it may deliver turns across many convoys, ends
+    /// though nothing waits for it, and the daemon stops only after it.
+    pub fn spawn_crew_work<T: Send + 'static>(
+        &self,
+        work: impl std::future::Future<Output = T> + Send + 'static,
+    ) -> tokio::task::JoinHandle<T> {
+        self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, work))
+    }
+
+    /// Accepts a crew command: its id answers at once, and its outcome is its `CommandFinished`.
+    fn accept_crew_command(
         &self,
         id: u64,
         command: Command,
         caller: Option<flotilla_protocol::CommandCaller>,
-        dispatching_principal_ref: Option<PrincipalRef>,
     ) -> Result<u64, flotilla_protocol::DispatcherError> {
         let daemon = self.self_weak.upgrade().ok_or("daemon is shutting down")?;
-        self.crew_commands.spawn(flotilla_store::load_metrics::inherit_or(COMMANDS, async move {
-            let description = command.description().to_string();
-            if let Err(message) = Box::pin(daemon.execute_crew_action(id, &command, &caller, &dispatching_principal_ref)).await {
-                let identity = daemon.start_context_free_command(id, description);
-                daemon.finish_context_free_command(id, identity, CommandValue::Error { message });
-            }
-        }));
+        self.spawn_crew_work(async move {
+            let identity = daemon.start_context_free_command(id, command.description().to_string());
+            let ran = Box::pin(daemon.crew_operations().run_command(&command.action, caller.as_ref())).await;
+            daemon.finish_context_free_command(id, identity, ran.unwrap_or_else(|message| CommandValue::Error { message }));
+        });
         Ok(id)
-    }
-
-    async fn execute_crew_action(
-        &self,
-        id: u64,
-        command: &Command,
-        caller: &Option<flotilla_protocol::CommandCaller>,
-        dispatching_principal_ref: &Option<PrincipalRef>,
-    ) -> Result<u64, String> {
-        let crew = crew_actions::CrewActions {
-            crew: &self.crew,
-            subjects: self.convoy_subjects(),
-            convoys: &*self.resource_reads.queried::<ResourceConvoy>(),
-            catalog: &crew_catalog(&self.resource_reads),
-            clock: &self.clock,
-            events: action_events::ActionEvents { node_id: &self.node_id, sink: &self.event_sink },
-        };
-        match &command.action {
-            CommandAction::CrewHandoff { .. } => Box::pin(crew.execute_action_crew_handoff(id, command)).await,
-            CommandAction::ConvoyResume { .. } => {
-                Box::pin(crew.execute_action_convoy_resume(id, command, caller, dispatching_principal_ref)).await
-            }
-            CommandAction::ConvoyWithdrawPendingBrief { .. } => {
-                Box::pin(crew.execute_action_convoy_withdraw_pending_brief(id, command)).await
-            }
-            CommandAction::CrewPromise { .. } => Box::pin(crew.execute_action_crew_promise(id, command)).await,
-            CommandAction::CrewComplete { .. } => {
-                Box::pin(crew.execute_action_crew_complete(id, command, caller, dispatching_principal_ref)).await
-            }
-            CommandAction::CrewFail { .. } => Box::pin(crew.execute_action_crew_fail(id, command, caller)).await,
-            CommandAction::CrewStall { .. } => Box::pin(crew.execute_action_crew_stall(id, command)).await,
-            CommandAction::CrewSupervise { .. } => {
-                Box::pin(crew.execute_action_crew_supervise(id, command, caller, dispatching_principal_ref)).await
-            }
-            CommandAction::ConvoyLink { .. } => Box::pin(crew.execute_action_convoy_link(id, command)).await,
-            CommandAction::ConvoyUnlink { .. } => Box::pin(crew.execute_action_convoy_unlink(id, command)).await,
-            CommandAction::ConvoyRename { .. } => Box::pin(crew.execute_action_convoy_rename(id, command, caller)).await,
-            CommandAction::ConvoyAbandon { .. } => {
-                Box::pin(crew.execute_action_convoy_abandon(id, command, caller, dispatching_principal_ref)).await
-            }
-            CommandAction::ConvoyEnd { .. } => {
-                Box::pin(crew.execute_action_convoy_end(id, command, caller, dispatching_principal_ref)).await
-            }
-            CommandAction::ConvoyWorkForceComplete { .. } => {
-                Box::pin(crew.execute_action_convoy_work_force_complete(id, command, dispatching_principal_ref)).await
-            }
-            CommandAction::ConvoyPromiseVerdict { .. } => {
-                Box::pin(crew.execute_action_convoy_promise_verdict(id, command, dispatching_principal_ref)).await
-            }
-            _ => Err("not a crew action".into()),
-        }
     }
 
     // This executor has many async arms. Box substantial nested futures below
@@ -5715,7 +5744,7 @@ impl InProcessDaemon {
             | CommandAction::ConvoyAbandon { .. }
             | CommandAction::ConvoyEnd { .. }
             | CommandAction::ConvoyWorkForceComplete { .. }
-            | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_action(id, command, caller, dispatching_principal_ref),
+            | CommandAction::ConvoyPromiseVerdict { .. } => return self.accept_crew_command(id, command, caller),
             CommandAction::ConvoyStart { .. } => {
                 let command = self.with_starter(command, caller.as_ref()).await;
                 return boxed_action!(admission.execute_action_convoy_start(id, &command, &dispatching_principal_ref));
@@ -5760,6 +5789,13 @@ impl InProcessDaemon {
     }
 }
 
+#[async_trait]
+impl flotilla_projections::verbs::ConvoyExplanations for InProcessDaemon {
+    async fn explain(&self, namespace: Option<&str>, name: &str) -> Result<ConvoyExplanation, String> {
+        self.explain_convoy_internal(namespace, name).await
+    }
+}
+
 impl InProcessDaemon {
     /// The queries this host answers from its own facts, providers and crew; the read models
     /// answer the rest. `None` when `action` is not one of them.
@@ -5799,11 +5835,7 @@ impl InProcessDaemon {
                 answer(self.crew.query_capabilities(context).await, |card| CommandValue::CrewCapabilities { card })
             }
             CommandAction::QueryMessageContacts { context, title } => {
-                let book = self.crew.message_contacts_internal(context, &crew_catalog(&self.resource_reads), title.as_deref()).await;
-                let contacts = book.and_then(|book| {
-                    Ok((flotilla_agent::prompts::address_book(&book), serde_json::to_value(book).map_err(|error| error.to_string())?))
-                });
-                answer(contacts, |(text, book)| CommandValue::MessageContacts { text, book })
+                answer(self.crew_operations().contacts(context, title.as_deref()).await, |contacts| contacts)
             }
             CommandAction::QueryCrewList { context } => {
                 answer(self.crew.crew_list_internal(context).await, |v| CommandValue::CrewList(Box::new(v)))
@@ -6256,7 +6288,9 @@ impl ProjectOperations for InProcessDaemon {
             // Its admission's commits count for what the command that spawned it collects: a
             // call's answer names them (#5113).
             tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
-                daemon.supervise_convoy_start(task).await;
+                let id = task.command_id;
+                let result = daemon.supervise_convoy_start(task).await;
+                daemon.finish_context_free_command(id, empty_repo_identity(), result);
             }));
             true
         } else {

@@ -357,14 +357,6 @@ mod tests {
 
     #[async_trait]
     impl ConvoyCommands for Read {
-        async fn run(
-            &self,
-            _: &flotilla_protocol::CommandCaller,
-            action: flotilla_protocol::CommandAction,
-        ) -> Result<flotilla_protocol::CommandValue, String> {
-            Err(format!("a wait runs no command: {action:?}"))
-        }
-
         async fn wait_reads(&self) -> Result<WaitReads, String> {
             let reads = self.0.surface();
             Ok(WaitReads {

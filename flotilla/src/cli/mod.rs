@@ -17,7 +17,7 @@ pub(crate) use flotilla_cli::frontend::logs::{run_logs, run_status, run_wait, ru
 pub(crate) use flotilla_cli::frontend::manifest::{run_ensure_command, run_manifest_command};
 pub(crate) use image::run_image_command;
 pub(crate) use mcp::run_mcp_command;
-pub(crate) use resource::{dispatch, run_artifact_command, run_control_command, run_resource_command};
+pub(crate) use resource::{run_artifact_command, run_control_command, run_domain_command, run_resource_command};
 pub(crate) use sibling::handoff_exit_status;
 pub(crate) use table::run_table_command;
 pub(crate) use tui::run_tui;

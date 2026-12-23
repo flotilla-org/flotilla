@@ -8,7 +8,9 @@ use flotilla_config::ConfigStore;
 use flotilla_protocol::Command;
 use flotilla_protocol::CommandAction;
 use flotilla_protocol::CommandValue;
+use flotilla_protocol::CrewStallsResponse;
 use flotilla_protocol::DaemonEvent;
+use flotilla_protocol::DispatchQueueResponse;
 use flotilla_protocol::NodeId;
 use flotilla_protocol::ResourceCursor;
 use flotilla_protocol::ResourceRecordType;
@@ -111,7 +113,7 @@ impl ProjectionsActions<'_> {
 
 impl ProjectionsActions<'_> {
     /// The cascade project `name` resolves its crew through.
-    async fn explain_project(&self, name: &str) -> Result<serde_json::Value, String> {
+    pub async fn explain_project(&self, name: &str) -> Result<serde_json::Value, String> {
         let project = self
             .resource_reads
             .keyed::<flotilla_resources::Project>()
@@ -127,6 +129,17 @@ impl ProjectionsActions<'_> {
         Ok(serde_json::json!({ "namespace": self.namespace, "project": name, "cascade": cascade }))
     }
 
+    /// The dispatch queue of `project`, or of every project.
+    pub async fn dispatch_queue(&self, project: Option<&str>) -> Result<DispatchQueueResponse, String> {
+        let projects = self.resource_reads.listed::<flotilla_resources::Project>();
+        read_projections::ReadProjections::dispatch_queue(&*projects, &self.namespace, project, flotilla_resources::clock::now()).await
+    }
+
+    /// The fleet's stalled crew work.
+    pub async fn crew_stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
+        read_projections::ReadProjections::crew_stalls(&self.read.reads, self.attentions, &self.namespace, full, self.clock.now()).await
+    }
+
     pub async fn execute_query(&self, command: Command) -> Result<CommandValue, String> {
         use CommandAction;
         match &command.action {
@@ -140,14 +153,7 @@ impl ProjectionsActions<'_> {
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
-            CommandAction::QueryDispatchQueue { project } => match read_projections::ReadProjections::dispatch_queue(
-                &*self.resource_reads.listed::<flotilla_resources::Project>(),
-                &self.namespace,
-                project.as_deref(),
-                flotilla_resources::clock::now(),
-            )
-            .await
-            {
+            CommandAction::QueryDispatchQueue { project } => match self.dispatch_queue(project.as_deref()).await {
                 Ok(v) => Ok(CommandValue::DispatchQueue(Box::new(v))),
                 Err(message) => Ok(CommandValue::Error { message }),
             },
@@ -161,20 +167,10 @@ impl ProjectionsActions<'_> {
                     Err(message) => Ok(CommandValue::Error { message }),
                 }
             }
-            CommandAction::QueryCrewStalls { full } => {
-                match read_projections::ReadProjections::crew_stalls(
-                    &self.read.reads,
-                    self.attentions,
-                    &self.namespace,
-                    *full,
-                    self.clock.now(),
-                )
-                .await
-                {
-                    Ok(value) => Ok(CommandValue::CrewStalls(Box::new(value))),
-                    Err(message) => Ok(CommandValue::Error { message }),
-                }
-            }
+            CommandAction::QueryCrewStalls { full } => match self.crew_stalls(*full).await {
+                Ok(value) => Ok(CommandValue::CrewStalls(Box::new(value))),
+                Err(message) => Ok(CommandValue::Error { message }),
+            },
             CommandAction::QueryDaemonLogs { query } => {
                 let generations = self.config.load_daemon_config()?.logging.generations;
                 let state_dir = self.config.state_dir().as_path().to_path_buf();

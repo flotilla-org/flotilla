@@ -1,8 +1,9 @@
 //! The convoy verbs whose effects this crate performs: `convoy.abandon`, `convoy.end`,
-//! `convoy.rename` and `convoy.resume`, each a thin wrapper over its crew operation, and `convoy.start` on a project,
-//! the start a convoy is admitted by, all presented by `verbs/convoy.yaml`. The verb route runs a
-//! verb at its subject's home, and each runs there as that subject's command. The operation
-//! decides: its refusal is the subject's `refused` outcome, with its reason.
+//! `convoy.rename` and `convoy.resume`, each a thin wrapper over its [`CrewOperations`] operation,
+//! and `convoy.start` on a project, the start a convoy is admitted by, all presented by
+//! `verbs/convoy.yaml`. The verb route runs a verb at its subject's home, and each calls its
+//! operation there with its own parameters. The operation decides: its refusal is the subject's
+//! `refused` outcome, with its reason.
 //!
 //! Crews call verbs as themselves (#4967): what a crew did through its command allowlists is a
 //! verb here, each declaring how a crew reaches its subject (`crew(...)`), which the route checks
@@ -13,7 +14,7 @@
 //! (`convoy.crew`, `convoy.capabilities`, `convoy.contacts`); and a project's supervisor rules on a
 //! stalled seat (`convoy.supervise`) and reads its project (`project.explain`,
 //! `project.dispatch_board`, `project.dispatch_queue`, `project.fleet`, `project.stalls`). Each
-//! answers with the command's value, as JSON, so a client prints it as it printed the command's.
+//! answers with a [`CommandValue`], as JSON, which a client prints as it prints a command's.
 //!
 //! The message verbs (`message.send`, `message.acknowledge`, `message.answer`, #5002) send and
 //! take messages as their caller, a crew as itself.
@@ -21,9 +22,15 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
-use flotilla_protocol::{CommandAction, CommandCaller, CommandValue};
+use flotilla_protocol::{
+    CommandCaller, CommandValue, ConvoyStartIntent, CrewCommandContext, CrewStallsResponse, DispatchBoardResponse, DispatchQueueResponse,
+    FleetListResponse, SessionLogListing, SessionLogPage,
+};
 use flotilla_verbs::{Call, Duplicate, Failure, NativeVerb, Verb, VerbRegistry};
+use futures::future::BoxFuture;
 use serde_json::Value;
+
+use crate::crew_operations::{CrewOperations, Resume as ResumeCrew};
 
 flotilla_verbs::baked!();
 
@@ -34,12 +41,89 @@ mod wait;
 pub use message::{answered, sent, MessageCall, MessageSend};
 pub use wait::WaitReads;
 
-/// Runs a convoy's command as a caller at the convoy's home, where the verb runs.
+/// An operation's run, its value or its refusal.
+type Work = BoxFuture<'static, Result<CommandValue, String>>;
+
+/// The refusal of a host that has nothing to run a verb on.
+fn unserved<T>(what: &str) -> Result<T, String> {
+    Err(format!("no {what} here"))
+}
+
+/// What the verbs run on where the verb route runs them: this host's crew operations and reads,
+/// and the ways to admission and to another home. Each method's `Err` is a refusal unless it says
+/// otherwise.
 #[async_trait]
 pub trait ConvoyCommands: Send + Sync {
-    /// The value `action` came to, run as `caller` here. `Err` is why it did not run to a value,
-    /// such as the daemon stopping.
-    async fn run(&self, caller: &CommandCaller, action: CommandAction) -> Result<CommandValue, String>;
+    /// This host's crew operations.
+    fn operations(&self) -> Result<CrewOperations, String> {
+        unserved("crew operations are served")
+    }
+
+    /// Runs `work` to its end, whether or not the caller still waits for it: a handoff or an end a
+    /// client gave up on is not left half done, and the daemon stops only once it is through.
+    async fn to_its_end(&self, work: Work) -> Result<CommandValue, Failure> {
+        work.await.map_err(Failure::Refused)
+    }
+
+    /// The value a start of `intent` for `caller` came to at its project's home, answered once
+    /// the convoy is admitted. `Err` is why it came to none.
+    async fn start(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<CommandValue, String> {
+        let _ = (caller, intent);
+        unserved("convoys are started")
+    }
+
+    /// What a start of `intent` for `caller` would use and refuse.
+    async fn preview(&self, caller: &CommandCaller, intent: ConvoyStartIntent) -> Result<Value, String> {
+        let _ = (caller, intent);
+        unserved("starts are previewed")
+    }
+
+    /// The value the capability card of the crew member `context` names came to, read for `caller`
+    /// where its session runs. `Err` is why it came to none.
+    async fn capabilities(&self, caller: &CommandCaller, context: CrewCommandContext) -> Result<CommandValue, String> {
+        let _ = (caller, context);
+        unserved("capability cards are read")
+    }
+
+    /// The cascade project `name` resolves its crew through.
+    async fn explain_project(&self, name: &str) -> Result<Value, String> {
+        let _ = name;
+        unserved("projects are read")
+    }
+
+    async fn dispatch_board(&self, project: &str) -> Result<DispatchBoardResponse, String> {
+        let _ = project;
+        unserved("dispatch boards are read")
+    }
+
+    async fn dispatch_queue(&self, project: &str) -> Result<DispatchQueueResponse, String> {
+        let _ = project;
+        unserved("dispatch queues are read")
+    }
+
+    /// `project`'s convoys and their crews, or its `convoy`'s alone.
+    async fn fleet(&self, project: &str, convoy: Option<&str>) -> Result<FleetListResponse, String> {
+        let _ = (project, convoy);
+        unserved("fleets are read")
+    }
+
+    /// The fleet's stalled crew work.
+    async fn stalls(&self, full: bool) -> Result<CrewStallsResponse, String> {
+        let _ = full;
+        unserved("stalls are read")
+    }
+
+    /// The threads `convoy`'s sessions shipped.
+    async fn session_logs(&self, convoy: &str) -> Result<Vec<SessionLogListing>, String> {
+        let _ = convoy;
+        unserved("session logs are read")
+    }
+
+    /// A page of `harness`'s `thread`, one of `convoy`'s, starting at `from`.
+    async fn session_log(&self, convoy: &str, harness: &str, thread: &str, from: Option<&str>) -> Result<SessionLogPage, String> {
+        let _ = (convoy, harness, thread, from);
+        unserved("session logs are read")
+    }
 
     /// What an artifact's put or listing came to, served as `caller` here, as a client's request
     /// for it is. `Err` is its refusal.
@@ -157,8 +241,12 @@ impl NativeVerb for EndConvoy {
 
     async fn run(&self, call: Call<'_>, params: &End) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
-        let action = CommandAction::ConvoyEnd { namespace, name, reason: params.reason.clone() };
-        answer(self.commands.run(call.caller, action).await).map(|_| None)
+        let (caller, reason) = (call.caller.clone(), params.reason.clone());
+        operate(&*self.commands, move |crew| async move {
+            crew.end(namespace.as_deref(), &name, reason.as_deref(), Some(&caller)).await.map(|()| CommandValue::Ok)
+        })
+        .await
+        .map(|_| None)
     }
 }
 
@@ -312,8 +400,7 @@ impl NativeVerb for StartConvoy {
         let [subject] = call.subjects else { return Err(Failure::Failed("a convoy starts in one project at a time".into())) };
         let project = subject.address.name();
         let intent = params.intent(project, call.invocation)?;
-        let action = CommandAction::ConvoyStart { intent: Box::new(intent) };
-        match answer(self.commands.run(call.caller, action).await)? {
+        match answer(self.commands.start(call.caller, intent).await)? {
             CommandValue::ConvoyStarted { name, naming, warnings } => {
                 // `name` is the convoy's `<role>@<project>`; the answer is its address.
                 let role = name.split_once('@').map_or(name.as_str(), |(role, _)| role);
@@ -385,10 +472,7 @@ impl NativeVerb for PreviewConvoy {
         };
         let mut intent = start.intent(subject.address.name(), call.invocation)?;
         intent.invocation = None;
-        match answer(self.commands.run(call.caller, CommandAction::ConvoyPreview { intent: Box::new(intent) }).await)? {
-            CommandValue::ConvoyPreviewed { preview } => Ok(Some(preview)),
-            other => Err(Failure::Failed(format!("a preview answered with {}", serde_json::to_string(&other).unwrap_or_default()))),
-        }
+        self.commands.preview(call.caller, intent).await.map(Some).map_err(Failure::Refused)
     }
 }
 
@@ -408,10 +492,21 @@ pub(crate) fn convoy(call: &Call<'_>) -> Result<(Option<String>, String), Failur
     Ok((namespace, name.to_owned()))
 }
 
-/// A command's value as the verb's answer: the operation's own error is its refusal, and any
-/// other value is `done`. Abandon answers with nothing more, so a repeat of the invocation reads
-/// as the first did; resume answers with the value, which says whether the prompt was delivered
-/// or queued.
+/// Runs `operation` over `host`'s crew operations, to its end.
+pub(crate) async fn operate<Ran>(host: &dyn ConvoyCommands, operation: impl FnOnce(CrewOperations) -> Ran) -> Result<CommandValue, Failure>
+where
+    Ran: std::future::Future<Output = Result<CommandValue, String>> + Send + 'static,
+{
+    host.to_its_end(Box::pin(operation(host.operations().map_err(Failure::Failed)?))).await
+}
+
+/// A value as the verb's answer, in JSON.
+pub(crate) fn json(value: CommandValue) -> Result<Option<Value>, Failure> {
+    serde_json::to_value(value).map(Some).map_err(|error| Failure::Failed(error.to_string()))
+}
+
+/// What a start or a card came to, which another home may have answered, as the verb's answer: an
+/// error is its refusal, a home that did not answer a failure, and any other value is `done`.
 pub(crate) fn answer(value: Result<CommandValue, String>) -> Result<CommandValue, Failure> {
     match value.map_err(Failure::Failed)? {
         CommandValue::Error { message } => Err(Failure::Refused(message)),
@@ -444,8 +539,12 @@ impl NativeVerb for AbandonConvoy {
 
     async fn run(&self, call: Call<'_>, params: &Abandon) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
-        let action = CommandAction::ConvoyAbandon { namespace, name, reason: params.reason.clone() };
-        answer(self.commands.run(call.caller, action).await).map(|_| None)
+        let (caller, reason) = (call.caller.clone(), params.reason.clone());
+        operate(&*self.commands, move |crew| async move {
+            crew.abandon(namespace.as_deref(), &name, &reason, Some(&caller)).await.map(|()| CommandValue::Ok)
+        })
+        .await
+        .map(|_| None)
     }
 }
 
@@ -455,8 +554,12 @@ impl NativeVerb for RenameConvoy {
 
     async fn run(&self, call: Call<'_>, params: &Rename) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
-        let action = CommandAction::ConvoyRename { namespace, name, title: params.title.clone() };
-        answer(self.commands.run(call.caller, action).await).map(|_| None)
+        let (caller, title) = (call.caller.clone(), params.title.clone());
+        operate(&*self.commands, move |crew| async move {
+            crew.rename(namespace.as_deref(), &name, &title, Some(&caller)).await.map(|()| CommandValue::Ok)
+        })
+        .await
+        .map(|_| None)
     }
 }
 
@@ -467,17 +570,16 @@ impl NativeVerb for ResumeConvoy {
     async fn run(&self, call: Call<'_>, params: &Resume) -> Result<Option<Value>, Failure> {
         let (namespace, name) = convoy(&call)?;
         let vessel = params.vessel.as_deref().map(|text| vessel_name(&call.subjects[0].address, text)).transpose()?;
-        let action = CommandAction::ConvoyResume {
-            namespace,
-            name,
-            prompt: params.prompt.clone(),
-            vessel,
-            role: params.role.clone(),
-            reopen: false,
-            invocation: Some(call.invocation.to_owned()),
-        };
-        let value = answer(self.commands.run(call.caller, action).await)?;
-        serde_json::to_value(value).map(Some).map_err(|error| Failure::Failed(error.to_string()))
+        let resume = ResumeCrew::builder()
+            .maybe_namespace(namespace)
+            .convoy(name)
+            .prompt(params.prompt.clone())
+            .maybe_vessel(vessel)
+            .maybe_role(params.role.clone())
+            .invocation(call.invocation.to_owned())
+            .build();
+        let caller = call.caller.clone();
+        json(operate(&*self.commands, move |crew| async move { crew.resume(resume, Some(&caller)).await }).await?)
     }
 }
 
@@ -488,7 +590,7 @@ mod tests {
     // Behaviour: the operation's own error is the subject's refusal, with its reason; a home that
     // did not answer is a failure; any other value is `done`.
     #[test]
-    fn a_commands_value_answers_the_verb() {
+    fn a_homes_value_answers_the_verb() {
         let refused = answer(Ok(CommandValue::Error { message: "convoy `fix` is not yours".into() }));
         assert_eq!(refused, Err(Failure::Refused("convoy `fix` is not yours".into())));
         assert!(matches!(answer(Err("the daemon stopped".into())), Err(Failure::Failed(_))));

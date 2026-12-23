@@ -246,7 +246,7 @@ async fn a_crew_away_from_its_convoys_home_reaches_what_it_started_and_no_more()
 
 // Behaviour (#5078): the project's standing governor, its vessel placed on a host away from its
 // convoy's home, supervises from there: it reads its project, and resumes a stalled worker's
-// question with `convoy.supervise`, so the worker lands; no supervisor verb is refused.
+// question with `convoy.supervise`, as itself, so the worker lands; no supervisor verb is refused.
 #[tokio::test(start_paused = true)]
 async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
     let away = away().await;
@@ -275,6 +275,11 @@ async fn a_supervisor_away_from_its_convoys_home_supervises_from_there() {
 
     let asker = away.start("asker", "reporter ask=Which-file?").await;
     away.there.wait("the asker Landed once its supervisor resumed it", in_phase(&asker, ConvoyPhase::Landed)).await;
+    // Its ruling is its own, sent from its seat, never an operator's.
+    let inbox = format!("{fleet}/{}/role:worker", convoy_address(&asker));
+    let told = away.there.rows("message", &format!("inbox == {}", json!(inbox))).await;
+    let senders: Vec<_> = told.iter().map(|message| message["sender"].clone()).collect();
+    assert_eq!(senders, [json!(format!("{}/role:{}", governor.replace('#', "%23"), catalog::GOVERNOR_ROLE))]);
     supervisor.done("convoy.explain", &convoy_address(&asker), json!({})).await;
     assert!(away.here.command_error_samples().is_empty(), "{:?}", away.here.command_error_samples());
     assert_eq!(away.there.counts().sessions_launched, 0, "every crew ran on here");

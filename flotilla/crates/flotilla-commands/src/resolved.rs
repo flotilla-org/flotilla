@@ -1,4 +1,4 @@
-use flotilla_protocol::{Command, EnvironmentId, HostName};
+use flotilla_protocol::{Command, CommandAction, EnvironmentId, HostName};
 
 /// How a command's repo context should be filled by the dispatch environment.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,6 +49,11 @@ pub enum Resolved {
 }
 
 impl Resolved {
+    /// A command the daemon called answers with no context from here.
+    pub fn local(action: CommandAction) -> Self {
+        Resolved::NeedsContext { command: Command::builder().action(action).build(), repo: RepoContext::None, host: HostResolution::Local }
+    }
+
     /// Set the target host on a resolved command.
     pub fn set_explicit_host(&mut self, host: HostName) {
         match self {
