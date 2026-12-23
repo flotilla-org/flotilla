@@ -335,6 +335,8 @@ impl GateInputs {
 struct InboxState {
     binding: InboxBinding,
     open: usize,
+    /// When it last became bound or unbound: its place in [`State::rebound`].
+    rebound: u64,
 }
 
 struct State<L: InboxLog> {
@@ -343,6 +345,10 @@ struct State<L: InboxLog> {
     /// the bounded replica the budget below accounts for.
     resident: BTreeMap<String, Resource<Message>>,
     bindings: BTreeMap<Address, InboxState>,
+    /// Each held binding's inbox, in the order they last became bound or unbound.
+    rebound: BTreeMap<u64, Address>,
+    /// How many times an inbox has become bound or unbound.
+    rebindings: u64,
     receipts: BTreeMap<String, BTreeMap<Receiver, Transport>>,
     consumers: BTreeMap<Receiver, Box<dyn ConsumerPort>>,
     inboxes: BTreeMap<Address, BTreeMap<u64, String>>,
@@ -421,6 +427,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             home: Home::with_log(writer, log).expect("Message declaration validates"),
             resident: BTreeMap::new(),
             bindings: BTreeMap::new(),
+            rebound: BTreeMap::new(),
+            rebindings: 0,
             receipts: BTreeMap::new(),
             consumers: BTreeMap::new(),
             inboxes: BTreeMap::new(),
@@ -641,10 +649,33 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             return Err(Error::Storage("resident budget exhausted by binding observations".into()));
         }
         state.control_bytes = next;
-        let open = state.bindings.get(&inbox).map_or(0, |value| value.open);
-        state.bindings.insert(inbox, InboxState { binding, open });
+        let held = state.bindings.get(&inbox);
+        let open = held.map_or(0, |value| value.open);
+        let unbound = |binding: &InboxBinding| matches!(binding, InboxBinding::Unbound { .. });
+        let rebound = match held {
+            Some(held) if unbound(&held.binding) == unbound(&binding) => held.rebound,
+            _ => Self::rebind(state, &inbox),
+        };
+        state.bindings.insert(inbox, InboxState { binding, open, rebound });
         state.observation_version += 1;
         Ok(())
+    }
+
+    /// Notes that `inbox` became bound or unbound now: its new place in that order.
+    fn rebind(state: &mut State<L>, inbox: &Address) -> u64 {
+        if let Some(held) = state.bindings.get(inbox) {
+            state.rebound.remove(&held.rebound);
+        }
+        state.rebindings += 1;
+        state.rebound.insert(state.rebindings, inbox.clone());
+        state.rebindings
+    }
+
+    fn forget_binding(state: &mut State<L>, inbox: &Address) {
+        if let Some(value) = state.bindings.remove(inbox) {
+            state.control_bytes -= resident::binding(inbox, &value.binding);
+            state.rebound.remove(&value.rebound);
+        }
     }
 
     fn open_inbox(state: &mut State<L>, inbox: &Address, now: Timestamp) {
@@ -654,7 +685,8 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         }
         let binding = InboxBinding::Unbound { since: now };
         state.control_bytes += resident::binding(inbox, &binding);
-        state.bindings.insert(inbox.clone(), InboxState { binding, open: 1 });
+        let rebound = Self::rebind(state, inbox);
+        state.bindings.insert(inbox.clone(), InboxState { binding, open: 1, rebound });
         state.observation_version += 1;
     }
 
@@ -790,12 +822,20 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
         let message = message.to_owned();
         self.access(move |_, state| {
             Self::load(state, &message)?;
+            flotilla_schema::reads::read(<Resource<Message> as flotilla_schema::Kind>::KIND, flotilla_schema::reads::ReadShape::Keyed);
             Ok(state.resident.get(&message).map(|resource| {
                 let binding = state.bindings.get(&resource.spec().inbox).map(|value| value.binding.clone());
                 (resource.clone(), binding)
             }))
         })
         .await
+    }
+
+    /// The inboxes that became bound or unbound after the first `after` such changes, and how many
+    /// there have been. One that holds no open message and no consumer is not named.
+    pub async fn rebound_since(&self, after: u64) -> Result<(Vec<Address>, u64), Error> {
+        self.access(move |_, state| Ok((state.rebound.range(after + 1..).map(|(_, inbox)| inbox.clone()).collect(), state.rebindings)))
+            .await
     }
 
     // MESSAGE_READ_SET: the Message declaration's lookup keys come from this
@@ -960,9 +1000,7 @@ impl<L: InboxLog + 'static> EngineInbox<L> {
             if observation.open == 0 {
                 Self::evict_pending(state, &inbox);
                 if state.bindings.get(&inbox).is_some_and(|value| matches!(value.binding, InboxBinding::Unbound { .. })) {
-                    if let Some(value) = state.bindings.remove(&inbox) {
-                        state.control_bytes -= resident::binding(&inbox, &value.binding);
-                    }
+                    Self::forget_binding(state, &inbox);
                     state.observation_version += 1;
                 }
             }
@@ -1069,9 +1107,7 @@ impl<L: InboxLog + 'static> InboxBackend for EngineInbox<L> {
                     InboxBinding::Bound { consumers }
                 };
                 if matches!(binding, InboxBinding::Unbound { .. }) && state.bindings.get(&inbox).is_some_and(|value| value.open == 0) {
-                    if let Some(value) = state.bindings.remove(&inbox) {
-                        state.control_bytes -= resident::binding(&inbox, &value.binding);
-                    }
+                    Self::forget_binding(state, &inbox);
                 } else {
                     Self::set_binding(state, inbox, binding)?;
                 }

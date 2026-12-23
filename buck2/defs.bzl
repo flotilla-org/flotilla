@@ -59,6 +59,28 @@ def buildscript_run(env = {}, **kwargs):
         **kwargs
     )
 
+def _output_path_impl(ctx: AnalysisContext) -> list[Provider]:
+    output = ctx.attrs.actual[DefaultInfo].default_outputs[0]
+    # `anchor` is an input the reader already has: the prelude makes a value
+    # absolute only when it has one (process_env in its rust/build.bzl).
+    path = cmd_args(cmd_args(output, ignore_artifacts = True), hidden = ctx.attrs.anchor)
+    return [DefaultInfo(), TemplatePlaceholderInfo(keyed_variables = {"path_of": path})]
+
+output_path = rule(
+    doc = """Where `actual`'s output goes, without building it: an attribute
+    that takes `$(location)` can say `$(path_of :<name>)` instead. An
+    integration test is compiled with its package's binaries' paths
+    (`env!("CARGO_BIN_EXE_<bin>")`) and only running it needs the binaries,
+    which its `run_env` names with `$(location)`. With `$(location)` at
+    compile time too, Clippy over the test linked them, and so built every
+    library below them (#5257).""",
+    impl = _output_path_impl,
+    attrs = {
+        "actual": attrs.dep(),
+        "anchor": attrs.source(),
+    },
+)
+
 def _rustfmt_check_impl(ctx: AnalysisContext) -> list[Provider]:
     stamp = ctx.actions.declare_output("rustfmt.ok")
     cmd = cmd_args(ctx.attrs._checker[RunInfo], stamp.as_output())

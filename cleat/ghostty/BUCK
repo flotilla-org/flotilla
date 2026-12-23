@@ -81,6 +81,12 @@ genrule(
         "DEFAULT": "$(exe :build)" + (" --target " + ZIG_TARGET if ZIG_TARGET else "") + (" --shared" if SHARED else ""),
         "prelude//os:windows": "$(exe :build) --windows",
     }),
+    # The prelude writes a genrule's output to the action cache (buck2/cache.sh)
+    # only under a label that prefers local execution, and this is the one it
+    # has. Every action here is local; the label adds the upload. Cleat's build
+    # script needs this install even to lint Cleat, and it takes 4 to 6 minutes
+    # of a CI runner's core (#5257).
+    labels = ["large_copy"],
     visibility = ["PUBLIC"],
 )
 

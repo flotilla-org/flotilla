@@ -17,9 +17,9 @@ use flotilla_address::Address;
 use flotilla_engine_messages::MessagePrimitives;
 use flotilla_inbox::{InboxBackend, Pending};
 use flotilla_schema::Timestamp;
-use flotilla_state_machines::machines::{consumer::Receiver, message::Deliver};
+use flotilla_state_machines::machines::consumer::Receiver;
 use futures::{FutureExt, TryStreamExt};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 /// How many times in a row a role's inbox watch may fail to open, or fail other than by expiring,
 /// with no request answered between, before the role ends.
@@ -165,13 +165,12 @@ async fn answer_pending(primitives: &MessagePrimitives, requests: &dyn RoleReque
 }
 
 async fn answer(primitives: &MessagePrimitives, item: &Pending, consumer: &Receiver, handled: Handled) {
-    let inbox = primitives.inbox();
     let answered = match handled {
-        Handled::Answered => match inbox.receive(consumer, &item.message, item.mode).await {
-            Ok(()) => inbox.deliver(&item.message, Deliver { receiver: consumer.clone(), transport: item.mode }).await,
-            Err(error) => Err(error),
-        }
-        .map_err(|error| error.to_string()),
+        Handled::Answered => primitives.receive_delivered(consumer, &item.message, item.mode).await.map(|taken| {
+            if !taken {
+                debug!(message_name = %item.message, "a request ended while a service role answered it");
+            }
+        }),
         Handled::Failed(reason) => {
             warn!(message_name = %item.message, %reason, "a service role could not do what a request asked; it is dropped");
             primitives.fail_request(&item.message, &reason).await
