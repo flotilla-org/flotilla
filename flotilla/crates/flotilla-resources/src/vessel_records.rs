@@ -123,9 +123,9 @@ impl VesselRecord {
                 });
             if stopped || relaunching {
                 let session = terminal.session_name();
-                let message = match &terminal.reading {
-                    LifecycleReading::Failed { reason } => format!("terminal session {session} failed: {reason}"),
-                    _ => relaunching_message("terminal session", session),
+                let message = match terminal.failure() {
+                    Some(reason) => format!("terminal session {session} failed: {reason}"),
+                    None => relaunching_message("terminal session", session),
                 };
                 interrupted.insert(member.role.clone(), message);
             }

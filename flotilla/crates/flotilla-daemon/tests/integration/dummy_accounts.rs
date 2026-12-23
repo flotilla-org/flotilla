@@ -7,11 +7,11 @@ use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND, FLEET_PROJECT};
 use flotilla_protocol::{
     commands::{CommandValue, ExplainedAccountBinding},
-    CommandAction,
+    CommandAction, CrewAttention, CrewCommandContext,
 };
 use flotilla_resources::{
     dispatch_weights::FLEET_WEIGHTS, AtLimit, Convoy, ConvoyPhase, CredentialGrant, CredentialSpec, DispatchWeights, DispatchWeightsSpec,
-    FulfilmentKind, Host, Message, ResourceObject, Weight,
+    FulfilmentKind, Host, Message, ResourceObject, TerminalSession, TerminalSessionSource, Weight,
 };
 
 use crate::{
@@ -38,9 +38,14 @@ fn used(account: &str, used: f64) -> String {
 /// A dummy fleet whose crews need a Claude subscription, with three placeholder accounts granted
 /// to its project and configured by `accounts`.
 async fn fleet(accounts: &str, weights: DispatchWeightsSpec) -> TestDaemon {
+    fleet_merging(accounts, weights, "").await
+}
+
+/// [`fleet`], whose forge merges change requests as `change_request` sets.
+async fn fleet_merging(accounts: &str, weights: DispatchWeightsSpec, change_request: &str) -> TestDaemon {
     // A crew thinks before it reaches its limit, so an operator can act between its start and that.
     let agent = format!("account_access = \"claude:subscription\"\nsession_start_delay_ms = 60000\n{accounts}");
-    let fleet = TestDaemon::builder().agent(&agent).settings("[http]\nmetrics = true").start().await;
+    let fleet = TestDaemon::builder().agent(&agent).change_request(change_request).settings("[http]\nmetrics = true").start().await;
     declare(&fleet, weights).await;
     fleet
 }
@@ -386,4 +391,81 @@ async fn a_convoys_end_withdraws_what_it_asked_about_its_accounts_limit() {
         let waiting = person_inbox(&fleet).await;
         assert!(waiting.is_empty(), "{name}: {waiting:?}");
     }
+}
+
+/// Waits until the coder's launch number `launch` is logged in to `account`: started, and
+/// reporting that account's usage since `since`, which only a harness that read the account's
+/// token does. A launch without a login works on all the same, so its convoy landing shows nothing.
+async fn logged_in(fleet: &TestDaemon, account: &str, launch: u64, since: chrono::DateTime<chrono::Utc>) {
+    let mut seen = String::new();
+    for _ in 0..60 {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        seen = metrics(fleet).await;
+        let read = seen.lines().filter(|line| line.starts_with("flotilla_account_usage_observed_at_seconds") && line.contains(account));
+        let read = read.filter_map(|line| line.rsplit(' ').next()?.parse::<f64>().ok()).fold(0.0, f64::max);
+        if fleet.counts().sessions_launched == launch && read > since.timestamp() as f64 {
+            return;
+        }
+    }
+    let usage = seen.lines().filter(|line| line.starts_with("flotilla_account_usage_")).collect::<Vec<_>>();
+    panic!("launch {launch} never reported {account}'s usage since {since}: {:?}; {usage:?}", fleet.counts());
+}
+
+// Behaviour (#5169): a rebind restarts the crew logged in to the account it names, whether that is
+// the one the crew has, another, or the first again; and so does every relaunch after it.
+#[tokio::test(start_paused = true)]
+async fn a_rebound_crew_is_logged_in_and_so_is_each_relaunch() {
+    // Its change request stays open, so the convoy lives through every relaunch.
+    let accounts = ACCOUNTS.map(|account| used(account, 20.0)).concat();
+    let fleet = fleet_merging(&accounts, weights(AtLimit::Ask), "merge_after_ms = 86400000").await;
+    let mut since = flotilla_resources::clock::now();
+    let convoy = start(&fleet, "rebound", Some("claude-a")).await;
+    logged_in(&fleet, "claude-a", 1, since).await;
+    let mut launch = 1;
+    for account in ["claude-a", "claude-b", "claude-a"] {
+        since = flotilla_resources::clock::now();
+        rebind(&fleet, &convoy, Some(account)).await;
+        launch += 1;
+        logged_in(&fleet, account, launch, since).await;
+        since = flotilla_resources::clock::now();
+        assert!(fleet.end_crew(&convoy, "coder"), "the coder runs on {account}");
+        launch += 1;
+        logged_in(&fleet, account, launch, since).await;
+    }
+}
+
+// Behaviour (#5169): a crew whose login has gone is not launched without one. The launch is refused,
+// and the crew's attention asks for a person and says why.
+#[tokio::test(start_paused = true)]
+async fn a_launch_without_a_login_is_refused_and_the_crew_says_why() {
+    let accounts = ACCOUNTS.map(|account| used(account, 20.0)).concat();
+    let fleet = fleet_merging(&accounts, weights(AtLimit::Ask), "merge_after_ms = 86400000").await;
+    let since = flotilla_resources::clock::now();
+    let convoy = start(&fleet, "logged-out", Some("claude-a")).await;
+    logged_in(&fleet, "claude-a", 1, since).await;
+    let sessions = fleet.list::<TerminalSession>().await;
+    let vessel = sessions.iter().find_map(|session| match &session.spec.source {
+        TerminalSessionSource::Agent { context, .. } if context.convoy == convoy => Some(context.vessel_ref.clone()),
+        _ => None,
+    });
+    let vessel = vessel.expect("the coder's vessel");
+
+    std::fs::write(fleet.config_dir().join("claude-a.token"), "").expect("the login is emptied");
+    assert!(fleet.end_crew(&convoy, "coder"));
+    let refused = fleet.wait::<Convoy>("the refused launch", |found| {
+        found.metadata.name == convoy && found.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Failed)
+    });
+    refused.await;
+    let context = CrewCommandContext {
+        namespace: Some(NAMESPACE.into()),
+        convoy: Some(convoy.clone()),
+        vessel_ref: Some(vessel),
+        role: Some("coder".into()),
+        ..CrewCommandContext::default()
+    };
+    let CommandValue::CrewList(list) = fleet.execute(CommandAction::QueryCrewList { context }).await else { panic!("a crew list") };
+    let coder = list.members.iter().find(|member| member.role == "coder").expect("the coder");
+    assert_eq!(coder.attention, Some(CrewAttention::NeedsInput), "{coder:?}");
+    assert!(coder.reason.as_deref().is_some_and(|reason| reason.contains("empty")), "{coder:?}");
+    assert_eq!(fleet.counts().sessions_launched, 1, "no harness started without its login");
 }
