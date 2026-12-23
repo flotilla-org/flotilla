@@ -379,7 +379,7 @@ class Rehearsal:
     def seed(self):
         files = {".buckconfig": BUCKCONFIG, ".buckroot": "", "prelude.bzl": "", "platforms/defs.bzl": RULES, "toolchains/BUCK": "", ".gitignore": "buck-out\n",
                  "platforms/BUCK": 'load(":defs.bzl", "host")\nhost(name = "host", visibility = ["PUBLIC"])\n'}
-        for name in ("affected_tests.py", "linux_test.py", "test_shards.py", "timing.py"):
+        for name in ("affected_tests.py", "cache_guard.py", "linux_test.py", "test_shards.py", "timing.py"):
             files[f"buck2/{name}"] = (TREE / "buck2" / name).read_text()
         for project in PROJECTS:
             files |= {f"{project}/BUCK": ABOVE_BUCK if project == "above" else PROJECT_BUCK, f"{project}/value": "good\n", f"{project}/input": "fine\n",

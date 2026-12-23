@@ -4,9 +4,11 @@ rehearsal (flotilla/scripts/tests/staging_rehearsal.py) runs the rest against a 
     python3 -m unittest discover -s buck2 -p test_linux_test.py
 """
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -126,6 +128,47 @@ Tests finished: Pass 1. Fail 1. Timeout 1. Fatal 0. Skip 0. Omit 0. Infra Failur
             reading.line(line)
         self.assertEqual(reading.failed, {"root//a:bad", "root//a:python", "root//a:slow", "root//a:listed"})
         self.assertEqual(reading.cases, {"root//a:bad": ["foo::bar"], "root//a:python": ["test_it (tests.Case.test_it)"]})
+
+
+
+# A stand-in for Buck2 whose first run fails a test because the cache could not give an output, and
+# whose second fails another test by itself.
+BUCK2 = """#!{python}
+import pathlib, sys
+if sys.argv[1] == "test":
+    logs = pathlib.Path("buck-out/v2/log")
+    logs.mkdir(parents=True, exist_ok=True)
+    first = not list(logs.iterdir())
+    message = "Remote Execution Error on materialize_files" if first else "error[E0463]"
+    (logs / f"{{int(not first)}}_test_x_events.pb.zst").write_text('{{"ActionError":{{"message":"' + message + '"}}}}\\n')
+    print("✗ Fail: " + ("root//a:unfetched" if first else "root//b:broken") + " (0.1s)")
+    sys.exit(3)
+if sys.argv[1] == "log":
+    print(open(sys.argv[3]).read(), end="")
+if sys.argv[1] == "status":
+    print("{{}}")
+"""
+
+
+class UnderTheCacheGuard(unittest.TestCase):
+    # The guard (cache_guard.py) starts its command over when the shared cache fails it. The report
+    # then holds only what failed without the cache, so nobody is blamed for the cache's failure.
+    def test_tests_started_over_reports_only_its_own_failures(self):
+        with tempfile.TemporaryDirectory() as directory:
+            here = Path(directory)
+            (here / "buck2").write_text(BUCK2.format(python=sys.executable))
+            (here / "buck2").chmod(0o755)
+            config = here / ".buckconfig.d" / "flotilla-action-cache"
+            config.parent.mkdir()
+            config.write_text("# Written by buck2/cache.sh remote\n")
+            scripts = Path(linux_test.__file__).resolve().parent
+            environment = {**os.environ, "HOME": directory, "PATH": f"{directory}{os.pathsep}{os.environ['PATH']}", "SHARD": "1", "REF": "refs/heads/other"}
+            environment.pop("GITHUB_STEP_SUMMARY", None)
+            done = subprocess.run([sys.executable, scripts / "cache_guard.py", sys.executable, scripts / "linux_test.py", "run", "tests",
+                                   "--report", here / "report.json", "--", "//..."], cwd=directory, env=environment, capture_output=True, text=True)
+            report = json.loads((here / "report.json").read_text())
+        self.assertEqual((done.returncode, [entry["target"] for entry in report["failed"]]), (3, ["root//b:broken"]), done.stdout + done.stderr)
+        self.assertIn("without a cache", done.stdout)
 
 
 if __name__ == "__main__":

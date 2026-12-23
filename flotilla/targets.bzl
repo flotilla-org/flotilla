@@ -198,6 +198,7 @@ def targets():
             "scripts/tests/test_staging_drive.py",
             "//:.github/workflows/buck2.yml",
             "//buck2:affected_tests.py",
+            "//buck2:cache_guard.py",
             "//buck2:linux_test.py",
             "//buck2:test_shards.py",
             "//buck2:timing.py",

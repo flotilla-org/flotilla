@@ -435,6 +435,8 @@ jobs:
           python3 buck2/linux_test.py again --shard "$RUNNER_TEMP/shard" --reports "$RUNNER_TEMP/linux-test-reports" --since "$SPLIT"
           echo "BUCK2_SINCE=$(date +%s)" >> "$GITHUB_ENV"
           start=$(date +%s)
+          # The guard goes outside: when it starts over without the shared cache, so
+          # does the report, and what the first attempt failed on is not in it.
           if [ -s "$RUNNER_TEMP/shard/targets.txt" ]; then
             buck2/cache_guard.py python3 buck2/linux_test.py run build --report "$RUNNER_TEMP/linux-test-report.json" -- \
               @"$RUNNER_TEMP/shard/targets.txt" --skip-incompatible-targets --keep-going
