@@ -1,0 +1,73 @@
+name: Buck2 action cache
+description: >-
+  Restore a Buck2 action cache (buck2/cache.sh) from GitHub's Actions cache and
+  start its server. With `save`, the job's end saves the next one if the job
+  passed, and the older ones of this name on the ref are dropped now. Run it
+  before the first buck2 command, and end the job with
+  `buck2/cache.sh stop --dir /mnt/<name>`, which the save follows.
+inputs:
+  name:
+    description: The cache's directory under /mnt, and the start of its key
+    required: true
+  max-size:
+    description: Its cap in GiB
+    required: true
+  save:
+    description: "'true' to save the next cache"
+    required: true
+runs:
+  using: composite
+  steps:
+    # The salt names what an action's key does not: the runner's OS, C compiler
+    # and C library, the -dev packages build scripts find, and the toolchain pin
+    # (cache.sh adds the checkout's path).
+    - name: Name the action cache
+      id: key
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+      run: |
+        dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
+          > "$RUNNER_TEMP/$NAME-packages.txt"
+        salt="--salt $ImageOS --salt-file rust-toolchain.toml --salt-file $RUNNER_TEMP/$NAME-packages.txt"
+        echo "salt=$salt" >> "$GITHUB_OUTPUT"
+        echo "prefix=$NAME-$(buck2/cache.sh salt $salt)-" >> "$GITHUB_OUTPUT"
+        sudo mkdir -p "/mnt/$NAME"
+        sudo chown "$USER" "/mnt/$NAME"
+    - name: Restore the action cache
+      if: inputs.save != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: /mnt/${{ inputs.name }}/cas
+        key: ${{ steps.key.outputs.prefix }}${{ github.run_id }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    - name: Restore the action cache, and save it after the job
+      if: inputs.save == 'true'
+      uses: actions/cache@v4
+      with:
+        path: /mnt/${{ inputs.name }}/cas
+        key: ${{ steps.key.outputs.prefix }}${{ github.run_id }}
+        restore-keys: ${{ steps.key.outputs.prefix }}
+    # The newest of this salt's on the ref stays until the job saves the next.
+    - name: Drop the older action caches
+      if: inputs.save == 'true'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+        NAME: ${{ inputs.name }}
+        PREFIX: ${{ steps.key.outputs.prefix }}
+      run: |
+        keep=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --sort created_at --order desc \
+          --limit 1 --json key --jq '.[].key')
+        gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$NAME-" --limit 100 --json key --jq '.[].key' \
+          | { grep -vxF "${keep:-none}" || true; } | while read -r key; do
+              gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
+            done
+    # An action whose outputs pass 24 MiB is not written.
+    - name: Start the action cache
+      shell: bash
+      env:
+        NAME: ${{ inputs.name }}
+        MAX_SIZE: ${{ inputs.max-size }}
+        SALT: ${{ steps.key.outputs.salt }}
+      run: buck2/cache.sh start --dir "/mnt/$NAME" --max-size "$MAX_SIZE" --upload-limit 24 $SALT

@@ -382,7 +382,7 @@ entries forward, so CI's `--max-size 5` is what a saved cache comes to once main
 lookups and writes make their entries newer than any it does not touch, so a cap above one
 build's 3.7 GiB evicts only entries that build never used.
 
-The Linux Clippy job keeps a smaller cache of its own, in the same way: `buck2-clippy-cache-*`,
+The Linux Clippy job keeps a smaller cache of its own (`buck2/action-cache`): `buck2-clippy-cache-*`,
 at most 2 GiB, saved by pushes to main and read by pull requests. A full set is under 1 GiB;
 the rest is room, since a push looks up only what it affects and bazel-remote evicts the least
 recently used. It holds the `rustc check`
