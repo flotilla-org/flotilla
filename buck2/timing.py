@@ -16,6 +16,10 @@ upload or keep beside a build's own log; `buck2 log critical-path <log>`
 reads one back anywhere. --summary appends a Markdown table of the slowest
 actions to FILE (GitHub's $GITHUB_STEP_SUMMARY).
 
+--cache shows instead, one row a command, what the action cache gave it: its
+actions, how many came from the cache, what was read from it, the average and
+the peak download speed, and the time.
+
 Run it from the tree's root with buck2 on PATH. It reports and never fails a
 build: a log it cannot read is named and skipped.
 """
@@ -83,6 +87,29 @@ def actions(log):
     return out
 
 
+def cache_row(command, summary):
+    """What the cache gave one command, from `buck2 log summary`'s text."""
+    def field(name):
+        found = re.search(rf"^ *- {name}: *(.+)$", summary, re.MULTILINE)
+        return found.group(1).strip() if found else "0"
+    cached, ran = int(field("Cached actions")), int(field("Local actions"))
+    share = f" ({100 * cached // (cached + ran)}%)" if cached else ""
+    speed = re.search(r"Download Speed\n *- Average: *(\S+)\n *- Peak: *(\S+)", summary)
+    speed = " / ".join(speed.groups()) if speed else ""
+    return f"| {command} | {cached + ran} | {cached}{share} | {field('RE downloaded')} | {speed} | {field('Duration')} |"
+
+
+def cache_table(logs):
+    rows = []
+    for log in logs:
+        try:
+            rows.append(cache_row(log.name.split("_")[1], run("log", "summary", str(log))))
+        except (RuntimeError, IndexError) as error:
+            print(f"timing: cannot read {log}: {error}")
+    return "\n".join(["#### The action cache", "", "| command | actions | from the cache | read from it | average / peak download | time |",
+                      "|---|---:|---:|---:|---:|---:|", *rows])
+
+
 def critical_path(log):
     out = run("log", "critical-path", "--format", "json", str(log))
     return render_critical_path([json.loads(line) for line in out.splitlines() if line.strip()])
@@ -122,11 +149,20 @@ def main():
     parser.add_argument("--log-dir", type=Path, default=LOG_DIR)
     parser.add_argument("--copy-to", type=Path)
     parser.add_argument("--summary", type=Path)
+    parser.add_argument("--cache", action="store_true")
     args = parser.parse_args()
 
     logs = logs_since(args.log_dir, args.since)
     if not logs:
         print("timing: no Buck2 build or test ran")
+        return
+
+    if args.cache:
+        table = cache_table(logs)
+        print(table)
+        if args.summary:
+            with open(args.summary, "a", encoding="utf-8") as summary:
+                summary.write(f"\n{table}\n")
         return
 
     every = []
