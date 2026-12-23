@@ -18017,7 +18017,7 @@ rust_binary(
     env = {
         "CARGO_BIN_NAME": "capture-store-feeds",
         "CARGO_CRATE_NAME": "capture_store_feeds",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18082,7 +18082,7 @@ rust_test(
         "CARGO_BIN_EXE_capture-store-feeds": "$(location :flotilla-provisioning-testkit-bin-capture-store-feeds)",
         "CARGO_BIN_NAME": "capture-store-feeds",
         "CARGO_CRATE_NAME": "capture_store_feeds",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-provisioning-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-provisioning-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18398,8 +18398,8 @@ rustfmt_check(
 )
 
 export_file(
-    name = "flotilla-replay-testkit.Cargo.toml",
-    src = "crates/flotilla-replay-testkit/Cargo.toml",
+    name = "flotilla-relay-store.Cargo.toml",
+    src = "crates/flotilla-relay-store/Cargo.toml",
     mode = "reference",
 )
 
@@ -18412,7 +18412,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_relay_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-relay-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-relay-store.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18460,7 +18460,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_relay_store",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-relay-store",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-relay-store.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18516,6 +18516,12 @@ rustfmt_check(
     config = "rustfmt.toml",
 )
 
+export_file(
+    name = "flotilla-relay-store-testkit.Cargo.toml",
+    src = "crates/flotilla-relay-store-testkit/Cargo.toml",
+    mode = "reference",
+)
+
 rust_library(
     name = "flotilla-relay-store-testkit",
     srcs = glob(["crates/flotilla-relay-store-testkit/**"], exclude = ["crates/flotilla-relay-store-testkit/target/**", "crates/flotilla-relay-store-testkit/**/node_modules/**", "crates/flotilla-relay-store-testkit/tests/**", "crates/flotilla-relay-store-testkit/benches/**"]),
@@ -18525,7 +18531,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_relay_store_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-relay-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-relay-store-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only relay stand-in serving an install's bucket, and the store tests hold their contracts against, on it or on a running relay",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18577,7 +18583,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "flotilla_relay_store_testkit",
-        "CARGO_MANIFEST_DIR": "crates/flotilla-relay-store-testkit",
+        "CARGO_MANIFEST_DIR": "$(location :flotilla-relay-store-testkit.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "Dev-only relay stand-in serving an install's bucket, and the store tests hold their contracts against, on it or on a running relay",
         "CARGO_PKG_HOMEPAGE": "",
@@ -18635,6 +18641,12 @@ rustfmt_check(
         "2021": ["crates/flotilla-relay-store-testkit/src/lib.rs"],
     },
     config = "rustfmt.toml",
+)
+
+export_file(
+    name = "flotilla-replay-testkit.Cargo.toml",
+    src = "crates/flotilla-replay-testkit/Cargo.toml",
+    mode = "reference",
 )
 
 rust_library(
