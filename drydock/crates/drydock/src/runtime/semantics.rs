@@ -28,8 +28,9 @@ pub(super) struct Observed {
     pub(super) polls: watch::Sender<Option<ProtocolError>>,
     /// Asks the observer to poll now rather than at its next interval.
     pub(super) poll_now: Notify,
-    /// Tells the observer this instance's provision returned an id.
-    pub(super) claimed_now: Notify,
+    /// Tells the observer that a provision returned an id or a destroy ended,
+    /// so that events held back for it may be applied.
+    pub(super) released_now: Notify,
     /// What this instance provisioned and no list has shown yet: its first
     /// vendor event starts from this row, and it is this instance's own.
     pub(super) claimed: Mutex<BTreeMap<String, Environment>>,
@@ -55,7 +56,7 @@ impl Observed {
             pushed,
             polls: watch::channel(None).0,
             poll_now: Notify::new(),
-            claimed_now: Notify::new(),
+            released_now: Notify::new(),
             claimed: Mutex::default(),
             suspended: Mutex::default(),
             auth,
@@ -370,7 +371,7 @@ impl Provider for Added {
             None => match self.inner.provision(r, c).await? {
                 Provisioned::Created(e) => {
                     self.observed.claimed.recover().insert(e.id.clone(), e.clone());
-                    self.observed.claimed_now.notify_one();
+                    self.observed.released_now.notify_one();
                     (e, true)
                 }
                 Provisioned::Existing(e) => (e, false),

@@ -74,6 +74,7 @@ impl DestroyAttempt {
         self.active = false;
         drop(states);
         self.instance.lifecycle_changes.send_modify(|generation| *generation += 1);
+        self.instance.observed.released_now.notify_one();
     }
 }
 impl Drop for DestroyAttempt {

@@ -52,10 +52,10 @@ pub struct Endpoint {
     base: Url,
 }
 
-/// What an upgrade request got.
-pub enum Upgrade {
-    /// 101: the connection, now the stream the server switched to.
-    Switched(ByteStream),
+/// What a request for a stream got.
+pub enum Opened {
+    /// The connection the server switched to, or its body as it arrives.
+    Stream(ByteStream),
     /// Any other answer, whole.
     Answered(http::Response<Bytes>),
 }
@@ -134,18 +134,32 @@ impl Endpoint {
         });
         sender.send_request(request).await.map_err(|e| e.to_string())
     }
+    /// `request`, its answer read as it arrives when it succeeds. The request's
+    /// deadline is for the head alone: the body has none.
+    pub async fn stream(&self, request: reqwest::Request) -> std::result::Result<Opened, String> {
+        let deadline = request.timeout().copied().unwrap_or(REQUEST_TIMEOUT);
+        let answer = async {
+            let response = self.exchange(request).await?;
+            if !response.status().is_success() {
+                return Ok(Opened::Answered(whole(response).await?));
+            }
+            let chunks = futures::StreamExt::map(response.into_body().into_data_stream(), |chunk| chunk.map_err(io::Error::other));
+            Ok(Opened::Stream(super::feed::chunks(chunks)))
+        };
+        tokio::time::timeout(deadline, answer).await.map_err(|_| "request timed out".to_owned())?
+    }
     /// `request` asking to switch to `protocol`, within its deadline.
-    pub async fn upgrade(&self, mut request: reqwest::Request, protocol: &'static str) -> std::result::Result<Upgrade, String> {
+    pub async fn upgrade(&self, mut request: reqwest::Request, protocol: &'static str) -> std::result::Result<Opened, String> {
         request.headers_mut().insert(CONNECTION, HeaderValue::from_static("Upgrade"));
         request.headers_mut().insert(UPGRADE, HeaderValue::from_static(protocol));
         let deadline = request.timeout().copied().unwrap_or(REQUEST_TIMEOUT);
         let upgrade = async {
             let response = self.exchange(request).await?;
             if response.status() != http::StatusCode::SWITCHING_PROTOCOLS {
-                return Ok(Upgrade::Answered(whole(response).await?));
+                return Ok(Opened::Answered(whole(response).await?));
             }
             let stream = hyper::upgrade::on(response).await.map_err(|e| e.to_string())?;
-            Ok(Upgrade::Switched(Box::new(TokioIo::new(stream))))
+            Ok(Opened::Stream(Box::new(TokioIo::new(stream))))
         };
         tokio::time::timeout(deadline, upgrade).await.map_err(|_| "request timed out".to_owned())?
     }

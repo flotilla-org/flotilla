@@ -477,6 +477,7 @@ impl Sprites {
         let rules = policy.map(|p| p.rules).filter(|rules| !rules.is_empty());
         let words = reason(&v);
         Ok(Environment {
+            resources: None,
             id: v.name.into(),
             label,
             caller,
@@ -957,7 +958,7 @@ impl VendorFeed for Sprites {
             let failure = Failure { vendor: SPRITES, operation: &operation, status: head.status.as_u16(), body: &text, retry_after: None };
             return Err(classify(&failure));
         }
-        Ok(feed::stream(body))
+        Ok(kit::feed::body(body))
     }
 }
 
@@ -994,46 +995,6 @@ impl VendorEvents for Sprites {
             }
             _ => vec![],
         })
-    }
-}
-
-/// A streaming body as a byte stream drydock reads; what it writes goes nowhere.
-mod feed {
-    use crate::module::ByteStream;
-    use rigging_http_client::StreamingBody;
-    use std::{
-        pin::Pin,
-        task::{Context, Poll},
-    };
-    use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
-
-    pub fn stream(body: StreamingBody) -> ByteStream {
-        let chunks = futures::stream::unfold(Some(body), |body| async move {
-            let mut body = body?;
-            match body.chunk().await {
-                Ok(Some(chunk)) => Some((Ok(chunk), Some(body))),
-                Ok(None) => None,
-                Err(error) => Some((Err(std::io::Error::other(error)), None)),
-            }
-        });
-        Box::new(ReadOnly(tokio_util::io::StreamReader::new(Box::pin(chunks))))
-    }
-    struct ReadOnly<R>(R);
-    impl<R: AsyncRead + Unpin> AsyncRead for ReadOnly<R> {
-        fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<std::io::Result<()>> {
-            Pin::new(&mut self.0).poll_read(cx, buf)
-        }
-    }
-    impl<R: Unpin> AsyncWrite for ReadOnly<R> {
-        fn poll_write(self: Pin<&mut Self>, _: &mut Context<'_>, buf: &[u8]) -> Poll<std::io::Result<usize>> {
-            Poll::Ready(Ok(buf.len()))
-        }
-        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
-        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-            Poll::Ready(Ok(()))
-        }
     }
 }
 

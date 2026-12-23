@@ -234,7 +234,9 @@ egress, so its routes lack `None`.
   `VendorFeed` and `VendorEvents`: `open` returns the stream, opened once,
   and each line drydockd reads from it reaches `event`. drydockd opens it,
   lists, reopens it when it ends or stays silent for three heartbeats, and
-  reconnects with backoff; the module holds no loop. See the Sprites module.
+  reconnects with backoff; the module holds no loop. A module whose stream can lose events without
+  ending declares `WayIn::Poll` beside it: its list then repairs the feed at that
+  interval, not every 300 s. See the Sprites and Docker Engine modules.
 - **Usage, quota, export** are false unless the vendor has an API for them.
   Usage is passed through as the vendor reports it, or not declared. It is
   never derived. Quota likewise carries only what the vendor states. For a machine of

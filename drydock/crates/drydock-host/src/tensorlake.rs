@@ -312,6 +312,7 @@ impl Tensorlake {
         )?;
         let tags = self.tags(v.name.as_deref());
         Ok(Environment {
+            resources: None,
             label: tags.as_ref().and_then(|t| t.get(LABEL_TAG).cloned()),
             // A sandbox's name is all it keeps of drydock's, and has no room for one.
             caller: None,
@@ -713,6 +714,7 @@ impl Provider for Tensorlake {
         let v: Created =
             self.api.call(Method::POST, self.api.url(&["sandboxes"])?, Body::json(&body)?, c).await.map_err(ProvisionFailure::creating)?;
         Ok(Provisioned::Created(Environment {
+            resources: None,
             id: v.sandbox_id.to_string(),
             label: Some(r.label),
             caller: None,

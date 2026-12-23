@@ -403,6 +403,8 @@ async fn reference_passes_drydock_conformance() {
             conformance::Scenario::Refusal,
             conformance::Scenario::Destroy,
         ],
+        resources: Default::default(),
+        storage_owner: None,
         fixture_configuration: None,
         auth_audit: None,
         billing_sample_millis: 25,
@@ -803,6 +805,7 @@ fn an_unreadable_created_environment_is_left_made() {
         timestamp: None,
         vendor: None,
         mounts: None,
+        resources: None,
         image_user: None,
     };
     let failure = created(&environment).expect_err("flotilla reads a stopped environment only with its cause");

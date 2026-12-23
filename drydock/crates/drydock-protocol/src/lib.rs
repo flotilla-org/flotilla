@@ -14,7 +14,7 @@ pub mod validation;
 pub use validation::{Cidr, HostAddress, Port, Timestamp, is_normal_path};
 
 /// Increment when making an incompatible wire change. A mismatch is not ready.
-pub const PROTOCOL_VERSION: &str = "18";
+pub const PROTOCOL_VERSION: &str = "19";
 
 /// Secret wire string. Debug output is redacted; serialization deliberately exposes the value.
 /// PartialEq is for wire-value comparisons, NOT constant-time authentication.
@@ -88,6 +88,10 @@ pub struct ProviderConfiguration {
     /// as the operator names it. drydock checks it against nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_host: Option<String>,
+    /// Server only: lets environments of this instance be made beyond their
+    /// machine's memory. Absent, a provision that does not fit is refused.
+    #[serde(default, skip_serializing_if = "is_default")]
+    pub overcommit: bool,
 }
 impl ProviderConfiguration {
     /// The configuration a host receives: without the server-only keys.
@@ -1195,6 +1199,37 @@ pub struct Environment {
     /// the image declares none; absent where the module does not report it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_user: Option<String>,
+    /// The resources its engine reports it runs with and has used, on an
+    /// inspect; absent where the module reads none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
+}
+/// What an engine reports of one environment's resources. Each is absent when
+/// the engine does not state it.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct Resources {
+    /// Memory in use now, its page cache included.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_limit_bytes: Option<u64>,
+    /// Swap it may use beside its memory limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_limit_bytes: Option<u64>,
+    /// Its CPU weight beside others on the machine, as Docker's CPU shares.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_shares: Option<u64>,
+    /// The systemd slice it runs in, when it was put in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slice: Option<String>,
+    /// Whether a process of it was killed for memory since it last started,
+    /// under its own limit or one above it. It may run on: a build in it can
+    /// be killed without its main process.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub out_of_memory: Option<bool>,
+    /// The exit code of its main process, once it has exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i64>,
 }
 /// An environment in the vendor's own words.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -1211,7 +1246,7 @@ pub struct VendorState {
 impl Environment {
     /// The observation without its evidence fields, for comparing states.
     pub fn without_evidence(&self) -> Self {
-        Self { egress_measured: false, egress_policy: None, timestamp: None, ..self.clone() }
+        Self { egress_measured: false, egress_policy: None, timestamp: None, resources: None, ..self.clone() }
     }
     /// Neither gone nor being destroyed. A vendor may keep listing an
     /// environment in either state for a while.

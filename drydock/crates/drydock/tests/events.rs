@@ -50,6 +50,7 @@ struct Vendor {
 }
 fn sandbox(provider: &str, state: Observation, vendor: &str) -> Environment {
     Environment {
+        resources: None,
         caller: None,
         id: SANDBOX.into(),
         label: Some("vessel".into()),
