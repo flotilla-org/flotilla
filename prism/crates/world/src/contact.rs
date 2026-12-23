@@ -2,7 +2,9 @@
 use crate::material::{PANEL, PLATE};
 use crate::{Mesh, PanelContacts};
 use glam::Vec3;
+use prism_core::instances::InstanceId;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 
 // Lifetime metadata is deliberately absent from mesh content equality.
 #[derive(Default, Debug)]
@@ -16,6 +18,7 @@ impl PartialEq for MaterialGeneration {
 
 /// A retained prefix survives appends and moves of the mesh. Any rewind,
 /// clear or replacement of its material storage invalidates the entire build.
+#[derive(Clone)]
 pub struct MaterialPrefix {
     generation: u64,
     end: GeometryMark,
@@ -44,9 +47,87 @@ impl Mesh {
     }
 }
 
+/// Copy-on-write material rows for one occurrence of immutable geometry.
+/// The table can outlive the mount. An independently built mesh with the
+/// same number of rows is not a compatible source.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MaterialTable {
+    generation: u64,
+    rows: Arc<[PanelContacts]>,
+}
+
+impl MaterialTable {
+    /// Move a caster in a fixed-size local contact table. The plate address
+    /// stays in its original vertices, including in snapshots held elsewhere.
+    pub fn set_footprint(&mut self, surface: Surface, index: usize, caster: Footprint) {
+        assert_eq!(self.generation, surface.generation, "foreign surface");
+        assert!(index < surface.count);
+        let rows = Arc::make_mut(&mut self.rows);
+        let words: &mut [[f32; 4]] = bytemuck::cast_slice_mut(&mut rows[surface.start..]);
+        words[1 + index * 2] = caster.bounds;
+        words[2 + index * 2][0] = caster.height;
+    }
+
+    pub fn set_panel_palette(&mut self, range: Palette, colors: &[[f32; 4]]) {
+        assert_eq!(self.generation, range.generation, "foreign palette");
+        range.write(Arc::make_mut(&mut self.rows), colors);
+    }
+
+    fn matches(&self, source: &Mesh) -> bool {
+        self.generation == source.material_generation.0
+            && self.rows.len() == source.surface_contacts.len()
+    }
+}
+
+impl Mesh {
+    /// Freeze the current material addressing after the last geometry append.
+    pub fn material_table(&mut self) -> MaterialTable {
+        MaterialTable {
+            generation: self.retain_material_prefix().generation,
+            rows: Arc::from(self.surface_contacts.as_slice()),
+        }
+    }
+
+    /// Attach to one live occurrence. Unrelated instances of the same mesh
+    /// keep their own tables. None restores the source's authored colours.
+    pub fn set_mounted_materials(&mut self, id: InstanceId, table: Option<&MaterialTable>) -> bool {
+        let Some(mount) = self.assemblies.get(id) else {
+            return false;
+        };
+        if let Some(table) = table {
+            if !table.matches(&mount.source) {
+                return false;
+            }
+            if self.mounted_materials.len() >= self.assemblies.len() {
+                self.mounted_materials
+                    .retain(|key, _| self.assemblies.get(*key).is_some());
+            }
+            self.mounted_materials.insert(id, table.clone());
+        } else {
+            self.mounted_materials.remove(&id);
+        }
+        true
+    }
+
+    pub(crate) fn mounted_rows<'a>(
+        &'a self,
+        id: InstanceId,
+        source: &'a Mesh,
+    ) -> &'a [PanelContacts] {
+        match self.mounted_materials.get(&id) {
+            Some(table) if table.matches(source) => &table.rows,
+            _ => &source.surface_contacts,
+        }
+    }
+}
+
 /// Only valid in the mesh and generation which allocated it.
 #[derive(Clone, Copy)]
-pub struct Surface(f32);
+pub struct Surface {
+    generation: u64,
+    start: usize,
+    count: usize,
+}
 
 /// The renderer owns the shader encoding. Authors specify optical intent.
 #[derive(Clone, Copy)]
@@ -106,7 +187,11 @@ impl Mesh {
             pair[0] = control.bounds;
             pair[1][0] = control.height;
         }
-        Surface(-((start * WORDS + 1) as f32))
+        Surface {
+            generation: self.retain_material_prefix().generation,
+            start,
+            count: controls.len(),
+        }
     }
 
     pub fn panel_vertex(
@@ -121,7 +206,7 @@ impl Mesh {
             Finish::Alloy(rgb) => (rgb, 0., PANEL + 0.8),
             Finish::Lamp { color, power } => (color, power, PANEL),
             Finish::Indexed(Swatch(index)) => (Vec3::splat(-1.), index as f32, PANEL),
-            Finish::Plate(surface) => (local_mm, surface.0, PLATE),
+            Finish::Plate(surface) => (local_mm, -((surface.start * WORDS + 1) as f32), PLATE),
         };
         self.vertex(position, normal, color, 0.55, power, tag)
     }
@@ -142,11 +227,13 @@ impl Mesh {
 
     pub fn clear_contact_surfaces(&mut self) {
         self.material_generation = MaterialGeneration::default();
+        self.mounted_materials.clear();
         self.surface_contacts.clear()
     }
 
     pub fn copy_contact_surfaces_from(&mut self, source: &Self) {
         self.material_generation = MaterialGeneration::default();
+        self.mounted_materials.clone_from(&source.mounted_materials);
         self.surface_contacts.clone_from(&source.surface_contacts);
     }
 }
@@ -154,11 +241,18 @@ impl Mesh {
 /// A local range in this mesh's material storage. Rebuild on topology change.
 #[derive(Clone, Copy)]
 pub struct Palette {
+    generation: u64,
     start: usize,
     count: usize,
 }
 
 impl Palette {
+    fn write(self, rows: &mut [PanelContacts], colors: &[[f32; 4]]) {
+        assert_eq!(self.count, colors.len());
+        let words: &mut [[f32; 4]] = bytemuck::cast_slice_mut(&mut rows[self.start..]);
+        words[..self.count].copy_from_slice(colors);
+    }
+
     pub fn finish(self, index: usize) -> Finish {
         assert!(index < self.count);
         Finish::Indexed(Swatch(self.start * WORDS + index))
@@ -177,15 +271,20 @@ impl Mesh {
         let end = start + count.div_ceil(WORDS);
         assert!(end * WORDS < 1 << 24);
         self.surface_contacts.resize(end, PanelContacts::default());
-        let range = Palette { start, count };
+        let range = Palette {
+            generation: self.retain_material_prefix().generation,
+            start,
+            count,
+        };
         self.set_panel_palette(range, colors);
         range
     }
 
     pub fn set_panel_palette(&mut self, range: Palette, colors: &[[f32; 4]]) {
-        assert_eq!(range.count, colors.len());
-        let words: &mut [[f32; 4]] =
-            bytemuck::cast_slice_mut(&mut self.surface_contacts[range.start..]);
-        words[..range.count].copy_from_slice(colors);
+        assert_eq!(
+            self.material_generation.0, range.generation,
+            "foreign palette"
+        );
+        range.write(&mut self.surface_contacts, colors);
     }
 }

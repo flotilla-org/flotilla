@@ -36,3 +36,8 @@ def targets():
         })},
         compatible_with = ["prelude//os:linux", "prelude//os:macos"],
     )
+    # The process-wide allocation counter needs its own executable.
+    script_test(
+        name = "panel-pick-allocations",
+        cmd = ["$(exe :prism-panels-example-pick_cost)"],
+    )

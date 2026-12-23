@@ -1,0 +1,28 @@
+{
+  "format": "prism.panel/1",
+  "plate": "360x216",
+  "divider": 35,
+  "controls": [
+    {"id": "strip-1", "part": "strip", "x": -154, "tint": "cyan"},
+    {"id": "strip-2", "part": "strip", "x": -121, "tint": "cyan"},
+    {"id": "strip-3", "part": "strip", "x": -88, "tint": "cyan"},
+    {"id": "strip-4", "part": "strip", "x": -55, "tint": "cyan"},
+    {"id": "strip-5", "part": "strip", "x": -22, "tint": "amber"},
+    {"id": "strip-6", "part": "strip", "x": 11, "tint": "amber"},
+    {"id": "key-1", "part": "key", "x": 63, "z": 72, "tint": "cyan"},
+    {"id": "key-2", "part": "key", "x": 103, "z": 72, "tint": "cyan"},
+    {"id": "key-3", "part": "key", "x": 143, "z": 72, "tint": "amber"},
+    {"id": "key-4", "part": "key", "x": 63, "z": 36, "tint": "cyan"},
+    {"id": "key-5", "part": "key", "x": 103, "z": 36, "tint": "cyan"},
+    {"id": "key-6", "part": "key", "x": 143, "z": 36, "tint": "amber"},
+    {"id": "key-7", "part": "key", "x": 63, "z": 0, "tint": "cyan"},
+    {"id": "key-8", "part": "key", "x": 103, "z": 0, "tint": "cyan"},
+    {"id": "key-9", "part": "key", "x": 143, "z": 0, "tint": "amber"},
+    {"id": "key-10", "part": "key", "x": 63, "z": -36, "tint": "cyan"},
+    {"id": "key-11", "part": "key", "x": 103, "z": -36, "tint": "cyan"},
+    {"id": "key-12", "part": "key", "x": 143, "z": -36, "tint": "amber"},
+    {"id": "key-13", "part": "key", "x": 63, "z": -72, "tint": "cyan"},
+    {"id": "key-14", "part": "key", "x": 103, "z": -72, "tint": "cyan"},
+    {"id": "key-15", "part": "key", "x": 143, "z": -72, "tint": "amber"}
+  ]
+}

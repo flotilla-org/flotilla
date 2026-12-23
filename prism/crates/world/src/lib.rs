@@ -239,6 +239,9 @@ pub struct Mesh {
     surface_contacts: Vec<PanelContacts>,
     #[cfg(feature = "equipment")]
     material_generation: contact::MaterialGeneration,
+    #[cfg(feature = "equipment")]
+    mounted_materials:
+        std::collections::HashMap<prism_core::instances::InstanceId, contact::MaterialTable>,
     /// XZ centre, front radius and radiance of each travelling light.
     pub rings: [[f32; 4]; 4],
     /// Alternate stations for one instrument. Draw only the placement closest
