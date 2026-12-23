@@ -18,6 +18,11 @@ internal void uishell_rt_cell_text_release(UIShell_RtCellText *ct);
 internal void uishell_rt_table_cell_text(void *user, UI_Box *box, Rng2F32 cell, Rng2F32 clip, String8 text, B32 right, Vec4F32 color);
 internal F32 uishell_rt_table_cell_width(UIShell_RtCellText *ct, String8 text, B32 right);
 
+// The page parts, which this file is built before (uishell_parts.c).
+internal UIShell_Look uishell_look(void);
+internal F32 uishell_button_width(UIShell_Look *l, String8 label);
+internal B32 uishell_tab(UIShell_Look *l, Rng2F32 rect, String8 label, String8 id, B32 on);
+
 // A text field: its text, and its cursor and mark.
 typedef struct UIShell_TableField UIShell_TableField;
 struct UIShell_TableField
@@ -65,6 +70,8 @@ struct UIShell_TableState
   // The table's name or link, as the View's expression has it.
   U8 name[1024];
   U64 name_size;
+  // The frame it last took in what came.
+  U64 frame;
   // The library's binnacle ABI isn't this header's: the View says so and
   // opens nothing.
   B32 abi_mismatch;
@@ -221,7 +228,39 @@ uishell_table_open(String8 name, F32 line, F32 digit)
     WheelhouseCore *core = uishell_table_core();
     return core != 0 ? wheelhouse_table_open_subjects(core, line, digit) : 0;
   }
-  return wheelhouse_table_open((WheelhouseText){name.str, name.size}, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
+  WheelhouseText link = {name.str, name.size};
+  if(wheelhouse_table_link_is_subscribed(link))
+  {
+    WheelhouseTablesProvider *provider = uishell_subscriptions.first ? uishell_subscriptions.first->tables : 0;
+    return wheelhouse_tables_provider_open_table(provider, link, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
+  }
+  return wheelhouse_table_open(link, line, digit, uishell_table_utc_offset(), wm_send_wakeup_event);
+}
+
+// Whether a table that didn't open may yet: one that waits for the window's
+// core, or for its daemon to say who is reading.
+internal B32
+uishell_table_waits(String8 name)
+{
+  return str8_match(name, uishell_table_subjects, 0) || wheelhouse_table_link_is_subscribed((WheelhouseText){name.str, name.size});
+}
+
+internal WheelhouseTable *
+uishell_table_from_view(RD_ViewAddress view)
+{
+  CFG_Node *cfg = rd_cfg_from_view(view);
+  RD_ViewState *vs = cfg != &cfg_nil_node && str8_match(cfg->string, str8_lit("table"), 0) ? rd_view_state_from_view(view) : 0;
+  if(vs == 0 || vs->user_data_size != sizeof(UIShell_TableState)) { return 0; }
+  UIShell_TableState *state = (UIShell_TableState *)vs->user_data;
+  if(state->table != 0 && state->frame + 1 < rd_state->frame_index)
+  {
+    U64 now = now_time_us();
+    U64 wake = wheelhouse_table_frame(state->table, state->page_px[Axis2_X], state->page_px[Axis2_Y], now);
+    for(BinnacleEffect effect; binnacle_grid_poll_effect(wheelhouse_table_grid(state->table), &effect);) {}
+    uishell_follow_report(view, state->table);
+    if(wake != WHEELHOUSE_TABLE_NEVER) { rd_request_frame_at(now + wake); }
+  }
+  return state->table;
 }
 
 // Where strip item index of axis draws along that axis: its pinned Strip's
@@ -477,6 +516,112 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_draw)
     dr_rect(drop, accent, 0, 0, 0.f);
   }
   scratch_end(scratch);
+}
+
+////////////////////////////////
+//~ A list: rows of two lines (docs/core/sidebar-design/inbox.md)
+
+typedef struct UIShell_TableListDraw UIShell_TableListDraw;
+struct UIShell_TableListDraw
+{
+  WheelhouseTable *table;
+  BinnacleSnapshot snap;
+  UIShell_Look look;
+  FNT_Tag semibold;
+  FNT_RasterFlags raster_flags;
+  B32 has_keys;
+};
+
+// A line of text at `at`, cut with an ellipsis at `w`; returns its width.
+internal F32
+uishell_table_list_text(UIShell_TableListDraw *d, FNT_Tag font, F32 size, Vec2F32 at, F32 w, Vec4F32 color, String8 text)
+{
+  Temp scratch = scratch_begin(0, 0);
+  DR_FStrList fstrs = {0};
+  DR_FStrParams params = {font, d->raster_flags, color, size};
+  dr_fstrs_push_new(scratch.arena, &fstrs, &params, text);
+  DR_FRunList runs = dr_fruns_from_fstrs(scratch.arena, 0, &fstrs);
+  FNT_Metrics m = fnt_metrics_from_tag_size(font, size);
+  FNT_Run trailer = dr_fnt_run_from_string(font, size, 0, 0, d->raster_flags, str8_lit("…"));
+  dr_truncated_fancy_run_list(v2f32(at.x, at.y + floor_f32(d->look.line/2.f + m.ascent/2.f - m.descent/2.f)), &runs, w, trailer);
+  F32 width = Min(runs.dim.x, w);
+  scratch_end(scratch);
+  return width;
+}
+
+internal UI_BOX_CUSTOM_DRAW(uishell_table_list_draw)
+{
+  UIShell_TableListDraw *d = (UIShell_TableListDraw *)user_data;
+  UIShell_Look *l = &d->look;
+  BinnacleSnapshot *snap = &d->snap;
+  BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS];
+  Temp scratch = scratch_begin(0, 0);
+  WheelhouseTableWindow window = uishell_table_window(scratch.arena, d->table, snap);
+  F32 x0 = box->rect.x0 + l->space_xs, x1 = box->rect.x1 - l->space_xs, lead_size = l->size*0.9f;
+  DR_ClipScope(intersect_2f32(dr_top_clip(), box->rect)) for(size_t r = 0; r < rows->strip_len; r += 1)
+  {
+    BinnacleStripItem *row = &rows->strip[r];
+    F32 y0 = box->rect.y0 + row->offset;
+    Rng2F32 rect = r2f32p(x0, y0, x1, y0 + row->size);
+    if(!row->has_key || window.cols_len == 0) { continue; }
+    if(rows->focus.has_key && rows->focus.key == row->key && snap->has_focus)
+    {
+      dr_rect(rect, l->selection, l->radius_small, 0, 1.f);
+      if(d->has_keys) { dr_rect(rect, l->focus, l->radius_small, 1.f, 1.f); }
+    }
+    String8 first = uishell_table_text(window.row_headers[r]);
+    U64 tab = str8_find_needle(first, 0, str8_lit("\t"), 0);
+    String8 lead = str8_prefix(first, tab), trail = str8_skip(first, tab + 1);
+    F32 text_x = x0 + l->space_s, room = x1 - l->space_s - text_x, y = y0 + floor_f32((row->size - 2*l->line)/2.f);
+    F32 trail_w = trail.size ? fnt_dim_from_tag_size_string(l->font, lead_size, 0, 0, trail).x : 0;
+    uishell_table_list_text(d, l->font, lead_size, v2f32(text_x, y), Max(room - trail_w - l->space_s, 0), l->muted, lead);
+    if(trail.size) { uishell_table_list_text(d, l->font, lead_size, v2f32(text_x + room - trail_w, y), trail_w + 1, l->muted, trail); }
+    uishell_table_list_text(d, d->semibold, l->size, v2f32(text_x, y + l->line), room, l->text, uishell_table_text(window.cells[r*window.cols_len].text));
+  }
+  scratch_end(scratch);
+}
+
+// A list's tabs, in one row, or as many as they need. Returns their height.
+internal F32
+uishell_table_tabs(UIShell_TableState *state, RD_ViewAddress view, UI_Box *root, F32 width)
+{
+  UIShell_Look look = uishell_look(), *l = &look;
+  F32 x = l->space_xs, y = l->space_xs;
+  F32 x1 = Min(width - l->space_xs, uishell_panel_menu_clear(view, root));
+  U64 count = 0;
+  for(WheelhouseText tab; (tab = wheelhouse_table_tab(state->table, count)).data != 0; count += 1)
+  {
+    String8 label = uishell_table_text(tab);
+    F32 w = Min(uishell_button_width(l, label), width - 2*l->space_xs);
+    if(x > l->space_xs && x + w > x1) { x = l->space_xs; y += l->control_h + l->space_xs; x1 = width - l->space_xs; }
+    B32 on = wheelhouse_table_tab_is(state->table, count) != 0, clicked = 0;
+    // Left and right go through them from the list.
+    UI_Parent(root) UI_Focus(UI_FocusKind_Off)
+    { clicked = uishell_tab(l, r2f32p(x, y, x + w, y + l->control_h), label, push_str8f(ui_build_arena(), "table_tab_%llu", (unsigned long long)count), on); }
+    if(clicked && !on)
+    {
+      wheelhouse_table_tab_set(state->table, count);
+      rd_request_frame();
+    }
+    x += w + l->space_xs;
+  }
+  return count ? y + l->control_h + l->space_xs : 0;
+}
+
+// Left and Right in a list go through its tabs.
+internal B32
+uishell_table_tab_key(UIShell_TableState *state, UI_Event *evt)
+{
+  if(evt->kind != UI_EventKind_Navigate || evt->delta_2s32.x == 0 || evt->delta_2s32.y != 0) { return 0; }
+  for(U64 i = 0; wheelhouse_table_tab(state->table, i).data != 0; i += 1)
+  {
+    if(!wheelhouse_table_tab_is(state->table, i)) { continue; }
+    if(evt->delta_2s32.x > 0) { i += 1; }
+    else if(i > 0) { i -= 1; }
+    if(wheelhouse_table_tab(state->table, i).data != 0) { wheelhouse_table_tab_set(state->table, i); }
+    return 1;
+  }
+  return 0;
 }
 
 // The width a column header that opens a menu keeps clear for its caret.
@@ -1302,7 +1447,8 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   CFG_Node *view = rd_cfg_from_view(ctx->settings.view);
   String8 name = str8_skip_chop_whitespace(rd_expr_from_cfg(view));
   F32 line = ui_top_font_size()*1.6f;
-  F32 digit = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, str8_lit("0")).x;
+  // A font that measures nothing still gives columns a width.
+  F32 digit = Max(fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, str8_lit("0")).x, 1.f);
 
   // The table follows the View's expression: open, reopen or close.
   if(state->table && !str8_match(name, str8(state->name, state->name_size), 0))
@@ -1319,13 +1465,14 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     if(!state->abi_mismatch)
     {
       state->table = uishell_table_open(name, line, digit);
+      String8 selected = wh_view_setting(ctx, str8_lit("selected"));
+      if(state->table && selected.size) { wheelhouse_table_select(state->table, (WheelhouseText){selected.str, selected.size}); }
       state->line = line;
       state->digit = digit;
       MemoryCopy(state->name, name.str, name.size);
       state->name_size = name.size;
     }
-    // The subjects table waits for the window's core rather than failing.
-    if(!state->table && !str8_match(name, uishell_table_subjects, 0))
+    if(!state->table && !uishell_table_waits(name))
     {
       MemoryCopy(state->failed, name.str, name.size);
       state->failed_size = name.size;
@@ -1346,6 +1493,12 @@ WH_VIEW_UI_FUNCTION_DEF(table)
       if(state->abi_mismatch)
       {
         ui_labelf("binnacle ABI %u is required; this library has ABI %u", BINNACLE_ABI_VERSION, binnacle_abi_version());
+      }
+      else if(uishell_table_waits(name))
+      {
+        ui_labelf("Connecting…");
+        scratch_end(scratch);
+        return;
       }
       else if(name.size != 0)
       {
@@ -1409,7 +1562,9 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   B32 row_focused = vs->query_is_open && !vs->contents_are_focused;
   if(row_focused) { state->filter_focused = 0; }
   F32 bar_h = 0;
-  if(state->filter_support & BINNACLE_QUICK_FILTER)
+  B32 list = wheelhouse_table_is_list(state->table) != 0;
+  if(list) { bar_h = uishell_table_tabs(state, ctx->settings.view, root, dim.x); }
+  else if(state->filter_support & BINNACLE_QUICK_FILTER)
   {
     bar_h = line;
     UI_Parent(root) { uishell_table_filter_bar(state, dim.x, bar_h); }
@@ -1424,6 +1579,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   // takes a line above the Grid, as of the last frame.
   String8 status = push_str8_copy(scratch.arena, uishell_table_text(wheelhouse_table_status(state->table)));
   F32 status_h = status.size != 0 ? line : 0;
+  if(list && bar_h != 0) UI_Parent(root) { ui_spacer(ui_px(bar_h, 1)); }
   if(status.size != 0) UI_Parent(root) UI_PrefWidth(ui_px(dim.x, 1)) UI_PrefHeight(ui_px(status_h, 1))
   {
     ui_label(status);
@@ -1497,10 +1653,13 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   Vec2F32 mouse = sub_2f32(ui_mouse(), box->rect.p0);
   U32 mods = uishell_table_mods(wm_get_modifiers());
   B32 inside = ui_hovering(sig) || ui_dragging(sig);
+  B32 clicked_row = 0;
   if(ui_pressed(sig))
   {
     uishell_cmd("focus_panel");
     state->filter_focused = 0;
+    clicked_row = mouse.y >= state->scrolling[Axis2_Y].min && mouse.y < state->scrolling[Axis2_Y].max;
+    if(clicked_row) { wheelhouse_table_choose(state->table); }
     BinnaclePointerEvent e = {BINNACLE_POINTER_DOWN, mouse.x, mouse.y, BINNACLE_BUTTON_PRIMARY, mods, ui_double_clicked(sig) ? 2u : 1u};
     binnacle_grid_pointer(grid, e);
   }
@@ -1584,7 +1743,13 @@ WH_VIEW_UI_FUNCTION_DEF(table)
         ui_eat_event(evt);
         continue;
       }
-      if(uishell_table_key(grid, evt)) { ui_eat_event(evt); }
+      // Enter goes on into the View that follows this one, if any does.
+      if(evt->kind == UI_EventKind_Press && (evt->slot == UI_EventActionSlot_Accept || evt->key == WM_Key_Return) && evt->modifiers == 0)
+      {
+        wheelhouse_table_choose(state->table);
+        if(uishell_follow_enter(ctx->settings.view)) { ui_eat_event(evt); continue; }
+      }
+      if((list && uishell_table_tab_key(state, evt)) || uishell_table_key(grid, evt)) { ui_eat_event(evt); }
     }
   }
 
@@ -1592,6 +1757,9 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   U64 now = now_time_us();
   if(str8_match(name, uishell_table_subjects, 0)) { wheelhouse_table_sync_subjects(state->table, uishell_table_core()); }
   U64 wake = wheelhouse_table_frame(state->table, grid_dim.x, grid_dim.y, now);
+  state->frame = rd_state->frame_index;
+  uishell_follow_report(ctx->settings.view, state->table);
+  if(clicked_row) { uishell_follow_clicked(ctx->settings.view); }
   WheelhouseText copied = wheelhouse_table_take_copy(state->table);
   if(copied.data != 0) { wm_set_clipboard_text(uishell_table_text(copied)); }
   // What came this frame can change the status line laid out above.
@@ -1621,8 +1789,18 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     }
   }
   binnacle_grid_snapshot(grid, &draw->snap);
+  if(list)
+  {
+    // Its one column is as wide as the View.
+    BinnacleAxisSnapshot *cols = &draw->snap.axes[BINNACLE_COLS];
+    if(cols->strip_len != 0 && cols->strip[0].has_key && cols->strip[0].size != grid_dim.x && grid_dim.x > 0)
+    {
+      binnacle_grid_set_size(grid, BINNACLE_COLS, cols->strip[0].key, grid_dim.x);
+      binnacle_grid_snapshot(grid, &draw->snap);
+    }
+  }
   // Sizes fitted now are drawn now.
-  if(uishell_table_fit(state, grid, &draw->snap, asks, asks_count)) { binnacle_grid_snapshot(grid, &draw->snap); }
+  else if(uishell_table_fit(state, grid, &draw->snap, asks, asks_count)) { binnacle_grid_snapshot(grid, &draw->snap); }
   switch(draw->snap.cursor)
   {
     case BINNACLE_CURSOR_RESIZE_COLS:{ box->hover_cursor = WM_Cursor_LeftRight; }break;
@@ -1633,6 +1811,7 @@ WH_VIEW_UI_FUNCTION_DEF(table)
   // Each column that takes conditions has a caret at its header's end
   // (built next frame, before the Grid takes the pointer).
   draw->caret = uishell_table_caret_width();
+  if(!list)
   {
     BinnacleAxisSnapshot *cols = &draw->snap.axes[BINNACLE_COLS];
     state->focus_col_has = 0;
@@ -1700,8 +1879,16 @@ WH_VIEW_UI_FUNCTION_DEF(table)
     state->scrolling[axis] = r1f32(a->scrolling_start, a->scrolling_end);
     state->content_px[axis] = !(thumb.size > 0 && thumb.size < 1) ? 0 : a->extent - body + (F32)(body/thumb.size);
   }
-  ui_box_equip_custom_draw(box, uishell_table_draw, draw);
+  if(list)
+  {
+    UIShell_TableListDraw *rows = push_array(ui_build_arena(), UIShell_TableListDraw, 1);
+    *rows = (UIShell_TableListDraw){state->table, draw->snap, uishell_look(), rd_font_from_slot(RD_FontSlot_MainSemibold), rd_raster_flags_from_slot(RD_FontSlot_Main)};
+    UI_Focus(UI_FocusKind_On) { rows->has_keys = ui_is_focus_active() != 0; }
+    ui_box_equip_custom_draw(box, uishell_table_list_draw, rows);
+  }
+  else { ui_box_equip_custom_draw(box, uishell_table_draw, draw); }
   String8 empty = uishell_table_empty_message(&draw->snap, uishell_table_text(wheelhouse_table_status(state->table)));
+  if(list && empty.size != 0) { empty = uishell_table_text(wheelhouse_table_list_empty(state->table)); }
   if(empty.size != 0) UI_Parent(box) UI_TagF("weak") UI_TextAlignment(UI_TextAlign_Center)
   {
     F32 left = draw->snap.axes[BINNACLE_COLS].header, top = draw->snap.axes[BINNACLE_ROWS].header;

@@ -215,6 +215,7 @@ fn an_untitled_field_starts_hidden() {
         primary_key: vec!["id".into()],
         foreign_keys: Vec::new(),
         subject: None,
+        about: Vec::new(),
         facets: Vec::new(),
     };
     let rows = (0..3).map(|i| {

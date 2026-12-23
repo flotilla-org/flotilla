@@ -39,7 +39,11 @@ struct UIShell_ViewSpec
   // A state document (#700): by key of the thread host Slot `relative_to`
   // shows (WHEELHOUSE_SLOT_HOST_DOCUMENT), or of the agent thread above
   // (WHEELHOUSE_SLOT_AGENT_DOCUMENT).
+  // Another Slot's selection (WHEELHOUSE_SLOT_SELECTION) names that Slot by
+  // `relative_to` too.
   String8 relative_to, document_key;
+  // Markdown by value (WHEELHOUSE_SLOT_TEXT).
+  String8 text;
 };
 
 // What a Renderer is told about `view`'s Slot: its address, its View Spec

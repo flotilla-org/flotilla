@@ -89,27 +89,33 @@ pub fn verbs() -> FakeTable {
             {"name": "reads", "type": "array", "items": {"type": "string"}},
             {"name": "result_subject", "type": "string"},
             {"name": "source", "type": "string"},
+            {"name": "crew_only", "type": "boolean"},
+            {"name": "person_when", "type": "array", "items": {"type": "string"}},
             {"name": "broken", "type": "string"},
         ],
         "primaryKey": ["name"],
     }))
     .unwrap();
-    let verb = |name: &str, label: &str, effect: &str, default: bool| -> Row {
-        [
-            ("name".to_owned(), text(name)),
-            ("subject".to_owned(), text("convoy")),
-            ("label".to_owned(), text(label)),
-            ("default".to_owned(), Wire::Bool(default)),
-            ("effect".to_owned(), text(effect)),
-            ("idempotent".to_owned(), Wire::Bool(true)),
-            ("picks".to_owned(), text("one")),
-            ("when".to_owned(), Wire::Array(Vec::new())),
-            ("reads".to_owned(), Wire::Array(Vec::new())),
-            ("source".to_owned(), text("builtin")),
-        ]
-        .into()
-    };
-    FakeTable::new("verbs", schema).with_rows(vec![verb("convoy.look", "Look", "read", false), verb("convoy.land", "Land", "write", true)])
+    let mut land = verb("convoy.land", "convoy", "Land", "write");
+    land.insert("default".to_owned(), Wire::Bool(true));
+    FakeTable::new("verbs", schema).with_rows(vec![verb("convoy.look", "convoy", "Look", "read"), land])
+}
+
+/// A row of `verbs`.
+pub fn verb(name: &str, subject: &str, label: &str, effect: &str) -> Row {
+    [
+        ("name".to_owned(), text(name)),
+        ("subject".to_owned(), text(subject)),
+        ("label".to_owned(), text(label)),
+        ("default".to_owned(), Wire::Bool(false)),
+        ("effect".to_owned(), text(effect)),
+        ("idempotent".to_owned(), Wire::Bool(true)),
+        ("picks".to_owned(), text("one")),
+        ("when".to_owned(), Wire::Array(Vec::new())),
+        ("reads".to_owned(), Wire::Array(Vec::new())),
+        ("source".to_owned(), text("builtin")),
+    ]
+    .into()
 }
 
 pub fn verbs_params() -> FakeTable {
@@ -120,6 +126,7 @@ pub fn verbs_params() -> FakeTable {
             {"name": "label", "type": "string"},
             {"name": "type", "type": "string"},
             {"name": "required", "type": "boolean"},
+            {"name": "options", "type": "array", "items": {"type": "string"}},
         ],
         "primaryKey": ["verb", "name"],
     }))
@@ -158,11 +165,14 @@ pub struct Host {
 impl Host {
     pub fn open(fake: &Running, name: &str) -> Host {
         let url = format!("{}/tables/{name}?namespace=flotilla", fake.url().expect("a TCP fake"));
-        let link = Link::parse(&url).expect("the link parses");
+        Host::open_link(&Link::parse(&url).expect("the link parses"))
+    }
+
+    pub fn open_link(link: &Link) -> Host {
         let (wake, woken) = mpsc::channel();
         let wake = Mutex::new(wake);
         let (table, grid) = Table::open_described(
-            &link,
+            link,
             METRICS,
             0,
             Box::new(move || {
@@ -179,6 +189,10 @@ impl Host {
         self.table.tick(&mut self.grid, Duration::ZERO);
         self.table.pump(&mut self.grid, |stamped| passed.push(stamped.effect));
         self.table.fill(&mut self.grid, Viewport::new(2000.0, 2000.0));
+        // As a list's page does each frame.
+        if self.table.settling() {
+            self.table.pump(&mut self.grid, |stamped| passed.push(stamped.effect));
+        }
     }
 
     pub fn until(&mut self, what: &str, done: impl Fn(&mut Host) -> bool) {

@@ -201,6 +201,29 @@ fn a_frames_table_text_is_one_call_that_allocates_nothing_when_idle() {
     }
 }
 
+/// A frame's question of what is selected costs nothing until it changes.
+#[test]
+fn an_unchanged_selection_is_polled_without_allocating() {
+    unsafe {
+        let table = wheelhouse_table_open(text("records"), 20.0, 8.0, 0, None);
+        let (mut rows, mut cols) = (Vec::with_capacity(256), Vec::with_capacity(256));
+        let frame = |table| {
+            let changed = wheelhouse_table_poll_selection(table);
+            let mut selection = MaybeUninit::<WheelhouseTableSelection>::uninit();
+            (changed, wheelhouse_table_selection(table, selection.as_mut_ptr()))
+        };
+        start(table, 0, &mut rows, &mut cols);
+        wheelhouse_table_select(table, text("row:1"));
+        assert_eq!(frame(table), (1, 1));
+        let ((), idle) = allocations(|| (0..1000).for_each(|_| assert_eq!(frame(table), (0, 1))));
+        wheelhouse_table_select(table, text("row:2"));
+        let (moved, busy) = allocations(|| frame(table));
+        println!("selection: 1000 idle frames {idle} allocations, one change {busy}");
+        assert_eq!((moved, idle), ((1, 1), 0));
+        wheelhouse_table_free(table);
+    }
+}
+
 /// A frame where nothing changed returns the text it returned before; a
 /// live table's tick reads it anew, as each cell now says.
 #[test]

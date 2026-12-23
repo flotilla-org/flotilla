@@ -47,6 +47,7 @@ fn table() -> Message {
                 fk("project", Some("projects"), "name", None),
             ],
             subject: None,
+            about: Vec::new(),
             facets: Vec::new(),
         },
         incarnation: None,

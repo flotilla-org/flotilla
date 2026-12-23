@@ -118,6 +118,9 @@ pub enum Content {
     /// `relative_to` shows now, so it follows the host as it rebinds or
     /// switches Facet (#706); pinning makes it a [`LocalRecipe::AgentDocument`].
     HostDocument { relative_to: String, key: String },
+    /// What the Slot `of`, of the same workspace, has selected
+    /// ([`following`](crate::following)).
+    Selection { of: String },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -186,6 +189,10 @@ pub enum LocalRecipe {
         name: String,
         thread: String,
         key: String,
+    },
+    /// Markdown shown by value: an item with nothing else to open.
+    Text {
+        markdown: String,
     },
 }
 
@@ -275,6 +282,9 @@ enum LocalRecipeRepr {
         thread: String,
         key: String,
     },
+    Text {
+        markdown: String,
+    },
 }
 
 impl From<LocalRecipeRepr> for LocalRecipe {
@@ -283,6 +293,7 @@ impl From<LocalRecipeRepr> for LocalRecipe {
             LocalRecipeRepr::Command { line, cwd } => Self::Command { line, cwd },
             LocalRecipeRepr::File { path } => Self::File { path },
             LocalRecipeRepr::Url { url } => Self::Url { url },
+            LocalRecipeRepr::Text { markdown } => Self::Text { markdown },
             LocalRecipeRepr::Jackstay { launcher, endpoint } => Self::Jackstay { launcher, endpoint },
             LocalRecipeRepr::CleatBinding { scope, name, session } => Self::CleatBinding { scope, name, session },
             // A field no host could pass on as one argument opens nothing.

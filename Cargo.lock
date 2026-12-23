@@ -11779,6 +11779,7 @@ dependencies = [
  "http-body-util",
  "hyper",
  "hyper-util",
+ "rigging-verbs",
  "serde_json",
  "tender-types",
  "tokio",

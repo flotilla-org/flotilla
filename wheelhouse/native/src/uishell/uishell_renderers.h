@@ -11,7 +11,7 @@
 #ifndef UISHELL_RENDERERS_H
 #define UISHELL_RENDERERS_H
 
-// The View Spec content a Renderer can show. The first nine follow
+// The View Spec content a Renderer can show. The first eleven follow
 // WHEELHOUSE_SLOT_*'s order (checked in uishell_workspace_store.c).
 typedef U32 WH_ContentKinds;
 enum
@@ -25,14 +25,16 @@ enum
   WH_Content_AgentSession = 1<<6, // local recipe: an agent thread's watch stream
   WH_Content_HostDocument = 1<<7, // a state document of the agent thread a host Slot shows
   WH_Content_AgentDocument = 1<<8, // local recipe: a state document of an agent thread
+  WH_Content_Selection = 1<<9, // what another Slot has selected
+  WH_Content_Text      = 1<<10, // local recipe: Markdown by value
   // `wheelhouse:<kind>`: this frontend's own page of the Renderer's kind.
-  WH_Content_Page      = 1<<9,
+  WH_Content_Page      = 1<<11,
   // Content no other Renderer here can show, named rather than dropped.
-  WH_Content_Unshown   = 1<<10,
+  WH_Content_Unshown   = 1<<12,
   // A control view: the Dashboard's arrangement, not a Slot's content.
-  WH_Content_Dashboard = 1<<11,
+  WH_Content_Dashboard = 1<<13,
   // A Rich Text Embed's content, by its media type: an Embedded View.
-  WH_Content_Embed     = 1<<12,
+  WH_Content_Embed     = 1<<14,
 };
 
 // Column helpers, so an entry can say it has none.
@@ -77,7 +79,7 @@ enum
   X(table, table, WH_STATE(UIShell_TableState), WH_Content_Page|WH_Content_Embed, \
     RD_ViewTrait_Content|RD_ViewTrait_Visualizer|RD_ViewTrait_ExpressionDrop|RD_ViewTrait_Listed, \
     128, WorkspaceRegion, WH_NO_PLACEHOLDER) \
-  X(rich_text, rich_text, WH_STATE(UIShell_RichTextState), WH_Content_File|WH_Content_AgentSession|WH_Content_Page, \
+  X(rich_text, rich_text, WH_STATE(UIShell_RichTextState), WH_Content_File|WH_Content_AgentSession|WH_Content_Selection|WH_Content_Text|WH_Content_Page, \
     RD_ViewTrait_Content|RD_ViewTrait_LiveDragPreview|RD_ViewTrait_Visualizer|RD_ViewTrait_VersionedSurface|RD_ViewTrait_Listed, \
     0, WorkspaceRegion, WH_NO_PLACEHOLDER) \
   X(checklist, checklist, WH_STATE(UIShell_AgentDocumentState), WH_Content_HostDocument|WH_Content_AgentDocument|WH_Content_Page, \

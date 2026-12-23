@@ -30,6 +30,7 @@ use wheelhouse_core::{
     WorkspaceId,
 };
 
+pub mod acts;
 pub mod agent_documents;
 pub mod agent_input;
 pub mod agent_tasks;
@@ -40,6 +41,7 @@ pub mod composer;
 pub mod dashboard;
 pub mod dock;
 pub mod documents;
+pub mod following;
 pub mod image;
 /// cbindgen:ignore
 pub mod jackstay;
@@ -57,6 +59,7 @@ pub mod strip;
 pub mod tables;
 pub mod tables_provider;
 pub mod text;
+pub use acts::*;
 pub use agent_documents::*;
 pub use agent_input::*;
 pub use agent_tasks::*;

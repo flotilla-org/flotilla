@@ -126,6 +126,14 @@ pub enum Described {
     /// The reference column names the row's parent: the `table` row whose `key` holds the
     /// column's name, so the key reaches the table serving the parent's subject.
     Parent { column: &'static str, table: &'static str, key: &'static str },
+    /// Each row is also about the subject of `kind` whose address `column` holds: a surface offers
+    /// that kind's verbs on the row as well as its own subject's, and runs them on that address.
+    ///
+    /// `fills` gives those verbs parameters from the row, each as `(parameter, column, segment)`:
+    /// the name of the `segment` segment of the address in that column, where it lies within the
+    /// address in `column`. A surface doesn't ask for a parameter named here, nor offer a verb
+    /// that requires one the row can't give.
+    About { column: &'static str, kind: flotilla_address::Kind, fills: &'static [(&'static str, &'static str, flotilla_address::Kind)] },
     /// The reference column names the row this row is a way to open.
     FacetOf(&'static str),
     /// A way to open the row: `recipe`, read by a surface from the table alone.
@@ -222,6 +230,13 @@ pub enum Part {
     Case {
         field: &'static str,
         cases: &'static [(&'static str, &'static str)],
+    },
+    /// The address messages to a convoy's crew member are sent to: `role`'s in the convoy record
+    /// `convoy` of the project whose address `project` holds.
+    Seat {
+        project: &'static str,
+        convoy: &'static str,
+        role: &'static str,
     },
     /// `field`'s text without any trailing `suffix`.
     TrimEnd {

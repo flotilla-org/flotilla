@@ -36,6 +36,12 @@ pub const WHEELHOUSE_SLOT_HOST_DOCUMENT: u32 = 7;
 /// State document document_key of an agent thread, reached as
 /// WHEELHOUSE_SLOT_AGENT_SESSION's is: a subagent's, or a pinned View's.
 pub const WHEELHOUSE_SLOT_AGENT_DOCUMENT: u32 = 8;
+/// What the slot relative_to has selected (wheelhouse_select): HELD while it
+/// has nothing. A plan resolves it to what the item is about, or to
+/// WHEELHOUSE_SLOT_TEXT.
+pub const WHEELHOUSE_SLOT_SELECTION: u32 = 9;
+/// Markdown by value (text).
+pub const WHEELHOUSE_SLOT_TEXT: u32 = 10;
 
 /// A rebind closes the instance it replaces.
 pub const WHEELHOUSE_REBIND_REPLACE: u32 = 0;
@@ -118,10 +124,13 @@ pub struct ViewSpecView {
     pub agent_transport: Text,
     pub agent_host: Text,
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT: the host slot's key.
+    /// WHEELHOUSE_SLOT_SELECTION: the followed slot's.
     pub relative_to: Text,
     /// WHEELHOUSE_SLOT_HOST_DOCUMENT and _AGENT_DOCUMENT: the state
     /// document's key, such as "checklist".
     pub document_key: Text,
+    /// WHEELHOUSE_SLOT_TEXT: the Markdown.
+    pub text: Text,
 }
 
 impl ViewSpecView {
@@ -156,6 +165,7 @@ impl ViewSpecView {
             agent_host: Text::borrowed(""),
             relative_to: Text::borrowed(""),
             document_key: Text::borrowed(""),
+            text: Text::borrowed(""),
         }
     }
 
@@ -202,6 +212,8 @@ impl ViewSpecView {
             WHEELHOUSE_SLOT_HOST_DOCUMENT => {
                 Content::HostDocument { relative_to: self.relative_to.read()?, key: self.document_key.read()? }
             }
+            WHEELHOUSE_SLOT_SELECTION => Content::Selection { of: self.relative_to.read()? },
+            WHEELHOUSE_SLOT_TEXT => Content::Local(LocalRecipe::Text { markdown: self.text.read()? }),
             WHEELHOUSE_SLOT_AGENT_DOCUMENT => Content::Local(LocalRecipe::AgentDocument {
                 transport: agent_transport(&self.agent_transport.read()?)?,
                 host: self.agent_host.read()?,
@@ -265,6 +277,10 @@ fn recipe_view(recipe: &LocalRecipe, out: &mut ViewSpecView) -> SpecStorage {
         LocalRecipe::File { path } => {
             out.content = WHEELHOUSE_SLOT_FILE;
             out.path = Text::borrowed(path);
+        }
+        LocalRecipe::Text { markdown } => {
+            out.content = WHEELHOUSE_SLOT_TEXT;
+            out.text = Text::borrowed(markdown);
         }
         LocalRecipe::Url { url } => {
             out.content = WHEELHOUSE_SLOT_URL;
@@ -336,6 +352,11 @@ fn spec_view(spec: &ViewSpec) -> (ViewSpecView, SpecStorage) {
             SpecStorage::default()
         }
         Content::Local(recipe) => recipe_view(recipe, &mut out),
+        Content::Selection { of } => {
+            out.content = WHEELHOUSE_SLOT_SELECTION;
+            out.relative_to = Text::borrowed(of);
+            SpecStorage::default()
+        }
         Content::HostDocument { relative_to, key } => {
             out.content = WHEELHOUSE_SLOT_HOST_DOCUMENT;
             out.relative_to = Text::borrowed(relative_to);
