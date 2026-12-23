@@ -4192,8 +4192,8 @@ rustfmt_check(
 )
 
 export_file(
-    name = "tender-types.Cargo.toml",
-    src = "crates/tender-types/Cargo.toml",
+    name = "tender-client.Cargo.toml",
+    src = "crates/tender-client/Cargo.toml",
     mode = "reference",
 )
 
@@ -4206,7 +4206,7 @@ rust_library(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender_client",
-        "CARGO_MANIFEST_DIR": "crates/tender-client",
+        "CARGO_MANIFEST_DIR": "$(location :tender-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4253,7 +4253,7 @@ rust_test(
     features = [],
     env = {
         "CARGO_CRATE_NAME": "tender_client",
-        "CARGO_MANIFEST_DIR": "crates/tender-client",
+        "CARGO_MANIFEST_DIR": "$(location :tender-client.Cargo.toml)/..",
         "CARGO_PKG_AUTHORS": "",
         "CARGO_PKG_DESCRIPTION": "",
         "CARGO_PKG_HOMEPAGE": "",
@@ -4304,6 +4304,12 @@ rustfmt_check(
         "2024": ["crates/tender-client/src/lib.rs"],
     },
     config = "rustfmt.toml",
+)
+
+export_file(
+    name = "tender-types.Cargo.toml",
+    src = "crates/tender-types/Cargo.toml",
+    mode = "reference",
 )
 
 rust_library(
