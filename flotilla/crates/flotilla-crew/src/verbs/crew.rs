@@ -114,14 +114,7 @@ impl<P: SeatVerb> NativeVerb for Seat<P> {
         }
         let context = CrewCommandContext { crew_id: Some(crew.crew_id.clone()), ..Default::default() };
         match params.act(crew)? {
-            Seated::Operation(operation) => {
-                let run = |crew: CrewOperations| async move {
-                    // The seat, where its session says it is: its convoy, vessel and role.
-                    let context = crew.crew.resolve_crew_routing_context(&context).await?.command_context;
-                    operation(crew, context).await
-                };
-                json(operate(&*self.0 .0, run).await?)
-            }
+            Seated::Operation(operation) => json(operate(&*self.0 .0, |crew| operation(crew, context)).await?),
             Seated::Artifact(artifact) => {
                 let response = self.0 .0.artifact(call.caller, artifact).await.map_err(Failure::Refused)?;
                 serde_json::to_value(response).map(Some).map_err(|error| Failure::Failed(error.to_string()))

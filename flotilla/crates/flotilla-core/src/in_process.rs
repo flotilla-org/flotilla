@@ -3818,19 +3818,29 @@ impl InProcessDaemon {
         let id = self.next_command_id.fetch_add(1, Ordering::Relaxed);
         let namespace = self.provisioning_namespace().await;
         let (outcome, admitted) = tokio::sync::oneshot::channel();
-        match (
-            flotilla_admission::admission_actions::start_task(id, &namespace, &intent, Some(&caller.principal_ref)),
-            self.self_weak.upgrade(),
-        ) {
-            (Ok(task), Some(daemon)) => {
-                tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
-                    let _ = outcome.send(daemon.supervise_convoy_start(task).await);
-                }));
+        match flotilla_admission::admission_actions::start_task(id, &namespace, &intent, Some(&caller.principal_ref)) {
+            Ok(task) => {
+                let answered = move |_: &Self, result| drop(outcome.send(result));
+                if !self.spawn_supervised_start(task, answered) {
+                    return CommandValue::Error { message: "convoy start worker is unavailable".into() };
+                }
             }
-            (Err(message), _) => return CommandValue::Error { message },
-            (_, None) => return CommandValue::Error { message: "convoy start worker is unavailable".into() },
+            Err(message) => return CommandValue::Error { message },
         }
         admitted.await.unwrap_or_else(|_| CommandValue::Error { message: "the daemon stopped before the start finished".into() })
+    }
+
+    /// Runs a convoy start's admission on its own and hands `finish` what it came to. False when
+    /// this daemon is shutting down, and nothing runs.
+    fn spawn_supervised_start(&self, task: ConvoyStartTask, finish: impl FnOnce(&Self, CommandValue) + Send + 'static) -> bool {
+        let Some(daemon) = self.self_weak.upgrade() else { return false };
+        // Its admission's commits count for what the call that spawned it collects: the call's
+        // answer names them (#5113).
+        tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
+            let result = daemon.supervise_convoy_start(task).await;
+            finish(&daemon, result);
+        }));
+        true
     }
 
     /// What a start of `intent` for `caller` would use and refuse here, its project's home.
@@ -6284,18 +6294,8 @@ impl ProjectOperations for InProcessDaemon {
             .map_err(|error| format!("retry {name}: {error}"))?
     }
     fn spawn_convoy_start(&self, task: ConvoyStartTask) -> bool {
-        if let Some(daemon) = self.self_weak.upgrade() {
-            // Its admission's commits count for what the command that spawned it collects: a
-            // call's answer names them (#5113).
-            tokio::spawn(flotilla_schema::reads::attributed_inheriting(flotilla_schema::reads::caller("convoy start"), async move {
-                let id = task.command_id;
-                let result = daemon.supervise_convoy_start(task).await;
-                daemon.finish_context_free_command(id, empty_repo_identity(), result);
-            }));
-            true
-        } else {
-            false
-        }
+        let id = task.command_id;
+        self.spawn_supervised_start(task, move |daemon, result| daemon.finish_context_free_command(id, empty_repo_identity(), result))
     }
 }
 const MESSAGE_PATHS: flotilla_resources::ApiPaths = <flotilla_resources::Message as flotilla_resources::Resource>::API_PATHS;
