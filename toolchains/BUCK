@@ -13,6 +13,7 @@ load("@prelude//toolchains:python.bzl", "remote_python_toolchain")
 load("@prelude//toolchains:remote_test_execution.bzl", "remote_test_execution_toolchain")
 load("@prelude//toolchains:rust.bzl", "system_rust_toolchain")
 load("@prelude//toolchains:zip_file.bzl", "zip_file_toolchain")
+load("@root//:rust-toolchain.toml", rust_toolchain = "value")
 load(":python_bootstrap.bzl", "host_python_bootstrap_toolchain")
 load(":rust_triple.bzl", "RUSTC_TARGET_TRIPLE")
 load(":shader_tools.bzl", "slang_distribution", "spirv_cross")
@@ -33,7 +34,7 @@ system_cxx_toolchain(
         "prelude//os:windows": None,
     }),
     # wasm32: rustc's rust-lld, through toolchains/wasm32/wasm-ld (tree-
-    # relative: actions run from the root).
+    # relative: actions run from the root; link_flags makes it their input).
     linker = select({
         "DEFAULT": "/usr/bin/g++",
         "prelude//cpu:wasm32": "toolchains/wasm32/wasm-ld",
@@ -54,7 +55,8 @@ system_cxx_toolchain(
     # links it drives; C and C++ binaries link with the system's linker.
     link_flags = select({
         "DEFAULT": ["-fuse-ld=bfd"],
-        "prelude//cpu:wasm32": [],
+        # Only so that the script is an input: it drops the flag itself.
+        "prelude//cpu:wasm32": ["-fuse-ld=$(location toolchains//wasm32:wasm-ld)"],
         "prelude//os:macos": [],
         "prelude//os:windows": [],
     }),
@@ -100,6 +102,11 @@ system_rust_toolchain(
     }) + RELEASE_RUSTC_FLAGS,
     # The prelude's default triple has no wasm32 case (rust_triple.bzl).
     rustc_target_triple = RUSTC_TARGET_TRIPLE,
+    # The compiler is rustup's, no input of an action. Its version is part of
+    # this target's hash, so a new one selects what it compiles
+    # (buck2/affected_tests.py). It changes no action's key: the action
+    # cache's salt names the pin (buck2/cache.sh).
+    metadata = {"flotilla.rustc": rust_toolchain["toolchain"]["channel"]},
     visibility = ["PUBLIC"],
 )
 
