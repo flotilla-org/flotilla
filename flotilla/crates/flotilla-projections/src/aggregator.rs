@@ -5337,8 +5337,6 @@ mod tests {
     // on purpose and needs no one, though its convoy's end is yet to be told.
     #[tokio::test(start_paused = true)]
     async fn a_convoys_own_inputs_project_it_alone() {
-        use flotilla_resources::lifecycle_reads::RecordChange;
-
         let mut costs = Vec::new();
         for convoys in [2, 16] {
             let home = EngineHome::open(OWN_HOME);
