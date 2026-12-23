@@ -1070,6 +1070,16 @@ impl DescribedSource {
         }
     }
 
+    /// Row `row` as the catalogue's conditions read it.
+    pub fn row_fields(&self, row: Key) -> Option<rigging_verbs::Fields> {
+        let fields = self.raw_row(row)?.iter();
+        Some(
+            fields
+                .map(|(name, wire)| (name.clone(), wire.to_json()))
+                .collect(),
+        )
+    }
+
     /// Row `row` as it came, by field name.
     fn raw_row(&self, row: Key) -> Option<&Row> {
         Some(&self.raw[*self.row_at.get(&row)?])
@@ -2208,7 +2218,7 @@ impl PumpSource for DescribedSource {
 
     /// Each presentation of the row's Facets: available if one of its
     /// routes can be reached, else greyed with the first reason the row
-    /// gives; then each verb of its subject kind, greyed with the first
+    /// gives; then each verb of its subject kind a person can run on it, greyed with the first
     /// condition of its `when` the row fails; then each verb of what else
     /// it is about, whose conditions only the server can read.
     fn row_actions(&mut self, row: Key) -> Vec<(String, Availability)> {
@@ -2225,14 +2235,14 @@ impl PumpSource for DescribedSource {
                 (id, availability)
             })
             .collect();
-        if let (Some(verbs), Some(kind), Some(raw)) =
-            (&self.verbs, self.row_subject_kind(row), self.raw_row(row))
-        {
-            let fields = (raw.iter())
-                .map(|(name, wire)| (name.clone(), wire.to_json()))
-                .collect();
+        if let (Some(verbs), Some(kind), Some(fields)) = (
+            &self.verbs,
+            self.row_subject_kind(row),
+            self.row_fields(row),
+        ) {
             let verbs = verbs.read(|catalogue, _| {
                 (catalogue.verbs_for(kind))
+                    .filter(|verb| rigging_verbs::for_person(verb, &fields))
                     .map(|verb| {
                         let availability = match rigging_verbs::applies(verb, &fields) {
                             rigging_verbs::Applicability::Applies => Availability::Available,

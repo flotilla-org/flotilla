@@ -14,7 +14,7 @@ use binnacle_described_http::Endpoint;
 use binnacle_testkit::fake_tables::{FakeTable, FakeTables, Request, Running, Step};
 use serde_json::{json, Value as Json};
 use served::{text, verb, verbs, verbs_params, Host};
-use wheelhouse_tables::{inbox, Acting, Link, Provider};
+use wheelhouse_tables::{inbox, Acting, ItemAction, Link, Provider};
 
 fn letter(id: &str, state: &str, day: u32) -> Row {
     [
@@ -51,6 +51,7 @@ fn letters(rows: Vec<Row>) -> FakeTable {
             {"name": "place", "type": "string", "roles": ["place"]},
             {"name": "ship", "type": "string"},
             {"name": "sailor", "type": "string"},
+            {"name": "mine", "type": "boolean"},
             {"name": "links", "type": "object", "roles": ["links"]},
         ],
         "primaryKey": ["id"],
@@ -170,6 +171,39 @@ fn a_list_shows_two_lines_of_each_row_a_tab_keeps() {
     assert_eq!(host.table.tab(&host.grid), Some(1));
     assert_eq!(titles(&mut host), ["About c", "About a", "About b"]);
     assert!(rows(&mut host)[2].0.starts_with("Complaint · Shut · Boathouse\t"), "{:?}", rows(&mut host));
+}
+
+#[test]
+fn a_person_is_offered_only_what_a_person_can_do() {
+    let mut crews = letter("crews", "open", 1);
+    crews.insert("mine".into(), Wire::Bool(false));
+    let mut mine = letter("mine", "open", 2);
+    mine.insert("mine".into(), Wire::Bool(true));
+    let mut take = verb("letter.take", "letter", "Take", "write");
+    take.insert("person_when".into(), Wire::Array(vec![text(".mine == true")]));
+    let mut sign = verb("letter.sign", "letter", "Sign", "write");
+    sign.insert("crew_only".into(), Wire::Bool(true));
+    let mut stow = verb("ship.stow", "ship", "Stow", "write");
+    stow.insert("crew_only".into(), Wire::Bool(true));
+    let sail = verb("ship.sail", "ship", "Sail", "write");
+    let fake = FakeTables::new()
+        .table(letters(vec![crews, mine]))
+        .table(verbs().with_rows(vec![take, sign, stow, sail]))
+        .table(verbs_params())
+        .start()
+        .expect("the fake starts");
+    for (id, offered) in [("crews", vec!["Sail"]), ("mine", vec!["Take", "Sail"])] {
+        let mut host = open(&fake);
+        host.table.select(&format!("letter:{id}"));
+        host.until("the letter", |h| h.table.poll_selection(&mut h.grid));
+        host.until("its verbs", |h| !h.table.acts().acts.is_empty());
+        let acts: Vec<_> = host.table.acts().acts.iter().map(|act| act.label.clone()).collect();
+        assert_eq!(acts, offered, "{id}");
+        let row = host.grid.snapshot().strip(Axis::Rows).iter().filter_map(|row| row.key).nth(usize::from(id == "crews")).unwrap();
+        let menu = host.table.item_actions(row).unwrap();
+        let menu: Vec<_> = menu.iter().filter(|a| matches!(a.action, ItemAction::Verb(_))).map(|a| a.label.to_string()).collect();
+        assert_eq!(menu, &offered[..offered.len() - 1], "{id}'s menu");
+    }
 }
 
 #[test]

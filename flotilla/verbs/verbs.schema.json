@@ -90,6 +90,13 @@
             "$ref": "#/$defs/ParamPresentation"
           }
         },
+        "person_when": {
+          "description": "Conditions as `when`'s that must also hold for the action to show to a person, for a verb\na person and a crew each run on subjects of their own. Not every table of the kind need\nhave the column: a row without it still shows the action.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
         "picks": {
           "description": "How the verb takes the rows it is offered.",
           "$ref": "#/$defs/Picks",

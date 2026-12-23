@@ -31,6 +31,19 @@ fn verbs_are_kept_by_kind_under_upsert_and_delete() {
 }
 
 #[test]
+fn a_verb_only_a_crew_runs_is_no_persons() {
+    let mut catalogue = Catalogue::new();
+    let mut handoff = verb_row("convoy.handoff", "convoy", true, &[]);
+    handoff.insert("crew_only".into(), json!(true));
+    catalogue.upsert_verb(handoff).unwrap();
+    catalogue.upsert_verb(verb_row("convoy.open", "convoy", true, &[])).unwrap();
+    assert_eq!(names(&catalogue, "convoy"), ["convoy.open"]);
+    assert_eq!(catalogue.default_for("convoy").unwrap().name, "convoy.open");
+    assert_eq!(catalogue.notes(), []);
+    assert!(catalogue.verb("convoy.handoff").is_some_and(|verb| verb.crew_only), "still catalogued");
+}
+
+#[test]
 fn a_row_reads_as_its_columns() {
     let mut catalogue = Catalogue::new();
     catalogue.upsert_verb(verb_row("convoy.abandon", "convoy", true, &[".status.phase != Landed"])).unwrap();

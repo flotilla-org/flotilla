@@ -89,6 +89,8 @@ pub fn verbs() -> FakeTable {
             {"name": "reads", "type": "array", "items": {"type": "string"}},
             {"name": "result_subject", "type": "string"},
             {"name": "source", "type": "string"},
+            {"name": "crew_only", "type": "boolean"},
+            {"name": "person_when", "type": "array", "items": {"type": "string"}},
             {"name": "broken", "type": "string"},
         ],
         "primaryKey": ["name"],

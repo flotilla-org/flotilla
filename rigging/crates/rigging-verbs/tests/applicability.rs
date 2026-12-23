@@ -2,8 +2,8 @@
 //! 2d820d5990f2cc1ba6e1f653dfb1d012390ec729.
 mod common;
 
-use common::{fields, verb};
-use rigging_verbs::{Applicability, Fields, applies};
+use common::{fields, verb, verb_row};
+use rigging_verbs::{Applicability, Fields, applies, for_person};
 use serde_json::{Value, json};
 
 fn holds(condition: &str, row: &Fields) -> bool {
@@ -25,6 +25,19 @@ fn text_compares_as_text_and_a_missing_cell_satisfies_only_not_equal() {
     assert!(holds(".status.phase != Landed", &Fields::new()));
     assert!(!holds(".status.phase == Landed", &Fields::new()));
     assert!(!holds(".n < 10", &cell(json!("9"))), "text compares as text");
+}
+
+#[test]
+fn a_condition_for_a_person_judges_only_a_row_that_has_its_column() {
+    let persons = |condition: &str, row: Fields| {
+        let mut verb = verb_row("letter.take", "letter", false, &[]);
+        verb.insert("person_when".into(), json!([condition]));
+        for_person(&serde_json::from_value(Value::Object(verb)).unwrap(), &row)
+    };
+    assert!(persons(".n == true", cell(json!(true))));
+    assert!(!persons(".n == true", cell(json!(false))) && !persons(".n == true", cell(Value::Null)));
+    assert!(persons(".n == true", phase("Running")), "a table without the column says nothing");
+    assert!(!persons("n is true", cell(json!(true))), "one that does not parse never holds");
 }
 
 #[test]

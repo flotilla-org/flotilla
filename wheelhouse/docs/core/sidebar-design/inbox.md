@@ -36,6 +36,9 @@ The buttons and forms are built from the catalogue
   is Binnacle's (`binnacle-described`'s `about.rs`) and holds for any table.
 - What needs at most one text goes under the reply box, the likeliest last.
   **More…** has every verb, each with a form of its described parameters.
+- A verb only a crew can run is left out, and so is one a person runs on
+  other rows than this. The catalogue says which: `crew_only` and
+  `person_when` (`flotilla/docs/tables.md`).
 - A verb that only reads, or that takes a set of rows, is left out: the page
   has nowhere to show the one's answer, and one row to give the other.
 

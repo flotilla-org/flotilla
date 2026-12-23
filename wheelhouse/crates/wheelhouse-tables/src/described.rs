@@ -16,6 +16,7 @@ use binnacle_described::{DescribedSource, HostRequest, Received, Scope, Status, 
 use binnacle_described_http::{Endpoint, Event, Options, Unserved};
 use binnacle_format::{format, FixedOffset, FormatContext, FormatOptions, Timestamp, Value};
 use binnacle_layout::{JsonId, Layout};
+use rigging_verbs::for_person;
 
 use wheelhouse_core::item_actions::{item_actions, ItemActions, Role, SourceVerb};
 
@@ -335,8 +336,10 @@ impl Described {
     /// no subject. Built when asked, never each frame.
     pub fn item_actions(&self, row: Key) -> Option<ItemActions<String>> {
         let kind = self.source.row_subject_kind(row)?;
+        let fields = self.source.row_fields(row)?;
         let verbs = (self.verbs.catalogue(|catalogue| {
             (catalogue.verbs_for(kind))
+                .filter(|verb| for_person(verb, &fields))
                 .map(|verb| SourceVerb {
                     verb: verb.name.clone(),
                     label: Cow::Owned(verb.label.clone()),

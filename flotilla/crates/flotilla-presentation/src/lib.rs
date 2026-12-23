@@ -66,6 +66,11 @@ pub struct Presentation {
     /// the subject's current row, never an authorisation.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub when: Vec<String>,
+    /// Conditions as `when`'s that must also hold for the action to show to a person, for a verb
+    /// a person and a crew each run on subjects of their own. Not every table of the kind need
+    /// have the column: a row without it still shows the action.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub person_when: Vec<String>,
     /// The question asked before the verb runs; `{column}` is filled from the subject's row.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub confirm: Option<String>,
@@ -102,6 +107,7 @@ impl Presentation {
             default: false,
             picks: Picks::One,
             when: Vec::new(),
+            person_when: Vec::new(),
             confirm: None,
             params: BTreeMap::new(),
         }

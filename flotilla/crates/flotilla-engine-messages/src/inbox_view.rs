@@ -99,6 +99,8 @@ struct InboxRow {
     place: Option<String>,
     /// What it is about, such as the crew that stopped.
     subject: Option<Address>,
+    /// Whether it is in a person's inbox, so that a person can take it.
+    to_person: bool,
     convoy: Option<Address>,
     sender: Address,
     receiver: Address,
@@ -167,6 +169,7 @@ struct Entry {
     message: Arc<Resource<Message>>,
     state: State,
     kind: &'static str,
+    to_person: bool,
     subject: Option<Address>,
     convoy: Option<Address>,
     /// Its `place` column.
@@ -181,7 +184,7 @@ struct Entry {
 impl Entry {
     /// Whether it serves the row `other` does: a message never changes what it says.
     fn serves(&self, other: &Entry) -> bool {
-        (self.state, self.kind, &self.called) == (other.state, other.kind, &other.called)
+        (self.state, self.kind, self.to_person, &self.called) == (other.state, other.kind, other.to_person, &other.called)
             && (&self.from, &self.to, &self.evidence) == (&other.from, &other.to, &other.evidence)
     }
 
@@ -216,6 +219,7 @@ impl Entry {
             address: self.address.clone(),
             state: STATES[self.state as usize].to_owned(),
             kind: self.kind.to_owned(),
+            to_person: self.to_person,
             brief: stopped.map_or_else(|| title.clone(), |place| format!("{place} stopped")),
             title,
             place: self.called.clone(),
@@ -289,6 +293,7 @@ impl Judge<'_> {
         let stalled = stall.as_ref().map(convoy_records).unwrap_or_default();
         Ok(Some(Entry {
             state: self.state(&message, &found.home, tells.as_ref())?,
+            to_person: self.people.contains(&spec.inbox),
             kind: self.kind(&found.name, spec, stall.is_some()),
             evidence: stall.as_ref().map(|stall| self.evidence(stall)).transpose()?,
             place: Arc::new(Place { at: Reverse(found.created_at.nanos()), id: (found.home.to_string(), found.name) }),

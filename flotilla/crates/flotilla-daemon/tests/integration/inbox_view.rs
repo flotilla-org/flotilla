@@ -69,6 +69,18 @@ async fn verb_target(fleet: &TestDaemon, row: &Row, verb: &str) -> Option<VerbTa
     source.verb_target(source.row_keys()[0], verb)
 }
 
+/// The verbs catalogue's rows, as a client reads them.
+async fn verbs(fleet: &TestDaemon) -> Vec<Row> {
+    let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let (status, body) = get_page(&socket, &format!("/tables/verbs/rows?namespace={NAMESPACE}")).await;
+    assert_eq!(status, hyper::StatusCode::OK, "{body}");
+    let messages = body.lines().map(|line| serde_json::from_str::<Value>(line).expect("a table message"));
+    let rows = messages.flat_map(|message| message["rows"].as_array().cloned().unwrap_or_default());
+    rows.map(|row| serde_json::from_value(row).expect("a row")).collect()
+}
+
 /// The next count of `watch`: the rows that match, and those in its scope.
 async fn counted(watch: &mut TableWatch) -> (u64, u64) {
     loop {
@@ -173,7 +185,7 @@ async fn a_question_waits_until_it_is_answered() {
         async move { fleet.rows("inbox", &its).await.pop().expect("the message's row") }
     };
     let asked = row(&question).await;
-    assert_eq!(text(&asked, "brief"), "Which file?");
+    assert_eq!(asked["to_person"], json!(true));
     let shown = ["kind", "title", "from", "to", "state"].map(|field| text(&asked, field).to_owned());
     assert_eq!(shown, ["question", "Which file?", seat.as_str(), "operator", "waiting"]);
     done(&fleet, "message.acknowledge", &question, json!({})).await;
@@ -196,7 +208,42 @@ async fn a_question_waits_until_it_is_answered() {
     fleet.wait_row("the answer's receipt", "inbox", &its, |row| text(row, "state") == "over").await;
     let theirs = format!("to == {} && state == \"waiting\"", json!(seat));
     let theirs: Vec<_> = fleet.rows("inbox", &theirs).await.iter().map(|row| text(row, "address").to_owned()).collect();
-    assert_eq!(theirs, [asked], "delivered to the agent, its question still waits on it");
+    assert_eq!(theirs, [asked.as_str()], "delivered to the agent, its question still waits on it");
+
+    let mut catalogue = rigging_verbs::Catalogue::new();
+    for verb in verbs(&fleet).await {
+        catalogue.upsert_verb(verb.into_iter().collect()).expect("a verb");
+    }
+    let offered = |row: Row| {
+        let row = row.into_iter().collect();
+        catalogue
+            .verbs_for("message")
+            .filter(|verb| rigging_verbs::for_person(verb, &row))
+            .map(|verb| verb.name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(offered(row(&question).await), ["message.acknowledge", "message.answer"]);
+    assert_eq!(offered(row(&asked).await), [""; 0], "only the agent can take what is sent to it");
+}
+
+// Behaviour: the verbs that act as the crew calling them are for no person, and the daemon refuses
+// a person one.
+#[tokio::test(start_paused = true)]
+async fn the_crews_own_verbs_are_for_no_person() {
+    let fleet = fleet().await;
+    let verbs = verbs(&fleet).await;
+    let crews: Vec<_> = verbs.iter().filter(|verb| verb["crew_only"] == json!(true)).map(|verb| text(verb, "name")).collect();
+    let own = ["artifact.put", "convoy.artifacts", "convoy.handoff", "convoy.promise", "convoy.retract", "convoy.stall", "convoy.submit"];
+    assert_eq!(crews, [&own[..], &["project.artifact", "project.artifacts"]].concat());
+
+    let convoy = start(&fleet, "crewed", "reporter ask=Which?").await;
+    worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;
+    let stopped = fleet.wait_row("the stop", "inbox", WAITING, |row| text(row, "kind") == "stopped").await;
+    let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project").to_string();
+    for (verb, subject) in [("convoy.artifacts", text(&stopped, "convoy")), ("project.artifacts", project.as_str())] {
+        let refused = invoke(&fleet, verb, subject, json!({})).await;
+        assert_eq!(refused["status"], json!("refused"), "{verb}: {refused}");
+    }
 }
 
 // Behaviour: a person rules on a promise by its verb, on the convoy a message row names: kept or
