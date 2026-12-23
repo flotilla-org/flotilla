@@ -77,6 +77,7 @@ if [ -n "${wheelhouse+x}" ]; then
 fi
 
 # --- Embedded sidebar core ---------------------------------------------------
+host_os=$(uname -s)
 core_link=''
 if [ -n "${wheelhouse+x}" ]; then
   # The core and the ingress are members of this repo's Cargo workspace (#440).
@@ -91,7 +92,11 @@ if [ -n "${wheelhouse+x}" ]; then
   # AccessKit (#948) is on unless WHEELHOUSE_ACCESSKIT=0.
   accesskit_package=''
   if [ "${WHEELHOUSE_ACCESSKIT:-1}" != "0" ]; then accesskit_package='-p wheelhouse-accesskit'; fi
-  cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
+  overview_flags=""
+  if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
+    overview_flags="$overview_flags --features wheelhouse-ffi/prism"
+  fi
+  cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi $overview_flags -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
   if [ "$(uname -s)" = Darwin ]; then
     # Cargo passes Jackstay's cdylib install name (@rpath/libjackstay.dylib)
@@ -107,7 +112,11 @@ if [ -n "${wheelhouse+x}" ]; then
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")
   auto_compile_flags="$auto_compile_flags -I$repo_root/crates/wheelhouse-ffi/include -I$repo_root/crates/wheelhouse-ingress/include -I$binnacle_include"
-  core_link="-L$core_lib_dir -lwheelhouse_ffi -lwheelhouse_ingress -Wl,-rpath,$core_lib_dir"
+  # Cleat also adds the host Cargo output to the search path. A host test
+  # build there may lack the features requested for this native client.
+  ffi_link=-lwheelhouse_ffi
+  if [ "$host_os" = Darwin ]; then ffi_link="$core_lib_dir/libwheelhouse_ffi.dylib"; fi
+  core_link="-L$core_lib_dir $ffi_link -lwheelhouse_ingress -Wl,-rpath,$core_lib_dir"
   if [ -n "$accesskit_package" ]; then
     auto_compile_flags="$auto_compile_flags -DWHEELHOUSE_ACCESSKIT=1 -I$repo_root/crates/wheelhouse-accesskit/include"
     core_link="$core_link -lwheelhouse_accesskit"
@@ -120,7 +129,6 @@ git_hash=$(git describe --always --dirty 2>/dev/null || echo unknown)
 git_hash_full=$(git rev-parse HEAD 2>/dev/null || echo unknown)
 
 # --- Compile/Link Line Definitions -------------------------------------------
-host_os=$(uname -s)
 # The Wayland window manager's protocol code, generated from the system's
 # protocol XML on every Linux build (tools/wayland-include.py).
 if [ "$host_os" = "Linux" ]; then
@@ -229,6 +237,12 @@ then
       # Ingress, its recorder, and connector supervision (crates/wheelhouse-ingress).
       cargo test --manifest-path "$repo_root/crates/wheelhouse-ingress/Cargo.toml" -p wheelhouse-ingress --lib --locked \
         --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
+    fi
+  fi
+  if [[ "$host_os" = Darwin && "${WHEELHOUSE_PRISM_BUILD:-0}" = 1 ]]; then
+    compile="$compile -DWH_PRISM=1"
+    if [[ -n "${ingress_replay+x}" ]]; then
+      compile="$compile -DWH_INGRESS_REPLAY=1"
     fi
   fi
   $compile -c ../native/src/uishell/uishell_main.c $out uishell_main.o

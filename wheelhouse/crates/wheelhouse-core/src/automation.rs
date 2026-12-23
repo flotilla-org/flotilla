@@ -55,6 +55,8 @@ pub enum Kind {
     Overlay,
     /// A workspace in the overview.
     Tile,
+    /// A visible summary or world occurrence, scoped to its window.
+    OverviewMark,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

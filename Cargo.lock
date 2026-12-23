@@ -11610,6 +11610,7 @@ dependencies = [
  "jackstay",
  "png 0.18.1",
  "porthole-protocol",
+ "prism-overview",
  "serde_json",
  "tender-types",
  "tokio",

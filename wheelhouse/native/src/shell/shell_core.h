@@ -1008,6 +1008,7 @@ struct RD_FrameReplay
   F32 fixed_dt;
   B32 suppress_input;
   void (*prepare_window)(RD_WindowState *ws);
+  void (*inspect_window)(RD_WindowState *ws);
   // A diagnostic's pointer: the frame reads `events` and `mouse` instead of
   // the window's own.
   B32 inject_input;

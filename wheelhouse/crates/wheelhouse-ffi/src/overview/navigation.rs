@@ -13,13 +13,19 @@ pub struct WheelhouseSpatialInputs {
     pub revision: u64,
 }
 
-/// Refresh the per-window scene after overview update.
+/// Prepare the portable navigation view with a flat Z axis.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_navigation_prepare(h: *mut WheelhouseCore, out: *mut WheelhouseSpatialInputs) -> u32 {
+    wheelhouse_spatial_prepare(h, 0, out)
+}
+
+/// Refresh the per-window scene after overview update. Enable depth for a bound Z axis.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_spatial_prepare(h: *mut WheelhouseCore, depth: u32, out: *mut WheelhouseSpatialInputs) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
         let out = out.as_mut().ok_or("null spatial inputs")?;
         let inputs = &mut h.spatial_inputs;
-        inputs.refresh(&h.overview);
+        inputs.refresh_with_depth(&h.overview, depth != 0);
         *out = WheelhouseSpatialInputs {
             tile_count: inputs.tiles().len(),
             branch_count: inputs.branches().len(),
@@ -124,10 +130,17 @@ pub unsafe extern "C" fn wheelhouse_spatial_zoom(h: *mut WheelhouseCore, factor:
     .unwrap_or(0)
 }
 
+fn trace_pick(h: &WheelhouseCore, edge: &str, pick: SpatialPick) {
+    if h.trace_picks {
+        eprintln!("Spatial {edge} generation={} group={} cluster={} item={}", pick.generation, pick.group, pick.cluster, pick.item);
+    }
+}
+
 /// Begin a gesture on the displayed occurrence. A zero generation starts an empty drag.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_begin_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
     run(h, std::ptr::null_mut(), |h| {
+        trace_pick(h, "press", pick);
         h.navigation.press((pick.generation != 0).then_some(pick));
         Ok(1)
     })
@@ -143,7 +156,11 @@ pub unsafe extern "C" fn wheelhouse_spatial_drag(h: *mut WheelhouseCore, x: f32,
 /// Return one for a click on the original occurrence in the same producer generation.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_spatial_finish_pick(h: *mut WheelhouseCore, pick: SpatialPick) -> u32 {
-    run(h, std::ptr::null_mut(), |h| Ok(u32::from(h.navigation.release((pick.generation != 0).then_some(pick))))).unwrap_or(0)
+    run(h, std::ptr::null_mut(), |h| {
+        trace_pick(h, "release", pick);
+        Ok(u32::from(h.navigation.release((pick.generation != 0).then_some(pick))))
+    })
+    .unwrap_or(0)
 }
 
 /// A window's keyboard focus. Indexes are only valid for a single draw.
@@ -186,6 +203,39 @@ pub unsafe extern "C" fn wheelhouse_overview_focus(
         WheelhouseOverviewCursor { group, cluster, item: t.item_id, active: 1 }
     };
     let bounds = std::slice::from_raw_parts(targets, count);
+    resolve_focus(bounds, cursor, aspect, [dx, dy], key, |i| tiles[i].current != 0)
+}
+
+/// Navigate displayed labels or group marks. Both borrowed arrays hold
+/// count entries in the same order. No entry is implicitly selected.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_mark_focus(
+    keys: *const WheelhouseOverviewCursor,
+    targets: *const WheelhouseOverviewRect,
+    count: usize,
+    cursor: *mut WheelhouseOverviewCursor,
+    aspect: f64,
+    dx: i32,
+    dy: i32,
+) -> usize {
+    let Some(cursor) = cursor.as_mut() else { return NONE };
+    if keys.is_null() || targets.is_null() || count == 0 {
+        *cursor = Default::default();
+        return NONE;
+    }
+    let keys = std::slice::from_raw_parts(keys, count);
+    let bounds = std::slice::from_raw_parts(targets, count);
+    resolve_focus(bounds, cursor, aspect, [dx, dy], |i| WheelhouseOverviewCursor { active: 1, ..keys[i] }, |_| false)
+}
+
+fn resolve_focus(
+    bounds: &[WheelhouseOverviewRect],
+    cursor: &mut WheelhouseOverviewCursor,
+    aspect: f64,
+    [dx, dy]: [i32; 2],
+    key: impl Fn(usize) -> WheelhouseOverviewCursor,
+    is_current: impl Fn(usize) -> bool,
+) -> usize {
     if !aspect.is_finite() || aspect <= 0. || dx.unsigned_abs().saturating_add(dy.unsigned_abs()) > 1 {
         *cursor = Default::default();
         return NONE;
@@ -198,7 +248,7 @@ pub unsafe extern "C" fn wheelhouse_overview_focus(
     let result = if dx == 0 && dy == 0 {
         previous.map(|(i, _)| i)
     } else {
-        let current = previous.or_else(|| visible.clone().find(|(i, _)| tiles[*i].current != 0));
+        let current = previous.or_else(|| visible.clone().find(|(i, _)| is_current(*i)));
         if let Some((i, p)) = current {
             directional_focus(p, [dx, dy], visible).or(Some(i))
         } else {

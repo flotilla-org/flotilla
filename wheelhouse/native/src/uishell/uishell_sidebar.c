@@ -388,6 +388,30 @@ struct UIShell_SidebarState
   // or panning): whether the press has become one, what it moves, from
   // where, and its speed (scene units a millisecond) at the last move.
   // What's let go of while moving glides on, slowing.
+#if WH_PRISM
+  void *prism;
+  R_Handle prism_image, lens_atlas;
+  U32 lens_mode, world_image_mode;
+  WheelhouseSpatialPose world_pose;
+  B32 lens_enabled, lens_init;
+  B32 adjust_open, adjust_init;
+  B32 book_active, book_workspace;
+  U32 book_menu;
+  U64 book_level;
+  U32 book_pending;
+  U64 book_row, book_first, book_local;
+  U64 adjust_group, book_page, group_page;
+  B32 nested_globe;
+  B32 adjust_pinned;
+  F32 lens_yaw, lens_pitch, lens_zoom;
+  Vec2F32 lens_drag;
+  B32 prism_requested, prism_disabled, prism_trace, prism_pool;
+  // Three decimal u64 IDs with two separators. Borrowed AccessKit text
+  // expires before the next draw can check the occurrence.
+  U8 mark_request[64];
+  U64 mark_request_size;
+#endif
+  WheelhouseOverviewCursor overview_cursor;
   F64 overview_clock_ms;
   U64 overview_clock_frame;
   B32 overview_toggle_seen;
@@ -714,6 +738,16 @@ uishell_sidebar_release(UIShell_SidebarState *state)
 {
   if(state != 0)
   {
+#if WH_PRISM
+    if(!r_handle_match(state->lens_atlas,r_handle_zero())) { r_tex2d_release(state->lens_atlas); }
+    if(state->prism)
+    {
+      extern void wh_prism_free(void *);
+      wh_prism_free(state->prism);
+      if(!r_handle_match(state->prism_image,r_handle_zero())) { r_tex2d_release(state->prism_image); }
+      state->prism = 0;
+    }
+#endif
     // What the window's sidebar holds is saved before its core goes.
     if(state->window && state->core)
     {
@@ -1661,6 +1695,10 @@ uishell_sidebar_store_settle(UIShell_SidebarState *state, CFG_Node *window)
 internal void uishell_sidebar_sync_direct_attach(UIShell_SidebarState *state);
 internal void uishell_sidebar_sync_agent_opens_as(UIShell_SidebarState *state);
 
+#if WH_PRISM
+internal void wh_ensure_prism(UIShell_SidebarState *s);
+#endif
+
 internal UIShell_SidebarState *
 uishell_sidebar_init(RD_WindowState *ws)
 {
@@ -1687,6 +1725,25 @@ uishell_sidebar_init(RD_WindowState *ws)
     scratch_end(scratch);
     if(uishell_sidebar_result(state, state->core != 0, error))
     {
+#if WH_PRISM
+      // Presentation availability belongs to this window. Worker loss
+      // changes its delivery state without discarding the user's draft.
+      char *flag = getenv("WHEELHOUSE_PRISM");
+      state->prism_requested = flag && flag[0]=='1';
+      UIShell_OverviewBenchmark *replay = &uishell_overview_benchmark;
+      if(replay->enabled && !replay->live && !replay->interactive && getenv("WH_PEER_INPUT"))
+      {
+        char *plain = getenv("WH_BENCH_PLAIN_WINDOW");
+        if(plain)
+        {
+          char *role = ws->cfg_id==replay->peer_window ? "peer" : "primary";
+          if(!strcmp(plain, role)) { state->prism_requested = 0; }
+          fprintf(stderr, "Overview renderer window=%s prism=%u\n", role, (U32)state->prism_requested);
+        }
+      }
+      char *prepare = getenv("WH_PRISM_PREPARE");
+      if(prepare && prepare[0]=='1') { wh_ensure_prism(state); }
+#endif
       // Before any facts or records: what publishes as whom, and how
       // primaries are reached.
       uishell_subscriptions_prepare_core(state->core);

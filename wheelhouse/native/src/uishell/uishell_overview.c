@@ -19,6 +19,17 @@ struct UIShell_Overview
   UIShell_SidebarState *state;
   WheelhouseOverviewFrame *frame;
   Rng2F32 region;
+  B32 inspector, catalog;
+#if WH_PRISM
+  F32 footer_reserved;
+  WheelhousePresentationStyle style;
+  WheelhousePanel *panels;
+  U8 *panel_previews;
+  WheelhouseProjection projection;
+  U32 panel_mode;
+  B32 panel_nested;
+  F32 panel_aspect, panel_yaw, panel_pitch, panel_zoom;
+#endif
   F64 now_ms;
   // Whether the overview moves smoothly (uishell_overview_motion) or cuts.
   B32 motion;
@@ -106,6 +117,9 @@ uishell_overview_motion(void)
 internal void
 uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
 {
+#if WH_PRISM
+  o->panels = 0;
+#endif
   if(o->frame != 0) { wheelhouse_overview_frame_free(o->frame); }
   o->frame = wheelhouse_overview_frame(o->state->core, o->now_ms, 0);
   WheelhouseOverviewFrame *f = o->frame;
@@ -124,6 +138,13 @@ uishell_overview_refresh(RD_WindowState *ws, UIShell_Overview *o)
   {
     ws->workspace_zoom_open = (f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE);
     if(f->flying) { rd_request_frame(); }
+  }
+  if(!ws->workspace_zoom_open)
+  {
+    o->state->overview_cursor.active=0;
+#if WH_PRISM
+    o->state->mark_request_size=0;
+#endif
   }
   o->state->overview_toggle_seen = !!ws->workspace_zoom_open;
   o->state->overview_flying = (f != 0 && f->flying);
@@ -154,9 +175,70 @@ uishell_overview_begin(RD_WindowState *ws, CFG_Node *current, Rng2F32 region, B3
   o.motion = motion;
   WheelhouseWorkspaceId id = {0};
   if(current != &cfg_nil_node) { id = uishell_sidebar_workspace(uishell_workspace_id_from_cfg(current)); }
+#if WH_PRISM
+  if(!state->adjust_init && getenv("WHEELHOUSE_PRISM_SURFACE") && state->prism_requested)
+  {
+    state->adjust_init=1;
+    state->adjust_open=getenv("WH_OVERVIEW_ADJUST")!=0;
+    CFG_Node *user=cfg_node_child_from_string(cfg_node_root(),str8_lit("user"));
+    char *documents=getenv("WH_PRESENTATIONS");
+    String8 saved=cfg_node_child_from_string(user,str8_lit("overview_documents"))->first->string;
+    if(documents || saved.size)
+    {
+      String8 source=saved.size ? saved : str8_cstring(documents);
+      state->book_active=wheelhouse_presentation_edit(state->core,WHEELHOUSE_PRESENTATION_LOAD,0,0,uishell_sidebar_text(source),o.now_ms,0);
+      if(!state->book_active){fprintf(stderr,"Invalid Wheelhouse presentation document\n");}
+    }
+  }
+  // Keep plain workspace navigation until a presentation is explicitly requested.
+  if(state->adjust_open && !state->book_active)
+  {
+    state->book_active=wheelhouse_presentation_edit(state->core,WHEELHOUSE_PRESENTATION_DEFAULTS,0,0,(WheelhouseText){0},o.now_ms,0);
+    if(!state->book_active){state->adjust_open=0;}
+  }
+  if(state->book_pending)
+  {
+    U32 op=state->book_pending;
+    state->book_pending=0;
+    B32 saving=op==WHEELHOUSE_PRESENTATION_UPDATE || op==WHEELHOUSE_PRESENTATION_COPY;
+    CFG_Node *user=saving ? cfg_node_child_from_string(cfg_node_root(),str8_lit("user")) : &cfg_nil_node;
+    WheelhouseText latest={0};
+    if(saving){latest=uishell_sidebar_text(cfg_node_child_from_string(user,str8_lit("overview_documents"))->first->string);}
+    B32 applied=wheelhouse_presentation_edit(state->core,op,state->book_row,state->book_local,latest,o.now_ms,0);
+    if(applied && (op==WHEELHOUSE_PRESENTATION_SELECT || op==WHEELHOUSE_PRESENTATION_NEXT ||
+                   op==WHEELHOUSE_PRESENTATION_PREV || op==WHEELHOUSE_PRESENTATION_RESUME ||
+                   op==WHEELHOUSE_PRESENTATION_WORKSPACES))
+    {
+      state->book_workspace=op==WHEELHOUSE_PRESENTATION_WORKSPACES;
+      if(state->book_workspace){uishell_overview_set_view_mode_setting((U32)state->book_row);}
+      state->book_first=0;
+      state->adjust_pinned=0;
+      wheelhouse_spatial_reset(state->core);
+      state->lens_init=0;
+    }
+    if(applied && (op==WHEELHOUSE_PRESENTATION_FIELD || op==WHEELHOUSE_PRESENTATION_EARLIER ||
+                   op==WHEELHOUSE_PRESENTATION_REMOVE || op==WHEELHOUSE_PRESENTATION_REVERT))
+    {state->adjust_pinned=0;}
+    if(applied && saving)
+    {
+      WheelhouseText book=wheelhouse_presentation_json(state->core);
+      if(user!=&cfg_nil_node){cfg_node_new_replace(rd_state->cfg,cfg_node_child_from_string_or_alloc(rd_state->cfg,user,str8_lit("overview_documents")),str8((U8 *)book.data,book.len));}
+    }
+    if(state->prism_trace){fprintf(stderr,"Presentation op=%u row=%llu applied=%d\n",op,(unsigned long long)state->book_row,applied);}
+  }
+  o.catalog=ws->workspace_zoom_open && state->book_active && wheelhouse_presentation_style(state->core,&o.style);
+
+  o.inspector=o.catalog && state->adjust_open && dim_2f32(region).x>=300 && dim_2f32(region).y>=535;
+#endif
   Vec2F32 dim = dim_2f32(region);
-  wheelhouse_overview_update(state->core, id, dim.y > 0 ? dim.x/dim.y : 0, o.now_ms, motion, 0);
+  WheelhouseOverviewRows *rows = uishell_overview_benchmark.enabled ? uishell_overview_benchmark_rows(ws,o.now_ms) : 0;
+  if(!wheelhouse_overview_update_rows(state->core, id, dim.y > 0 ? dim.x/dim.y : 0, o.now_ms, motion, rows, 0) && rows)
+  { fprintf(stderr,"invalid overview row stream\n"); abort_self(2); }
   U32 view_mode = uishell_overview_view_mode_setting();
+#if WH_PRISM
+  // The document path uses the core's free camera even when its layout is Rows.
+  if(o.catalog && !state->book_workspace){view_mode=WHEELHOUSE_OVERVIEW_GRID;}
+#endif
   if(view_mode != state->overview_view_mode_seen)
   {
     state->overview_view_mode_seen = view_mode;
@@ -183,6 +265,29 @@ uishell_overview_end(UIShell_Overview *o)
   o->frame = 0;
 }
 
+#if WH_PRISM
+internal B32
+wh_world_find(UIShell_SidebarState *s,U64 id,WheelhouseCaption *out)
+{
+  return id && wheelhouse_presentation_find_caption(s->core,id,out);
+}
+
+internal void
+wh_world_moved(UIShell_SidebarState *s,U64 branch,U64 previous)
+{
+  if(s->prism_trace){fprintf(stderr,"World branch=%llu previous=%llu\n",branch,previous);}
+  rd_request_frame();
+}
+
+internal B32
+wh_world_up(UIShell_SidebarState *s)
+{
+  if(!wheelhouse_spatial_up(s->core,&s->world_pose)){return 0;}
+  wh_world_moved(s,s->world_pose.branch,s->world_pose.previous);
+  return 1;
+}
+#endif
+
 // Escape: back one level, from a group to the overview, from the overview
 // to the current workspace.
 internal void
@@ -190,7 +295,18 @@ uishell_overview_back(RD_WindowState *ws)
 {
   UIShell_SidebarState *state = uishell_sidebar_init(ws);
   if(state->core == 0) { ws->workspace_zoom_open = 0; return; }
-  UIShell_Overview o = {state, 0, r2f32p(0, 0, 0, 0), uishell_overview_clock_ms(state), 0};
+#if WH_PRISM
+  if(!state->book_menu && !state->adjust_open && wh_world_up(state)){return;}
+  if(state->book_menu || (state->book_active && state->adjust_open))
+  {
+    if(state->book_menu){state->book_menu=0;}
+    else if(state->adjust_pinned){state->adjust_pinned=0;}
+    else{state->adjust_open=0;}
+    rd_request_frame();
+    return;
+  }
+#endif
+  UIShell_Overview o = {.state=state, .now_ms=uishell_overview_clock_ms(state)};
   wheelhouse_overview_back(state->core, o.now_ms, 0);
   uishell_overview_refresh(ws, &o);
   uishell_overview_end(&o);
@@ -208,12 +324,31 @@ uishell_overview_rect(UIShell_Overview *o, WheelhouseOverviewRect r)
   return r2f32p((F32)((r.x0 - v.x0)*sx), (F32)((r.y0 - v.y0)*sy), (F32)((r.x1 - v.x0)*sx), (F32)((r.y1 - v.y0)*sy));
 }
 
+#if WH_PRISM
+internal B32 wh_spatial_visible(UIShell_Overview *o, const WheelhouseOverviewTile *tile);
+#endif
+
+// Fitting a wide strip can expose every sibling in the camera frustum.
+// Presentation drill-down scopes the scene and its hit targets together.
+internal B32
+wh_group_visible(UIShell_Overview *o,U64 group)
+{
+#if WH_PRISM
+  WheelhouseOverviewFrame *f=o->frame;
+  return !o->catalog || o->state->book_workspace || f->mode!=WHEELHOUSE_OVERVIEW_GROUP ||
+         f->group>=f->group_count || group==f->group;
+#else
+  return 1;
+#endif
+}
+
 // Whether a tile, with its label, is in the region: the scene draws only
 // those. The label is under the tile, so it matters only at the top edge:
 // a tile scrolled off the top still shows while its label does.
 internal B32
 uishell_overview_tile_in_view(UIShell_Overview *o, const WheelhouseOverviewTile *tile)
 {
+  if(!wh_group_visible(o,tile->group)){return 0;}
   Vec2F32 dim = dim_2f32(o->region);
   Rng2F32 rect = uishell_overview_rect(o, tile->rect);
   Rng2F32 label = uishell_overview_rect(o, tile->label);
@@ -234,10 +369,19 @@ uishell_overview_shows(UIShell_Overview *o, CFG_Node *current, CFG_ID cfg_id)
   if(f == 0 || !o->through_scene) { return 0; }
   for(U64 i = 0; i < f->tile_count; i++)
   {
-    if(uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[i].workspace_id)) == cfg_id)
+    // Demand belongs to a workspace. Any visible occurrence can request it.
+    const WheelhouseOverviewTile *tile = &f->tiles[i];
+    if(tile->view != WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW ||
+       uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(tile->workspace_id)) != cfg_id) { continue; }
+#if WH_PRISM
+    if(o->state->lens_mode && (f->mode == WHEELHOUSE_OVERVIEW_OVERVIEW ||
+                                (f->mode == WHEELHOUSE_OVERVIEW_GROUP && o->state->nested_globe)))
     {
-      return f->tiles[i].view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW && uishell_overview_tile_in_view(o, &f->tiles[i]);
+      if(wh_spatial_visible(o, tile)) { return 1; }
+      continue;
     }
+#endif
+    if(uishell_overview_tile_in_view(o, tile)) { return 1; }
   }
   return 0;
 }
@@ -258,9 +402,12 @@ struct UIShell_OverviewMove
   U64 zoom_group;
   B32 activates;
   U64 activate_item;
+  CFG_ID keyboard_workspace;
+  String8 requested_mark;
   B32 sets_view_mode;
   U32 view_mode;
   B32 backs;
+  B32 up;
   // A press, its drag and its release, for the core to follow.
   B32 grabs;
   U64 grab_group;
@@ -363,6 +510,173 @@ uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSp
   return ok;
 }
 
+typedef struct UIShell_OverviewMarks
+{
+  WheelhouseOverviewRect *rects;
+  WheelhouseOverviewCursor *keys;
+  UI_Annotation **annotations;
+  U64 count;
+  B32 accepted, pending;
+} UIShell_OverviewMarks;
+
+#if WH_PRISM
+internal UIShell_OverviewMarks
+wh_marks(Arena *a,U64 capacity)
+{
+  UIShell_OverviewMarks m={0};
+  m.rects=push_array_no_zero(a,WheelhouseOverviewRect,capacity);
+  if(uishell_placement_annotating){m.annotations=push_array(a,UI_Annotation *,capacity);}
+  m.keys=push_array_no_zero(a,WheelhouseOverviewCursor,capacity);
+  return m;
+}
+
+internal String8
+wh_mark_key(WheelhouseOverviewCursor key)
+{
+  return push_str8f(ui_build_arena(),"%I64u.%I64u.%I64u",key.group,key.cluster,key.item);
+}
+
+internal void
+wh_mark(UIShell_OverviewMarks *m,Vec2F32 size,Rng2F32 box,U64 group,U64 cluster,U64 item,
+        RD_WindowState *ws,UI_Box *button,String8 title)
+{
+  m->keys[m->count]=(WheelhouseOverviewCursor){group,cluster,item,1};
+  if(m->annotations && !ui_box_is_nil(button))
+  {
+    WheelhouseIngressPlacementNode *node=uishell_placement_node(WHEELHOUSE_PLACEMENT_MARK,0,uishell_placement_window_id(ws));
+    node->id.view.key=uishell_placement_text(wh_mark_key(m->keys[m->count]));
+    node->name=uishell_placement_copy(title);
+    uishell_placement_annotate(button,node,0);
+    m->annotations[m->count]=button->annotation;
+  }
+  m->rects[m->count++]=(WheelhouseOverviewRect){Max(0,box.x0/size.x),Max(0,box.y0/size.y),
+                                                Min(1,box.x1/size.x),Min(1,box.y1/size.y)};
+}
+#endif
+
+// The overview owns ordinary navigation only while its canvas is available.
+// Retain an occurrence key across draws, never an index into a borrowed frame.
+internal U64
+uishell_overview_keyboard(RD_WindowState *ws, UIShell_Overview *o, UIShell_OverviewMove *move,
+                          WheelhouseOverviewRect *projected, UIShell_OverviewMarks *marks)
+{
+  UIShell_SidebarState *state = o->state;
+  WheelhouseOverviewCursor *cursor = &state->overview_cursor;
+  WheelhouseOverviewFrame *f = o->frame;
+  Vec2F32 size = dim_2f32(o->region);
+  U64 count=marks ? marks->count : f->tile_count;
+  if((!count && !(marks && marks->pending)) || size.x<=0 || size.y<=0 || f->mode==WHEELHOUSE_OVERVIEW_WORKSPACE ||
+     ws->query_is_active || ws->menu_bar_focused || rd_state->popup_active || ui_any_ctx_menu_is_open() ||
+     state->rename_node || state->make_key || state->confirm_delete
+#if WH_PRISM
+     || o->inspector || state->book_menu
+#endif
+    )
+  {
+    cursor->active = 0;
+    return max_U64;
+  }
+  WheelhouseOverviewRect *targets = marks ? marks->rects : projected;
+  U64 index = max_U64;
+#if WH_PRISM
+  if(marks && move->requested_mark.size)
+  {
+    for(U64 i=0;i<count;i++)
+    {
+      WheelhouseOverviewRect r=targets[i];
+      if(r.x0<r.x1 && r.y0<r.y1 && str8_match(wh_mark_key(marks->keys[i]),move->requested_mark,0))
+      {
+        marks->accepted=1;
+        cursor->active=0;
+        return i;
+      }
+    }
+  }
+#endif
+  // Avoid a target pass on idle frames until a keyboard cursor is visible.
+  UI_Event *event = 0;
+  for(;;)
+  {
+    B32 last = !ui_next_event(&event);
+    S32 dx=0,dy=0;
+    B32 accept=0;
+    if(!last)
+    {
+      if(event->kind==UI_EventKind_Press && event->key==WM_Key_LeftMouseButton)
+      { cursor->active=0; return max_U64; }
+      if(event->modifiers || (event->flags & UI_EventFlag_KeepMark)) { continue; }
+      if(event->kind==UI_EventKind_Navigate && event->delta_unit==UI_EventDeltaUnit_Char)
+      { dx=event->delta_2s32.x; dy=event->delta_2s32.y; }
+      else if(event->kind==UI_EventKind_Press)
+      {
+        dx=(event->key==WM_Key_Right)-(event->key==WM_Key_Left);
+        dy=(event->key==WM_Key_Down)-(event->key==WM_Key_Up);
+        accept=event->slot==UI_EventActionSlot_Accept || event->key==WM_Key_Return;
+      }
+      if(!dx && !dy && !(accept && cursor->active)) { continue; }
+    }
+    else if(!cursor->active) { return max_U64; }
+    if(!count)
+    {
+      // No interactive projection yet. Never replay input on a later frame.
+      if(last){return max_U64;}
+      ui_eat_event(event);
+      continue;
+    }
+    if(!targets)
+    {
+      targets=push_array(ui_build_arena(),WheelhouseOverviewRect,f->tile_count);
+      for(U64 i=0;i<f->tile_count;i++)
+      {
+        if(!wh_group_visible(o,f->tiles[i].group)) {continue;}
+        Rng2F32 r=uishell_overview_rect(o,f->tiles[i].rect);
+        targets[i]=(WheelhouseOverviewRect){Max(0,r.x0/size.x),Max(0,r.y0/size.y),Min(1,r.x1/size.x),Min(1,r.y1/size.y)};
+      }
+    }
+    index=marks ? wheelhouse_overview_mark_focus(marks->keys,targets,count,cursor,size.x/size.y,dx,dy)
+                : wheelhouse_overview_focus(f,targets,count,cursor,size.x/size.y,dx,dy);
+    if(last || index>=count) {break;}
+    ui_eat_event(event);
+    rd_request_frame();
+#if WH_PRISM
+    if(state->prism_trace && marks)
+      fprintf(stderr,"Overview mark dx=%d dy=%d accept=%d group=%llu cluster=%llu item=%llu\n",dx,dy,accept,
+              (unsigned long long)cursor->group,(unsigned long long)cursor->cluster,(unsigned long long)cursor->item);
+    else if(state->prism_trace)
+      fprintf(stderr,"Overview key dx=%d dy=%d accept=%d item=%llu index=%llu\n",dx,dy,accept,
+              (unsigned long long)cursor->item,(unsigned long long)index);
+#endif
+    if(accept)
+    {
+      if(marks)
+      {
+        marks->accepted=1;
+        cursor->active=0;
+        return index;
+      }
+      move->activates=1;
+      move->activate_item=cursor->item;
+      move->keyboard_workspace=uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(f->tiles[index].workspace_id));
+      cursor->active=0;
+      return max_U64;
+    }
+  }
+  if(index<count)
+  {
+    if(marks && marks->annotations && marks->annotations[index])
+    {marks->annotations[index]->flags|=UI_AnnotationFlag_Focused;}
+    WheelhouseOverviewRect r=targets[index];
+    Rng2F32 rect=r2f32p(r.x0*size.x,r.y0*size.y,r.x1*size.x,r.y1*size.y);
+    for(U32 i=0;i<2;i++)
+    {
+      ui_set_next_rect(pad_2f32(rect,2+i));
+      ui_set_next_border_color(ui_color_from_name(str8_lit("text")));
+      ui_build_box_from_key(UI_BoxFlag_DrawBorder,ui_key_zero());
+    }
+  }
+  return index;
+}
+
 // The region drawn through the scene: cluster washes, group headings, a
 // summary for each closed cluster and the tiles, each drawn as its Item
 // View (a live preview of its workspace's surface, a card or a chip), and
@@ -371,17 +685,33 @@ uishell_overview_activate_item(UIShell_SidebarState *state, UIShell_ControlledSp
 // Fitting a group and backing out of one are flights; scrolling pans the
 // overview or slides a row, as dragging a row does. Input waits for the
 // overview: a switch's flight is only drawn.
+#if WH_PRISM
+#include "uishell/uishell_prism.c"
+internal void wh_pick_group(UIShell_SidebarState *s,U64 id);
+#include "uishell/uishell_spatial.c"
+#include "uishell/uishell_adjust.c"
+#include "uishell/uishell_world.c"
+#endif
+
 internal void
 uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledSplit *split, CFG_Node *current)
 {
   WheelhouseOverviewFrame *f = o->frame;
+#if WH_PRISM
+  String8 request=str8(o->state->mark_request,o->state->mark_request_size);
+  o->state->mark_request_size=0;
+#endif
   if(f == 0 || !o->through_scene) { return; }
   Temp scratch = scratch_begin(0, 0);
+  B32 spatial = 0;
   B32 interactive = (f->mode != WHEELHOUSE_OVERVIEW_WORKSPACE);
   // Fitting a group leaves the overview's own mode, so no grid zooms then.
   B32 zoomable = (interactive && f->zoomable);
   B32 moved = 0;
   UIShell_OverviewMove move = {0};
+#if WH_PRISM
+  move.requested_mark=request;
+#endif
   Vec2F32 dim = dim_2f32(o->region);
   Rng2F32 visible = r2f32p(0, 0, dim.x, dim.y);
   F32 label_alpha = 1.f;
@@ -400,6 +730,11 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
   }
 
+#if WH_PRISM
+  // Shell drawing visits siblings last to first. Build the overlay first
+  // so its controls also claim input before the scene beneath it.
+  if(interactive && o->catalog){wh_presentations_overlay(o,&move);}
+#endif
   ui_set_next_rect(o->region);
   UI_Box *scene_box = ui_build_box_from_stringf(UI_BoxFlag_Clip|UI_BoxFlag_DrawBackground|
                                                 (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_Scroll|UI_BoxFlag_ScrollPrecise : 0),
@@ -419,7 +754,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     Rng2F32 switch_rects[2] = {0};
     UI_Signal side_sig = {0};
     Rng2F32 side_rect = {0};
-    for(U64 i = 0; interactive && i < 2; i++)
+    for(U64 i = 0; interactive && !o->catalog && i < 2; i++)
     {
       F32 x1 = dim.x - switch_margin - (1 - i)*switch_size;
       switch_rects[i] = r2f32p(x1 - switch_size, switch_margin, x1, switch_margin + switch_size);
@@ -433,7 +768,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
         move.view_mode = switch_modes[i];
       }
     }
-    if((interactive && fitted) || zoomable)
+    if(!o->catalog && ((interactive && fitted) || zoomable))
     {
       F32 x1 = switch_rects[0].x0 - switch_gap;
       side_rect = r2f32p(x1 - switch_size, switch_margin, x1, switch_margin + switch_size);
@@ -446,6 +781,51 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     }
     B32 side = (side_rect.x1 > side_rect.x0);
 
+#if WH_PRISM
+    if(interactive && !o->catalog && o->state->adjust_init && !o->inspector && dim.x>=720 && dim.y>=555 &&
+       wh_adjust_cell(10,7,82,str8_lit("Adjust"),0,0))
+    {o->state->adjust_open=1;rd_request_frame();}
+    B32 summary=0;
+    if(o->catalog && interactive)
+    {
+      if(!o->state->book_workspace)
+      {
+        U32 world=wh_world_mode(o);
+        if(!world){wheelhouse_spatial_reset(o->state->core);}
+        if(world)
+        {
+          summary=wh_world_ui(ws,o,scene_box,&move,world);
+        }
+        if(!summary)
+        {
+          U32 lens=wh_document_lens(o,fitted);
+          if(!o->state->lens_init || lens!=o->state->lens_mode || fitted!=o->state->nested_globe)
+          {
+            wh_lens_reset(o->state,lens);
+            o->state->nested_globe=fitted;
+            o->state->lens_init=1;
+            if(lens==2 && fitted){o->state->lens_zoom=1;o->state->lens_pitch=1.1f;}
+          }
+          spatial=lens!=0;
+          if(spatial){wh_lens_frame(o);}
+          if(!spatial && !fitted){summary=wh_summary(ws,o,&move);}
+        }
+      }
+      else {o->state->lens_mode=0;}
+    }
+    else {spatial=interactive && wh_lens_switch(o,(side ? side_rect.x0 : switch_rects[0].x0)-switch_gap);}
+    if(!summary){uishell_prism_layer(o, scene_box);}
+    if(summary){spatial=1;}
+    else if(spatial)
+    {
+      wh_spatial_ui(ws,o,scene_box,&move);
+      if(ui_clicked(switch_sigs[0]) || ui_clicked(switch_sigs[1])) { wh_lens_reset(o->state,0); rd_request_frame(); }
+      if(move.fits_all) { wh_lens_reset(o->state,o->state->lens_mode);move.fits_all=0;rd_request_frame(); }
+    }
+#endif
+    if(!spatial)
+    {
+    U64 focus_index=uishell_overview_keyboard(ws,o,&move,0,0);
     //- rows too long for the region: dragging one, between its tiles or
     // on them, slides it. A row lies under its tiles and takes input after
     // them, so a press on a tile is the tile's.
@@ -464,6 +844,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     wash.w *= rd_hover_alpha(wash, ui_color_from_name(str8_lit("background")), RD_HoverBrightnessStep)*label_alpha;
     for(U64 i = 0; i < f->region_count; i++)
     {
+      if(!wh_group_visible(o,regions[i].group)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, regions[i].rect);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       ui_set_next_rect(rect);
@@ -477,25 +858,56 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     //- group headings: clicking one fits the group
     for(U64 i = 0; i < f->group_count; i++)
     {
+      if(!wh_group_visible(o,i)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, groups[i].heading_rect);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       String8 heading = uishell_overview_text(scratch.arena, groups[i].heading);
       F32 text_w = fnt_dim_from_tag_size_string(ui_top_font(), ui_top_font_size(), 0, 0, heading).x + ui_top_font_size();
       rect.x1 = Min(rect.x1, rect.x0 + text_w);
       ui_set_next_rect(rect);
-      UI_Transparency(1.f - label_alpha) UI_TagF("weak")
+      B32 selected=0;
+#if WH_PRISM
+      selected=o->catalog && o->inspector && o->state->adjust_pinned && o->state->adjust_group==groups[i].group_id;
+      if(selected){ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
+#endif
+      UI_Transparency(1.f - label_alpha) UI_TagF(selected ? "" : "weak")
       {
-        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|(interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
+        UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|(selected ? UI_BoxFlag_DrawBackground : 0)|(interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
                                                 "###overview_heading_%I64u", i);
         ui_box_equip_display_string(box, heading);
         if(interactive && ui_clicked(ui_signal_from_box(box)))
         {
-          move.zooms = 1;
-          move.zoom_group = i;
+#if WH_PRISM
+          if(o->catalog && o->inspector){wh_pick_group(o->state,groups[i].group_id);}
+          else
+#endif
+          {move.zooms = 1;move.zoom_group = i;}
         }
       }
     }
 
+#if WH_PRISM
+    if(o->state->book_active && interactive && !f->flying)
+    {
+      WheelhouseCaption cap={0};
+      for(U64 i=0;i<wheelhouse_presentation_caption(o->state->core,i,&cap);i++)
+      {
+        if(!wh_group_visible(o,cap.group)){continue;}
+        Rng2F32 rect=uishell_overview_rect(o,cap.rect);
+        if(rect.y0<40 || dim_2f32(rect).y<ui_top_font_size()*.76f || rect.y1<0 || rect.y0>dim.y){continue;}
+        ui_set_next_rect(rect);
+        B32 selected=o->inspector && o->state->adjust_pinned && o->state->adjust_group==cap.id;
+        if(selected){ui_set_next_background_color(uishell_sidebar_selection_fill(1));}
+        UI_TagF(selected ? "" : "weak") UI_FontSize(Min(ui_top_font_size(),dim_2f32(rect).y*.83f))
+        {
+          UI_Box *box=ui_build_box_from_stringf(UI_BoxFlag_DrawText|UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects|
+                                               (selected ? UI_BoxFlag_DrawBackground : 0),"###level_caption_%I64u",cap.id);
+          ui_box_equip_display_string(box,uishell_overview_text(scratch.arena,cap.text));
+          if(ui_clicked(ui_signal_from_box(box))){wh_pick_group(o->state,cap.id);}
+        }
+      }
+    }
+#endif
     //- closed clusters: a summary over their slots, their label, how many
     // workspaces and how many want attention; clicking one fits its group,
     // where it opens once big enough
@@ -503,6 +915,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
     {
       const WheelhouseOverviewCluster *cluster = &clusters[i];
       if(cluster->open) { continue; }
+      if(!wh_group_visible(o,cluster->group)){continue;}
       Rng2F32 rect = uishell_overview_rect(o, cluster->bounds);
       if(rect.x1 < visible.x0 || rect.x0 > visible.x1 || rect.y1 < visible.y0 || rect.y0 > visible.y1) { continue; }
       String8 label = uishell_overview_text(scratch.arena, cluster->label);
@@ -544,6 +957,21 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       }
     }
 
+    // Plain workspaces retain their existing interaction keys. A presentation
+    // can show the same workspace under several independently moving parents.
+#if WH_PRISM
+    U64 *cluster_base=0;
+    if(o->catalog && !o->state->book_workspace)
+    {
+      cluster_base=push_array(scratch.arena,U64,f->group_count);
+      for(U64 i=0;i<f->cluster_count;i++)
+      {
+        const WheelhouseOverviewCluster *c=&f->clusters[i];
+        if(c->group<f->group_count && c->cluster==0){cluster_base[c->group]=i;}
+      }
+    }
+#endif
+
     //- tiles, the current one last so it draws over the others it passes
     for(U64 pass = 0; pass < 2; pass++)
     {
@@ -555,16 +983,27 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
         Rng2F32 rect = uishell_overview_rect(o, tile->rect);
         Rng2F32 label_rect = uishell_overview_rect(o, tile->label);
         CFG_ID cfg_id = uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(tile->workspace_id));
+        String8 occurrence=str8_zero();
+#if WH_PRISM
+        if(cluster_base && tile->group<f->group_count)
+        {
+          U64 index=cluster_base[tile->group]+tile->cluster;
+          if(index<f->cluster_count)
+          {
+            occurrence=push_str8f(scratch.arena,"_%I64u_%I64u",(U64)f->groups[tile->group].group_id,(U64)f->clusters[index].cluster_id);
+          }
+        }
+#endif
         UI_TagF("tab") UI_TagF(tile->current ? "" : "inactive")
         {
           ui_set_next_rect(rect);
           UI_Box *box = ui_build_box_from_stringf(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder|
                                                   (interactive ? UI_BoxFlag_Clickable|UI_BoxFlag_DrawHotEffects : 0),
-                                                  "###overview_tile_%I64u", cfg_id);
+                                                  "###overview_tile_%I64u%S", cfg_id,occurrence);
           if(uishell_placement_annotating)
           {
             uishell_placement_annotate_tile(box, split->owner_cfg, cfg_node_from_id(cfg_id), uishell_overview_text(scratch.arena, tile->title),
-                                            tile->current ? UI_AnnotationFlag_Selected : 0);
+                                            (tile->current ? UI_AnnotationFlag_Selected : 0)|(focus_index==i ? UI_AnnotationFlag_Focused : 0));
           }
           B32 live = (tile->view == WHEELHOUSE_ITEM_VIEW_LIVE_PREVIEW);
           if(!live)
@@ -585,6 +1024,26 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
                   ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###status"), uishell_overview_text(scratch.arena, tile->status));
                 }
               }
+#if WH_PRISM
+              else if(o->catalog && tile->status.len && dim_2f32(rect).x<=56 && mid>6)
+              {
+                // Below word size keep the subject family and the status legible.
+                String8 kind=uishell_overview_text(scratch.arena,tile->kind);
+                String8 status=uishell_overview_text(scratch.arena,tile->status);
+                String8 mark=str8_match(status,str8_lit("failed"),0) ? str8_lit("!") :
+                             str8_match(status,str8_lit("waiting"),0) ? str8_lit("?") :
+                             str8_match(status,str8_lit("working"),0) ? str8_lit(">") : str8_lit("-");
+                ui_set_next_rect(r2f32p(0,0,dim_2f32(rect).x,2*mid));
+                UI_FontSize(Min(ui_top_font_size(),mid)) UI_TagF(tile->attention ? "bad" : "weak")
+                  ui_labelf("%S %S",str8_prefix(kind,Min(kind.size,1)),mark);
+              }
+              else if(o->state->adjust_init && tile->status.len && dim_2f32(rect).x>40 && mid>line*.55f)
+              {
+                ui_set_next_rect(r2f32p(0,mid-line*.5f,dim_2f32(rect).x,mid+line*.5f));
+                UI_TagF(tile->attention ? "bad" : "weak")
+                  ui_box_equip_display_string(ui_build_box_from_stringf(UI_BoxFlag_DrawText,"###chip_state"),uishell_overview_text(scratch.arena,tile->status));
+              }
+#endif
               else if(tile->attention)
               {
                 F32 dot = Min(dim_2f32(rect).x, dim_2f32(rect).y)*0.4f;
@@ -615,6 +1074,18 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
             }
           }
           UI_Signal sig = interactive ? ui_signal_from_box(box) : (UI_Signal){0};
+#if WH_PRISM
+          if(interactive && o->state->adjust_init && ui_hovering(sig))
+          {
+            for(UIShell_MaterializedWorkspace *w=split->inventory.first;w;w=w->next)
+            {
+              if(!uishell_workspace_id_match(w->workspace_id,uishell_workspace_id_from_core(tile->workspace_id))){continue;}
+              uishell_tool_strip_tooltip(sig,push_str8f(ui_build_arena(),"%S  /  %S  /  %S",w->display_name,
+                                        uishell_overview_text(scratch.arena,tile->title),uishell_overview_text(scratch.arena,tile->status)));
+              break;
+            }
+          }
+#endif
           if(interactive) { uishell_overview_drag(o, sig, tile->group, &move); }
           if(interactive && ui_clicked(sig) && !o->state->overview_dragged && !o->state->overview_caught)
           {
@@ -627,7 +1098,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
           ui_set_next_rect(label_rect);
           UI_TextAlignment(UI_TextAlign_Center) UI_Transparency(1.f - label_alpha) UI_TagF(tile->current ? "" : "weak")
           {
-            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u", cfg_id);
+            UI_Box *label = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###overview_tile_label_%I64u%S", cfg_id,occurrence);
             ui_box_equip_display_string(label, uishell_overview_text(scratch.arena, tile->title));
           }
         }
@@ -638,9 +1109,10 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
       if(rows[i] != 0) { uishell_overview_drag(o, ui_signal_from_box(rows[i]), i, &move); }
     }
 
+    }
     //- the controls, drawn over the scene: a plate behind each set of flat
     // buttons, the current mode's marked with a faint wash
-    if(interactive)
+    if(interactive && !o->catalog)
     {
       F32 pad = floor_f32(ui_top_font_size()*0.2f);
       for(U64 plate = 0; plate < (side ? 2 : 1); plate++)
@@ -677,7 +1149,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   //- scrolling: down and up pan the overview when it is taller than the
   // region, else slide the row under the mouse; sideways pans it when it is
   // wider, else slides the row too
-  if(interactive)
+  if(interactive && !spatial)
   {
     UI_Signal sig = ui_signal_from_box(scene_box);
     uishell_overview_drag(o, sig, f->group_count, &move);
@@ -719,7 +1191,7 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
 
   //- zooming a grid by hand: a pinch, or Cmd+scroll (Ctrl+scroll off
   // macOS), about the pointer
-  if(zoomable)
+  if(zoomable && !spatial)
   {
     Vec2F32 dim_safe = v2f32(Max(1.f, dim.x), Max(1.f, dim.y));
     for(UI_Event *evt = 0; ui_next_event(&evt);)
@@ -763,6 +1235,11 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   {
     moved = wheelhouse_overview_pan(o->state->core, move.pan_dx, move.pan_dy, 0) || moved;
   }
+#if WH_PRISM
+  // Apply Up after drawing, just like entering a branch. Both observers
+  // must finish the current sample before a new movement can start.
+  if(move.up && !wh_world_up(o->state)) { move.backs = 1; }
+#endif
   if(move.backs)
   {
     moved = wheelhouse_overview_back(o->state->core, o->now_ms, 0) || moved;
@@ -789,6 +1266,14 @@ uishell_overview_ui(RD_WindowState *ws, UIShell_Overview *o, UIShell_ControlledS
   if(move.activates)
   {
     B32 ok = uishell_overview_activate_item(o->state, split, move.activate_item, o->now_ms);
+#if WH_PRISM
+    if(o->state->prism_trace && move.keyboard_workspace)
+    {
+      fprintf(stderr,"Overview key opened=%d item=%llu\n",
+              (int)(ok && ws->root_controlled_split_selected_workspace_id == move.keyboard_workspace),
+              (unsigned long long)move.activate_item);
+    }
+#endif
     moved = moved || ok;
   }
 

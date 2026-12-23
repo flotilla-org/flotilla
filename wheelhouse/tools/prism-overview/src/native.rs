@@ -54,6 +54,7 @@ struct Scene {
     rev: u64,
     source_revision: u64,
     pose: LensState,
+    departure: wheelhouse_core::overview::navigation::Departure,
 }
 impl Scene {
     fn new() -> Self {
@@ -68,6 +69,7 @@ impl Scene {
             rev: 0,
             source_revision: 0,
             pose: LensState::default(),
+            departure: None,
         }
     }
     fn spatial(&self) -> &[Tile] {

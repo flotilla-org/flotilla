@@ -146,6 +146,9 @@
 #include "uishell/uishell_placement_diagnostics.c"
 #include "uishell/uishell_automation_diagnostics.c"
 #include "uishell/uishell_overview_benchmark.c"
+#if WH_INGRESS_REPLAY
+#include "../../../tools/prism-overview/ingress-pointer.c"
+#endif
 #include "uishell/uishell_table_diagnostics.c"
 #include "uishell/uishell_rich_text_diagnostics.c"
 #include "uishell/uishell_parts_diagnostics.c"
@@ -191,6 +194,9 @@ frame(void)
     // assistive tool, wants it.
     B32 accessible = uishell_accesskit_frame_begin();
     uishell_placement_annotating = (accessible || (uishell_ingress != 0 && wheelhouse_ingress_automation_placement_wanted(uishell_ingress)));
+#if WH_PRISM
+    if(uishell_overview_benchmark.enabled && getenv("WH_BENCH_PLACEMENT")) {uishell_placement_annotating=1;}
+#endif
     // Forgotten at frame end too; here as well, so no path that skipped
     // that end leaves walks into an arena since cleared.
     uishell_placement_walks = 0;
@@ -285,6 +291,9 @@ entry_point(CmdLine *cmd_line)
       rd_init(cmd_line);
       rd_state->idle_poll = uishell_sidebar_poll_live;
       uishell_overview_benchmark_init(cmd_line);
+#if WH_INGRESS_REPLAY
+      wh_trial_init(cmd_line);
+#endif
       rd_state->preview_render_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_render_budget"));
       rd_state->preview_surface_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_surface_budget"));
       rd_state->preview_refresh_budget = !cmd_line_has_flag(cmd_line, str8_lit("no_preview_refresh_budget"));

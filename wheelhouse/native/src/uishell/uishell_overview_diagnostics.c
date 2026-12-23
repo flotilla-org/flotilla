@@ -295,6 +295,24 @@ uishell_overview_diagnostics(CFG_Node *window)
   OverviewCheck(o.through_scene && uishell_overview_shows(&o, b, a->id) && uishell_overview_shows(&o, b, b->id),
                 "a switch builds the workspaces it flies between");
   OverviewCheck(!uishell_overview_shows(&o, b, c->id), "a switch doesn't build a workspace out of view");
+  // A single source can appear in several groups with different detail.
+  // Borrow a local copy for demand checks only. The original owns its storage.
+  for(U64 i=0; i<o.frame->tile_count; i++)
+  {
+    const WheelhouseOverviewTile *visible = &o.frame->tiles[i];
+    if(uishell_workspace_cfg_id_from_id(uishell_workspace_id_from_core(visible->workspace_id)) != a->id) { continue; }
+    WheelhouseOverviewTile copies[2] = {*visible, *visible};
+    WheelhouseOverviewFrame frame = *o.frame;
+    UIShell_Overview repeated = o;
+    repeated.frame = &frame;
+    frame.tiles = copies;
+    frame.tile_count = 2;
+    copies[0].view = WHEELHOUSE_ITEM_VIEW_CHIP;
+    OverviewCheck(uishell_overview_shows(&repeated, b, a->id), "a chip cannot suppress a second live copy");
+    copies[1].view = WHEELHOUSE_ITEM_VIEW_CARD;
+    OverviewCheck(!uishell_overview_shows(&repeated, b, a->id), "no live copy means no preview demand");
+    break;
+  }
   uishell_overview_end(&o);
   o = uishell_overview_diagnostic_step(ws, 16, b, region);
   OverviewCheck(o.through_scene && o.frame->flying, "a switch is a flight through the scene");

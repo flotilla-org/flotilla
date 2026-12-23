@@ -3,6 +3,30 @@
 
 // Deterministic rendering workload; this intentionally bypasses PTY/VT parsing.
 // Replay enters at the same render-update consumer as a live Cleat terminal.
+// Inspect the actual build before the shell restores the last presented
+// surface versions for windows without a drawable (including startup).
+internal void
+uishell_overview_benchmark_admission(RD_WindowState *ws)
+{
+  UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+  if(!b->enabled || !b->initialized) { return; }
+  for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
+  {
+    RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
+    if(entry->full_res || entry->composite)
+    {
+      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
+      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
+         node->workspace_content_version != entry->content_version_accum)
+      {
+        fprintf(stderr, "selected workspace missed render admission at frame %u (ready=%d, deferred=%d)\n",
+                b->frame, ws->render_ready, entry->defer_render);
+        abort_self(2);
+      }
+    }
+  }
+}
+
 internal void
 uishell_overview_benchmark_init(CmdLine *cmd)
 {
@@ -10,8 +34,8 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   b->directory = cmd_line_string(cmd, str8_lit("overview_benchmark"));
   if(b->directory.size == 0) { return; }
   b->count = (U32)u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_count")), 10);
-  if(b->count != 1 && b->count != 16 && b->count != 48)
-  { fprintf(stderr, "overview benchmark count must be 1, 16 or 48\n"); abort_self(2); }
+  if(b->count != 1 && b->count != 16 && b->count != 32 && b->count != 48 && b->count != 111)
+  { fprintf(stderr, "overview benchmark count must be 1, 16, 32, 48 or 111\n"); abort_self(2); }
 #if !OS_MAC
   fprintf(stderr, "overview benchmark native resize currently requires macOS\n");
   abort_self(2);
@@ -19,9 +43,19 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   if(!cmd_line_has_flag(cmd, str8_lit("user")) || !cmd_line_has_flag(cmd, str8_lit("project")) ||
      cmd_line_has_flag(cmd, str8_lit("andamento_socket")))
   { fprintf(stderr, "benchmark requires isolated --user/--project and no live ingress\n"); abort_self(2); }
+  String8 rows = cmd_line_string(cmd, str8_lit("overview_benchmark_rows"));
+  if(rows.size)
+  {
+    String8 data = data_from_file_path(rd_state->arena, rows);
+    if(!data.size) { fprintf(stderr,"empty overview row stream\n"); abort_self(2); }
+    b->row_events[0] = b->row_events[1] = data;
+  }
   b->command = cmd_line_string(cmd, str8_lit("overview_benchmark_command"));
   b->live = b->command.size != 0;
   b->live_transitions = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_live_transitions"));
+  b->reveal_grid = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_reveal_grid"));
+  b->restore_wide = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_restore_wide"));
+  b->resize_cycle = cmd_line_has_flag(cmd, str8_lit("overview_benchmark_resize_cycle"));
   b->live_phase = max_U32;
   b->interactive = b->live || cmd_line_has_flag(cmd, str8_lit("overview_benchmark_interactive"));
   b->start_us = now_time_us();
@@ -32,13 +66,53 @@ uishell_overview_benchmark_init(CmdLine *cmd)
   uishell_terminal_metrics = &b->terminal_metrics;
   rd_state->frame_replay.fixed_dt = b->interactive ? 0 : 1.f/60.f;
   rd_state->frame_replay.suppress_input = !b->interactive;
+  rd_state->frame_replay.inspect_window = uishell_overview_benchmark_admission;
   rd_state->frame_replay.prepare_window = uishell_overview_benchmark_window;
-  b->phase_frames = 30;
+  // A cold renderer may still be compiling pipelines when a short replay ends.
+  U64 frames = u64_from_str8(cmd_line_string(cmd, str8_lit("overview_benchmark_phase_frames")), 10);
+  b->phase_frames = !b->interactive && frames >= 30 && frames <= 600 ? (U32)frames : 30;
   b->screenshots = !cmd_line_has_flag(cmd, str8_lit("overview_benchmark_no_screenshots"));
   String8 path = push_str8f(rd_state->arena, "%S/frames.csv", b->directory);
   b->metrics = fopen((char *)path.str, "w");
   if(b->metrics == 0) { fprintf(stderr, "cannot open benchmark metrics\n"); abort_self(2); }
   fprintf(b->metrics, "frame,phase,frame_us,build_us,deferred,rebuilds,cells_built,terminal_visits,updates,surface_allocations,surface_pixels,zoom_t,width,height,surface_us,glyph_us,window_us,surface_admissions,surface_deferred,rect_instances,provider_starts,provider_start_us,background_starts,live_final_count,provider_resize_us,provider_update_us,empty_layout_resizes,event_wait_us,background_updates,snapshot_deferred,live_image_terminals,live_image_resources,live_image_seen,background_surface_redraws\n");
+}
+
+// The two windows may enter the overview at different times. Each advances
+// its own cursor over immutable, preloaded "milliseconds slot JSON" lines.
+internal WheelhouseOverviewRows *
+uishell_overview_benchmark_rows(RD_WindowState *ws, F64 now_ms)
+{
+  UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
+  U32 peer = b->peer_window && ws->cfg_id == b->peer_window;
+  String8 *events = &b->row_events[peer];
+  WheelhouseOverviewRows *src = &b->source[peer];
+  if(!src->revision)
+  {
+    if(!events->size) { return 0; }
+    b->row_start[peer] = now_ms;
+    src->provider = uishell_sidebar_text(str8_lit("fleet"));
+    src->section = uishell_sidebar_text(str8_lit("Fleet"));
+    src->rows = b->row_text[peer];
+    src->len = b->count;
+  }
+  while(events->size)
+  {
+    U64 n = str8_find_needle(*events,0,str8_lit(" "),0);
+    if(n == events->size) { abort_self(2); }
+    U64 at = u64_from_str8(str8_prefix(*events,n),10);
+    if(now_ms - b->row_start[peer] < at) { break; }
+    String8 row = str8_skip(*events,n+1);
+    n = str8_find_needle(row,0,str8_lit(" "),0);
+    U64 index = u64_from_str8(str8_prefix(row,n),10);
+    if(index >= b->count || n == row.size) { abort_self(2); }
+    row = str8_skip(row,n+1);
+    n = str8_find_needle(row,0,str8_lit("\n"),0);
+    b->row_text[peer][index] = uishell_sidebar_text(str8_prefix(row,n));
+    src->revision++;
+    *events = str8_skip(row,n+1);
+  }
+  return src;
 }
 
 internal void
@@ -59,7 +133,13 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
   if(!b->enabled) { return; }
   CFG_Node *window = cfg_node_from_id(ws->cfg_id);
-  if(!b->initialized)
+  B32 peer=b->initialized && ws->cfg_id!=b->first_window;
+  CFG_ID *owners=peer ? b->peer_owners : b->owners;
+  CFG_ID *views=peer ? b->peer_views : b->views;
+  if(peer && (!getenv("WH_PEER_INPUT") || b->live || b->interactive ||
+              (b->peer_window && ws->cfg_id!=b->peer_window)))
+  { fprintf(stderr,"unexpected benchmark window\n"); abort_self(2); }
+  if(!b->initialized || (peer && !b->peer_window))
   {
     // Refuse existing workspace content rather than mutating a user's layout.
     if(cfg_node_child_from_string(window, str8_lit("workspace")) != &cfg_nil_node ||
@@ -72,37 +152,79 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
       CFG_Node *view = rd_fixture_view(panel, str8_lit("terminal"), b->command, 1);
       rd_panel_focus_mark(panel);
       cfg_node_new(rd_state->cfg, view, b->live ? str8_lit("overview_live") : str8_lit("overview_fixture"));
-      b->owners[i] = owner->id; b->views[i] = view->id;
+      owners[i] = owner->id; views[i] = view->id;
     }
     ws->root_controlled_split_initialized = 1;
-    ws->root_controlled_split_selected_workspace_id = b->owners[0];
+    ws->root_controlled_split_selected_workspace_id = owners[0];
+    if(peer) { b->peer_window=ws->cfg_id; }
+    else { b->first_window=ws->cfg_id; }
     b->initialized = 1;
-    if(b->live) { ws->workspace_zoom_open = 1; }
+    if(b->live || (b->interactive && b->row_events[peer].size)) { ws->workspace_zoom_open = 1; }
   }
   if(b->live && b->live_transitions)
   {
-    U32 phase = Min(5, (b->shell_metrics.begin_us-b->start_us)/2000000);
+    U32 phase = Min(b->resize_cycle ? 6 : 5, (b->shell_metrics.begin_us-b->start_us)/2000000);
     if(phase != b->live_phase)
     {
       b->live_phase = phase;
       ws->workspace_zoom_open = phase != 2;
-      if(phase == 1) { ws->root_controlled_split_selected_workspace_id = b->owners[b->count-1]; }
-      if(phase == 3) { ws->root_controlled_split_selected_workspace_id = b->owners[0]; }
+      if(phase == 1) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
+      if(phase == 3) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
 #if OS_MAC
-      if(phase == 4 || phase == 5)
+      if(phase >= 4)
       {
         MAC_WM_Window *window = mac_wm_window_from_handle(ws->os);
-        [window->ns_window setContentSize:NSMakeSize(phase == 4 ? 900 : 1200, phase == 4 ? 600 : 800)];
+        NSSize restored = (b->restore_wide || phase == 6) ? NSMakeSize(1540, 980) : NSMakeSize(1200, 800);
+        [window->ns_window setContentSize:phase == 4 ? NSMakeSize(900, 600) : restored];
       }
 #endif
     }
   }
   if(b->interactive) { return; }
+#if WH_PRISM
+  // Optional input replay in the isolated benchmark only. Frame, kind, x, y, scroll.
+  char *events=getenv(peer ? "WH_PEER_INPUT" : "WH_SPATIAL_INPUT");
+  rd_state->frame_replay.inject_input=0;
+  if(events)
+  {
+    rd_state->frame_replay.inject_input=1;
+    rd_state->frame_replay.mouse=b->pointers[peer];
+    rd_state->frame_replay.events=(UI_EventList){0};
+    while(events && *events)
+    {
+      unsigned frame; char kind; float x,y,dy;
+      if(sscanf(events,"%u %c %f %f %f",&frame,&kind,&x,&y,&dy)!=5) {abort_self(2);}
+      if(b->frame==frame)
+      {
+        rd_state->frame_replay.mouse=b->pointers[peer]=v2f32(x,y);
+        UI_Event event={.pos=v2f32(x,y),.timestamp_us=1000000+frame*16667};
+        if(kind=='s'){event.kind=UI_EventKind_Scroll;event.delta_2f32.y=dy;}
+        else if(kind=='z'){event.kind=UI_EventKind_Magnify;event.delta_2f32.x=dy;}
+        else if(kind=='k')
+        {
+          if(x || y)
+          {
+            event.kind=UI_EventKind_Navigate;
+            event.delta_unit=UI_EventDeltaUnit_Char;
+            event.flags=UI_EventFlag_ExplicitDirectional;
+            event.delta_2s32=v2s32((S32)x,(S32)y);
+          }
+          else {event.kind=UI_EventKind_Press;event.slot=UI_EventActionSlot_Accept;}
+        }
+        else if(kind=='m'){event.kind=UI_EventKind_MouseMove;}
+        else { event.kind=kind=='p'?UI_EventKind_Press:UI_EventKind_Release;event.key=WM_Key_LeftMouseButton; }
+        ui_event_list_push(rd_frame_arena(),&rd_state->frame_replay.events,&event);
+      }
+      events=strchr(events,';');
+      if(events) {events++;}
+    }
+  }
+#endif
   if(b->interrupt)
   {
     if(b->frame == 32 || b->frame == 36)
     {
-      ws->root_controlled_split_selected_workspace_id = b->owners[b->frame == 32 ? Min(1, b->count-1) : b->count/2];
+      ws->root_controlled_split_selected_workspace_id = owners[b->frame == 32 ? Min(1, b->count-1) : b->count/2];
       ws->workspace_zoom_open = 0;
     }
     if(b->frame == 34 || b->frame == 39) { ws->workspace_zoom_open = 1; }
@@ -112,8 +234,8 @@ uishell_overview_benchmark_window(RD_WindowState *ws)
   {
     // These are the same state changes made by overview activation/selection.
     ws->workspace_zoom_open = (phase == 1 || phase == 2 || phase >= 4);
-    if(phase == 2) { ws->root_controlled_split_selected_workspace_id = b->owners[b->count-1]; }
-    if(phase == 4) { ws->root_controlled_split_selected_workspace_id = b->owners[0]; }
+    if(phase == 2) { ws->root_controlled_split_selected_workspace_id = owners[b->count-1]; }
+    if(phase == 4) { ws->root_controlled_split_selected_workspace_id = owners[0]; }
 #if OS_MAC
     if(phase == 5 || phase == 6)
     {
@@ -129,7 +251,7 @@ uishell_overview_benchmark_feed(CFG_Node *view, UIShell_TerminalCellCache *cache
 {
   UIShell_OverviewBenchmark *b = &uishell_overview_benchmark;
   U32 id = 0;
-  for(; id < b->count && b->views[id] != view->id; id++) {}
+  for(; id < b->count && b->views[id] != view->id && b->peer_views[id] != view->id; id++) {}
   if(id == b->count) { return; }
   U32 kind = b->busy ? 3 : id % 4;
   // Static, cursor-only at 2 Hz, row update at 10 Hz, scrolling at 30 Hz.
@@ -230,26 +352,111 @@ uishell_overview_benchmark_end(void)
   if(!b->enabled || !b->initialized) { return; }
   U64 elapsed = now_time_us()-b->shell_metrics.begin_us;
   RD_WindowState *ws = rd_state->first_window_state;
+  RD_WindowState *peer = &rd_nil_window_state;
+  if(b->peer_window)
+  {
+    for(RD_WindowState *w=ws; w!=&rd_nil_window_state; w=w->order_next)
+    {
+      if(w->cfg_id==b->first_window) { ws=w; }
+      if(w->cfg_id==b->peer_window) { peer=w; }
+    }
+    if(peer==&rd_nil_window_state || ws->cfg_id!=b->first_window) { abort_self(2); }
+  }
   if(ws == &rd_nil_window_state)
   {
     if(b->interactive) { fclose(b->metrics); b->metrics = 0; b->enabled = 0; return; }
     fprintf(stderr, "benchmark window lost\n"); abort_self(2);
   }
-  B32 pending[48] = {0};
-  // Selected/expanding workspaces must never wait behind the preview queue.
+#if WH_PRISM
+  if(getenv("WH_BENCH_PLACEMENT"))
+  {
+    U64 count=0;
+    WheelhouseIngressPlacementNode *nodes=uishell_placement_walk(ws,&count);
+    U32 visible=0,selected=0,focused=0,marks=0;
+    char *copies=(!b->interactive && !b->live) ? getenv("WH_BENCH_COPIES") : 0;
+    WheelhouseIngressPlacementNode *mark=0;
+    WheelhouseIngressPlacementNode *candidate=0;
+    CFG_ID wanted=0;
+    for(U64 i=0;i<count;i++)
+    {
+      WheelhouseIngressPlacementNode *n=nodes+i;
+      if(n->kind==WHEELHOUSE_PLACEMENT_MARK && (n->state&WHEELHOUSE_PLACEMENT_VISIBLE))
+      {
+        if(!n->name.len || !n->id.view.key.len || !(n->x1>n->x0 && n->y1>n->y0)){abort_self(2);}
+        marks++;
+        if(copies && (b->frame==169 || b->frame==440 || b->frame==529))
+          fprintf(stderr,"Occurrence frame=%u key=%.*s\n",b->frame,(int)n->id.view.key.len,(char *)n->id.view.key.data);
+        if(n->state&WHEELHOUSE_PLACEMENT_FOCUSED)
+        {
+          if(mark){abort_self(2);}
+          mark=n;
+        }
+      }
+      if(n->kind!=WHEELHOUSE_PLACEMENT_TILE || !(n->state&WHEELHOUSE_PLACEMENT_VISIBLE)) {continue;}
+      UIShell_WorkspaceId id={0};
+      MemoryCopy(id.v,n->id.other,sizeof(id.v));
+      CFG_ID owner=uishell_workspace_cfg_id_from_id(id);
+      U32 j=0;
+      while(j<b->count && b->owners[j]!=owner) {j++;}
+      if(j==b->count || !n->props || !n->props->has_workspace || !MemoryMatch(n->props->workspace,id.v,sizeof(id.v)) ||
+         !(n->x1>n->x0 && n->y1>n->y0))
+      {fprintf(stderr,"Invalid overview placement at %u\n",b->frame);abort_self(2);}
+      visible++;
+      focused+=!!(n->state&WHEELHOUSE_PLACEMENT_FOCUSED);
+      selected+=!!(n->state&WHEELHOUSE_PLACEMENT_SELECTED);
+      if(!candidate && owner!=ws->root_controlled_split_selected_workspace_id)
+      {
+        candidate=n;
+        wanted=owner;
+      }
+    }
+#if defined(WHEELHOUSE_ACCESSKIT)
+    if(marks)
+      fprintf(stderr,"Mark frame=%u visible=%u focus=%.*s\n",b->frame,marks,
+              mark ? (int)mark->id.view.key.len : 0,mark ? (char *)mark->id.view.key.data : "");
+    // Send a real key from the other branch, then its visible counterpart.
+    if(copies && (b->frame==442 || b->frame==529))
+    {
+      char *key=getenv(b->frame==442 ? "WH_BENCH_SIBLING" : "WH_BENCH_CURRENT");
+      if(key)
+      {
+        if(!mark){abort_self(2);}
+        WheelhouseAccessKitAction action={.route=WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK,.node=mark->id};
+        action.node.view.key=uishell_ingress_text(str8_cstring(key));
+        fprintf(stderr,"Occurrence request=%u key=%s\n",b->frame,key);
+        uishell_accesskit_route(0,&action);
+      }
+    }
+    if(!b->interactive && !b->live && getenv("WH_BENCH_MARK") && (b->frame==391 || b->frame==399))
+    {
+      if(!mark){abort_self(2);}
+      WheelhouseAccessKitAction action={.route=WHEELHOUSE_ACCESSKIT_ACTIVATE_MARK,.node=mark->id};
+      if(b->frame==391){action.node.view.key=uishell_ingress_text(str8_lit("expired"));}
+      uishell_accesskit_route(0,&action);
+    }
+    if(!b->interactive && !b->live && b->frame==120 && getenv("WH_BENCH_INVOKE"))
+    {
+      if(!candidate) {fprintf(stderr,"No visible alternate workspace\n");abort_self(2);}
+      CFG_ID before=ws->root_controlled_split_selected_workspace_id;
+      WheelhouseIngressAutomationId expired=candidate->id;
+      MemorySet(expired.other,0xff,sizeof(expired.other));
+      uishell_accesskit_open_workspace(&expired);
+      if(before!=ws->root_controlled_split_selected_workspace_id) {abort_self(2);}
+      uishell_accesskit_open_workspace(&candidate->id);
+      if(ws->root_controlled_split_selected_workspace_id!=wanted) {abort_self(2);}
+      fprintf(stderr,"Placement stale ignored, visible workspace activated\n");
+    }
+#endif
+    fprintf(stderr,"Placement frame=%u visible=%u selected=%u focused=%u\n",b->frame,visible,selected,focused);
+  }
+#endif
+  B32 pending[111] = {0};
   for(U64 i = 0; i < ws->workspace_surface_entry_count; i += 1)
   {
     RD_WorkspaceSurfaceEntry *entry = &ws->workspace_surface_entries[i];
     for(U32 j = 0; j < b->count; j += 1)
     {
       if(b->owners[j] == entry->workspace_id) { pending[j] = entry->defer_render; break; }
-    }
-    if(entry->full_res || entry->composite)
-    {
-      RD_SurfaceCacheNode *node = rd_window_surface_node_lookup(ws, entry->box_key);
-      if(entry->defer_render || node == 0 || node->rendered_hash == 0 ||
-         node->workspace_content_version != entry->content_version_accum)
-      { fprintf(stderr, "selected workspace missed render admission at frame %u\n", b->frame); abort_self(2); }
     }
   }
   for(U32 i = 0; i < b->count; i += 1)
@@ -301,6 +508,14 @@ uishell_overview_benchmark_end(void)
       }
     }
   }
+  // Trigger demand from a real terminal update, even when the app would go idle.
+  if(b->live && b->reveal_grid && live_final_count > 0)
+  {
+    b->reveal_grid = 0;
+    if(!uishell_overview_set_view_mode_setting(WHEELHOUSE_OVERVIEW_GRID)) { abort_self(2); }
+    fprintf(stderr, "Revealing grid after %llu final updates\n", (unsigned long long)live_final_count);
+    rd_request_frame();
+  }
   U64 pixels=0;
   for(RD_SurfaceCacheNode *n=ws->first_surface_cache_node; n; n=n->next)
   { pixels += (U64)n->size.x*n->size.y; }
@@ -332,28 +547,41 @@ uishell_overview_benchmark_end(void)
     B32 drained = live_final_count == b->count && b->terminal_metrics.deferred == 0 &&
                   b->shell_metrics.surface_deferred == 0 && b->terminal_metrics.snapshot_deferred == 0 &&
                   b->terminal_metrics.updates == 0 && b->terminal_metrics.rebuilds == 0 && b->shell_metrics.surface_admissions == 0;
-    if(drained) { phase = 6; }
+    // A final update can leave the app idle before the capture gets a
+    // drawable. Only the screenshot run requests extra presentation ticks.
+    drained = drained && ws->render_ready;
+    U32 final_phase = b->resize_cycle ? 7 : 6;
+    if(drained) { phase = final_phase; }
+    else if(live_final_count == b->count && !(b->live_checkpoint_mask & (1u<<final_phase)) &&
+            b->drain_requests < 2 + (b->count+3)/4)
+    {
+      b->drain_requests += 1;
+      rd_request_frame();
+    }
     phase_checkpoint = !(b->live_checkpoint_mask & (1u << phase)) &&
                        (drained || now_time_us()-b->start_us >= (2*phase+1)*1000000ull);
     if(phase_checkpoint) { b->live_checkpoint_mask |= 1u << phase; }
   }
   if(b->screenshots && (phase_checkpoint || (!b->live && (b->frame == 31 || b->frame == 33 || b->frame == 37))))
   {
-    Temp scratch=scratch_begin(0,0);
-    R_Readback rb=uishell_overview_benchmark_readback(scratch.arena, ws);
-    if(rb.format != R_Tex2DFormat_BGRA8 || rb.data.size != (U64)rb.size.x*rb.size.y*4)
-    { fprintf(stderr,"benchmark checkpoint readback failed\n"); abort_self(2); }
-    U64 count=(U64)rb.size.x*rb.size.y;
-    U8 *rgb=push_array_no_zero(scratch.arena,U8,count*3);
-    for(U64 i=0;i<count;i++) { rgb[3*i]=rb.data.str[4*i+2]; rgb[3*i+1]=rb.data.str[4*i+1]; rgb[3*i+2]=rb.data.str[4*i]; }
-    String8List output={0};
-    str8_list_push(scratch.arena,&output,push_str8f(scratch.arena,"P6\n%i %i\n255\n",rb.size.x,rb.size.y));
-    str8_list_push(scratch.arena,&output,str8(rgb,count*3));
-    String8 path = phase_checkpoint ? push_str8f(scratch.arena,"%S/phase-%u.ppm",b->directory,phase) :
-                                     push_str8f(scratch.arena,"%S/frame-%u.ppm",b->directory,b->frame);
-    if(!write_data_list_to_file_path(path,output))
-    { fprintf(stderr,"benchmark checkpoint write failed\n"); abort_self(2); }
-    scratch_end(scratch);
+    for(U32 n=0; n<1+(peer!=&rd_nil_window_state && phase_checkpoint); n++)
+    {
+      Temp scratch=scratch_begin(0,0);
+      R_Readback rb=uishell_overview_benchmark_readback(scratch.arena, n ? peer : ws);
+      if(rb.format != R_Tex2DFormat_BGRA8 || rb.data.size != (U64)rb.size.x*rb.size.y*4)
+      { fprintf(stderr,"benchmark checkpoint readback failed\n"); abort_self(2); }
+      U64 count=(U64)rb.size.x*rb.size.y;
+      U8 *rgb=push_array_no_zero(scratch.arena,U8,count*3);
+      for(U64 i=0;i<count;i++) { rgb[3*i]=rb.data.str[4*i+2]; rgb[3*i+1]=rb.data.str[4*i+1]; rgb[3*i+2]=rb.data.str[4*i]; }
+      String8List output={0};
+      str8_list_push(scratch.arena,&output,push_str8f(scratch.arena,"P6\n%i %i\n255\n",rb.size.x,rb.size.y));
+      str8_list_push(scratch.arena,&output,str8(rgb,count*3));
+      String8 path = phase_checkpoint ? push_str8f(scratch.arena,"%S/%sphase-%u.ppm",b->directory,n ? "peer-" : "",phase) :
+                                       push_str8f(scratch.arena,"%S/frame-%u.ppm",b->directory,b->frame);
+      if(!write_data_list_to_file_path(path,output))
+      { fprintf(stderr,"benchmark checkpoint write failed\n"); abort_self(2); }
+      scratch_end(scratch);
+    }
   }
   b->frame++;
   if(!b->interactive && b->frame==8*b->phase_frames)

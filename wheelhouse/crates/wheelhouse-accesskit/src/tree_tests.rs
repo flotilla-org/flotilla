@@ -106,6 +106,28 @@ fn every_kind_maps_to_its_role_under_its_parent() {
     assert_eq!(tree.state().focus().map(|f| f.data().author_id().unwrap().to_owned()), Some(item("close_tab")));
 }
 
+#[test]
+fn keyboard_tile_precedes_selection_and_yields_to_palette() {
+    let mut window = example();
+    for palette in [true, false] {
+        if !palette {
+            window.palette = None;
+        }
+        let mut walk = Walk::of(&window);
+        let tile = walk.records.iter_mut().find(|r| r.kind == TILE && r.state & SELECTED == 0).unwrap();
+        tile.state |= FOCUSED;
+        let mut model = Model::new(&window.id_string());
+        assert!(model.take(&walk.records));
+        let tree = Tree::new(model.update(), true);
+        let expected = if palette {
+            format!("{}/overlay/query/item/command/close_tab", window.id_string())
+        } else {
+            format!("{}/overview/tile/{}", window.id_string(), WorkspaceId::from_bytes([10; 16]))
+        };
+        assert_eq!(tree.state().focus().unwrap().data().author_id(), Some(expected.as_str()));
+    }
+}
+
 // Focus follows the Placement Tree: the palette's highlighted item, else
 // the palette; without the palette, the current workspace's tile while the
 // overview shows; then the focused View; without a focused View, the
@@ -370,4 +392,28 @@ fn a_hit_test_finds_the_row_or_tab_under_it() {
         let hit = tree.state().root().node_at_point(centre, &all).and_then(|n| n.data().author_id().map(str::to_owned));
         assert_eq!(hit.as_deref(), Some(id.as_str()), "at {centre:?}");
     }
+}
+
+#[test]
+fn a_visible_mark_takes_focus_and_loses_its_route_when_removed() {
+    use crate::records::Text;
+    let mut window = example();
+    window.palette = None;
+    let mut walk = Walk::of(&window);
+    let row = walk.records.iter_mut().find(|r| r.kind == TILE).unwrap();
+    row.kind = MARK;
+    row.state |= FOCUSED;
+    row.id.view.key = Text::borrow("4.9.0");
+    let expected = format!("{}/overview/mark/4.9.0", window.id_string());
+    let id = NodeId(node_id(expected.as_bytes()));
+    let mut model = Model::new(&window.id_string());
+    assert!(model.take(&walk.records));
+    let tree = Tree::new(model.update(), true);
+    let focus = tree.state().focus().unwrap();
+    assert_eq!(focus.data().author_id(), Some(expected.as_str()));
+    assert_eq!(focus.role(), Role::ListBoxOption);
+    assert!(matches!(model.route(id, Action::Click),Some(Route::ActivateMark {mark}) if mark.key=="4.9.0"));
+    walk.records.retain(|r| r.kind != MARK);
+    assert!(model.take(&walk.records));
+    assert_eq!(model.route(id, Action::Click), None);
 }
