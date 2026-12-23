@@ -221,6 +221,7 @@ fn dense_reference_matches_resident_table_after_edits() -> Result<(), Box<dyn st
         |mesh: &Mesh, grew: bool, rows: usize| -> Result<(), Box<dyn std::error::Error>> {
             let expected: Vec<_> = std::iter::once(mesh.panel_contacts)
                 .chain(mesh.assemblies.iter().map(|m| m.contacts))
+                .chain(mesh.surface_contacts.iter().copied())
                 .collect();
             let bytes = bytemuck::cast_slice::<_, u8>(&expected);
             assert_eq!(
@@ -268,6 +269,16 @@ fn dense_reference_matches_resident_table_after_edits() -> Result<(), Box<dyn st
     m.assemblies.remove(b).unwrap();
     // Panels at 8 through 1016 shift one slot to the left.
     check(&m, false, 1016 - 8 + 2)?;
+    // Two authored plates sharing the binding with the original assemblies.
+    let strip = crate::contact::Footprint::rect([1., 2.], [3., 4.], 5.);
+    m.contact_surface(&[strip; 21]);
+    m.contact_surface(&[strip]);
+    check(&m, false, 5)?;
+    check(&m, false, 0)?;
+    m.clear_contact_surfaces();
+    check(&m, false, 0)?;
+    m.contact_surface(&[strip]);
+    check(&m, false, 1)?;
     Ok(())
 }
 

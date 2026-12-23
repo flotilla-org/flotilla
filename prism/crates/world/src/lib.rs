@@ -1,5 +1,7 @@
 //! Camera-independent scene extraction. Metres, +Y up, +Z down the course.
 use glam::Vec3;
+#[cfg(feature = "equipment")]
+pub mod contact;
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Vertex {
@@ -209,6 +211,10 @@ pub struct Mesh {
     pub posed_vertices: std::ops::Range<usize>,
     pub placements: Vec<[f32; 3]>,
     pub panel_contacts: PanelContacts,
+    #[cfg(feature = "equipment")]
+    surface_contacts: Vec<PanelContacts>,
+    #[cfg(feature = "equipment")]
+    material_generation: contact::MaterialGeneration,
     /// XZ centre, front radius and radiance of each travelling light.
     pub rings: [[f32; 4]; 4],
     /// Alternate stations for one instrument. Draw only the placement closest
@@ -359,18 +365,12 @@ impl Mesh {
     fn expand(&mut self, part: Rigid) {
         let base = self.vertices.len() as u32;
         self.vertices.extend(part.source.vertices.iter().map(|a| {
-            let p = part.axes * Vec3::from_slice(&a.position);
-            let n = part.axes * Vec3::from_slice(&a.normal);
-            #[cfg(feature = "coupe")]
-            let (p, n) = if a.position[3] == tyre::RUBBER {
-                let (mut p, mut n) = (p, n);
-                tyre::flatten(&mut p, &mut n, part.axes.x_axis, a.position[0]);
-                (p, n)
-            } else {
-                (p, n)
-            };
+            let mut p = part.axes * Vec3::from_slice(&a.position);
+            let mut n = part.axes * Vec3::from_slice(&a.normal);
+            let (shape, material) = deformation::Deformation::decode(a.position[3]);
+            shape.apply(&mut p, &mut n, part.axes.x_axis, a.position[0]);
             let p = part.origin + p;
-            let kind = a.position[3] + if part.world_space { 32. } else { 0. };
+            let kind = material + if part.world_space { 32. } else { 0. };
             Vertex {
                 position: p.extend(kind).to_array(),
                 normal: n.extend(a.normal[3]).to_array(),
@@ -417,7 +417,7 @@ pub struct Camera {
 #[cfg(any(feature = "coupe", feature = "boats"))]
 #[path = "performance/geometry/mod.rs"]
 mod geometry;
-#[cfg(feature = "coupe")]
+mod deformation;
 mod tyre;
 #[cfg(feature = "coupe")]
 pub use geometry::coupe::{Coupe, CoupePose};
@@ -484,16 +484,16 @@ mod optics;
 mod rail;
 pub use livery::{Grade, Livery, Panel};
 mod options;
-pub use options::{GeometryPolicy, MeterScope, RendererOptions};
-pub use render::DepthPolicy;
+pub use options::{GeometryPolicy, MeterScope, RendererOptions, RendererStartup};
+pub use render::{DepthPolicy, SurfaceRequirements};
 mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;
 pub use rail::{Course, Matter, ShellAnchor, TILE_BYTES};
-pub use render::{Aperture, Composition, Effect, PipelineWarmup, Renderer, ViewFinish, ViewRole};
+pub use render::{Aperture, AssemblyPool, Composition, Effect, PipelineWarmup, Renderer, SceneUpdate, ViewFinish, ViewRole};
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Sun {
     pub bend: Bend,
     pub shaft: [f32; 4],

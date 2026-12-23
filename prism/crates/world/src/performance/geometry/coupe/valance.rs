@@ -1,8 +1,8 @@
 use super::*;
 
-const GRAPHITE: Finish = Finish(v(0.062, 0.073, 0.103), 0.26, 0.);
-const BRONZE: Finish = Finish(v(0.49, 0.28, 0.12), 0.29, 0.);
-const TITANIUM: Finish = Finish(v(0.14, 0.22, 0.48), 0.17, 0.);
+const GRAPHITE: Finish = Shading::Plain.finish(v(0.062, 0.073, 0.103), 0.26, 0.);
+const BRONZE: Finish = Shading::Plain.finish(v(0.49, 0.28, 0.12), 0.29, 0.);
+const TITANIUM: Finish = Shading::Plain.finish(v(0.14, 0.22, 0.48), 0.17, 0.);
 
 pub(super) fn exhaust(m: &mut Model, p: Vec3, i: usize) {
     // Staggered double-wall outlets. The rolled lip curls into a second

@@ -1,10 +1,19 @@
-struct Receiver {
-    float4 sliders[5];
-    float4 dials[4];
-    float4 banks[2];
-    float4 padExtent;
+// Rows of 12 float4s for legacy receivers, then local contact surfaces.
+// equipmentFinish.w is the number of legacy rows, including the world.
+[[vk::binding(5,0)]] StructuredBuffer<float4> contactWords;
+
+float panelContact(float handle,float2 p) {
+    uint base=uint(round(frame.equipmentFinish.w))*12u+uint(round(-handle))-1u;
+    uint count=uint(contactWords[base].x);
+    float shade=0.;
+    for(uint i=0;i<count;i++) {
+        let bounds=contactWords[base+1u+2u*i];
+        let edge=max(abs(p-bounds.xy)-bounds.zw,0.);
+        let height=contactWords[base+2u+2u*i].x;
+        shade=max(shade,.61*exp2(-dot(edge,edge)/max(1.,height*height*.35)));
+    }
+    return 1.-shade;
 }
-[[vk::binding(5,0)]] StructuredBuffer<Receiver> receivers;
 
 // Approximate the loss of incident light near a raised control. Distances
 // are measured on the panel, independent of the rendered camera and scale.
@@ -14,7 +23,7 @@ float deckContact(uint receiver,float2 p,float3 r) {
     let ray=r.xz/max(.25,r.y);
     let invLength=1./max(.0001,dot(ray,ray));
     [unroll] for(int i=0;i<5;i++) {
-        let cap=receivers[receiver].sliders[i];
+        let cap=contactWords[receiver*12u+uint(i)];
         let q=p-cap.xy;
         if(cap.z>0. && all(abs(q)<cap.zw+50.)) {
             let edge=max(abs(q)-cap.zw,0.);
@@ -24,7 +33,7 @@ float deckContact(uint receiver,float2 p,float3 r) {
         }
     }
     [unroll] for(int j=0;j<4;j++) {
-        let dial=receivers[receiver].dials[j];
+        let dial=contactWords[receiver*12u+uint(5+j)];
         let d=max(0.,length(p-dial.xy)-dial.z);
         if(dial.w>0.) shade=max(shade,.35*exp2(-d*8./dial.w));
     }
@@ -34,9 +43,9 @@ float deckContact(uint receiver,float2 p,float3 r) {
 float bankContact(uint receiver,float2 p) {
     float shade=0.;
     [unroll] for(int i=0;i<2;i++) {
-        let grid=receivers[receiver].banks[i];
+        let grid=contactWords[receiver*12u+uint(9+i)];
         if(all(abs(grid.zw)>0.)) {
-            let extent=i==0 ? receivers[receiver].padExtent.xy : receivers[receiver].padExtent.zw;
+            let extent=i==0 ? contactWords[receiver*12u+uint(11)].xy : contactWords[receiver*12u+uint(11)].zw;
             let q=p-grid.xy;
             let nearest=clamp(round(q/grid.zw),0.,3.)*grid.zw;
             let edge=max(abs(q-nearest)-extent,0.);
@@ -56,7 +65,10 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
         let p=s.paint.xyz;
         let finishId=s.paint.w;
         let receiver=uint(round(s.station.x));
-        let occlusion=finishId<.5 ? deckContact(receiver,p.xz,r) : finishId<1.5 ? bankContact(receiver,p.xz) : 1.;
+        float occlusion=1.;
+        if(finishId < -.5) occlusion=panelContact(finishId,p.xz);
+        else if(finishId < .5) occlusion=deckContact(receiver,p.xz,r);
+        else if(finishId < 1.5) occlusion=bankContact(receiver,p.xz);
         if(finishId>1.5) {
             let up=saturate(s.normal.y);
             let diffuse=finishId>3.5 ? float3(.36,.40,.44) :
@@ -131,8 +143,14 @@ float3 equipment(Surface s,float3 r,float shadow,out float4 response) {
     let fill=pow(saturate(dot(r,normalize(float3(.6,.6,-.9)))),14.);
     let strip=pow(abs(dot(r,normalize(float3(.87,.0,.5)))),10./s.normal.w);
     let env=.105+key+1.4*rim+.6*fill+1.8*strip;
-    let material=metallicWorkflow(s.paint.rgb,metal);
+    // Indexed finishes share the contact buffer's local address space.
+    float4 pigment=s.paint;
+    if(all(pigment.rgb < -.5)) {
+        uint word=uint(round(frame.equipmentFinish.w))*12u+uint(round(pigment.w));
+        pigment=contactWords[word];
+    }
+    let material=metallicWorkflow(pigment.rgb,metal);
     let diffuse=material.diffuse*(.32+.62*saturate(s.normal.y));
     response=float4(material.diffuse,max(.04,s.normal.w*.23));
-    return light*(diffuse+material.f0*env)+s.paint.rgb*s.paint.w;
+    return light*(diffuse+material.f0*env)+pigment.rgb*pigment.w;
 }

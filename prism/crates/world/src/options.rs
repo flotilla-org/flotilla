@@ -50,3 +50,13 @@ pub struct RendererOptions {
     /// None keeps the stock 512 Ki-index limit. Zero disables retention.
     pub topology_limit: Option<usize>,
 }
+
+/// Construction choices are independent of the retained render policy.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct RendererStartup {
+    pub options: RendererOptions,
+    /// Build independent output passes on one additional native thread.
+    pub parallel: bool,
+    /// Record CPU construction times for modules and passes.
+    pub trace: bool,
+}
