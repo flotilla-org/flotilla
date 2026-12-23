@@ -117,7 +117,7 @@ fn notes() -> FakeTable {
     let rows = [
         ("coder", "convoy:a", "convoy:a/role:co%2Fder"),
         ("tester", "convoy:a", "convoy:a/role:tester"),
-        ("again", "convoy:c", "convoy:c/role:tester"),
+        ("again", "convoy:c", "convoy:c/vessel:v/role:tester"),
         ("elsewhere", "convoy:a", "convoy:ab/role:tester"),
         ("loose", "convoy:a", "convoy:a"),
     ]

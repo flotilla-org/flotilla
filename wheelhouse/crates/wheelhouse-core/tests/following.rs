@@ -77,6 +77,9 @@ fn the_panel_shows_the_best_of_what_is_selected(tc: TestCase) {
 fn a_conversation_is_shown_before_what_an_item_opens_on() {
     let (mut sidebar, panel) = session();
     let facts = [
+        ("workspace.primary.state", text("ready")),
+        ("workspace.primary.target", text("c#1")),
+        ("action.primary.recipe", text("attach c")),
         ("layout.version", text("1")),
         ("layout.slots", list(&["terminal", "conversation"])),
         ("layout.slot.terminal.state", text("ready")),
