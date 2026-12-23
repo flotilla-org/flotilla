@@ -500,6 +500,9 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     rechecked_after_flight: BTreeSet<String>,
     /// The resources looked at again on [`LOCAL_RETRY_BACKOFF`] after a failure that named no time.
     requeued: BTreeMap<String, Requeued>,
+    /// The resources whose judging read was refused for a record this build cannot decode, each with
+    /// what it was looked at for: that record's next entry looks at it again.
+    refused: BTreeMap<String, Trigger>,
     /// Each resource's failed reads in a row, and its failed observations in a row.
     read_failures: BTreeMap<String, u32>,
     flight_failures: BTreeMap<String, u32>,
@@ -589,6 +592,7 @@ where
                 stale_holdings: BTreeSet::new(),
                 rechecked_after_flight: BTreeSet::new(),
                 requeued: BTreeMap::new(),
+                refused: BTreeMap::new(),
                 read_failures: BTreeMap::new(),
                 flight_failures: BTreeMap::new(),
                 release_wakes: BTreeMap::new(),
@@ -746,6 +750,7 @@ where
             match self.records.get(&name) {
                 Ok(Some(resource)) if resource.state().live() => {
                     self.read_failures.remove(&name);
+                    let trigger = self.refused.remove(&name).map_or(trigger, |refused| refused.max(trigger));
                     held.push((name, trigger, resource))
                 }
                 Ok(_) => self.forget(runner, &name),
@@ -785,7 +790,6 @@ where
             let mut found = match found {
                 Ok(found) => found,
                 Err(error) => {
-                    warn!(kind = K::NAME, name, %error, "controller read failed");
                     self.read_refused(runner, &name, trigger, resource.spec(), error);
                     continue;
                 }
@@ -1057,7 +1061,6 @@ where
             }
             // Observed again: the finding is found again.
             Err(error) => {
-                warn!(kind = K::NAME, name, %error, "holder read failed; the finding is not recorded");
                 self.read_refused(runner, name, Trigger::Start, request, error);
                 false
             }
@@ -1153,14 +1156,22 @@ where
     }
 
     /// What `name` is judged by could not be read. One refused for a record this build cannot decode
-    /// follows that record too: it is looked at again when an entry makes it readable or deletes it,
-    /// which may come long after the backoff has ended.
+    /// is looked at again when an entry makes that record readable or deletes it, and not on time;
+    /// any other, or one of a kind not followed here, on the backoff.
     fn read_refused(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, request: &K::Request, error: ReadError) {
-        if let Some(unreadable) = error.unreadable {
+        if let Some(unreadable) = error.unreadable.clone() {
+            let followed = unreadable.kind == self.records.code() || self.actuator.followed().contains(&unreadable.kind);
             let mut depends = self.actuator.dependencies(request);
             depends.push(unreadable);
             runner.link(name, depends);
+            if followed {
+                debug!(kind = K::NAME, name, %error, "waits for a record this build cannot read");
+                let refused = self.refused.entry(name.to_owned()).or_insert(trigger);
+                *refused = trigger.max(*refused);
+                return;
+            }
         }
+        warn!(kind = K::NAME, name, %error, "controller read failed");
         self.read_failed(runner, name, trigger);
     }
 
@@ -1199,6 +1210,7 @@ where
 
     fn forget(&mut self, runner: &mut Runner<Done>, name: &str) {
         self.requeued.remove(name);
+        self.refused.remove(name);
         self.read_failures.remove(name);
         self.flight_failures.remove(name);
         self.usable.remove(name);

@@ -41,12 +41,13 @@ use flotilla_resources::{
     host_records::HostRecords,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
+    unreadable::refused_by,
     Host, Resource, ResourceError,
 };
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
 use futures::{stream::BoxStream, StreamExt};
 use tokio::sync::broadcast::error::RecvError;
-use tracing::{info_span, warn, Instrument};
+use tracing::{debug, info_span, warn, Instrument};
 
 /// What reaches the Convoy controller from outside the log.
 pub(super) enum ConvoyWake {
@@ -240,6 +241,16 @@ impl ConvoyPolicy {
         );
     }
 
+    /// `name`'s pass ended: the next waiting convoy not already in flight takes the freed pass.
+    fn next(&mut self, runner: &mut Runner<Pass>, name: String) {
+        if self.again.remove(&name) {
+            self.waiting.insert(name);
+        }
+        if let Some(next) = self.waiting.iter().find(|waiting| !runner.flying(waiting.as_str())).cloned() {
+            self.wake(runner, [next]);
+        }
+    }
+
     /// Passes each of `names` now, once its running pass ends, or when a pass is free.
     fn wake(&mut self, runner: &mut Runner<Pass>, names: impl IntoIterator<Item = String>) {
         for name in names {
@@ -335,6 +346,15 @@ impl Policy for ConvoyPolicy {
                 }
             }
             Err(error) => {
+                // One refused for an unreadable record waits for that record's next entry.
+                let kinds: Vec<KindCode> =
+                    self.reads.convoys().map(|convoys| convoys.codes()).unwrap_or_default().into_iter().chain(self.followed()).collect();
+                if let Some(unreadable) = refused_by(self.reads.as_ref(), &kinds, &error.to_string()) {
+                    debug!(convoy = %name, %error, "convoy pass waits for a record this build cannot read");
+                    self.failures.remove(&name);
+                    runner.when_record_changes(&name, unreadable);
+                    return self.next(runner, name);
+                }
                 let failures = self.failures.entry(name.clone()).or_default();
                 *failures += 1;
                 warn!(convoy = %name, failures = *failures, %error, "convoy pass failed");
@@ -342,13 +362,7 @@ impl Policy for ConvoyPolicy {
                 runner.retry_at(&name, at);
             }
         }
-        if self.again.remove(&name) {
-            self.waiting.insert(name);
-        }
-        // The next waiting convoy not already in flight takes the freed pass.
-        if let Some(next) = self.waiting.iter().find(|waiting| !runner.flying(waiting.as_str())).cloned() {
-            self.wake(runner, [next]);
-        }
+        self.next(runner, name);
     }
 
     async fn woken(&mut self, runner: &mut Runner<Pass>, wake: ConvoyWake) -> ControlFlow<()> {

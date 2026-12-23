@@ -25,7 +25,7 @@ use flotilla_schema_sqlite::stream::Service;
 use flotilla_store::{record_index_keys, ViewIndex};
 use futures::stream::BoxStream;
 
-use super::reads::{by_name, logged_since, names_at, resolvable, resolved, StoreReads};
+use super::reads::{by_name, logged_since, resolvable, resolved, StoreReads};
 use super::watch::SharedChanges;
 use crate::stored::repository::{RepositoryRecord, VerificationProvenance};
 use chrono::{DateTime, Utc};
@@ -171,7 +171,9 @@ impl flotilla_resources::repository_records::RepositoryRecords for EngineReposit
 
 impl flotilla_resources::repository_records::RepositoryObservations for EngineRepositories {
     fn held_here(&self) -> Result<Vec<String>, String> {
-        Ok(names_at::<RepositoryRecord>(&self.reads.viewed()?, &self.home))
+        // One that is unreadable is observed once an entry makes it readable.
+        let here = self.reads.viewed()?.every::<RepositoryRecord>(&self.home);
+        Ok(here.found.into_iter().map(|repository| repository.name).collect())
     }
 
     fn here(&self, name: &str) -> Result<Option<Record<Repository>>, String> {

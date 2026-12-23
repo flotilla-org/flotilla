@@ -37,9 +37,10 @@ use flotilla_resources::{
         binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
         BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
-    lifecycle_reads::LifecycleReads,
+    lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     terminal_reads::{self, TerminalRead},
-    unreadable, ResourceError,
+    unreadable::{self, refused_by},
+    ResourceError,
 };
 use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange, lifecycle_reads::RecordChange};
 use flotilla_schema::Identity;
@@ -590,6 +591,17 @@ impl Policy for BindingPolicy {
                 self.failures.remove(&name);
             }
             Err(error) => {
+                // One refused for an unreadable convoy waits for that convoy's next entry.
+                let reads = self.daemon.lifecycle_reads();
+                if let Some(unreadable) = refused_by(reads.as_ref(), &record_codes(reads.as_ref(), &[RecordSet::Convoys]), &error) {
+                    tracing::debug!(convoy = %name, %error, "account binding pass waits for a record this build cannot read");
+                    self.failures.remove(&name);
+                    runner.when_record_changes(&name, unreadable);
+                    if self.again.remove(&name) {
+                        self.pass(runner, [name]);
+                    }
+                    return;
+                }
                 let failures = self.failures.entry(name.clone()).or_default();
                 *failures += 1;
                 tracing::warn!(convoy = %name, failures = *failures, %error, "account binding pass failed");

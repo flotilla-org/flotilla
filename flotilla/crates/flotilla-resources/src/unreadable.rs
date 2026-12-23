@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use chrono::{DateTime, Utc};
-use flotilla_schema::KindCode;
+use flotilla_schema::{Identity, KindCode};
 
 use crate::{
     checkout_path::checkout_path_component,
@@ -78,6 +78,14 @@ pub fn sessions_in(reads: &dyn LifecycleReads, environment: Option<&str>) -> Res
     let mut held = reads.unreadable(&reads.terminals()?.codes())?;
     held.retain(|record| environment.is_none_or(|environment| record.may_hold("environment", environment)));
     Ok(held)
+}
+
+/// The unreadable record of `kinds`, at any home, that `refusal` names: a reader refused for it
+/// waits for its next entry, which alone can change the answer, and not for time.
+pub fn refused_by(reads: &dyn LifecycleReads, kinds: &[KindCode], refusal: &str) -> Option<Identity> {
+    let held = reads.unreadable(kinds).ok()?;
+    let named = held.into_iter().find(|record| refusal.contains(&record.name) && refusal.contains(&record.reason));
+    named.map(|record| Identity { kind: record.code, name: record.name, home: record.home })
 }
 
 /// Refuses, naming the first of `unreadable`, where it holds any: a decision on what is absent

@@ -120,13 +120,12 @@ impl Convoys {
 
     /// The names of the launches homed here that have not retired, from their declared index: a
     /// controller's start set. An ended launch is among them, as its submitted change requests
-    /// still resolve, and nothing else wakes it once a restart has lost what it reads; so is one
-    /// that is unreadable, whose own pass is refused.
+    /// still resolve, and nothing else wakes it once a restart has lost what it reads. One that is
+    /// unreadable is not: the entry that makes it readable wakes its controllers.
     pub fn unretired_launches(&self) -> Result<Vec<String>, String> {
         let unretired = self.views()?.select_at::<_, Resource<Convoy>>(&ConvoySpec::unretired(), &self.home_name);
         let unretired = unretired.map_err(|error| format!("convoys: {error}"))?;
-        let unreadable = unretired.unreadable.iter().map(|convoy| convoy.identity.name.clone());
-        Ok(unretired.found.into_iter().map(|convoy| convoy.name).chain(unreadable).collect())
+        Ok(unretired.found.into_iter().map(|convoy| convoy.name).collect())
     }
 
     /// The launch named `name` (`<of>#<n>`) homed here, whether or not it is the newest.

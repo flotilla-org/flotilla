@@ -165,6 +165,26 @@ async fn a_home_starts_over_a_record_of_its_own_it_cannot_read() {
     costs_that_record_alone(&daemon, &elder, &other, "next").await;
 }
 
+// Behaviour (#5339): what waits on a record that does not read waits for its next entry, not for
+// time: ten minutes on, no controller has tried it again and failed.
+#[tokio::test(start_paused = true)]
+async fn no_controller_tries_an_unreadable_record_again_on_time() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _captured = tracing::dispatcher::set_default(&dispatch);
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let elder = started(&daemon, "elder").await;
+    let stopped = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await;
+    let daemon = stopped.start().await;
+    assert_eq!(listed(&daemon, &elder).await, Some(false));
+    // Each change at the start is judged once; from then on only time passes.
+    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    let before = logs.lines().len();
+    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    let of = elder.split('#').next().expect("the convoy's name");
+    let tried: Vec<_> = logs.lines().into_iter().skip(before).filter(|line| line.contains(of)).collect();
+    assert!(tried.is_empty(), "{tried:#?}");
+}
+
 // Behaviour (#5339 tests 2 and 3): the same record arriving from another home costs that record,
 // as it arrives and after a restart; a later entry there that this build can read, or that deletes
 // it, clears it here without a restart.

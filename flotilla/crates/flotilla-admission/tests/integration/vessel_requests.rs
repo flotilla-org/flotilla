@@ -155,6 +155,8 @@ async fn an_unplaced_local_work_runs_here_until_its_convoy_ends() {
 struct HeldWorks {
     works: std::sync::Mutex<Vec<WorkNeedingVessel>>,
     standing: std::sync::Mutex<BTreeMap<(String, String), ConvoyStanding>>,
+    /// The convoy that does not read.
+    unreadable: std::sync::Mutex<Option<String>>,
 }
 
 #[async_trait::async_trait]
@@ -168,6 +170,9 @@ impl ConvoyWorks for HeldWorks {
     }
 
     async fn convoy(&self, convoy: &str, convoy_home: &str) -> Result<Option<ConvoyWorksRead>, String> {
+        if self.unreadable.lock().expect("unreadable").as_deref() == Some(convoy) {
+            return Err(format!("convoy `{convoy}` does not read"));
+        }
         let standing = self.standing(convoy, convoy_home).await?;
         let works = self.works.lock().expect("works");
         let needing = works.iter().filter(|work| work.convoy == convoy && work.convoy_home == convoy_home).cloned().collect();
@@ -233,7 +238,7 @@ async fn the_requester_follows_its_convoys_through_the_port() {
     assert!(pass.released.is_empty(), "{pass:?}");
     held.standing.lock().expect("standing").insert(("gone#1".into(), "kiwi".into()), ConvoyStanding::Ended);
     let gone = BTreeSet::from([("gone#1".to_owned(), "kiwi".to_owned())]);
-    let pass = requests.sync_convoys(&gone, flotilla_resources::clock::now()).await.expect("released");
+    let pass = requests.sync_convoys(&gone, flotilla_resources::clock::now()).await;
     assert_eq!(pass.released, vec![requested[1].clone()]);
     assert_eq!(vessels.vessels.get(&requested[0], None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
@@ -258,7 +263,7 @@ async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
     }
     let requests = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
     let both = BTreeSet::from([(convoy.clone(), "kiwi".to_owned()), ("gone#1".to_owned(), "kiwi".to_owned())]);
-    let requested = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass").requested;
+    let requested = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.requested;
     assert_eq!(requested.len(), 2);
     let launch_of = |convoy: &str| {
         requested
@@ -267,7 +272,7 @@ async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
             .expect("its launch")
     };
     let (own, gone) = (launch_of(&convoy).clone(), launch_of("gone#1").clone());
-    assert!(requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("again").requested.is_empty());
+    assert!(requests.sync_convoys(&both, flotilla_resources::clock::now()).await.requested.is_empty());
     let checkout = vessels.checkouts.put_ready(
         "checkout",
         &flotilla_resources::CheckoutSpec::Worktree(flotilla_resources::CheckoutWorktreeSpec {
@@ -283,17 +288,37 @@ async fn a_pass_over_named_convoys_follows_them_as_a_full_pass_does() {
 
     held.works.lock().expect("works").clear();
     held.standing.lock().expect("standing").remove(&("gone#1".to_owned(), "kiwi".to_owned()));
-    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await;
     assert!(pass.released.is_empty(), "{pass:?}");
     assert_eq!(vessels.vessels.get(&gone, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
     held.standing.lock().expect("standing").insert((convoy.clone(), "kiwi".into()), ConvoyStanding::Ended);
-    let waiting = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("waiting");
+    let waiting = requests.sync_convoys(&both, flotilla_resources::clock::now()).await;
     assert!(waiting.released.is_empty());
     assert_eq!(waiting.waiting, BTreeSet::from([(convoy.clone(), "kiwi".to_owned())]));
     vessels.checkouts.finish(&checkout, flotilla_provisioning_testkit::Ending::Released);
-    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await.expect("released");
+    let pass = requests.sync_convoys(&both, flotilla_resources::clock::now()).await;
     assert_eq!(pass.released, vec![own]);
+}
+
+// Behaviour (#5339): a convoy that does not read costs a pass over several that convoy alone: the
+// others' launches are requested, and it is named as refused.
+#[tokio::test(start_paused = true)]
+async fn a_convoy_that_does_not_read_costs_the_others_of_its_pass_nothing() {
+    let vessels = VesselsFixture::at("home");
+    let held = Arc::new(HeldWorks::default());
+    *held.works.lock().expect("works") = vec![placed("a#1"), placed("broken#1"), placed("c#1")];
+    *held.unreadable.lock().expect("unreadable") = Some("broken#1".into());
+    let key = |convoy: &str| (convoy.to_owned(), "kiwi".to_owned());
+    let every = BTreeSet::from(["a#1", "broken#1", "c#1"].map(key));
+    for convoy in &every {
+        held.standing.lock().expect("standing").insert(convoy.clone(), ConvoyStanding::Live);
+    }
+    let requests = VesselRequests::new(held.clone(), Arc::clone(&vessels.reads), CanonicalHostId::resolved("home-host"), []);
+    let pass = requests.sync_convoys(&every, flotilla_resources::clock::now()).await;
+    let convoys = pass.requested.iter().map(|launch| vessels.vessels.get(launch, None).expect("read").expect("launch").convoy);
+    assert_eq!(convoys.collect::<BTreeSet<_>>(), BTreeSet::from(["a#1".to_owned(), "c#1".to_owned()]));
+    assert_eq!(pass.refused.into_keys().collect::<Vec<_>>(), [key("broken#1")]);
 }
 
 // Behaviour (#3108 load run d3): the pass a convoy's change runs reads that convoy's launches by
@@ -312,7 +337,7 @@ async fn a_convoy_pass_reads_as_much_with_twenty_convoys_as_with_two() {
         assert_eq!(requests.sync_once(flotilla_resources::clock::now()).await.expect("first pass").requested.len(), convoys);
         let one = BTreeSet::from([("c0#1".to_owned(), "kiwi".to_owned())]);
         let (pass, reads) = measure(requests.sync_convoys(&one, flotilla_resources::clock::now())).await;
-        assert!(pass.expect("pass").requested.is_empty(), "c0's launch is live");
+        assert!(pass.requested.is_empty(), "c0's launch is live");
         reads.get("Vessel").copied().unwrap_or_default()
     }
     let (two, twenty) = (cost(2).await, cost(20).await);
@@ -346,13 +371,13 @@ async fn a_convoy_not_read_here_keeps_its_launches_until_its_end_is() {
 
     let missing = EngineHome::open("feta");
     let key = BTreeSet::from([(convoy.clone(), "kiwi".to_owned())]);
-    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await;
     assert!(pass.released.is_empty(), "{pass:?}");
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::InProgress);
 
     flotilla_engine_convoys_testkit::land(&kiwi.convoys.path(), &kiwi.convoy(&convoy).await).await;
     kiwi.replicate_to(&missing);
-    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await.expect("pass");
+    let pass = requests(&missing).sync_convoys(&key, flotilla_resources::clock::now()).await;
     assert_eq!(pass.released, vec![launch.clone()]);
     assert_eq!(vessels.vessels.get(&launch, None).expect("read").expect("launch").reading, LifecycleReading::Released);
 }
