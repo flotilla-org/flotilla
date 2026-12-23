@@ -319,7 +319,8 @@ impl Judge<'_> {
             _ if !to_person => "message",
             _ if undelivered => "fault",
             Expectation::Outcome { .. } => "approval",
-            // The turn rules tell a person of nothing but turns held until they rule on them.
+            _ if spec.subject().is_some_and(|subject| subject.address.kind() == AddressKind::Session) => "fault",
+            // The turn rules tell a person of nothing else but turns held until they rule on them.
             Expectation::Nothing if role == Some(TURN_RULES.name) => "approval",
             Expectation::Nothing if role.is_some() => "fault",
             Expectation::Nothing => "message",

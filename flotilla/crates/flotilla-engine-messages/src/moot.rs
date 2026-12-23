@@ -59,8 +59,7 @@ impl Tells {
         let subject = spec.subject().map(|reference| &reference.address);
         if let Some(receiver) = flotilla_inbox::undelivered_to(name, spec) {
             let while_running = convoy_of(&receiver);
-            let same = (!flotilla_inbox::tells_unconfirmed(name)).then(|| (receiver, spec.inbox.clone()));
-            return Some(Self { while_running, same, replaced: true, stall: None });
+            return Some(Self { while_running, same: Some((receiver, spec.inbox.clone())), replaced: true, stall: None });
         }
         let convoy = subject.and_then(convoy_of).or_else(|| spec.references.iter().find_map(|reference| convoy_of(&reference.address)));
         // Shim `stall-escalation-message`: a stall an earlier build sent a person as its seat's own

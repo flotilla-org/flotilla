@@ -39,6 +39,9 @@ pub enum Cause {
     AccountLimit { role: Read },
     /// A convoy failed with its vessel.
     VesselFailed { vessel: Read },
+    /// A crew session ended, or its daemon restarted, with messages it could not confirm. What it is
+    /// about is where the store holds which session each was typed into.
+    Unconfirmed { session: Read, messages: Vec<Read> },
 }
 
 impl Cause {
@@ -48,7 +51,7 @@ impl Cause {
             Cause::Hold { .. } | Cause::Drift { .. } | Cause::Refused { .. } => STANDING,
             Cause::ReclaimRefused { .. } => TEARDOWN,
             Cause::CredentialRefresh { .. } | Cause::AccountLimit { .. } => CAPABILITIES,
-            Cause::DeliveryHeld { .. } => TURN_RULES,
+            Cause::DeliveryHeld { .. } | Cause::Unconfirmed { .. } => TURN_RULES,
             Cause::Stalled { .. } | Cause::VesselFailed { .. } => STALL_JUDGE,
         }
     }
@@ -60,13 +63,15 @@ impl Cause {
             Cause::Drift { role, .. } | Cause::Refused { role } => role,
             Cause::CredentialRefresh { vessel } | Cause::VesselFailed { vessel } => vessel,
             Cause::DeliveryHeld { role } | Cause::AccountLimit { role } => role,
+            Cause::Unconfirmed { session, .. } => session,
         }
     }
 
-    fn context(&self) -> Option<&Read> {
+    fn context(&self) -> &[Read] {
         match self {
-            Cause::Drift { convoy, .. } => Some(convoy),
-            _ => None,
+            Cause::Drift { convoy, .. } => std::slice::from_ref(convoy),
+            Cause::Unconfirmed { messages, .. } => messages,
+            _ => &[],
         }
     }
 }
@@ -90,7 +95,7 @@ impl Attention {
             Ok(MessageReference { address: read.address.clone(), revision: read.revision.as_str().into(), subject })
         };
         let mut references = vec![reference(self.cause.subject(), true)?];
-        if let Some(context) = self.cause.context() {
+        for context in self.cause.context() {
             references.push(reference(context, false)?);
         }
         Ok(MessageSpec {
