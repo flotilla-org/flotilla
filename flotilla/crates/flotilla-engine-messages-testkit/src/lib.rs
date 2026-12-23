@@ -9,7 +9,7 @@ use flotilla_engine_messages::{
     records::MessageRecords,
     roles::FleetRoles,
     sweep::{OpenMessages, SweepReport},
-    MessagePrimitives,
+    MessagePrimitives, Taker,
 };
 use flotilla_inbox::InboxBackend;
 use flotilla_messaging::{EngineMessages, Intent};
@@ -21,7 +21,10 @@ use flotilla_resources::{
 };
 use flotilla_schema::{Address, Timestamp};
 use flotilla_schema_sqlite::stream::Service;
-use flotilla_state_machines::{machines::message::Deliver, Transport};
+use flotilla_state_machines::{
+    machines::message::{Deliver, Message},
+    Resource, Transport,
+};
 use flotilla_store::kind_ports::ApplyMeta;
 
 /// One home's engine Message path; the decided store lives as long as this value.
@@ -38,6 +41,21 @@ pub struct EngineMessagesHome {
 /// One message sweep of `primitives` as of now, as the daemon's delivery pass runs it.
 pub async fn sweep(primitives: &MessagePrimitives, namespace: &str, open: &mut OpenMessages) -> Result<SweepReport, String> {
     primitives.sweep(namespace, Timestamp::from_datetime(&flotilla_resources::clock::now()), open).await
+}
+
+/// The messages pending in the person roles' inboxes.
+pub async fn person_messages(primitives: &MessagePrimitives, namespace: &str) -> Vec<Resource<Message>> {
+    let mut pending = Vec::new();
+    for inbox in primitives.person_inboxes(namespace).await.expect("person inboxes") {
+        pending.extend(primitives.pending_in(&inbox).expect("pending").into_iter().map(|(_, message)| message));
+    }
+    pending
+}
+
+/// The person acknowledges `message`.
+pub async fn acknowledge(primitives: &MessagePrimitives, namespace: &str, message: &Resource<Message>) {
+    let address: Address = message.name().parse().expect("message address");
+    primitives.acknowledge_as(namespace, &address, &Taker::Person).await.expect("acknowledge");
 }
 
 impl EngineMessagesHome {

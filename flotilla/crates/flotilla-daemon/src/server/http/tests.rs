@@ -1030,16 +1030,17 @@ async fn designate_fleet(daemon: &Incarnation, fleet: &str) {
         .expect("designation");
 }
 
-// The root document names the build and links only what the daemon serves: the `verbs` table and
+// The root document names the build and the person a user acts as, and links only what the daemon serves: the `verbs` table and
 // its route (#4197), no presentations table, no commands without a command router.
 #[tokio::test]
 async fn root_document_links_only_what_is_served() {
     let daemon = Incarnation::new();
-    for caller in [CallerAuth::Socket(None), environment(), CallerAuth::Bearer] {
+    for (caller, person) in [(CallerAuth::Socket(None), Some("operator")), (environment(), None), (CallerAuth::Bearer, Some("operator"))] {
         let reply = daemon.call(caller, get("/")).await;
         assert_eq!(reply.status, StatusCode::OK);
         assert_eq!(reply.headers[header::CONTENT_TYPE], "application/vnd.flotilla.root+json");
         let root = reply.json();
+        assert_eq!(root["person"].as_str(), person, "who a caller acts as");
         assert_eq!(root["build_id"], flotilla_daemon_api::build_info::build_id());
         assert_eq!(root["versions"], serde_json::to_value(flotilla_protocol::versions::all()).expect("ranges"));
         assert_eq!(rels(&root), ["tables", "verbs", "verb"]);

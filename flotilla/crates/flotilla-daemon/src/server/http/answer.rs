@@ -19,8 +19,11 @@ use axum::{
 };
 use flotilla_address::Kind;
 use flotilla_core::in_process::{InProcessDaemon, RecentTurns};
-use flotilla_protocol::{Command, CommandAction, CommandValue};
-use flotilla_state_machines::machines::message::{Expectation, MessageBody};
+use flotilla_engine_messages::{
+    inbox_view::{spoken_for, waiting_at},
+    PERSON,
+};
+use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem};
 
 use super::{auth::command_caller, CallerAuth, RouterState};
 
@@ -43,28 +46,17 @@ struct Question {
     body: String,
 }
 
-/// The Message at `address` while it waits in a person's inbox; `None` once it waits no more.
+/// The Message at `address` while it waits on the person; `None` once it waits no more.
 async fn question(daemon: &InProcessDaemon, address: &str) -> Result<Option<Question>, String> {
-    let namespace = daemon.provisioning_namespace().await;
-    let waiting = daemon.message_primitives().person_messages(&namespace).await?;
-    Ok(waiting.into_iter().find(|(_, message)| message.name() == address).map(|(_, message)| {
-        let spec = message.spec();
-        let sender = flotilla_engine_messages::attention::spoken_for(spec);
-        Question {
-            address: address.to_owned(),
-            record: flotilla_engine_messages::view::record_name(message.name()).unwrap_or_else(|| message.name().to_owned()),
-            sender: sender.to_string(),
-            seat: sender.get(Kind::Convoy).zip(sender.get(Kind::Role)).map(|(convoy, role)| (convoy.to_owned(), role.to_owned())),
-            expects: match &spec.expectation {
-                Expectation::Nothing => "nothing".into(),
-                Expectation::Reply => "a reply".into(),
-                Expectation::Outcome { condition } => format!("the outcome {condition}"),
-            },
-            body: match spec.body.value() {
-                MessageBody::Text(text) => text.clone(),
-                MessageBody::Request(request) => format!("{request:?}"),
-            },
-        }
+    let Some(row) = waiting_at(daemon.inbox_table()?.as_ref(), address, PERSON).await? else { return Ok(None) };
+    let Some((sender, item)) = spoken_for(&row).zip(PersonInboxItem::of_row(&row)) else { return Ok(None) };
+    Ok(Some(Question {
+        address: address.to_owned(),
+        record: item.message,
+        sender: sender.to_string(),
+        seat: sender.get(Kind::Convoy).zip(sender.get(Kind::Role)).map(|(convoy, role)| (convoy.to_owned(), role.to_owned())),
+        expects: item.expects,
+        body: item.body,
     }))
 }
 

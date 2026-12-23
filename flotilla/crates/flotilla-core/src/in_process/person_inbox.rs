@@ -1,25 +1,26 @@
-//! The person consumer's inbox through the CLI (#3938): the messages waiting
-//! in every person role's inbox, and the acknowledgement or answer that is a
-//! person's receipt. Listing a message writes nothing.
-//!
 //! The message verbs (#5002) send, acknowledge and answer as their caller: a
 //! person as the person consumer, from the role they hold, and a crew as its
 //! own session, from its own seat or the inbox the message was addressed to.
 
-use flotilla_address::Address;
+use std::sync::Arc;
+
+use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_crew::children::{ChildQuestion, QuestionMessages};
 use flotilla_crew::{crew_ops::MessageAttribution, verbs::MessageSend};
 use flotilla_daemon_api::action_events::ActionEvents;
-use flotilla_engine_messages::Taker;
+use flotilla_engine_messages::{
+    inbox_view::{waiting_on, INBOX},
+    Taker, PERSON,
+};
 use flotilla_messaging::{Intent, IntentReference};
 use flotilla_protocol::CommandCaller;
 use flotilla_protocol::{Command, CommandAction, CommandValue, PersonInboxItem, PersonInboxResponse};
 use flotilla_resources::{attentions::Attentions, Convoy, MessageRelation, ResourceObject};
-use flotilla_state_machines::machines::message::{Expectation, MessageBody};
+use flotilla_state_machines::machines::message::MessageBody;
 use flotilla_state_machines::{machines::message::Message, Resource};
+use flotilla_store::keyed_table::KeyedTable;
 
 use super::InProcessDaemon;
-use flotilla_engine_messages::view::record_name;
 
 impl InProcessDaemon {
     pub(super) async fn execute_action_person(&self, id: u64, command: &Command) -> Result<u64, String> {
@@ -30,62 +31,53 @@ impl InProcessDaemon {
         Ok(id)
     }
 
+    /// The command route's inbox, for a client of another host's daemon: the `inbox` table's rows
+    /// and the message verbs' own operations.
     async fn person_action(&self, action: &CommandAction) -> Result<CommandValue, String> {
-        let primitives = self.message_primitives();
         let namespace = match action {
-            CommandAction::PersonInbox { namespace }
-            | CommandAction::PersonAcknowledge { namespace, .. }
-            | CommandAction::PersonAnswer { namespace, .. } => match namespace {
-                Some(namespace) => namespace.clone(),
-                None => self.provisioning_namespace().await,
-            },
-            _ => return Err("a person action selected the wrong handler".into()),
+            CommandAction::PersonInbox { namespace: Some(namespace) }
+            | CommandAction::PersonAcknowledge { namespace: Some(namespace), .. }
+            | CommandAction::PersonAnswer { namespace: Some(namespace), .. } => namespace.clone(),
+            _ => self.provisioning_namespace().await,
         };
         match action {
             CommandAction::PersonInbox { .. } => {
-                let items = primitives
-                    .person_messages(&namespace)
-                    .await?
-                    .into_iter()
-                    .map(|(home, message)| {
-                        let spec = message.spec();
-                        PersonInboxItem {
-                            message: record_name(message.name()).unwrap_or_else(|| message.name().to_owned()),
-                            inbox: spec.inbox.to_string(),
-                            sender: spec.sender.to_string(),
-                            home,
-                            expects: match &spec.expectation {
-                                Expectation::Nothing => "nothing".into(),
-                                Expectation::Reply => "a reply".into(),
-                                Expectation::Outcome { condition } => format!("the outcome {condition}"),
-                            },
-                            body: match spec.body.value() {
-                                MessageBody::Text(text) => text.clone(),
-                                MessageBody::Request(request) => format!("{request:?}"),
-                            },
-                        }
-                    })
-                    .collect();
+                let rows = waiting_on(self.inbox_table()?.as_ref(), PERSON).await?;
+                let items = rows.iter().filter_map(PersonInboxItem::of_row).collect();
                 Ok(CommandValue::PersonInbox(Box::new(PersonInboxResponse { items })))
             }
             CommandAction::PersonAcknowledge { message, .. } => {
-                primitives.acknowledge(&namespace, message).await?;
+                let message = self.message_named(&namespace, message).await?;
+                self.acknowledge_in(&namespace, &message, &Taker::Person).await?;
                 Ok(CommandValue::Ok)
             }
             CommandAction::PersonAnswer { message, body, .. } => {
-                // Where the answer goes is settled before the receipt: one no one hears stays waiting.
-                let receiver = primitives.person_answer_receiver(&namespace, message).await?;
-                let original = primitives.acknowledge(&namespace, message).await?;
-                // The person answers as the role the message was addressed to.
-                let principal = primitives.person_holding(&namespace, &original.spec().inbox).await?;
-                self.reply(&namespace, &original, message, receiver, body, principal).await.map(|_| CommandValue::Ok)
+                let message = self.message_named(&namespace, message).await?;
+                self.answer_in(&namespace, &message, &Taker::Person, body).await?;
+                Ok(CommandValue::Ok)
             }
             _ => Err("a person action selected the wrong handler".into()),
         }
     }
+
+    /// The message a person names by its address, or by its record name in one of their inboxes.
+    async fn message_named(&self, namespace: &str, message: &str) -> Result<Address, String> {
+        if let Some(address) = message.parse::<Address>().ok().filter(|address| address.kind() == AddressKind::Message) {
+            return Ok(address);
+        }
+        let located = self.message_primitives().locate_for_person(namespace, message).await?;
+        let (name, _) = located.ok_or_else(|| format!("message `{message}` is in no person role's inbox"))?;
+        name.parse().map_err(|error| format!("message `{message}`: {error}"))
+    }
 }
 
 impl InProcessDaemon {
+    /// The `inbox` table this daemon serves: where what waits on anyone is read.
+    pub fn inbox_table(&self) -> Result<Arc<dyn KeyedTable>, String> {
+        let serves = |table: &Arc<dyn KeyedTable>| table.description().tables.iter().any(|table| table.name == INBOX);
+        self.keyed_tables().into_iter().find(serves).ok_or_else(|| "this daemon serves no inbox".into())
+    }
+
     /// The namespace a message verb acts in for `caller`: a crew's own, else this host's.
     async fn message_namespace(&self, caller: &CommandCaller) -> String {
         match &caller.crew {
@@ -128,7 +120,11 @@ impl InProcessDaemon {
     /// role it holds for a crew.
     pub async fn message_acknowledge(&self, caller: &CommandCaller, message: &Address) -> Result<(), String> {
         let namespace = self.message_namespace(caller).await;
-        self.message_primitives().acknowledge_as(&namespace, message, &Self::taker(caller)).await.map(drop)
+        self.acknowledge_in(&namespace, message, &Self::taker(caller)).await
+    }
+
+    async fn acknowledge_in(&self, namespace: &str, message: &Address, taker: &Taker) -> Result<(), String> {
+        self.message_primitives().acknowledge_as(namespace, message, taker).await.map(drop)
     }
 
     /// `message.answer` (#5002): `caller`'s receipt of `message`, then `text` as its reply, sent
@@ -136,19 +132,23 @@ impl InProcessDaemon {
     /// stall-judge told of (#5060). A message from any other fleet role is refused untaken. One answer per message: repeating it
     /// is a no-op, and a different one is refused. The reply's address.
     pub async fn message_answer(&self, caller: &CommandCaller, message: &Address, text: &str) -> Result<Address, String> {
+        let namespace = self.message_namespace(caller).await;
+        self.answer_in(&namespace, message, &Self::taker(caller), text).await
+    }
+
+    async fn answer_in(&self, namespace: &str, message: &Address, taker: &Taker, text: &str) -> Result<Address, String> {
         if text.trim().is_empty() {
             return Err("an answer needs text".into());
         }
-        let namespace = self.message_namespace(caller).await;
         let primitives = self.message_primitives();
         // Where the answer goes is settled before the receipt: one no one hears stays waiting.
-        let receiver = primitives.answer_receiver(&namespace, message).await?;
-        let original = primitives.acknowledge_as(&namespace, message, &Self::taker(caller)).await?;
-        let principal = match &caller.crew {
-            Some(_) => None,
-            None => primitives.person_holding(&namespace, &original.spec().inbox).await?,
+        let receiver = primitives.answer_receiver(namespace, message).await?;
+        let original = primitives.acknowledge_as(namespace, message, taker).await?;
+        let principal = match taker {
+            Taker::Crew { .. } => None,
+            Taker::Person => primitives.person_holding(namespace, &original.spec().inbox).await?,
         };
-        self.reply(&namespace, &original, message.name(), receiver, text, principal).await
+        self.reply(namespace, &original, message.name(), receiver, text, principal).await
     }
 
     /// Sends `body` as the one answer to `original`, whose record name is `message`: from the

@@ -1381,7 +1381,7 @@ mod tests {
 
     use super::*;
     use async_trait::async_trait;
-    use flotilla_engine_messages_testkit::designate_fleet;
+    use flotilla_engine_messages_testkit::{acknowledge, designate_fleet, person_messages};
     use flotilla_resources::InputMeta;
 
     // Stands in for provider-backed admission and lifecycle operations. Resource
@@ -1864,16 +1864,8 @@ mod tests {
         assert_eq!(refusal_messages().await, 1, "repeated refusals with the same hashes are one message");
 
         // A person's acknowledgement admits once more; the refusal after it tells them again.
-        let (_, waiting) = messages
-            .primitives()
-            .person_messages("test")
-            .await
-            .expect("person messages")
-            .into_iter()
-            .next()
-            .expect("the refusal waits for a person");
-        let address: flotilla_address::Address = waiting.name().parse().expect("message address");
-        messages.primitives().acknowledge("test", address.name()).await.expect("acknowledged");
+        let waiting = person_messages(messages.primitives(), "test").await;
+        acknowledge(messages.primitives(), "test", waiting.first().expect("the refusal waits for a person")).await;
         clock.advance(ChronoDuration::seconds(1));
         assert!(pass().await.is_err());
         assert_eq!(admission.prepares.load(Ordering::SeqCst), LOCAL_RETRY_LIMIT + 2);
@@ -1981,9 +1973,8 @@ mod tests {
         // The person acknowledges the hold; the role resumes, its crew relaunched in its convoy.
         // The person answers what waits for them: the hold among it.
         let messages = &admission.home().messages;
-        for (_, waiting) in messages.primitives().person_messages("test").await.expect("person messages") {
-            let address: flotilla_address::Address = waiting.name().parse().expect("message address");
-            messages.primitives().acknowledge("test", address.name()).await.expect("acknowledged");
+        for waiting in person_messages(messages.primitives(), "test").await {
+            acknowledge(messages.primitives(), "test", &waiting).await;
         }
         clock.advance(ChronoDuration::seconds(1));
         pass().await.expect("resume");

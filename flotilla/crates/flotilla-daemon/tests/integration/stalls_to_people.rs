@@ -21,7 +21,7 @@ const LADDERED: &str = "laddered";
 
 /// A fleet whose turns take a minute, so a crew that carries on works long enough to be seen at it,
 /// and the task workflow with a ladder from an absent governor to `principal:operator`.
-async fn fleet() -> TestDaemon {
+pub(crate) async fn fleet() -> TestDaemon {
     // No resync falls in a test: what ends a message is the event, not a pass over everything.
     let resync = Duration::from_secs(7 * 24 * 60 * 60);
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 60000").resync(resync).start().await;
@@ -38,7 +38,7 @@ async fn fleet() -> TestDaemon {
 }
 
 /// Starts convoy `name` on the laddered workflow, its worker running `script`: its record name.
-async fn start(fleet: &TestDaemon, name: &str, script: &str) -> String {
+pub(crate) async fn start(fleet: &TestDaemon, name: &str, script: &str) -> String {
     let mut start = catalog::dispatch(name, LADDERED, DUMMY_FULFILMENT_KIND);
     let CommandAction::ConvoyStart { intent } = &mut start else { unreachable!("a convoy start") };
     intent.instruction = Some(format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"));
@@ -69,7 +69,7 @@ async fn told(fleet: &TestDaemon, text: &str) -> PersonInboxItem {
 }
 
 /// Waits until convoy `name`'s worker is in `phase`.
-async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPhase) {
+pub(crate) async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPhase) {
     let reached = |convoy: &ResourceObject<Convoy>| {
         let worker = convoy.status.as_ref().and_then(|status| status.crew_work.get("work")?.get("worker"));
         convoy.metadata.name == name && worker.is_some_and(|worker| worker.phase == phase)
@@ -78,7 +78,7 @@ async fn worker_in(fleet: &TestDaemon, name: &str, phase: CrewWorkPhase) {
 }
 
 /// Tells convoy `name`'s stalled worker to carry on, without touching the message about it.
-async fn resume(fleet: &TestDaemon, name: &str) {
+pub(crate) async fn resume(fleet: &TestDaemon, name: &str) {
     let resumed = fleet
         .execute(CommandAction::CrewSupervise {
             namespace: Some(NAMESPACE.into()),
@@ -109,12 +109,6 @@ async fn a_crew_that_stops_three_times_is_one_message_and_none_while_it_works() 
     }
 }
 
-/// Acknowledges `item` as the person.
-async fn acknowledge(fleet: &TestDaemon, item: &PersonInboxItem) {
-    let acknowledge = CommandAction::PersonAcknowledge { namespace: Some(NAMESPACE.into()), message: item.message.clone() };
-    assert_eq!(fleet.execute(acknowledge).await, CommandValue::Ok, "{item:?}");
-}
-
 /// Waits until `count` messages wait for a person.
 async fn inbox_holds(fleet: &TestDaemon, count: usize) -> Vec<PersonInboxItem> {
     for _ in 0..600 {
@@ -125,23 +119,6 @@ async fn inbox_holds(fleet: &TestDaemon, count: usize) -> Vec<PersonInboxItem> {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
     panic!("not {count} messages wait: {:#?}", inbox(fleet).await);
-}
-
-// Behaviour: acknowledged, a stop leaves the inbox and is not told again, however long the crew
-// stays stopped; the crew's next stop is.
-#[tokio::test(start_paused = true)]
-async fn an_acknowledged_stop_is_told_again_only_at_the_next_stop() {
-    let fleet = fleet().await;
-    let convoy = start(&fleet, "acknowledged", "reporter ask=First?,Second?").await;
-    let first = told(&fleet, "First?").await;
-    acknowledge(&fleet, &first).await;
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_secs(60)).await;
-        let waiting = inbox(&fleet).await;
-        assert!(waiting.is_empty(), "the acknowledged stop is told again: {waiting:#?}");
-    }
-    resume(&fleet, &convoy).await;
-    told(&fleet, "Second?").await;
 }
 
 /// A way a convoy ends.

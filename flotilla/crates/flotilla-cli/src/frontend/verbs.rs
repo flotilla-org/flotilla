@@ -1,12 +1,15 @@
-//! Commands that are native verbs. An operator's `convoy abandon`, `convoy end` and `convoy resume
-//! --prompt` invoke `convoy.abandon`, `convoy.end` and `convoy.resume` through `POST /verbs/{name}` on this host's
-//! daemon, with a fresh invocation id; a daemon on another host keeps the command route, which it
-//! serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
+//! Commands that are native verbs. An operator's command that [`verb_for`] names is invoked through
+//! `POST /verbs/{name}` on this host's daemon, with a fresh invocation id; a daemon on another host
+//! keeps the command route, which it serves. A crew in its vessel calls every command it may run as a verb, as itself (#4967): its
 //! crew, convoy, project and artifact commands are each the verb [`crew_verbs`] names, posted
 //! with its claims, and the verb's answer is printed as the command's value.
 #[cfg(unix)]
+use flotilla_address::{Address, Kind};
+#[cfg(unix)]
 use flotilla_client::crew_verbs;
 use flotilla_client::crew_verbs::Seat;
+#[cfg(unix)]
+use flotilla_protocol::{table, PersonInboxItem, PersonInboxResponse};
 use flotilla_protocol::{
     verbs::{Invocation, Invoked, Outcome, Status},
     CommandAction, CommandValue,
@@ -100,10 +103,78 @@ pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<Str
         CommandAction::ConvoyResume { namespace: None, name, prompt, vessel, role, reopen: false, invocation: None } => {
             ("convoy.resume", name, json!({ "prompt": prompt, "vessel": vessel, "role": role }))
         }
+        CommandAction::CrewSupervise { namespace: None, convoy, vessel, role, operation, message, actor_crew_id: None } => {
+            ("convoy.supervise", convoy, json!({ "vessel": vessel, "role": role, "operation": operation, "message": message }))
+        }
+        CommandAction::ConvoyPromiseVerdict { convoy, promise, keep, reason } => {
+            let ruling = if *keep { "keep" } else { "retract" };
+            ("convoy.promise_verdict", convoy, json!({ "promise": promise, "ruling": ruling, "reason": reason }))
+        }
+        CommandAction::PersonAcknowledge { namespace: None, message } => {
+            return Some(("message.acknowledge", message.clone(), Map::new()));
+        }
+        CommandAction::PersonAnswer { namespace: None, message, body } => {
+            return Some(("message.answer", message.clone(), Map::from_iter([("text".into(), json!(body))])));
+        }
         _ => return None,
     };
     let Value::Object(params) = params else { unreachable!("parameters are an object") };
     Some((verb, convoy_address(name), params))
+}
+
+/// The messages waiting on this CLI's person, as the `inbox` table lists them.
+#[cfg(unix)]
+pub async fn person_inbox(cli: &Cli) -> Result<PersonInboxResponse, String> {
+    super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
+    inbox_at(&cli.client_paths()?.socket_path).await
+}
+
+/// The waiting rows of the `inbox` table that the daemon at `socket` serves its caller.
+#[cfg(unix)]
+async fn inbox_at(socket: &std::path::Path) -> Result<PersonInboxResponse, String> {
+    use super::daemon_http::{request_json, request_lines, Method};
+    let root = request_json(socket, Method::GET, "/", "the daemon's root document").await?;
+    let person = root["person"].as_str().ok_or("the daemon names no person for this caller")?;
+    let waiting = format!("to == {} && state == \"waiting\"", json!(person));
+    let url = reqwest::Url::parse_with_params("http://flotilla.local/tables/inbox/rows", [("where", waiting.as_str()), ("limit", "10000")])
+        .map_err(|error| error.to_string())?;
+    let path = format!("{}?{}", url.path(), url.query().unwrap_or_default());
+    let mut items = Vec::new();
+    for message in request_lines(socket, Method::GET, &path, "the inbox").await? {
+        match serde_json::from_value(message).map_err(|error| format!("the inbox: {error}"))? {
+            table::Message::Rows { rows, .. } => items.extend(rows.iter().filter_map(PersonInboxItem::of_row)),
+            table::Message::Resync { reason } => return Err(format!("the inbox: {reason}")),
+            _ => {}
+        }
+    }
+    Ok(PersonInboxResponse { items })
+}
+
+/// Replaces the message `action` names by its record name, as `message inbox` lists it, with its
+/// address.
+#[cfg(unix)]
+pub async fn complete_message(cli: &Cli, action: &mut CommandAction) -> Result<(), String> {
+    let (CommandAction::PersonAcknowledge { namespace: None, message } | CommandAction::PersonAnswer { namespace: None, message, .. }) =
+        action
+    else {
+        return Ok(());
+    };
+    if message.parse::<Address>().is_ok_and(|address| address.kind() == Kind::Message) {
+        return Ok(());
+    }
+    *message = address_among(&person_inbox(cli).await?.items, message)?;
+    Ok(())
+}
+
+/// The address of the one of `waiting` whose record name is `message`.
+#[cfg(unix)]
+fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, String> {
+    let mut named = waiting.iter().filter(|item| item.message == message);
+    match (named.next(), named.next()) {
+        (Some(item), None) => Ok(format!("{}/message:{}", item.inbox, item.message)),
+        (None, _) => Err(format!("no message `{message}` waits for you; name one that no longer waits by its address")),
+        (Some(_), Some(_)) => Err(format!("message `{message}` waits in more than one inbox; name it by its address")),
+    }
 }
 
 /// A convoy as the CLI names it, `<role>@<project>` or a record name, as its address.
@@ -296,6 +367,44 @@ mod tests {
         assert!(flags(&["--brief", "a", "--brief=b"]).is_err());
     }
 
+    // Behaviour: `message inbox` lists the rows of the `inbox` table that wait on the person, and
+    // `message acknowledge` and `message answer` take the record name it lists for the row's address.
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn message_inbox_is_the_inbox_tables_waiting_rows() {
+        use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
+        use flotilla_protocol::CommandValue;
+
+        let daemon = TestDaemon::builder().start().await;
+        for (name, expectation) in [("which", "reply"), ("done", "nothing")] {
+            let document = json!({
+                "apiVersion": "flotilla.work/v1",
+                "kind": "Message",
+                "metadata": { "name": name, "namespace": NAMESPACE },
+                "spec": {
+                    "sender": "project:p/convoy:c/role:coder",
+                    "inbox": "fleet:lab/role:operator",
+                    "relation": "peer",
+                    "body": name,
+                    "expectation": { "kind": expectation },
+                },
+            });
+            let applied = daemon.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+            assert!(!matches!(applied, CommandValue::Error { .. }), "{name}: {applied:?}");
+        }
+        let sockets = tempfile::Builder::new().prefix("mi-").tempdir_in("/tmp").expect("socket directory");
+        let socket = sockets.path().join("d.sock");
+        let _serving = daemon.serve_socket(&socket);
+
+        let rows = daemon.rows("inbox", r#"to == "operator" && state == "waiting""#).await;
+        let listed = inbox_at(&socket).await.expect("the inbox").items;
+        assert_eq!(listed.len(), 2, "{listed:?}");
+        assert_eq!(listed, rows.iter().filter_map(PersonInboxItem::of_row).collect::<Vec<_>>());
+
+        assert_eq!(rows[0]["address"], json!(address_among(&listed, &listed[0].message).expect("its address")));
+        assert!(address_among(&listed, "another").is_err());
+    }
+
     // Behaviour: `convoy abandon`, `convoy end` (#4958) and `convoy resume --prompt` are the convoy
     // verbs on the convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the
     // command route.
@@ -331,6 +440,13 @@ mod tests {
         );
         assert!(verb_for(&resume(true)).is_none());
         assert!(verb_for(&CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name: "fix".into() }).is_none());
+        let verdict =
+            CommandAction::ConvoyPromiseVerdict { convoy: "fix".into(), promise: "report".into(), keep: false, reason: "moot".into() };
+        let (verb, subject, params) = verb_for(&verdict).expect("a verb");
+        assert_eq!(
+            (verb, subject.as_str(), Value::Object(params)),
+            ("convoy.promise_verdict", "convoy:fix", json!({"promise": "report", "ruling": "retract", "reason": "moot"}))
+        );
         assert!(operator_on_this_host(false, None, false));
         assert!(!operator_on_this_host(false, Some("governor"), false));
         assert!(!operator_on_this_host(false, None, true));

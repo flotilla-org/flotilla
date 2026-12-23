@@ -1,0 +1,203 @@
+//! The `inbox` table as a client reads it: what waits on a person or an agent, what they set aside
+//! and what is over. Every test drives a real daemon as an operator, on virtual time.
+use std::time::Duration;
+
+use flotilla_daemon_testkit::{
+    daemon::{TableWatch, TestDaemon, NAMESPACE},
+    front_door::invoke_verb,
+};
+use flotilla_dummy_fleet::catalog;
+use flotilla_protocol::{
+    table::{Message as TableMessage, Row},
+    CommandAction, CommandValue,
+};
+use flotilla_resources::CrewWorkPhase;
+use serde_json::{json, Value};
+
+use crate::person_push::get_page;
+use crate::stalls_to_people::{fleet, resume, start, worker_in};
+
+/// The person's inbox.
+const MINE: &str = r#"to == "operator""#;
+/// What of it waits.
+const WAITING: &str = r#"to == "operator" && state == "waiting""#;
+
+fn text<'a>(row: &'a Row, field: &str) -> &'a str {
+    row.get(field).and_then(Value::as_str).unwrap_or_default()
+}
+
+/// Invokes `verb` on `subject` as the operator; its result.
+pub(crate) async fn invoke(fleet: &TestDaemon, verb: &str, subject: &str, params: Value) -> Value {
+    let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    let (_, answer) = invoke_verb(&socket, verb, subject, params).await;
+    answer["outcomes"][0].clone()
+}
+
+async fn done(fleet: &TestDaemon, verb: &str, subject: &str, params: Value) -> Value {
+    let outcome = invoke(fleet, verb, subject, params).await;
+    assert_eq!(outcome["status"], json!("done"), "{verb} {subject}: {outcome}");
+    outcome["result"].clone()
+}
+
+/// The next count of `watch`: the rows that match, and those in its scope.
+async fn counted(watch: &mut TableWatch) -> (u64, u64) {
+    loop {
+        if let TableMessage::Count { count, total, .. } = watch.next().await {
+            return (count, total);
+        }
+    }
+}
+
+/// Waits until `watch` counts `count` rows.
+async fn counts(watch: &mut TableWatch, count: u64) {
+    while counted(watch).await.0 != count {}
+}
+
+/// Sends `body` from `sender` to `inbox`, expecting `expectation`: its address.
+async fn send(fleet: &TestDaemon, name: &str, (sender, inbox): (&str, &str), body: &str, expectation: &str) -> String {
+    let document = json!({
+        "apiVersion": "flotilla.work/v1",
+        "kind": "Message",
+        "metadata": { "name": name, "namespace": NAMESPACE },
+        "spec": { "sender": sender, "inbox": inbox, "relation": "peer", "body": body, "expectation": { "kind": expectation } },
+    });
+    let applied = fleet.execute(CommandAction::ResourceApply { namespace: NAMESPACE.into(), document }).await;
+    assert!(!matches!(applied, CommandValue::Error { .. }), "{name}: {applied:?}");
+    format!("{inbox}/message:{name}")
+}
+
+// Behaviour: a crew that stops is one row waiting on the person, with what to look at, and one
+// more in the count its watch streams; carrying on, it is over and the count falls. Acknowledged
+// while the crew is still stopped it is set aside, until the crew carries on; its next stop is a
+// row of its own.
+#[tokio::test(start_paused = true)]
+async fn a_stopped_crew_waits_is_set_aside_and_is_over() {
+    let fleet = fleet().await;
+    let mut waiting = fleet.watch_table_as("inbox", &[("where", WAITING), ("count", "exact")]).await;
+    assert_eq!(counted(&mut waiting).await.0, 0);
+
+    let convoy = start(&fleet, "stops", "reporter ask=First?,Second?,Third?").await;
+    let asks = |question: &'static str| move |row: &Row| text(row, "body").contains(question);
+    let first = fleet.wait_row("the first stop", "inbox", WAITING, asks("First?")).await;
+    counts(&mut waiting, 1).await;
+    assert_eq!((text(&first, "kind"), text(&first, "waits_on")), ("stopped", "operator"), "{first:?}");
+    assert!(text(&first, "subject").ends_with("/role:worker"), "it is about the crew: {first:?}");
+    assert!(!text(&first, "title").is_empty() && !text(&first, "title").contains('\n'), "{first:?}");
+    let evidence = first["evidence"].as_array().expect("evidence");
+    let session = evidence.iter().find(|link| link["rel"] == "session").and_then(|link| link["address"].as_str()).expect("its session");
+    let sessions = fleet.rows("agent_session", &format!("address == {}", json!(session))).await;
+    assert_eq!(sessions.len(), 1, "the evidence opens the crew's session: {evidence:?}");
+    assert!(evidence.iter().any(|link| link["rel"] == "convoy" && link["address"] == first["convoy"]), "{evidence:?}");
+
+    let reaches = |address: String, state: &'static str| {
+        let fleet = &fleet;
+        async move {
+            let its = format!("address == {}", json!(address));
+            fleet.wait_row(state, "inbox", &its, |row| text(row, "state") == state).await
+        }
+    };
+    // The row's convoy and its subject's role are all the ruling needs.
+    let ruling = json!({ "role": "worker", "operation": "resume", "message": "Carry on." });
+    done(&fleet, "convoy.supervise", text(&first, "convoy"), ruling).await;
+    reaches(text(&first, "address").to_owned(), "over").await;
+    counts(&mut waiting, 0).await;
+
+    let second = fleet.wait_row("the second stop", "inbox", WAITING, asks("Second?")).await;
+    let address = text(&second, "address").to_owned();
+    assert_ne!(address, text(&first, "address"));
+    done(&fleet, "message.acknowledge", &address, json!({})).await;
+    let aside = fleet.rows("inbox", &format!("address == {}", json!(address))).await;
+    assert_eq!(text(&aside[0], "state"), "set aside", "{aside:?}");
+    tokio::time::sleep(Duration::from_secs(60 * 60)).await;
+    reaches(address.clone(), "set aside").await;
+    assert!(fleet.rows("inbox", WAITING).await.is_empty(), "set aside, it is not told again while the crew stays stopped");
+
+    resume(&fleet, &convoy).await;
+    worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;
+    reaches(address.clone(), "over").await;
+    let third = fleet.wait_row("the third stop", "inbox", WAITING, asks("Third?")).await;
+    let states: Vec<_> =
+        fleet.rows("inbox", MINE).await.iter().map(|row| (text(row, "address").to_owned(), text(row, "state").to_owned())).collect();
+    assert_eq!(states[0], (text(&third, "address").to_owned(), "waiting".into()), "what waits comes first: {states:?}");
+    assert_eq!(states.iter().filter(|(_, state)| state == "waiting").count(), 1, "{states:?}");
+    assert!(states.contains(&(address, "over".into())), "the stop acknowledged before stays over: {states:?}");
+}
+
+// Behaviour: a question waits until it is answered, whoever has received it, in a person's inbox
+// and in an agent's alike; the answer is a row of its own that names the question.
+#[tokio::test(start_paused = true)]
+async fn a_question_waits_until_it_is_answered() {
+    let fleet = fleet().await;
+    let convoy = start(&fleet, "asked", "reporter ask=Which?").await;
+    worker_in(&fleet, &convoy, CrewWorkPhase::Working).await;
+    let project = flotilla_address::Address::project(catalog::FLEET_PROJECT).expect("project");
+    let seat = flotilla_resources::convoy::engine::seat_address(&project, &convoy, "worker").expect("the seat").to_string();
+
+    let question = send(&fleet, "which", (&seat, "fleet:lab/role:operator"), "## Which file?\n\nThere are two.", "reply").await;
+    let row = |address: &str| {
+        let (fleet, its) = (&fleet, format!("address == {}", json!(address)));
+        async move { fleet.rows("inbox", &its).await.pop().expect("the message's row") }
+    };
+    let asked = row(&question).await;
+    let shown = ["kind", "title", "from", "to", "state"].map(|field| text(&asked, field).to_owned());
+    assert_eq!(shown, ["question", "Which file?", seat.as_str(), "operator", "waiting"]);
+    done(&fleet, "message.acknowledge", &question, json!({})).await;
+    assert_eq!(text(&row(&question).await, "state"), "waiting", "received, it is still unanswered");
+
+    let reply =
+        done(&fleet, "message.answer", &question, json!({ "text": "main.rs" })).await["reply"].as_str().expect("the reply").to_owned();
+    assert_eq!(text(&row(&question).await, "state"), "over");
+    let answer = row(&reply).await;
+    assert_eq!((text(&answer, "in_reply_to"), text(&answer, "to")), (question.as_str(), seat.as_str()), "{answer:?}");
+    let exchange = format!("from == {0} && to == \"operator\" || from == \"operator\" && to == {0}", json!(seat));
+    let said: Vec<_> = fleet.rows("inbox", &exchange).await.iter().map(|row| text(row, "address").to_owned()).collect();
+    assert!(said.contains(&question) && said.contains(&reply), "their exchange holds both: {said:?}");
+
+    let asked = send(&fleet, "status", ("fleet:lab/role:operator", &seat), "How far are you?", "reply").await;
+    fleet.wait_row("its receipt", "message", "", |row| text(row, "resource.name") == asked && text(row, "state") == "Awaiting").await;
+    let theirs = format!("to == {} && state == \"waiting\"", json!(seat));
+    let theirs: Vec<_> = fleet.rows("inbox", &theirs).await.iter().map(|row| text(row, "address").to_owned()).collect();
+    assert_eq!(theirs, [asked], "delivered to the agent, its question still waits on it");
+}
+
+// Behaviour: a person rules on a promise by its verb, on the convoy a message row names: kept or
+// retracted, with the reason, which must be given.
+#[tokio::test(start_paused = true)]
+async fn a_person_rules_on_a_promise() {
+    let fleet = fleet().await;
+    for (name, ruling, state) in [("kept", "keep", "kept"), ("dropped", "retract", "retracted")] {
+        start(&fleet, name, "reporter ask=Which-way?").await;
+        let stopped = fleet.wait_row("the stop", "inbox", WAITING, |row| text(row, "body").contains(name)).await;
+        let convoy = text(&stopped, "convoy");
+        let verdict = |reason: &str| json!({ "promise": "template/report", "ruling": ruling, "reason": reason });
+        let refused = invoke(&fleet, "convoy.promise_verdict", convoy, verdict(" ")).await;
+        assert_eq!(refused["status"], json!("refused"), "{refused}");
+        done(&fleet, "convoy.promise_verdict", convoy, verdict("the report was given aloud")).await;
+        let explained = done(&fleet, "convoy.explain", convoy, json!({})).await.to_string();
+        let explained: Value = serde_json::from_str(&explained).expect("an explanation");
+        let promises = explained.pointer("/ConvoyExplanation/promises").or_else(|| explained.get("promises"));
+        let promise = &promises.unwrap_or_else(|| panic!("its promises: {explained}"))[0];
+        assert_eq!(promise["state"], json!(state), "{promise}");
+    }
+}
+
+// Behaviour: a read says which participant, message or subject it is about; one that would have to
+// look at every message is refused, saying what to name.
+#[tokio::test(start_paused = true)]
+async fn a_read_that_names_no_key_is_refused() {
+    let fleet = TestDaemon::builder().start().await;
+    let sockets = tempfile::Builder::new().prefix("iv-").tempdir_in("/tmp").expect("socket directory");
+    let socket = sockets.path().join("main.sock");
+    let _serving = fleet.serve_socket(&socket);
+    for served in ["", "where=state%3D%3D%22waiting%22", "sort=title&where=to%3D%3D%22operator%22"] {
+        let (status, body) = get_page(&socket, &format!("/tables/inbox/rows?{served}")).await;
+        assert_eq!(status, hyper::StatusCode::OK, "{served}: {body}");
+    }
+    for refused in ["sort=title", "where=kind%3D%3D%22fault%22"] {
+        let (status, body) = get_page(&socket, &format!("/tables/inbox/rows?{refused}")).await;
+        assert_eq!(status, hyper::StatusCode::BAD_REQUEST, "{refused}: {body}");
+        assert!(body.contains("unsupported_filter") && body.contains("in_reply_to"), "{refused}: {body}");
+    }
+}
