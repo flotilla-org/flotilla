@@ -6,28 +6,20 @@
 //! carries Jackstay's CPU or D3D11 setup.
 
 use jackstay::{
-    handshake::{self, Kind, Selected},
-    input::Mode,
+    consumer::{Link, Want, select_tracks},
+    handshake,
     local::Stream,
 };
 
 /// Select the offered video track, required, and return the media stream.
 pub fn select_video(stream: Stream) -> Result<Stream, handshake::Error> {
-    let offered = handshake::connect(stream)?;
-    let video = offered
-        .offer()
-        .tracks
-        .iter()
-        .find(|track| track.kind == Kind::Video)
-        .ok_or(handshake::Error::Protocol("no video track offered"))?
-        .id;
-    let selection = [Selected {
-        id: video,
-        required: true,
-        write: false,
-    }];
-    // No input track is selected, so the input mode is never used.
-    Ok(offered.select(&selection, Mode::Cooperative)?.media)
+    let want = Want {
+        video: true,
+        input: false,
+        affordances: false,
+    };
+    let tracks = select_tracks(Link { stream, peer: None }, want)?;
+    Ok(tracks.media.expect("video is selected").stream)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]

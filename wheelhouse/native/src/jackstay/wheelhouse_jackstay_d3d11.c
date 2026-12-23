@@ -1,8 +1,9 @@
 // Copyright (c) 2026 Robert Wittams
 // Licensed under the MIT license (https://opensource.org/license/mit/) or the Apache License, Version 2.0 (https://www.apache.org/licenses/LICENSE-2.0), at your option
 
-// Jackstay D3D11 frames (Windows, C ABI 0.10+), included by
-// wheelhouse_jackstay.c. Follows Jackstay's reference consumer
+// Jackstay D3D11 frames (Windows, C ABI 0.10+): the consumer session's native
+// media loop, included by wheelhouse_jackstay.c. Follows Jackstay's reference
+// consumer
 // (tools/capture-viewer-d3d11): describe the producer's adapter, attach with a
 // device on it, import pool textures and the readiness fence, GPU-wait before
 // sampling and release through the consumer's own fence.
@@ -114,7 +115,7 @@ static bool wh_js_reader_open(WH_JS_Reader *r, uint64_t luid) {
 }
 // Read one held frame back into the CPU path. CLOSED: the producer is lost
 // (abandoned readiness fence); the frame's pixels must not be shown.
-static ft_status wh_js_reader_read(WH_Jackstay *s, WH_JS_Reader *r,
+static ft_status wh_js_reader_read(WH_JS_Run *run, WH_JS_Reader *r,
                                    const ft_acquired_frame_descriptor *d,
                                    void *texture_handle,
                                    void *readiness_handle) {
@@ -194,10 +195,7 @@ static ft_status wh_js_reader_read(WH_Jackstay *s, WH_JS_Reader *r,
         D3D11_MAP_FLAG_DO_NOT_WAIT, &mapped);
     if (mapped_result != DXGI_ERROR_WAS_STILL_DRAWING)
       break;
-    mutex_take(s->mutex);
-    bool stop = s->stop;
-    mutex_drop(s->mutex);
-    if (stop || now_time_us() > deadline)
+    if (wh_js_run_stopping(run, false) || now_time_us() > deadline)
       return FT_STATUS_TIMEOUT;
     sleep_ms(1);
   }
@@ -207,7 +205,7 @@ static ft_status wh_js_reader_read(WH_Jackstay *s, WH_JS_Reader *r,
   // the copy it covered may never have run.
   ft_status result = FT_STATUS_CLOSED;
   if (wh_js_readiness_alive(r->readiness))
-    result = wh_js_post_pixels(s, d->width, d->height, mapped.pData,
+    result = wh_js_run_post_pixels(run, d->width, d->height, mapped.pData,
                                mapped.RowPitch,
                                source.Format == DXGI_FORMAT_R8G8B8A8_UNORM
                                    ? FT_PIXEL_FORMAT_RGBA8_UNORM
@@ -220,30 +218,29 @@ static ft_status wh_js_reader_read(WH_Jackstay *s, WH_JS_Reader *r,
 }
 
 // One D3D11 incarnation on an open link (consumed): describe, attach on the
-// chosen path, then acquire until the producer goes or the request changes.
-// A device-loss epoch closes setup; the caller reconnects and re-imports.
-static ft_status wh_js_d3d11_run(WH_Jackstay *s, WH_JS_Link *link,
-                                 unsigned request) {
+// chosen path, then acquire until the producer goes or the session says stop.
+// A device-loss epoch closes setup; the session reconnects and re-imports.
+static ft_status wh_js_d3d11_run(WH_JS_Run *run, ft_local_connection **link,
+                                 WH_JS_Gpu gpu, const char *service,
+                                 const char *token) {
+  (void)service;
+  (void)token;
+  if (!*link)
+    return FT_STATUS_UNSUPPORTED;
   ft_d3d11_acquisition_connection *connection = 0;
   ft_acquisition_consumer *consumer = 0;
   ft_acquisition_release_timeline *timeline = 0;
   ft_acquisition_cancellation *cancellation = 0;
   WH_JS_Reader reader = {0};
   ft_status result =
-      ft_acquisition_d3d11_connection_create_local(&link->local, &connection);
-  wh_js_link_close(link);
-  mutex_take(s->mutex);
-  s->d3d11 = connection;
-  bool stop = s->stop, refused = s->import_refused;
-  WH_JS_Gpu gpu = s->gpu;
-  uint64_t incarnation = ++s->incarnation;
-  mutex_drop(s->mutex);
-  if (stop)
-    wh_js_d3d11_cancel(connection);
+      ft_acquisition_d3d11_connection_create_local(link, &connection);
+  if (connection)
+    wh_js_run_cancel(run, wh_js_d3d11_cancel, connection);
+  bool refused = wh_js_run_import_refused(run);
   ft_d3d11_adapter adapter = {0};
   if (result == FT_STATUS_OK)
     result = ft_acquisition_d3d11_describe(connection, &adapter);
-  char producer[32], renderer[32];
+  char producer[32], renderer[32], text[256];
   wh_js_luid_text(producer, sizeof(producer), adapter.luid);
   wh_js_luid_text(renderer, sizeof(renderer), gpu.adapter);
   const char *why = 0;
@@ -269,12 +266,10 @@ static ft_status wh_js_d3d11_run(WH_Jackstay *s, WH_JS_Link *link,
       if (result != FT_STATUS_OK) {
         // The consumer is already admitted on the renderer's device, so this
         // connection cannot switch paths: the next connection reads back.
-        mutex_take(s->mutex);
-        s->import_refused = true;
-        snprintf(s->state.path_status, sizeof(s->state.path_status),
+        snprintf(text, sizeof(text),
                  "D3D11 on %s: release fence refused (%d); reconnecting to read back",
                  producer, result);
-        mutex_drop(s->mutex);
+        wh_js_run_refuse_import(run, text);
       }
     }
   }
@@ -287,48 +282,30 @@ static ft_status wh_js_d3d11_run(WH_Jackstay *s, WH_JS_Link *link,
   }
   if (result == FT_STATUS_OK)
     result = ft_acquisition_cancellation_create(&cancellation);
-  mutex_take(s->mutex);
-  if (timeline) {
-    WH_JS_Timeline *record = calloc(1, sizeof(*record));
-    if (record) {
-      record->incarnation = incarnation;
-      record->timeline = timeline;
-      record->next = s->timelines;
-      s->timelines = record;
-    } else {
-      ft_acquisition_release_timeline_destroy(&timeline);
-      result = FT_STATUS_ERROR;
-    }
-  }
-  s->state.connecting = false;
-  s->state.connected = result == FT_STATUS_OK;
-  s->state.producer_adapter = adapter.luid;
-  snprintf(s->state.media_status, 128,
-           result == FT_STATUS_OK ? "Live" : "Disconnected (setup %d)", result);
-  if (result == FT_STATUS_OK) {
-    s->state.path = import ? WH_JS_PATH_IMPORT : WH_JS_PATH_READBACK;
-    if (import)
-      snprintf(s->state.path_status, sizeof(s->state.path_status),
-               "D3D11 import on %s %s", producer, adapter.description);
-    else
-      snprintf(s->state.path_status, sizeof(s->state.path_status),
-               "D3D11 read back on %s %s: %s (renderer %s)", producer,
-               adapter.description, why, renderer);
+  if (timeline)
+    wh_js_run_timeline(run, &timeline);
+  const char *path_status = 0;
+  if (result == FT_STATUS_OK && import) {
+    snprintf(text, sizeof(text), "D3D11 import on %s %s", producer,
+             adapter.description);
+    path_status = text;
+  } else if (result == FT_STATUS_OK) {
+    snprintf(text, sizeof(text), "D3D11 read back on %s %s: %s (renderer %s)",
+             producer, adapter.description, why, renderer);
+    path_status = text;
   } else if (adapter.luid) {
-    snprintf(s->state.path_status, sizeof(s->state.path_status),
-             "D3D11 on %s %s: setup failed (%d)", producer,
-             adapter.description, result);
+    snprintf(text, sizeof(text), "D3D11 on %s %s: setup failed (%d)",
+             producer, adapter.description, result);
+    path_status = text;
   }
-  mutex_drop(s->mutex);
-  wh_js_wake(s);
+  wh_js_run_setup(run, result,
+                  import ? WH_JS_PATH_IMPORT : WH_JS_PATH_READBACK,
+                  adapter.luid, path_status);
 
   uint64_t cursor = 0, requested_epoch = 0;
   bool requested_configuration = false;
   while (result == FT_STATUS_OK) {
-    mutex_take(s->mutex);
-    stop = s->stop || s->request != request || (import && s->import_refused);
-    mutex_drop(s->mutex);
-    if (stop)
+    if (wh_js_run_stopping(run, import))
       break;
     if (ft_acquisition_d3d11_connection_alive(connection) != FT_STATUS_OK) {
       result = FT_STATUS_CLOSED;
@@ -360,18 +337,17 @@ static ft_status wh_js_d3d11_run(WH_Jackstay *s, WH_JS_Link *link,
       }
       cursor = d.cursor;
       if (import) {
-        wh_js_post_import(s, &frame, &d, texture, readiness, incarnation);
+        wh_js_run_post_frame(run, &frame, &d, texture, readiness);
       } else {
-        result = wh_js_reader_read(s, &reader, &d, texture, readiness);
+        result = wh_js_reader_read(run, &reader, &d, texture, readiness);
         // Mapped or discarded: no GPU work of ours still uses it.
         ft_acquired_frame_release(&frame);
-        if (result == FT_STATUS_TIMEOUT) {
-          mutex_take(s->mutex);
-          stop = s->stop;
-          mutex_drop(s->mutex);
-          if (!stop)
-            result = FT_STATUS_ERROR;
-        }
+        // Cut short by stop or a reconnect request: end cleanly, not as a
+        // video failure.
+        if (result == FT_STATUS_TIMEOUT)
+          result = wh_js_run_stopping(run, false) ? FT_STATUS_OK : FT_STATUS_ERROR;
+        if (result == FT_STATUS_OK && wh_js_run_stopping(run, false))
+          break;
         if (result != FT_STATUS_OK)
           break;
       }
@@ -418,18 +394,7 @@ static ft_status wh_js_d3d11_run(WH_Jackstay *s, WH_JS_Link *link,
       break;
     }
   }
-  mutex_take(s->mutex);
-  s->d3d11 = 0;
-  ft_acquired_frame *untaken =
-      s->mailbox.incarnation == incarnation ? s->mailbox.native : 0;
-  if (untaken)
-    memset(&s->mailbox, 0, sizeof(s->mailbox));
-  for (WH_JS_Timeline *t = s->timelines; t; t = t->next)
-    if (t->incarnation == incarnation)
-      t->retired = true;
-  wh_js_prune_timelines(s);
-  mutex_drop(s->mutex);
-  ft_acquired_frame_release(&untaken);
+  wh_js_run_cancel(run, 0, 0);
   wh_js_reader_close(&reader);
   ft_acquisition_cancellation_destroy(&cancellation);
   ft_acquisition_consumer_destroy(&consumer);

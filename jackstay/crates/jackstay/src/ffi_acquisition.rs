@@ -124,7 +124,7 @@ impl From<WaitEvents> for FtAcquisitionEvents {
     }
 }
 
-fn status(error: ArenaError) -> FtStatus {
+pub(crate) fn status(error: ArenaError) -> FtStatus {
     match error {
         ArenaError::Closed => FT_STATUS_CLOSED,
         ArenaError::Configuration(_) => FT_STATUS_INVALID_ARGUMENT,

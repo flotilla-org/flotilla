@@ -164,11 +164,12 @@ def native_checks(build):
         linker_flags = select({
             "prelude//os:linux": build.linux_link,
             "prelude//os:macos": build.macos_link,
-            # Rust std's libraries, for the statically linked Jackstay.
+            # Rust std's libraries, for the statically linked session.
             "prelude//os:windows": build.windows_link,
         }),
         link_style = "static_pic",
-        deps = ["//jackstay:jackstay-c"],
+        # The session is in wheelhouse-ffi; Jackstay's headers come with jackstay-c.
+        deps = [":wheelhouse-ffi", ":jackstay-libs", "//jackstay:jackstay-c"],
         compatible_with = UNIX + WINDOWS,
     )
     jackstay_cmd = ["{python}", "tools/test-jackstay.py",

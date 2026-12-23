@@ -1,5 +1,7 @@
 // Separate-process acceptance against Jackstay's independent reference source.
-// Built like Wheelhouse itself, on RAD's base layer.
+// Built like Wheelhouse itself, on RAD's base layer, linked with the session in
+// libwheelhouse_ffi. The mailbox and readiness rules are tested in Rust
+// (jackstay/crates/jackstay/src/consumer/tests.rs).
 #define BUILD_CONSOLE_INTERFACE 1
 #include "base/base_inc.h"
 #include "jackstay/wheelhouse_jackstay.h"
@@ -166,7 +168,7 @@ static void d3d11_frames(Renderer *r, WH_Jackstay *session, WH_JS_Path path,
       for (size_t x = 0; x < (size_t)frame.width * 4; ++x)
         lit |= frame.pixels[(size_t)(frame.height / 2) * frame.width * 4 + x];
       assert(lit);
-      free(frame.pixels);
+      wh_js_pixels_free(frame.pixels);
     } else {
       sleep_ms(5);
       continue;
@@ -214,7 +216,7 @@ static int d3d11_main(const char *address, const char *mode) {
     wh_js_snapshot(session, &state, &frame, ~0ull);
     if (frame.native)
       wh_js_frame_release(session, &frame, 0); // never sampled
-    free(frame.pixels);
+    wh_js_pixels_free(frame.pixels);
     disconnected = !state.connected;
     sleep_ms(5);
   }
@@ -234,39 +236,6 @@ static int d3d11_main(const char *address, const char *mode) {
   return 0;
 }
 #endif
-// Exercise the actual worker/GUI mailbox seam without a renderer or source.
-static void cpu_mailbox(void) {
-  WH_Jackstay s = {0};
-  s.mutex = mutex_alloc();
-  uint8_t padded[] = {1, 2, 3, 255, 0, 0, 0, 0,
-                      4, 5, 6, 255, 0, 0, 0, 0};
-  assert(wh_js_post_pixels(&s, 1, 2, padded, 8, FT_PIXEL_FORMAT_BGRA8_UNORM, 123, 7));
-  uint8_t *owned = s.pixels;
-  WH_JS_State state;
-  WH_JS_Frame first = {0}, second = {0}, empty = {0};
-  wh_js_snapshot(&s, &state, &first, 0);
-  assert(first.pixel_format == FT_PIXEL_FORMAT_BGRA8_UNORM);
-  assert(first.timestamp_ns == 123 && first.cursor == 7);
-  assert(first.pixels == owned); // transfer, not another whole-image copy
-  assert(first.width == 1 && first.height == 2 && first.version == 1);
-  assert(!memcmp(first.pixels, padded, 4));
-  assert(!memcmp(first.pixels + 4, padded + 8, 4));
-  wh_js_snapshot(&s, &state, &empty, 0);
-  assert(!empty.pixels); // cannot take the same allocation twice
-  padded[0] = 9;
-  assert(wh_js_post_pixels(&s, 1, 2, padded, 8, FT_PIXEL_FORMAT_RGBA8_UNORM, 456, 8));
-  wh_js_snapshot(&s, &state, &empty, 2);
-  assert(!empty.pixels); // filtering must leave the pending image owned
-  wh_js_snapshot(&s, &state, &second, 1);
-  assert(second.version == 2 && second.pixel_format == FT_PIXEL_FORMAT_RGBA8_UNORM);
-  assert(first.pixels[0] == 1 && second.pixels[0] == 9);
-  assert(second.timestamp_ns == 456 && second.cursor == 8);
-  free(first.pixels);
-  free(second.pixels);
-  free(s.pixels);
-  mutex_release(s.mutex);
-}
-static uint64_t readiness_value(void *value) { return *(uint64_t *)value; }
 static void native_failure_handling(void) {
   // An unsupported native setup must survive the common recovery epilogue
   // as an observable error, including builds that use the non-ObjC stub.
@@ -290,16 +259,6 @@ static void native_failure_handling(void) {
   for (unsigned i = 0; i < 1000 && !wh_js_destroy(&s); ++i)
     sleep_ms(5);
   assert(!s);
-  // The real readiness helper must distinguish a completed copy, a skipped
-  // stalled copy, and cancellation. Its backend value is injected so this
-  // logic runs on headless hosts too; the GUI tests retain real Metal coverage.
-  WH_Jackstay waiting = {.mutex = mutex_alloc()};
-  uint64_t value = 7;
-  assert(wh_js_wait_ready(&waiting, readiness_value, &value, 7, 0, 0) == FT_STATUS_OK);
-  assert(wh_js_wait_ready(&waiting, readiness_value, &value, 8, 0, 0) == FT_STATUS_TIMEOUT);
-  waiting.request = 1;
-  assert(wh_js_wait_ready(&waiting, readiness_value, &value, 8, 0, 0) == FT_STATUS_CLOSED);
-  mutex_release(waiting.mutex);
 }
 
 #if OS_MAC && defined(__OBJC__)
@@ -342,10 +301,9 @@ static int macos_media_only(const char *service) {
 static int session_main(int argc, char **argv) {
   assert(argc >= 2);
   const char *mode = argc > 2 ? argv[2] : "input";
-  cpu_mailbox();
   if (!strcmp(mode, "mailbox")) {
     native_failure_handling();
-    puts("CPU mailbox: native format, stride, ownership and version filtering passed");
+    puts("Unsupported native media fails setup observably");
     return 0;
   }
 #if OS_MAC && defined(__OBJC__)
@@ -379,7 +337,7 @@ static int session_main(int argc, char **argv) {
       sleep_ms(5);
     }
     assert(frame.pixels && !state.control);
-    free(frame.pixels);
+    wh_js_pixels_free(frame.pixels);
     wh_js_stop(session);
     wait_state(session, 2);
     assert(wh_js_destroy(&session));
@@ -451,7 +409,7 @@ static int session_main(int argc, char **argv) {
   WH_JS_Frame frame = {0};
   wh_js_snapshot(session, &state, &frame, 0);
   assert(frame.pixels && frame.width && frame.height);
-  free(frame.pixels);
+  wh_js_pixels_free(frame.pixels);
   ft_input_event key = {.kind = FT_INPUT_KEY,
                         .action = FT_INPUT_DOWN,
                         .key_kind = FT_INPUT_PHYSICAL_KEY,

@@ -64,23 +64,16 @@ if [ "$needs_cleat" = "1" ]; then
   cleat_link="-L$cleat_lib_dir -lcleat -Wl,-rpath,$cleat_lib_dir"
 fi
 
-# --- Jackstay CPU stream consumer (Unix C ABI) --------------------------------
-jackstay_link=''
+# --- Jackstay consumer session ------------------------------------------------
+# The session and Jackstay's C ABI are in libwheelhouse_ffi (wh_js_*, #5118);
+# only Jackstay's headers come from its checkout.
 if [ -n "${wheelhouse+x}" ]; then
   jackstay_dir="${WHEELHOUSE_JACKSTAY_DIR:-$repo_root/../jackstay}"
-  jackstay_manifest="$jackstay_dir/crates/jackstay/Cargo.toml"
-  if [ ! -f "$jackstay_manifest" ]; then
+  if [ ! -f "$jackstay_dir/crates/jackstay/Cargo.toml" ]; then
     echo "[ERROR] no Jackstay checkout at $jackstay_dir (set WHEELHOUSE_JACKSTAY_DIR)" >&2
     exit 1
   fi
-  # Read Cargo configuration from the same working directory as the build below.
-  jackstay_target_dir="${WHEELHOUSE_JACKSTAY_TARGET_DIR:-$(python3 tools/cargo_target.py "$jackstay_manifest")}"
-  jackstay_target_dir=$(absolute_target_dir "$jackstay_target_dir")
-  jackstay_native_flags=()
-  if [ "$(uname -s)" = Darwin ]; then jackstay_native_flags=(--features backend-macos); fi
-  cargo build --manifest-path "$jackstay_manifest" -p jackstay --locked --target-dir "$jackstay_target_dir" $cargo_profile_flags ${jackstay_native_flags[@]+"${jackstay_native_flags[@]}"}
   auto_compile_flags="$auto_compile_flags -DWHEELHOUSE_JACKSTAY=1 -I$jackstay_dir/crates/jackstay/include"
-  jackstay_link="-L$jackstay_target_dir/$cargo_profile -ljackstay -Wl,-rpath,$jackstay_target_dir/$cargo_profile"
 fi
 
 # --- Embedded sidebar core ---------------------------------------------------
@@ -100,6 +93,17 @@ if [ -n "${wheelhouse+x}" ]; then
   if [ "${WHEELHOUSE_ACCESSKIT:-1}" != "0" ]; then accesskit_package='-p wheelhouse-accesskit'; fi
   cargo build --manifest-path "$core_manifest" -p wheelhouse-ffi -p wheelhouse-ingress $accesskit_package -p wheelhouse-git-watcher --locked --target "$core_target" --target-dir "$core_target_dir" $cargo_profile_flags
   core_lib_dir="$core_target_dir/$core_target/$cargo_profile"
+  if [ "$(uname -s)" = Darwin ]; then
+    # Cargo passes Jackstay's cdylib install name (@rpath/libjackstay.dylib)
+    # to every cdylib that depends on it (cargo#9562), the core included;
+    # name the core after itself so the loader looks for the file we ship.
+    # Re-sign: changing the name invalidates the linker's ad-hoc signature.
+    core_dylib="$core_lib_dir/libwheelhouse_ffi.dylib"
+    if [ "$(otool -D "$core_dylib" | tail -1)" != "@rpath/libwheelhouse_ffi.dylib" ]; then
+      install_name_tool -id @rpath/libwheelhouse_ffi.dylib "$core_dylib"
+      codesign --force --sign - "$core_dylib"
+    fi
+  fi
   # binnacle.h comes with the binnacle-ffi the core links (#506).
   binnacle_include=$(python3 "$repo_root/tools/binnacle-include.py")
   auto_compile_flags="$auto_compile_flags -I$repo_root/crates/wheelhouse-ffi/include -I$repo_root/crates/wheelhouse-ingress/include -I$binnacle_include"
@@ -228,7 +232,7 @@ then
     fi
   fi
   $compile -c ../native/src/uishell/uishell_main.c $out uishell_main.o
-  $compile -x none uishell_main.o shell_embed.o $compile_link $link_os_gfx $link_render $link_font_provider $cleat_link $core_link $jackstay_link $out wheelhouse
+  $compile -x none uishell_main.o shell_embed.o $compile_link $link_os_gfx $link_render $link_font_provider $cleat_link $core_link $out wheelhouse
   if [ "$host_os" = "Darwin" ]; then
     dsymutil wheelhouse
     rm -f uishell_main.o
