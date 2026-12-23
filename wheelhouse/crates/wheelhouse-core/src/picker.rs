@@ -1,16 +1,47 @@
-//! The picker `+` opens: what a person chose in it, the `flotilla convoy preview` that tells what
-//! the rest would be, and the start it runs. Its design is docs/design/new-picker/README.md.
-
-mod preview;
-mod view;
+//! The picker `+` opens (flotilla#4962): what it can start, which of those
+//! it opens on, the choices it remembers, and the `flotilla convoy start`
+//! a workflow's Start runs. The picker itself is native; its design is
+//! docs/design/new-picker-mockup.html.
 
 use std::collections::BTreeMap;
-use std::mem::take;
 
 use serde::{Deserialize, Serialize};
 
-use preview::{Clash, Field, Preview};
-pub use view::{Chip, Choice, Row, RowKind, Tile, Trouble, View};
+/// What the picker can start: a local kind, or a workflow in the project.
+/// `None` as a workflow is the project's own, as `convoy start` without
+/// `--workflow` takes it.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "workflow", rename_all = "kebab-case")]
+pub enum Kind {
+    Workspace,
+    Terminal,
+    Workflow(Option<String>),
+}
+
+/// One entry of the picker's dropdown.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Entry {
+    pub kind: Kind,
+    pub label: &'static str,
+    pub detail: &'static str,
+}
+
+/// The dropdown, in order: the local kinds, then the workflows. The
+/// workflows are flotilla's builtin templates until a table lists a
+/// project's own.
+pub fn entries() -> Vec<Entry> {
+    let workflow = |name: Option<&str>, label, detail| Entry { kind: Kind::Workflow(name.map(str::to_owned)), label, detail };
+    vec![
+        Entry { kind: Kind::Workspace, label: "Workspace", detail: "from the default template" },
+        Entry { kind: Kind::Terminal, label: "Terminal", detail: "a shell in a new workspace" },
+        workflow(None, "Project workflow", "the project's own"),
+        workflow(Some("interactive-single"), "Conversation", "talk to one agent"),
+        workflow(Some("task"), "Coder", "work a brief to a pull request"),
+        workflow(Some("implement-review"), "Implement and review", "coder plus reviewer"),
+        workflow(Some("single-agent"), "Single agent", "one agent, no review"),
+        workflow(Some("scratch"), "Scratch vessel", "a shell in a vessel"),
+    ]
+}
 
 /// Where `+` was pressed: a local group, a project, or neither.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -20,92 +51,103 @@ pub enum Origin {
     Outside,
 }
 
-const PROJECT: &str = "project";
-const TITLE: &str = "title";
-const REASON: &str = "escalation_reason";
-
-/// A start's choices, each under its field: `harness=<capability>`, `model=<capability>`,
-/// `account=<role>`, or the preview's own name for any other.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Choices(BTreeMap<String, Vec<String>>);
-
-impl Choices {
-    pub fn new(chosen: impl IntoIterator<Item = (String, Vec<String>)>) -> Self {
-        Self(chosen.into_iter().collect())
-    }
-
-    /// The flags `convoy start` and `convoy preview` take them as.
-    fn flags(&self) -> Vec<String> {
-        let mut flags = Vec::new();
-        let mut agents: BTreeMap<&str, (&str, &str)> = BTreeMap::new();
-        for (key, values) in &self.0 {
-            let first = values.first().map_or("", String::as_str).trim();
-            let mut listed = |flag: &str| {
-                let parts = values.iter().flat_map(|value| value.split([',', ' ', '\n']));
-                flags.extend(parts.filter(|part| !part.is_empty()).map(|part| format!("--{flag}={part}")));
-            };
-            match (key.split_once('='), key.as_str()) {
-                (Some(("harness", capability)), _) => agents.entry(capability).or_default().0 = first,
-                (Some(("model", capability)), _) => agents.entry(capability).or_default().1 = first,
-                (Some(("account", role)), _) => flags.push(format!("--account={role}={first}")),
-                (_, "needs") => listed("need"),
-                (_, "promises") => listed("promise"),
-                (_, "features") => listed("feature"),
-                (_, "placement") => flags.push(format!("--fulfilment={first}")),
-                (_, "surface") => flags.push(format!("--surface={first}")),
-                (_, TITLE) => flags.push(format!("--title={first}")),
-                // Flotilla takes a reason only with the machine it is for.
-                (_, REASON) if self.0.contains_key("placement") => flags.push(format!("--escalation-reason={first}")),
-                (_, key) => {
-                    if let Some(input) = key.strip_prefix("inputs.") {
-                        flags.push(format!("--input={input}={first}"));
-                    }
-                }
-            }
+impl Origin {
+    fn key(&self) -> String {
+        match self {
+            Origin::Group(group) => format!("group:{group}"),
+            Origin::Project(project) => format!("project:{project}"),
+            Origin::Outside => String::new(),
         }
-        flags.extend(agents.into_iter().map(|(capability, (harness, model))| match (harness, model) {
-            (harness, "") => format!("--agent={capability}={harness}"),
-            (harness, model) => format!("--agent={capability}={harness}:{model}"),
-        }));
-        flags
     }
 
-    fn without(&self, key: &str) -> Self {
-        Self(self.0.iter().filter(|(held, _)| *held != key).map(|(key, values)| (key.clone(), values.clone())).collect())
+    /// The project a start from here goes to: the one `+` came from, else
+    /// `fleet`.
+    pub fn project(&self) -> &str {
+        match self {
+            Origin::Project(project) => project,
+            _ => FLEET_PROJECT,
+        }
     }
 }
 
-/// The choices last started with, by project and workflow. Kept in the dashboard record.
+/// The project a start goes to from outside any project.
+pub const FLEET_PROJECT: &str = "fleet";
+
+/// A workflow start's choices that the picker remembers per project and
+/// workflow. `None` leaves each to the project's dispatch.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Choices {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub placement: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub surface: Option<String>,
+}
+
+/// What the picker remembers, a local preference: the kind last started
+/// from each group or project, and each project's and workflow's last
+/// choices. It is kept in the dashboard record.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Memory {
     #[serde(default)]
-    chosen: BTreeMap<String, Choices>,
+    last_kind: BTreeMap<String, Kind>,
+    #[serde(default)]
+    choices: BTreeMap<String, Choices>,
 }
 
 impl Memory {
-    pub fn choices(&self, project: &str, workflow: &str) -> Choices {
-        self.chosen.get(&format!("{project}\n{workflow}")).cloned().unwrap_or_default()
+    /// The kind the picker opens on from `origin`: the last one started
+    /// there; the first time, Terminal in a local group and the project's
+    /// workflow in a project (Robert, 2026-12-21).
+    pub fn opening_kind(&self, origin: &Origin) -> Kind {
+        if let Some(kind) = self.last_kind.get(&origin.key()) {
+            return kind.clone();
+        }
+        match origin {
+            Origin::Project(_) => Kind::Workflow(None),
+            Origin::Group(_) | Origin::Outside => Kind::Terminal,
+        }
     }
 
-    /// A title names one convoy, so the next start doesn't open with it.
-    pub fn started(&mut self, start: &ConvoyStart) {
-        self.chosen.insert(format!("{}\n{}", start.project, start.workflow), start.choices.without(TITLE));
+    /// The choices a workflow opens with in `project`: its last ones there.
+    pub fn choices(&self, project: &str, workflow: Option<&str>) -> Choices {
+        self.choices.get(&choices_key(project, workflow)).cloned().unwrap_or_default()
+    }
+
+    /// Remembers a start of `kind` from `origin`, with a workflow's
+    /// `choices`.
+    pub fn started(&mut self, origin: &Origin, kind: &Kind, choices: Option<&Choices>) {
+        self.last_kind.insert(origin.key(), kind.clone());
+        if let (Kind::Workflow(workflow), Some(choices)) = (kind, choices) {
+            self.choices.insert(choices_key(origin.project(), workflow.as_deref()), choices.clone());
+        }
     }
 }
 
-/// `flotilla convoy start`, with the name Wheelhouse gives the convoy, so it knows the convoy's
-/// address before flotilla publishes it.
+fn choices_key(project: &str, workflow: Option<&str>) -> String {
+    format!("{project}\n{}", workflow.unwrap_or(""))
+}
+
+/// A workflow start from the picker: `flotilla convoy start`, with the
+/// name Wheelhouse gives the convoy, so it knows the convoy's address
+/// before flotilla publishes it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConvoyStart {
     pub project: String,
-    pub workflow: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workflow: Option<String>,
     /// The first message: the crew's brief.
     pub brief: String,
-    #[serde(default)]
+    /// Empty: flotilla takes the brief cut short.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, flatten)]
     pub choices: Choices,
 }
 
 impl ConvoyStart {
+    /// Refuses a start Start can't make: one with no message.
     pub fn validate(&self) -> Result<(), String> {
         if self.brief.trim().is_empty() {
             return Err("a workflow starts from a message".into());
@@ -113,15 +155,13 @@ impl ConvoyStart {
         Ok(())
     }
 
-    pub fn title(&self) -> Option<&str> {
-        self.choices.0.get(TITLE).and_then(|title| title.first()).map(|title| title.trim()).filter(|title| !title.is_empty())
-    }
-
-    /// The convoy's name: its title's or brief's first words as a slug, and a tag from `salt` (the
-    /// picker's workspace) that keeps two starts of the same words apart.
+    /// The convoy's name: its title's or brief's first words as a slug, and
+    /// a tag from `salt` (the picker's workspace) that keeps two starts of
+    /// the same words apart.
     pub fn name(&self, salt: &[u8]) -> String {
+        let words = self.title.as_deref().filter(|title| !title.trim().is_empty()).unwrap_or(&self.brief);
         let mut slug = String::new();
-        for c in self.title().unwrap_or(&self.brief).chars() {
+        for c in words.chars() {
             if slug.len() >= NAME_WORDS {
                 break;
             }
@@ -144,24 +184,24 @@ impl ConvoyStart {
         format!("project:{}/convoy:{name}", self.project)
     }
 
-    /// The start of convoy `name`, not attaching: the workspace shows the convoy.
+    /// `flotilla convoy start` for convoy `name`, not attaching: the
+    /// workspace shows the convoy.
     pub fn argv(&self, name: &str) -> Vec<String> {
-        let mut argv = self.flags();
-        argv.extend([format!("--name={name}"), "--no-attach".into()]);
-        argv
-    }
-
-    /// The same start for a person to run in a shell.
-    pub fn command(&self) -> String {
-        self.flags().iter().map(|word| shell_word(word)).collect::<Vec<_>>().join(" ")
-    }
-
-    // `--flag=value` throughout: a message may begin with a dash.
-    fn flags(&self) -> Vec<String> {
-        let mut argv = ["flotilla", "convoy", "start"].map(str::to_owned).to_vec();
-        argv.extend([format!("--project={}", self.project), format!("--workflow={}", self.workflow)]);
-        argv.push(format!("--instruction={}", self.brief));
-        argv.extend(self.choices.flags());
+        let mut argv: Vec<String> =
+            ["flotilla", "convoy", "start", "--project", &self.project, "--name", name, "--instruction", &self.brief]
+                .map(str::to_owned)
+                .to_vec();
+        let mut flag = |flag: &str, value: Option<&str>| {
+            if let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) {
+                argv.extend([flag.to_owned(), value.to_owned()]);
+            }
+        };
+        flag("--workflow", self.workflow.as_deref());
+        flag("--title", self.title.as_deref());
+        flag("--agent", self.choices.agent.as_deref());
+        flag("--fulfilment", self.choices.placement.as_deref());
+        flag("--surface", self.choices.surface.as_deref());
+        argv.push("--no-attach".into());
         argv
     }
 }
@@ -169,312 +209,90 @@ impl ConvoyStart {
 /// How long the words of a convoy's name may be, before its tag.
 const NAME_WORDS: usize = 40;
 
-fn shell_word(word: &str) -> String {
-    let plain = |c: char| c.is_ascii_alphanumeric() || "-_=./:@,+".contains(c);
-    if word.chars().all(plain) {
-        return word.to_owned();
-    }
-    let quote = |word: &str| format!("'{}'", word.replace('\'', "'\\''"));
-    match word.split_once('=') {
-        Some((flag, value)) if flag.chars().all(plain) => format!("{flag}={}", quote(value)),
-        _ => quote(word),
-    }
-}
-
-/// The command that asks flotilla for a preview.
-pub type Request = Vec<String>;
-
-/// What a request came to: the preview, or why there is none.
-type Answer = Result<Preview, String>;
-
-/// One choice in the form: the person's, now or from the last start.
-#[derive(Clone, Debug, PartialEq, Eq)]
-struct Chosen {
-    values: Vec<String>,
-    last_time: bool,
-}
-
-type Chosens = BTreeMap<String, Chosen>;
-
-/// The choices one choice replaced, to put back.
-#[derive(Clone, Debug)]
-struct Replaced {
-    before: Chosens,
-    dropped: Vec<String>,
-    reason: String,
-}
-
-/// What a person has chosen in one picker, and flotilla's answers about it. Everything it shows of
-/// workflows and values is from an answer; [`Form::wants`] says what to ask next.
-#[derive(Clone, Debug)]
-pub struct Form {
-    /// The name of the project or group `+` was pressed in.
-    place: String,
-    origin: Option<String>,
-    project: Option<String>,
-    workflow: Option<String>,
-    chosen: Chosens,
-    /// The choices made for the other workflows and projects of this picker.
-    set_aside: BTreeMap<(String, String), Chosens>,
-    replaced: Option<Replaced>,
-    more: bool,
-    options: bool,
-    row: Option<String>,
-    /// Counts the times a text changed other than by its typing.
-    texts: u64,
-    answer: Option<(Request, Answer)>,
-    /// The last preview flotilla gave, for the fields and options a newer request will have too.
-    known: Option<Preview>,
-    /// Answers to the present choices less one: what undoing it goes back to.
-    undone: BTreeMap<Request, Answer>,
-}
-
-impl Form {
-    /// The form of a picker opened at `origin`, which people call `place`.
-    pub fn new(origin: &Origin, place: String) -> Self {
-        let origin = match origin {
-            Origin::Project(project) => Some(project.clone()),
-            Origin::Group(_) | Origin::Outside => None,
-        };
-        Self {
-            place,
-            origin,
-            project: None,
-            workflow: None,
-            chosen: Chosens::new(),
-            set_aside: BTreeMap::new(),
-            replaced: None,
-            more: false,
-            options: false,
-            row: None,
-            texts: 0,
-            answer: None,
-            known: None,
-            undone: BTreeMap::new(),
-        }
-    }
-
-    /// What to ask flotilla next, or nothing: the present choices first, then what undoing one the
-    /// screen offers to undo would give.
-    pub fn wants(&self) -> Option<Request> {
-        let present = self.request(None);
-        let Some((asked, answer)) = &self.answer else { return Some(present) };
-        if *asked != present {
-            return Some(present);
-        }
-        let preview = answer.as_ref().ok()?;
-        self.undoable(preview).into_iter().map(|key| self.request(Some(&key))).find(|request| !self.undone.contains_key(request))
-    }
-
-    /// Takes flotilla's answer to `request`: the preview document, or why there is none. One to
-    /// choices changed since is dropped.
-    pub fn answered(&mut self, request: Request, document: Result<&str, String>) {
-        let answer = document.and_then(preview::read);
-        if request == self.request(None) {
-            if let Ok(preview) = &answer {
-                self.known = Some(preview.clone());
-            }
-            self.undone.clear();
-            self.answer = Some((request, answer));
-        } else if self.settled().is_some_and(|preview| self.undoable(preview).iter().any(|key| request == self.request(Some(key)))) {
-            self.undone.insert(request, answer);
-        }
-    }
-
-    /// Asks again after flotilla could not answer.
-    pub fn retry(&mut self) {
-        self.answer = None;
-    }
-
-    pub fn choose_workflow(&mut self, workflow: &str, memory: &Memory) {
-        self.go(self.project.clone(), Some(workflow.to_owned()), memory);
-    }
-
-    /// Chooses `value` for row `key`, or for one of several values turns it on or off. A choice it
-    /// clashes with is dropped; [`Form::restore`] puts it back.
-    pub fn choose(&mut self, key: &str, value: &str, memory: &Memory) -> Result<(), String> {
-        if key == PROJECT {
-            self.go(Some(value.to_owned()).filter(|project| Some(project) != self.origin.as_ref()), self.workflow.clone(), memory);
-            return Ok(());
-        }
-        let field = self.known.as_ref().and_then(|known| known.field(key)).ok_or_else(|| format!("no field {key}"))?;
-        let mut clashes = Vec::new();
-        if let Some(option) = field.options.iter().find(|option| option.value == value) {
-            if let Some(refused) = &option.refused {
-                return Err(refused.clone());
-            }
-            clashes = option.clashes.clone();
-        }
-        let many = view::kind(field) == RowKind::Many;
-        let dropped: Vec<String> = clashes.iter().flat_map(|clash| self.clashing(clash)).filter(|held| held != key).collect();
-        let before = self.chosen.clone();
-        for held in &dropped {
-            self.chosen.remove(held);
-        }
-        let mut values = vec![value.to_owned()];
-        if many {
-            let mut held = self.chosen.remove(key).map(|chosen| chosen.values).unwrap_or_default();
-            match held.iter().position(|held| held == value) {
-                Some(at) => drop(held.remove(at)),
-                None => held.append(&mut values),
-            }
-            values = held;
-        }
-        if !values.is_empty() {
-            self.chosen.insert(key.to_owned(), Chosen { values, last_time: false });
-        }
-        self.replaced =
-            clashes.into_iter().next().filter(|_| !dropped.is_empty()).map(|clash| Replaced { before, dropped, reason: clash.reason });
-        if !many {
-            self.row = None;
-        }
-        self.texts += 1;
-        Ok(())
-    }
-
-    /// The person's own choices `clash` is about.
-    fn clashing(&self, clash: &Clash) -> Vec<String> {
-        let Some(known) = &self.known else { return Vec::new() };
-        let fields = known.fields.iter().filter(|field| field.name == clash.field && (clash.role.is_none() || field.role == clash.role));
-        let mut keys: Vec<String> = fields.filter_map(Field::key).filter(|key| self.chosen.contains_key(key)).collect();
-        keys.dedup();
-        keys
-    }
-
-    /// `text` typed for row `key`; empty leaves it to flotilla.
-    pub fn type_text(&mut self, key: &str, text: &str) {
-        self.replaced = None;
-        if text.trim().is_empty() {
-            self.chosen.remove(key);
-        } else {
-            self.chosen.insert(key.to_owned(), Chosen { values: vec![text.to_owned()], last_time: false });
-        }
-    }
-
-    /// Leaves row `key` to flotilla.
-    pub fn undo(&mut self, key: &str, memory: &Memory) {
-        if key == PROJECT {
-            self.go(None, self.workflow.clone(), memory);
-        }
-        self.chosen.remove(key);
-        self.replaced = None;
-        self.row = None;
-        self.texts += 1;
-    }
-
-    /// Puts back the choices the last one replaced.
-    pub fn restore(&mut self) {
-        if let Some(replaced) = self.replaced.take() {
-            self.chosen = replaced.before;
-            self.texts += 1;
-        }
-    }
-
-    pub fn toggle_more(&mut self) {
-        self.more = !self.more;
-    }
-
-    pub fn toggle_options(&mut self) {
-        self.options = !self.options;
-        self.row = None;
-    }
-
-    pub fn toggle_row(&mut self, key: &str) {
-        self.row = (self.row.as_deref() != Some(key)).then(|| key.to_owned());
-    }
-
-    /// Opens row `key` among the options, as its chip does.
-    pub fn open_row(&mut self, key: &str) {
-        self.options = true;
-        self.toggle_row(key);
-    }
-
-    /// The start `message` makes: refused while flotilla has not said that the present choices
-    /// would be admitted.
-    pub fn start(&self, message: &str) -> Result<ConvoyStart, String> {
-        let preview = self.settled().ok_or("flotilla has not said yet what this would use")?;
-        if !preview.ready {
-            return Err(preview.refusals.first().map_or("flotilla would refuse this", |refusal| &refusal.reason).to_owned());
-        }
-        let start = self.written(message).ok_or("nothing is chosen to start")?;
-        start.validate()?;
-        Ok(start)
-    }
-
-    /// The start as chosen so far, whether or not flotilla would take it.
-    fn written(&self, message: &str) -> Option<ConvoyStart> {
-        Some(ConvoyStart {
-            project: self.project_name()?,
-            workflow: self.workflow.clone()?,
-            brief: message.to_owned(),
-            choices: self.choices(),
-        })
-    }
-
-    /// The start with `message` as a command to run.
-    pub fn command(&self, message: &str) -> Option<String> {
-        self.written(message).map(|start| start.command())
-    }
-
-    /// Goes to `workflow` in `project`, with the choices last made there: in this picker, else by
-    /// the last start.
-    fn go(&mut self, project: Option<String>, workflow: Option<String>, memory: &Memory) {
-        if let (Some(project), Some(workflow)) = (self.project_name(), self.workflow.clone()) {
-            self.set_aside.insert((project, workflow), take(&mut self.chosen));
-        }
-        self.project = project;
-        self.workflow = workflow;
-        self.replaced = None;
-        self.row = None;
-        self.texts += 1;
-        self.chosen = match (self.project_name(), &self.workflow) {
-            (Some(project), Some(workflow)) => {
-                let remembered = || {
-                    let last = memory.choices(&project, workflow).0.into_iter();
-                    last.map(|(key, values)| (key, Chosen { values, last_time: true })).collect()
-                };
-                self.set_aside.remove(&(project.clone(), workflow.clone())).unwrap_or_else(remembered)
-            }
-            _ => Chosens::new(),
-        };
-    }
-
-    /// The project the start goes to: the one chosen, or `+` was pressed in, or flotilla's own.
-    fn project_name(&self) -> Option<String> {
-        let flotillas = || self.known.as_ref().and_then(|known| known.field(PROJECT)).and_then(Field::text);
-        self.project.clone().or_else(|| self.origin.clone()).or_else(flotillas)
-    }
-
-    fn choices(&self) -> Choices {
-        Choices(self.chosen.iter().map(|(key, chosen)| (key.clone(), chosen.values.clone())).collect())
-    }
-
-    fn request(&self, without: Option<&str>) -> Request {
-        let mut request = ["flotilla", "convoy", "preview", "--json"].map(str::to_owned).to_vec();
-        let project = self.project.as_ref().filter(|_| without != Some(PROJECT)).or(self.origin.as_ref());
-        request.extend(project.map(|project| format!("--project={project}")));
-        request.extend(self.workflow.as_ref().map(|workflow| format!("--workflow={workflow}")));
-        // The title changes nothing else, so typing one asks nothing.
-        request.extend(self.choices().without(TITLE).without(without.unwrap_or_default()).flags());
-        request
-    }
-
-    /// The preview of the present choices, once flotilla has given it.
-    fn settled(&self) -> Option<&Preview> {
-        let (asked, answer) = self.answer.as_ref()?;
-        answer.as_ref().ok().filter(|_| *asked == self.request(None))
-    }
-
-    fn own(&self, key: &str) -> bool {
-        self.chosen.contains_key(key) || (key == PROJECT && self.project.is_some())
-    }
-
-    /// The person's choices the screen offers to undo: the open row's, and those refused.
-    fn undoable(&self, preview: &Preview) -> Vec<String> {
-        let refused = preview.refusals.iter().filter_map(|refusal| preview.refused_field(refusal)?.key());
-        self.row.iter().cloned().chain(refused).filter(|key| self.own(key)).collect()
-    }
-}
-
 #[cfg(test)]
-mod tests;
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_picker_opens_on_the_kind_last_started_where_plus_was_pressed() {
+        let mut memory = Memory::default();
+        let group = Origin::Group("work".into());
+        let project = Origin::Project("flotilla".into());
+        assert_eq!(memory.opening_kind(&group), Kind::Terminal, "a local group opens on Terminal the first time");
+        assert_eq!(memory.opening_kind(&project), Kind::Workflow(None), "a project opens on its own workflow");
+        memory.started(&project, &Kind::Workflow(Some("interactive-single".into())), Some(&Choices::default()));
+        memory.started(&group, &Kind::Workspace, None);
+        let memory: Memory = serde_json::from_str(&serde_json::to_string(&memory).unwrap()).unwrap();
+        assert_eq!(memory.opening_kind(&project), Kind::Workflow(Some("interactive-single".into())));
+        assert_eq!(memory.opening_kind(&group), Kind::Workspace);
+        assert_eq!(memory.opening_kind(&Origin::Group("other".into())), Kind::Terminal, "each group remembers its own");
+    }
+
+    #[test]
+    fn a_workflows_choices_are_remembered_per_project_and_workflow() {
+        let mut memory = Memory::default();
+        let flotilla = Origin::Project("flotilla".into());
+        let chosen = Choices { agent: Some("claude-code:opus".into()), placement: Some("b3".into()), surface: Some("agent-view".into()) };
+        memory.started(&flotilla, &Kind::Workflow(Some("interactive-single".into())), Some(&chosen));
+        assert_eq!(memory.choices("flotilla", Some("interactive-single")), chosen);
+        assert_eq!(memory.choices("flotilla", Some("task")), Choices::default(), "another workflow keeps the dispatch defaults");
+        assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), Choices::default(), "another project too");
+    }
+
+    #[test]
+    fn a_start_names_its_convoy_and_runs_convoy_start_without_attaching() {
+        let start = ConvoyStart {
+            project: "flotilla".into(),
+            workflow: Some("interactive-single".into()),
+            brief: "Let's go over the + picker's first screen".into(),
+            title: None,
+            choices: Choices { agent: Some("claude-code:opus".into()), placement: None, surface: Some("agent-view".into()) },
+        };
+        let name = start.name(b"picker-1");
+        assert!(name.starts_with("let-s-go-over-the-picker-s-first-screen-"), "{name}");
+        assert_ne!(name, start.name(b"picker-2"), "two pickers name two convoys");
+        assert_eq!(start.address(&name), format!("project:flotilla/convoy:{name}"));
+        let argv = start.argv(&name);
+        assert_eq!(
+            argv,
+            [
+                "flotilla",
+                "convoy",
+                "start",
+                "--project",
+                "flotilla",
+                "--name",
+                &name,
+                "--instruction",
+                "Let's go over the + picker's first screen",
+                "--workflow",
+                "interactive-single",
+                "--agent",
+                "claude-code:opus",
+                "--surface",
+                "agent-view",
+                "--no-attach"
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_is_a_slug_of_at_most_its_words_and_tag() {
+        for words in ["", "!!!", "ÅÄÖ only", &"word ".repeat(30), "Title"] {
+            let start = ConvoyStart { project: "p".into(), brief: words.into(), ..ConvoyStart::default() };
+            let name = start.name(b"x");
+            assert!(name.len() <= NAME_WORDS + 7, "{name}");
+            assert!(name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'), "{name}");
+            assert!(!name.starts_with('-') && !name.contains("--"), "{name}");
+        }
+        let titled = ConvoyStart { project: "p".into(), brief: "brief words".into(), title: Some("My Title".into()), ..Default::default() };
+        assert!(titled.name(b"x").starts_with("my-title-"));
+    }
+
+    #[test]
+    fn a_workflow_start_needs_a_message() {
+        let start = ConvoyStart { project: "flotilla".into(), brief: "  ".into(), ..ConvoyStart::default() };
+        assert!(start.validate().is_err());
+        assert!(ConvoyStart { brief: "go".into(), ..start }.validate().is_ok());
+    }
+}

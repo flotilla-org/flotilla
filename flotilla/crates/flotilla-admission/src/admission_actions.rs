@@ -146,12 +146,7 @@ impl AdmissionActions<'_> {
         let identity = self.events.start(id, command.description().to_string());
         let acting_namespace = self.provisioning_namespace().await;
         let default_namespace = intent.namespace.clone().unwrap_or_else(|| acting_namespace.clone());
-        // Naming no project previews a start in the fleet's own, which the preview resolves.
-        let normalized = match intent.project_ref.is_empty() {
-            true => Ok((**intent).clone()),
-            false => normalize_convoy_start_intent(&default_namespace, intent),
-        };
-        let preview = match normalized {
+        let preview = match normalize_convoy_start_intent(&default_namespace, intent) {
             Ok(intent) => {
                 let principal =
                     dispatching_principal_ref.clone().unwrap_or_else(|| PrincipalRef::implicit_for_namespace(&acting_namespace));

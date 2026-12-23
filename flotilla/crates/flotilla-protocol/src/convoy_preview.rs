@@ -23,16 +23,12 @@ impl ConvoyPreview {
 /// One thing a start settles: its value, where the value comes from, and what else it could be.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct PreviewField {
-    /// `project`, `workflow`, `harness`, `model`, `shape`, `placement`, `escalation_reason`,
-    /// `account`, `surface`, `needs`, `promises`, `features`, `title`, or `inputs.<name>` for each
-    /// workflow input.
+    /// `workflow`, `harness`, `model`, `shape`, `placement`, `account`, `surface`, `needs`,
+    /// `promises`, `features`, or `inputs.<name>` for each workflow input.
     pub name: String,
     /// The crew role a per-role field is for.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub role: Option<String>,
-    /// The capability a request names to choose the role's agent: `--agent <capability>=...`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub capability: Option<String>,
     pub label: String,
     /// An input's type: `text`, `choice` or `flag`.
     #[serde(default, rename = "type", skip_serializing_if = "Option::is_none")]
@@ -105,9 +101,6 @@ pub struct PreviewOption {
     /// Each choice of the request this option does not go with.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub clashes: Vec<PreviewClash>,
-    /// Why a start choosing this option would be refused now, whatever else it chose.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub refused: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

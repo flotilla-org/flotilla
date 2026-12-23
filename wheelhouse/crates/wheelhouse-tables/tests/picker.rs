@@ -1,13 +1,13 @@
 //! The picker's workflow start, from Start to the convoy's own workspace,
 //! and a convoy workspace's rename, against flotillad's tables as they
-//! describe and send them.
+//! describe and send them (flotilla#4962).
 
 mod support;
 
 use serde_json::json;
 use support::*;
 use wheelhouse_core::lifecycle::Home;
-use wheelhouse_core::picker::{Choices, ConvoyStart};
+use wheelhouse_core::picker::{Choices, ConvoyStart, Kind, Origin};
 use wheelhouse_core::sidebar::{Action, HostEffect, Workspace};
 use wheelhouse_core::{tab_workspace_id, WorkspaceId};
 
@@ -21,12 +21,13 @@ fn picker(fleet: &mut Fleet) -> WorkspaceId {
     id
 }
 
-fn conversation(choices: &[(&str, &str)]) -> ConvoyStart {
+fn conversation(title: Option<&str>) -> ConvoyStart {
     ConvoyStart {
         project: "wheelhouse".into(),
-        workflow: "conversation".into(),
+        workflow: Some("interactive-single".into()),
         brief: "Let's go over the picker".into(),
-        choices: Choices::new(choices.iter().map(|(field, value)| ((*field).to_owned(), vec![(*value).to_owned()]))),
+        title: title.map(str::to_owned),
+        choices: Choices { surface: Some("agent-view".into()), ..Choices::default() },
     }
 }
 
@@ -37,15 +38,12 @@ fn conversation(choices: &[(&str, &str)]) -> ConvoyStart {
 fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
     let mut fleet = crewed();
     let workspace = picker(&mut fleet);
-    let effects = fleet
-        .sidebar
-        .dispatch(Action::StartConvoy { workspace, start: conversation(&[("surface", "agent-view"), ("title", "Picker chat")]) })
-        .unwrap();
+    let effects = fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(Some("Picker chat")) }).unwrap();
     let [HostEffect::RunCommand { argv }] = &effects[..] else { panic!("expected the start: {effects:?}") };
-    let name = argv.iter().find_map(|word| word.strip_prefix("--name=")).unwrap().to_owned();
-    assert!(argv.contains(&"--title=Picker chat".to_owned()), "{argv:?}");
+    let name = argv[argv.iter().position(|word| word == "--name").unwrap() + 1].clone();
+    assert!(argv.windows(2).any(|pair| pair == ["--title", "Picker chat"]), "{argv:?}");
     assert_eq!(fleet.sidebar.started_convoy(workspace), Some(format!("project:wheelhouse/convoy:{name}").as_str()));
-    assert!(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(&[]) }).is_err(), "one start per picker");
+    assert!(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(None) }).is_err(), "one start per picker");
 
     assert!(!fleet.sidebar.started_convoy_published(workspace));
     assert!(fleet.sidebar.dispatch(Action::AdoptStartedConvoy { workspace }).is_err(), "nothing to hand on to yet");
@@ -64,8 +62,10 @@ fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
         other => panic!("expected the picker closed and the convoy's workspace opened: {other:?}"),
     }
     assert_eq!(fleet.sidebar.started_convoy(workspace), None);
-    let remembered = fleet.sidebar.picker_memory().choices("wheelhouse", "conversation");
-    assert_eq!(remembered, conversation(&[("surface", "agent-view")]).choices, "the next one opens with its choices, not its title");
+    let memory = fleet.sidebar.picker_memory();
+    let project = Origin::Project("wheelhouse".into());
+    assert_eq!(memory.opening_kind(&project), Kind::Workflow(Some("interactive-single".into())), "the project's next picker opens on it");
+    assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), conversation(None).choices);
 }
 
 /// A start flotilla refuses (its command fails) stops the wait: the picker
@@ -75,7 +75,7 @@ fn a_started_convoy_takes_over_from_the_pickers_workspace_once_published() {
 fn a_start_flotilla_refuses_hands_the_picker_back_with_the_reason() {
     let mut fleet = crewed();
     let workspace = picker(&mut fleet);
-    let refused = conversation(&[("surface", "agentview")]);
+    let refused = ConvoyStart { choices: Choices { surface: Some("agentview".into()), ..Choices::default() }, ..conversation(None) };
     fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: refused }).unwrap();
     assert_ne!(fleet.sidebar.overlay(workspace).unwrap().name.as_deref(), Some("New…"), "it waits under the convoy's name");
 
@@ -84,9 +84,11 @@ fn a_start_flotilla_refuses_hands_the_picker_back_with_the_reason() {
     assert_eq!(fleet.sidebar.started_convoy(workspace), None, "it no longer waits");
     assert_eq!(fleet.sidebar.start_refusal(workspace), Some(reason));
     assert_eq!(fleet.sidebar.overlay(workspace).unwrap().name.as_deref(), Some("New…"));
-    assert_eq!(fleet.sidebar.picker_memory().choices("wheelhouse", "conversation"), Choices::default(), "a refused start isn't remembered");
+    let memory = fleet.sidebar.picker_memory();
+    assert_eq!(memory.opening_kind(&Origin::Project("wheelhouse".into())), Kind::Workflow(None), "a refused start isn't remembered");
+    assert_eq!(memory.choices("wheelhouse", Some("interactive-single")), Choices::default());
 
-    fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(&[]) }).unwrap();
+    fleet.sidebar.dispatch(Action::StartConvoy { workspace, start: conversation(None) }).unwrap();
     assert!(fleet.sidebar.started_convoy(workspace).is_some(), "changed, it starts again");
     assert_eq!(fleet.sidebar.start_refusal(workspace), None);
 }
@@ -96,7 +98,7 @@ fn a_start_flotilla_refuses_hands_the_picker_back_with_the_reason() {
 fn a_start_without_a_message_is_refused() {
     let mut fleet = crewed();
     let workspace = picker(&mut fleet);
-    let start = ConvoyStart { brief: " ".into(), ..conversation(&[]) };
+    let start = ConvoyStart { brief: " ".into(), ..conversation(None) };
     assert!(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start }).is_err());
     assert_eq!(fleet.sidebar.started_convoy(workspace), None);
 }

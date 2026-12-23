@@ -53,8 +53,8 @@ predict.
   repository and number come from the subject's address (`subject.repository`,
   `subject.number`). Clicking opens it in the browser for now (#754).
 - **New is on the header.** A group or project header shows `+` while
-  hovered, as the Claude app's groups do, and it opens the picker
-  (new-picker/README.md) in a workspace living in the group or project.
+  hovered, as the Claude app's groups do, and it opens the picker (#4962,
+  new-picker-mockup.html) in a workspace living in the group or project.
   A header's menu is a right-click on it, or `⋯` in its
   status slot, as a row's is. A project's menu is its project workspace's
   (its close, its layouts) with Reset order and its level's view (Show

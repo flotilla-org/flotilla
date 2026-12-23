@@ -78,7 +78,7 @@ pub struct DashboardState {
     /// Local sections, groups and refs, with their facts.
     #[serde(with = "pairs")]
     pub local: BTreeMap<EntityRef, BTreeMap<String, MetadataValue>>,
-    /// What the picker remembers.
+    /// What the picker remembers (flotilla#4962).
     #[serde(default)]
     pub picker: crate::picker::Memory,
 }
@@ -191,10 +191,10 @@ mod tests {
                     ]),
                 )]),
                 picker: {
-                    use crate::picker::{Choices, ConvoyStart, Memory};
+                    use crate::picker::{Choices, Kind, Memory, Origin};
                     let mut memory = Memory::default();
-                    let choices = Choices::new([("model=code".into(), vec!["claude-opus".into()])]);
-                    memory.started(&ConvoyStart { project: "p".into(), workflow: "task".into(), choices, ..ConvoyStart::default() });
+                    let choices = Choices { agent: Some("claude-code:opus".into()), ..Choices::default() };
+                    memory.started(&Origin::Project("p".into()), &Kind::Workflow(Some("task".into())), Some(&choices));
                     memory
                 },
             },

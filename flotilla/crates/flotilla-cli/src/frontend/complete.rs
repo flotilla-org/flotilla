@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 use crate::cli::args::Cli;
 
 /// The flags whose values a preview offers.
-const PREVIEWED: [&str; 7] = ["workflow", "agent", "fulfilment", "account", "surface", "feature", "input"];
+const PREVIEWED: [&str; 6] = ["workflow", "agent", "fulfilment", "account", "surface", "input"];
 
 /// Completions for `line` at `cursor_pos`, reaching the daemon `cli` names for values it holds.
 pub async fn complete_line(cli: &Cli, line: &str, cursor_pos: usize) -> Vec<CompletionItem> {
@@ -107,11 +107,10 @@ fn item(value: String, description: Option<String>) -> CompletionItem {
     CompletionItem { value, description }
 }
 
-/// An option offered as `value`: described by its clashes or its refusal when it has any, else by
-/// `described`.
+/// An option offered as `value`: described by its clashes when it has any, else by `described`.
 fn option_item(value: String, option: &PreviewOption, described: Option<String>) -> CompletionItem {
-    let against: Vec<&str> = option.clashes.iter().map(|clash| clash.reason.as_str()).chain(option.refused.as_deref()).collect();
-    item(value, if against.is_empty() { described } else { Some(against.join("; ")) })
+    let clashes: Vec<&str> = option.clashes.iter().map(|clash| clash.reason.as_str()).collect();
+    item(value, if clashes.is_empty() { described } else { Some(clashes.join("; ")) })
 }
 
 fn fields<'a>(preview: &'a ConvoyPreview, name: &'a str) -> impl Iterator<Item = &'a PreviewField> {
@@ -140,21 +139,22 @@ fn offered(preview: &ConvoyPreview, flag: &str) -> Vec<CompletionItem> {
             }
         }
         "fulfilment" => {
-            for option in fields(preview, "placement").flat_map(|field| &field.options) {
-                items.push(option_item(option.value.clone(), option, option.help.clone().or_else(|| option.label.clone())));
+            for field in fields(preview, "placement") {
+                items.extend(field.options.iter().map(|option| option_item(option.value.clone(), option, None)));
+                for note in &field.notes {
+                    if let Some((kind, reason)) = note.split_once(": ") {
+                        items.push(item(kind.to_owned(), Some(reason.to_owned())));
+                    }
+                }
             }
         }
         "account" => {
             for field in fields(preview, "account") {
                 let role = field.role.as_deref().unwrap_or_default();
                 for option in &field.options {
-                    items.push(option_item(format!("{role}={}", option.value), option, None));
+                    let excluded = field.notes.iter().find_map(|note| note.strip_prefix(&format!("{}: ", option.value)));
+                    items.push(item(format!("{role}={}", option.value), excluded.map(str::to_owned)));
                 }
-            }
-        }
-        "feature" => {
-            for option in fields(preview, "features").flat_map(|field| &field.options) {
-                items.push(option_item(option.value.clone(), option, option.help.clone()));
             }
         }
         "surface" => {

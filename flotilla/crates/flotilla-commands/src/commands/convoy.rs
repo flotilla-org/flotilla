@@ -135,9 +135,8 @@ pub struct ConvoyResumeArgs {
 
 #[derive(Debug, Clone, PartialEq, Eq, clap::Args)]
 pub struct ConvoyStartArgs {
-    /// Project whose definitions and repository set admission snapshots; `convoy preview` without
-    /// one previews a start in the fleet's own project
-    #[arg(long, default_value = "", hide_default_value = true)]
+    /// Project whose definitions and repository set admission snapshots
+    #[arg(long)]
     pub project: String,
     /// Existing pull request number to adopt
     #[arg(
@@ -606,9 +605,6 @@ impl ConvoyNoun {
             ConvoyVerb::Start(args) => {
                 if self.subject.is_some() {
                     return Err("convoy start does not take a positional convoy name; use --name".to_string());
-                }
-                if args.project.is_empty() {
-                    return Err("convoy start needs --project".to_string());
                 }
                 let intent = Box::new(args.intent()?);
                 Ok(Resolved::NeedsContext {
