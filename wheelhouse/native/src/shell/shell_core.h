@@ -1074,6 +1074,10 @@ struct RD_State
   Arena *frame_arenas[2];
   U64 frame_time_us_history[64];
   U64 num_frames_requested;
+  // Who last asked for frames (rd_request_frame), and the last command run.
+  char *frame_requester_file;
+  U32 frame_requester_line;
+  U8 frame_command[64];
   U64 frame_deadline_us; // the earliest rd_request_frame_at, or 0
   // Work between frames that runs on a clock: when idle_poll_due_us comes
   // with nothing else to do, the pump runs idle_poll and builds no frame
@@ -1783,7 +1787,10 @@ internal String8Array rd_gather_auto_exprs(Arena *arena);
 ////////////////////////////////
 //~ rjf: Continuous Frame Requests
 
-internal void rd_request_frame(void);
+// Asks for frames, enough for what changed to settle. The caller is kept, so
+// the idle-frame diagnostic can say what woke a window that should be still.
+internal void rd_request_frame_from(char *file, U32 line);
+#define rd_request_frame() rd_request_frame_from(__FILE__, __LINE__)
 internal UI_Key rd_workspace_surface_key(U64 workspace);
 internal void rd_request_frame_at(U64 at_us);
 internal void rd_request_idle_poll_at(U64 at_us);
