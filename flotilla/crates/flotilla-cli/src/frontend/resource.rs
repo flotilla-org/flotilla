@@ -487,7 +487,7 @@ async fn run_command(cli: &Cli, #[cfg_attr(not(unix), allow(unused_mut))] mut co
                 }
                 return Ok(());
             }
-            if super::verbs::verb_for(&command.action).is_some() {
+            if super::verbs::verb_for(&command.action).map_or(true, |verb| verb.is_some()) {
                 let named = match complete_command_convoy(&mut command) {
                     Ok(()) => super::verbs::complete_message(cli, &mut command.action).await,
                     refused => refused,
@@ -496,7 +496,8 @@ async fn run_command(cli: &Cli, #[cfg_attr(not(unix), allow(unused_mut))] mut co
                     exit_command_error(message, format);
                 }
             }
-            if let Some((verb, subject, params)) = super::verbs::verb_for(&command.action) {
+            let verb = super::verbs::verb_for(&command.action).unwrap_or_else(|message| exit_command_error(message, format));
+            if let Some((verb, subject, params)) = verb {
                 return run_verb(cli, &command.action, verb, super::verbs::invocation(subject, params), format).await;
             }
         }

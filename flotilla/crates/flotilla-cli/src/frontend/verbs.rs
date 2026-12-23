@@ -7,7 +7,7 @@
 use flotilla_address::{Address, Kind};
 #[cfg(unix)]
 use flotilla_client::crew_verbs;
-use flotilla_client::crew_verbs::Seat;
+use flotilla_client::crew_verbs::{convoy_address, Seat};
 #[cfg(unix)]
 use flotilla_protocol::{table, PersonInboxItem, PersonInboxResponse};
 use flotilla_protocol::{
@@ -23,9 +23,14 @@ use crate::cli::args::{Cli, VerbSubCommand};
 #[cfg(unix)]
 pub async fn invoke(cli: &Cli, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     super::connection::connect_daemon(cli).await.map_err(|error| error.to_string())?;
-    let socket = cli.client_paths()?.socket_path;
+    invoke_at(&cli.client_paths()?.socket_path, verb, invocation).await
+}
+
+/// Invokes `verb` with `invocation` on the daemon at `socket`.
+#[cfg(unix)]
+async fn invoke_at(socket: &std::path::Path, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
     let body = serde_json::to_value(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
-    let answer = super::daemon_http::post_json(&socket, &format!("/verbs/{verb}"), &body, verb).await?;
+    let answer = super::daemon_http::post_json(socket, &format!("/verbs/{verb}"), &body, verb).await?;
     serde_json::from_value(answer).map_err(|error| format!("{verb} answer: {error}"))
 }
 
@@ -95,8 +100,11 @@ pub async fn crew_command(cli: &Cli, action: &CommandAction, seat: Seat) -> Resu
     Ok(Some(crew_verbs::value_of(action, invoked)))
 }
 
-/// The verb `action` is, its subject's address and its parameters; none for any other action.
-pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<String, Value>)> {
+/// A verb, its subject's address and its parameters.
+type VerbCall = (&'static str, String, Map<String, Value>);
+
+/// The verb `action` is; none for any other action. A convoy no address can name is an error.
+pub fn verb_for(action: &CommandAction) -> Result<Option<VerbCall>, String> {
     let (verb, name, params) = match action {
         CommandAction::ConvoyAbandon { namespace: None, name, reason } => ("convoy.abandon", name, json!({ "reason": reason })),
         CommandAction::ConvoyEnd { namespace: None, name, reason } => ("convoy.end", name, json!({ "reason": reason })),
@@ -111,15 +119,15 @@ pub fn verb_for(action: &CommandAction) -> Option<(&'static str, String, Map<Str
             ("convoy.promise_verdict", convoy, json!({ "promise": promise, "ruling": ruling, "reason": reason }))
         }
         CommandAction::PersonAcknowledge { namespace: None, message } => {
-            return Some(("message.acknowledge", message.clone(), Map::new()));
+            return Ok(Some(("message.acknowledge", message.clone(), Map::new())));
         }
         CommandAction::PersonAnswer { namespace: None, message, body } => {
-            return Some(("message.answer", message.clone(), Map::from_iter([("text".into(), json!(body))])));
+            return Ok(Some(("message.answer", message.clone(), Map::from_iter([("text".into(), json!(body))]))));
         }
-        _ => return None,
+        _ => return Ok(None),
     };
     let Value::Object(params) = params else { unreachable!("parameters are an object") };
-    Some((verb, convoy_address(name), params))
+    Ok(Some((verb, convoy_address(name)?, params)))
 }
 
 /// The messages waiting on this CLI's person, as the `inbox` table lists them.
@@ -174,15 +182,6 @@ fn address_among(waiting: &[PersonInboxItem], message: &str) -> Result<String, S
         (Some(item), None) => Ok(format!("{}/message:{}", item.inbox, item.message)),
         (None, _) => Err(format!("no message `{message}` waits for you; name one that no longer waits by its address")),
         (Some(_), Some(_)) => Err(format!("message `{message}` waits in more than one inbox; name it by its address")),
-    }
-}
-
-/// A convoy as the CLI names it, `<role>@<project>` or a record name, as its address.
-fn convoy_address(name: &str) -> String {
-    match name.split_once('@') {
-        Some((role, project)) if !project.is_empty() => format!("project:{project}/convoy:{role}"),
-        Some((role, _)) => format!("convoy:{role}"),
-        None => format!("convoy:{name}"),
     }
 }
 
@@ -405,20 +404,56 @@ mod tests {
         assert!(address_among(&listed, "another").is_err());
     }
 
+    // Behaviour: an operator's convoy verb reaches the convoy it names, whatever characters the name
+    // holds: a launch's record name (`<name>#<n>`), as `convoy list` prints it, ends that convoy, and
+    // a name no convoy has is answered as unknown, not refused as a malformed address (#5269).
+    #[cfg(unix)]
+    #[tokio::test(start_paused = true)]
+    async fn an_operator_names_a_convoy_holding_any_character() {
+        use clap::Parser;
+        use flotilla_daemon_testkit::daemon::TestDaemon;
+        use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
+
+        let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+        let sockets = tempfile::Builder::new().prefix("cn-").tempdir_in("/tmp").expect("socket directory");
+        let socket = sockets.path().join("d.sock");
+        let _serving = daemon.serve_socket(&socket);
+        let abandon = async |name: &str| {
+            let mut cli = Cli::try_parse_from(["flotilla", "convoy", "abandon", name, "--reason", "done"]).expect("parses");
+            let Some(crate::cli::args::SubCommand::Domain(command)) = cli.command.take() else { panic!("a convoy command") };
+            let flotilla_commands::Resolved::NeedsContext { mut command, .. } = command.resolve().expect("resolves") else {
+                panic!("a convoy command")
+            };
+            super::super::targets::complete_command_convoy(&mut command)?;
+            let (verb, subject, params) = verb_for(&command.action).expect("an address").expect("a verb");
+            invoke_at(&socket, verb, &invocation(subject, params)).await.map(|invoked| value(&command.action, invoked))
+        };
+        let launch = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+        assert!(launch.contains('#'), "{launch}");
+        assert_eq!(abandon(&launch).await, Ok(CommandValue::ConvoyAbandoned { name: launch.clone() }));
+        for name in ["100% done", "fix: the thing", "a#b", "a b@fleet"] {
+            let answered = abandon(name).await;
+            assert!(
+                matches!(&answered, Ok(CommandValue::Error { message }) if message.starts_with("no convoy at")),
+                "{name}: {answered:?}"
+            );
+        }
+    }
+
     // Behaviour: `convoy abandon`, `convoy end` (#4958) and `convoy resume --prompt` are the convoy
     // verbs on the convoy the CLI names; `--reopen`, `--withdraw` and any other command keep the
     // command route.
     #[test]
     fn convoy_abandon_end_and_resume_are_verbs() {
         let abandon = CommandAction::ConvoyAbandon { namespace: None, name: "fix@flotilla".into(), reason: "done".into() };
-        let (verb, subject, params) = verb_for(&abandon).expect("a verb");
+        let (verb, subject, params) = verb_for(&abandon).expect("an address").expect("a verb");
         assert_eq!(
             (verb, subject.as_str(), Value::Object(params)),
             ("convoy.abandon", "project:flotilla/convoy:fix", json!({"reason": "done"}))
         );
         for reason in [Some("talked out"), None] {
             let end = CommandAction::ConvoyEnd { namespace: None, name: "grill@fleet".into(), reason: reason.map(str::to_owned) };
-            let (verb, subject, params) = verb_for(&end).expect("a verb");
+            let (verb, subject, params) = verb_for(&end).expect("an address").expect("a verb");
             assert_eq!(
                 (verb, subject.as_str(), Value::Object(params)),
                 ("convoy.end", "project:fleet/convoy:grill", json!({"reason": reason}))
@@ -433,16 +468,16 @@ mod tests {
             reopen,
             invocation: None,
         };
-        let (verb, subject, params) = verb_for(&resume(false)).expect("a verb");
+        let (verb, subject, params) = verb_for(&resume(false)).expect("an address").expect("a verb");
         assert_eq!(
             (verb, subject.as_str(), Value::Object(params)),
             ("convoy.resume", "convoy:convoy-0123", json!({"prompt": "go", "vessel": null, "role": "coder"}))
         );
-        assert!(verb_for(&resume(true)).is_none());
-        assert!(verb_for(&CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name: "fix".into() }).is_none());
+        assert!(verb_for(&resume(true)).unwrap().is_none());
+        assert!(verb_for(&CommandAction::ConvoyWithdrawPendingBrief { namespace: None, name: "fix".into() }).unwrap().is_none());
         let verdict =
             CommandAction::ConvoyPromiseVerdict { convoy: "fix".into(), promise: "report".into(), keep: false, reason: "moot".into() };
-        let (verb, subject, params) = verb_for(&verdict).expect("a verb");
+        let (verb, subject, params) = verb_for(&verdict).expect("an address").expect("a verb");
         assert_eq!(
             (verb, subject.as_str(), Value::Object(params)),
             ("convoy.promise_verdict", "convoy:fix", json!({"promise": "report", "ruling": "retract", "reason": "moot"}))
