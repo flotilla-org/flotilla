@@ -1,3 +1,5 @@
+use std::ops::Range;
+
 use super::*;
 use crate::settings::{Level, LEVELS};
 
@@ -48,7 +50,7 @@ fn a_query_matches_each_of_its_words_in_one_text() {
         ("size font", "Font Size", Some(vec![5..9, 0..4])),
         ("tab tab", "Next Tab", None),
         ("tab tab", "Tab to tab", Some(vec![0..3, 7..10])),
-        ("a/b", r"x\A\B", Some(Vec::from([2..5]))),
+        ("a/b", r"x\A\B", Some(vec![Range { start: 2, end: 5 }])),
         ("\u{2026}", "Open", None),
         ("longer", "long", None),
     ] {
