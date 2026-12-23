@@ -370,29 +370,35 @@ async fn a_message_taken_back_from_the_queue_is_typed_again_once_its_hold_runs_o
     assert_eq!(crew.typed().await.len(), 2);
 }
 
-// Their holds run out in one pass, which must not type them again as one turn.
+// Their holds run out in one pass, which must not type them again as one turn, whether the
+// transcript is gone or is there as no recorded version writes it.
 #[tokio::test(start_paused = true)]
 async fn messages_whose_transcript_cannot_be_read_are_neither_received_nor_typed_again() {
-    let mut crew = Playback::of("idle").await;
-    crew.play_through("Stop").await;
-    crew.delivery.abort();
-    let mut delivery = crew.crew.delivery();
-    for name in ["one", "another"] {
-        crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+    for version in [None, Some(UNRECORDED)] {
+        let mut crew = Playback::of_version("idle", version).await;
+        crew.reshaped = version.is_some();
+        crew.play_through("Stop").await;
+        crew.delivery.abort();
+        let mut delivery = crew.crew.delivery();
+        for name in ["one", "another"] {
+            crew.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+            settled_passes(&crew, &mut delivery).await;
+        }
+        assert_eq!(crew.typed().await.len(), 2);
+        if version.is_none() {
+            let projects = crew.home.path().join("projects");
+            fs::remove_dir_all(&projects).expect("the transcript goes");
+            fs::write(&projects, "not a directory").expect("an unreadable home");
+        }
+        for event in std::mem::take(&mut crew.events).iter().filter_map(|event| event.hook.as_ref()) {
+            crew.hook(event).await;
+        }
+        tokio::time::sleep(2 * HOLD).await;
         settled_passes(&crew, &mut delivery).await;
+        assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
+        assert_eq!(crew.typed().await.len(), 2, "version {version:?}");
+        assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
     }
-    assert_eq!(crew.typed().await.len(), 2);
-    let projects = crew.home.path().join("projects");
-    fs::remove_dir_all(&projects).expect("the transcript goes");
-    fs::write(&projects, "not a directory").expect("an unreadable home");
-    for event in std::mem::take(&mut crew.events).iter().filter_map(|event| event.hook.as_ref()) {
-        crew.hook(event).await;
-    }
-    tokio::time::sleep(2 * HOLD).await;
-    settled_passes(&crew, &mut delivery).await;
-    assert!(!crew.crew.delivered("one").await && !crew.crew.delivered("another").await);
-    assert_eq!(crew.typed().await.len(), 2);
-    assert!(crew.crew.session_status().delivery_unconfirmed_since.is_some(), "their hold is shown");
 }
 
 // The earlier one's take-up is read again by a daemon that starts after it, and is still to come
