@@ -72,18 +72,31 @@ pub(super) struct Spawned {
 /// until it connects. A helper that exits first yields a closed stream, as a
 /// Unix helper that exits without writing yields EOF.
 pub(super) fn spawn(command: &mut Command) -> io::Result<Spawned> {
-    let job = job()?;
     let (listener, name) = listen()?;
-    command.env("LUCHS_HELPER_PIPE", name);
+    open(listener, start(command, &name)?)
+}
+
+/// Start the helper, told its pipe's `name`, in a job of its own.
+fn start(command: &mut Command, name: &str) -> io::Result<Process> {
+    let job = job()?;
     let mut process = Process {
-        child: command.spawn()?,
+        child: command.env("LUCHS_HELPER_PIPE", name).spawn()?,
         job,
     };
     // SAFETY: both handles are live; the job keeps no reference to the child handle.
     let assigned = check(unsafe {
         AssignProcessToJobObject(process.job.as_raw_handle(), process.child.as_raw_handle())
     });
-    let connected = assigned.and_then(|()| accept(&listener, &process));
+    if let Err(error) = assigned {
+        process.kill_and_reap();
+        return Err(error);
+    }
+    Ok(process)
+}
+
+/// Wait for the started helper's connection and set up its streams.
+fn open(listener: Listener, mut process: Process) -> io::Result<Spawned> {
+    let connected = accept(&listener, &process);
     drop(listener);
     let connected = match connected {
         Ok(connected) => connected,
@@ -385,5 +398,94 @@ impl Writer {
             attachment.delivered = true;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    /// Only ends a test that hangs.
+    const TIMEOUT: Duration = Duration::from_secs(50);
+
+    /// A helper that opens its pipe, then runs `script`. It retries the open:
+    /// the pipe is busy from a stranger taking the instance to the next accept.
+    fn helper(script: &str) -> Command {
+        let mut command = Command::new("python");
+        command.args([
+            "-c",
+            &format!(
+                "import os, time\n\
+                 while True:\n    \
+                     try: wire = open(os.environ['LUCHS_HELPER_PIPE'], 'r+b', buffering=0); break\n    \
+                     except OSError: time.sleep(0.01)\n\
+                 {script}\n"
+            ),
+        ]);
+        command
+    }
+
+    fn until(what: &str, mut done: impl FnMut() -> bool) {
+        let deadline = Instant::now() + TIMEOUT;
+        while !done() {
+            assert!(Instant::now() < deadline, "{what} never happened");
+            thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    // docs/helper-protocol.md: the helper's records, then EOF, whichever
+    // transport carries them. On a slow machine the helper can have come and
+    // gone before Rust looks at the pipe; here it always has.
+    #[test]
+    fn a_helper_that_left_before_the_accept_yields_its_records_then_eof() {
+        for sent in ["", "record"] {
+            for exits in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let left = dir.path().join("left");
+                let (listener, name) = listen().unwrap();
+                let script = format!(
+                    "if '{sent}': wire.write(b'{sent}')\n\
+                     wire.close()\n\
+                     open(os.environ['LEFT'], 'w').close()\n\
+                     time.sleep({})",
+                    if exits { 0 } else { 600 }
+                );
+                let mut command = helper(&script);
+                let mut process = start(command.env("LEFT", &left), &name).unwrap();
+                until("the helper closing its pipe", || left.exists());
+                if exits {
+                    until("the helper's exit", || {
+                        process.try_wait().unwrap().is_some()
+                    });
+                }
+                let mut spawned = open(listener, process).unwrap();
+                let mut received = String::new();
+                spawned.reader.read_to_string(&mut received).unwrap();
+                assert_eq!(received, sent, "exits: {exits}");
+                assert_eq!(spawned.process.try_wait().unwrap().is_some(), exits);
+                spawned.process.kill_and_reap();
+            }
+        }
+    }
+
+    // docs/helper-protocol.md: any other process that finds the pipe is
+    // disconnected, and Rust goes on waiting for the helper.
+    #[test]
+    fn a_stranger_that_opened_and_left_the_pipe_is_not_taken_for_the_helper() {
+        let (listener, name) = listen().unwrap();
+        drop(
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&name)
+                .unwrap(),
+        );
+        let mut command = helper("wire.write(b'record')");
+        let mut spawned = open(listener, start(&mut command, &name).unwrap()).unwrap();
+        let mut received = String::new();
+        spawned.reader.read_to_string(&mut received).unwrap();
+        assert_eq!(received, "record");
+        spawned.process.kill_and_reap();
     }
 }
