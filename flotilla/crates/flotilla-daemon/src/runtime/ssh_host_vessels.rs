@@ -37,8 +37,7 @@ use flotilla_provider_runtime::{
     execution_context::{BaseLayer, BoundLayer},
     ChannelLabel, CommandLines, CommandOutput, CommandProcess, CommandRunner,
 };
-use flotilla_resources::{TerminalSession, TerminalSessionTarget, Vessel};
-use flotilla_store::kind_ports::{KindKeyed, KindQueried};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, terminal_reads, terminal_records::TerminalRecord};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::{Mutex, OnceCell};
@@ -844,29 +843,16 @@ impl LiveVessels for BTreeSet<String> {
 /// session on the environment names, since a session is torn down through its vessel's agent.
 /// Replicas count: a convoy homed on another daemon may place its vessel on this daemon's host.
 pub(super) struct VesselLiveness<'a> {
-    vessels: &'a dyn KindKeyed<Vessel>,
-    namespace: &'a str,
+    reads: &'a dyn LifecycleReads,
     /// The vessels the environment's sessions name.
     named: BTreeSet<String>,
 }
 
 impl<'a> VesselLiveness<'a> {
     /// The liveness of `environment`'s vessels, its sessions read as of now.
-    pub(super) async fn read(
-        vessels: &'a dyn KindKeyed<Vessel>,
-        sessions: &dyn KindQueried<TerminalSession>,
-        namespace: &'a str,
-        environment: &str,
-    ) -> Result<Self, String> {
-        let on_environment = flotilla_store::StoreQuery {
-            fields: std::collections::BTreeMap::from([("spec.env_ref".to_owned(), environment.to_owned())]),
-            include_replicas: true,
-            ..Default::default()
-        };
-        let sessions = sessions.query(namespace, &on_environment).await.map_err(|error| error.to_string())?;
-        let named =
-            sessions.iter().filter_map(|session| TerminalSessionTarget::from(&session.object).vessel_ref.map(str::to_string)).collect();
-        Ok(Self { vessels, namespace, named })
+    pub(super) fn read(reads: &'a dyn LifecycleReads, environment: &str) -> Result<Self, String> {
+        let sessions = terminal_reads::listed(reads)?.into_iter().filter(|session| session.launch.environment == environment);
+        Ok(Self { reads, named: sessions.filter_map(|session| session.launch.vessel).collect() })
     }
 }
 
@@ -875,9 +861,7 @@ impl LiveVessels for VesselLiveness<'_> {
     async fn live(&self, vessels: &BTreeSet<String>) -> Result<BTreeSet<String>, String> {
         let mut live = BTreeSet::new();
         for vessel in vessels {
-            if self.named.contains(vessel)
-                || !self.vessels.get_all(self.namespace, vessel).await.map_err(|error| error.to_string())?.is_empty()
-            {
+            if self.named.contains(vessel) || self.reads.vessels()?.find(vessel)?.is_some() {
                 live.insert(vessel.clone());
             }
         }
@@ -892,11 +876,11 @@ pub(super) struct VesselSessions {
 }
 
 impl VesselSessions {
-    async fn access(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<VesselAccess>, String>> {
+    async fn access(&self, launch: &TerminalRecord) -> Option<Result<Arc<VesselAccess>, String>> {
         let state = self.state.upgrade()?;
-        let profile = state.ssh_host.get(&spec.env_ref)?;
-        let Some(vessel) = spec.vessel_ref else {
-            return Some(Err(format!("SSH host {} requires a session vessel identity", spec.env_ref)));
+        let profile = state.ssh_host.get(&launch.environment)?;
+        let Some(vessel) = launch.vessel.as_deref() else {
+            return Some(Err(format!("SSH host {} requires a session vessel identity", launch.environment)));
         };
         Some(state.vessel_access(profile, vessel).await)
     }
@@ -904,8 +888,8 @@ impl VesselSessions {
 
 #[async_trait]
 impl flotilla_core::in_process::SshHostVesselAccess for VesselSessions {
-    async fn runner(&self, spec: TerminalSessionTarget<'_>) -> Option<Result<Arc<dyn CommandRunner>, String>> {
-        Some(self.access(spec).await?.map(|access| access.runner()))
+    async fn runner(&self, launch: &TerminalRecord) -> Option<Result<Arc<dyn CommandRunner>, String>> {
+        Some(self.access(launch).await?.map(|access| access.runner()))
     }
 }
 

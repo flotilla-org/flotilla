@@ -23,9 +23,8 @@ use flotilla_resources::{
     terminal_records::{TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords},
     Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CredentialExpiry, EnvironmentSpec as ResourceEnvironmentSpec, FulfilmentFacts,
     FulfilmentGrant, FulfilmentKind, FulfilmentKindSpec, FulfilmentRealisation, HarnessFacts, Host as ResourceHost,
-    HostDirectEnvironmentSpec, HostSpec, HostStatus, InputMeta, ResourceObject, TerminalAttention,
-    TerminalSession as ResourceTerminalSession, VesselRequirement, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, GENERATION_LABEL,
-    PROJECT_LABEL, ROLE_LABEL,
+    HostDirectEnvironmentSpec, HostSpec, HostStatus, InputMeta, ResourceObject, TerminalAttention, VesselRequirement, WorkflowTemplateSpec,
+    AGENT_ADAPTERS_CAPABILITY, GENERATION_LABEL, PROJECT_LABEL, ROLE_LABEL,
 };
 
 use crate::in_process::dispatch_board_tests::tests::board;
@@ -74,7 +73,6 @@ impl WorkCredentialReconciler for RecordingWorkCredentials {
 }
 
 pub(super) struct SessionStagingProbe {
-    pub(super) reads: ResourceReads,
     /// The launch of `resume-staging` the session works for.
     pub(super) convoy: String,
     pub(super) session: String,
@@ -87,9 +85,9 @@ pub(super) struct SessionStagingProbe {
 
 #[async_trait]
 impl WorkCredentialReconciler for SessionStagingProbe {
-    async fn reconcile(&self, namespace: &str, environment_ref: &str) -> Result<(), String> {
+    async fn reconcile(&self, _: &str, environment_ref: &str) -> Result<(), String> {
         assert_eq!(environment_ref, self.environment);
-        self.reads.keyed::<ResourceTerminalSession>().get(namespace, &self.session).await.map_err(|error| error.to_string())?;
+        assert_eq!(self.engine.terminals.record(&self.session).environment, environment_ref, "the session is held");
         if self.fail_next.swap(false, std::sync::atomic::Ordering::SeqCst) {
             return Err("credential staging failed".to_string());
         }
@@ -170,7 +168,6 @@ pub(super) async fn resume_staging_fixture_shaped(
         },
     });
     let probe = Arc::new(SessionStagingProbe {
-        reads: reads.clone(),
         convoy: launch,
         session: "resume-staging-session".to_string(),
         environment: "resume-env".to_string(),

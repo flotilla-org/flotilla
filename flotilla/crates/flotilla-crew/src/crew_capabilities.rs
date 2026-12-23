@@ -15,35 +15,28 @@ use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::terminal_records::{newest_launches, TerminalRecord};
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_resources::{
-    message_record_name, vessel_placement_pin, Convoy, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec, FulfilmentKind,
-    MessageRelation, ResourceObject, TerminalSession, TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, Vessel,
+    message_record_name,
+    terminal_reads::{TerminalRead, TerminalState},
+    vessel_placement_pin, vessel_reads, Convoy, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec, FulfilmentKind, MessageRelation,
+    ResourceObject,
 };
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry};
 use sha2::{Digest, Sha256};
 use tokio::sync::Mutex;
 use tracing::warn;
 
-use crate::reconcilers::vessel::vessel_requirement;
-
-/// What capability cards read by name: a session's convoy, its vessel and its placement's kind,
-/// and the session itself.
+/// What capability cards read by name: a session's convoy and its placement's kind.
 #[derive(Clone)]
 pub struct CardRecords {
     pub convoys: Arc<dyn KindKeyed<Convoy>>,
-    pub vessels: Arc<dyn KindKeyed<Vessel>>,
     pub fulfilment_kinds: Arc<dyn KindKeyed<FulfilmentKind>>,
-    pub terminals: Arc<dyn KindKeyed<TerminalSession>>,
 }
 
 /// The credentials a crew session is granted: its vessel's requirement in its convoy's frozen
 /// workflow snapshot. A session held for no vessel is granted none.
-pub async fn credential_references(
-    cards: &CardRecords,
-    namespace: &str,
-    session: &ResourceObject<TerminalSession>,
-) -> Result<BTreeSet<String>, String> {
-    let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { return Ok(BTreeSet::new()) };
-    Ok(vessel_requirement(&*cards.vessels, &*cards.convoys, namespace, &context.vessel_ref).await?.credential_refs)
+pub fn credential_references(reads: &dyn LifecycleReads, session: &TerminalRecord) -> Result<BTreeSet<String>, String> {
+    let Some(vessel) = session.vessel.as_deref().filter(|_| session.is_agent()) else { return Ok(BTreeSet::new()) };
+    Ok(vessel_reads::requirement(reads, vessel)?.credential_refs)
 }
 
 /// Verify image capabilities from the selected origin's checked lifecycle reading.
@@ -52,21 +45,15 @@ pub async fn session_card(
     cards: &CardRecords,
     namespace: &str,
     convoy_name: &str,
-    spec: &TerminalSessionSpec,
+    session: &TerminalRead,
     credentials: &[CredentialCapability],
     endpoints: &BTreeMap<String, String>,
     reads: Arc<dyn LifecycleReads>,
     accounts: &dyn AccountRecords,
 ) -> Result<String, String> {
     let convoy = cards.convoys.get_read(namespace, convoy_name).await.map_err(|error| error.to_string())?.object;
-    let work = match &spec.source {
-        TerminalSessionSource::Agent { context, .. } => {
-            Some(cards.vessels.get_read(namespace, &context.vessel_ref).await.map_err(|error| error.to_string())?.object.spec.vessel_name)
-        }
-        _ => None,
-    };
-    let card = CardRead { cards, namespace, convoy: &convoy, work: work.as_deref() };
-    render_card(&card, &spec.into(), credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
+    let card = CardRead { cards, namespace, convoy: &convoy, work: session.work() };
+    render_card(&card, &(&session.launch).into(), credentials, endpoints, reads, accounts).await.map(|(card, _)| card)
 }
 
 /// The card of a crew in `seat` of work `work` of convoy `convoy_name`: what a feeder's brief
@@ -95,6 +82,7 @@ pub async fn seat_card(
 pub async fn kept_promises(
     cards: &CardRecords,
     engine: &EngineConvoyPath,
+    reads: &dyn LifecycleReads,
     namespace: &str,
     convoy_name: &str,
     vessel_ref: &str,
@@ -102,11 +90,11 @@ pub async fn kept_promises(
 ) -> Result<Option<String>, String> {
     let read = cards.convoys.get_read(namespace, convoy_name).await.map_err(|error| error.to_string())?;
     let convoy = viewed_read(engine, &read)?;
-    let work = cards.vessels.get_read(namespace, vessel_ref).await.map_err(|error| error.to_string())?.object.spec.vessel_name;
+    let vessel = reads.vessels()?.find(vessel_ref)?.ok_or_else(|| format!("vessel {vessel_ref} not found"))?;
     let kept = convoy
         .status
         .iter()
-        .flat_map(|status| promises::owned(status, &work, role))
+        .flat_map(|status| promises::owned(status, vessel.work(), role))
         .filter(|promise| promise.state == PromiseState::Kept)
         .map(|promise| {
             let reference = promise.submissions.last().map_or("", |submission| submission.reference.as_str());
@@ -134,9 +122,9 @@ pub struct CardSeat<'a> {
     pub env_ref: &'a str,
 }
 
-impl<'a> From<&'a TerminalSessionSpec> for CardSeat<'a> {
-    fn from(spec: &'a TerminalSessionSpec) -> Self {
-        Self { role: &spec.role, cwd: &spec.cwd, env_ref: &spec.env_ref }
+impl<'a> From<&'a TerminalRecord> for CardSeat<'a> {
+    fn from(launch: &'a TerminalRecord) -> Self {
+        Self { role: &launch.role, cwd: &launch.cwd, env_ref: &launch.environment }
     }
 }
 
@@ -557,23 +545,31 @@ fn card_digest(card: &str) -> String {
 pub async fn observe_card(
     cards: &CardRecords,
     namespace: &str,
-    session: &ResourceObject<TerminalSession>,
+    session: &TerminalRecord,
     card: &str,
     tracker: &CapabilityCardTracker,
+    reads: &dyn LifecycleReads,
 ) -> Result<(), String> {
-    observe(cards, namespace, session, card, tracker, None).await
+    observe(cards, namespace, session, card, tracker, Receiver::Read(reads)).await
+}
+
+/// The crew address a session's card Messages go to.
+enum Receiver<'a> {
+    Known(&'a str),
+    /// Read from these records, should a Message be sent.
+    Read(&'a dyn LifecycleReads),
 }
 
 /// [`observe_card`], with the session's crew address when the caller has read it already.
 async fn observe(
     cards: &CardRecords,
     namespace: &str,
-    session: &ResourceObject<TerminalSession>,
+    session: &TerminalRecord,
     card: &str,
     tracker: &CapabilityCardTracker,
-    receiver: Option<&str>,
+    receiver: Receiver<'_>,
 ) -> Result<(), String> {
-    let observation = tracker.observation(namespace, &session.metadata.name).await;
+    let observation = tracker.observation(namespace, session.session_name()).await;
     let mut observation = observation.lock().await;
     let observed = card_digest(card);
     let Some(previous) = observation.digest.clone() else {
@@ -586,8 +582,8 @@ async fn observe(
         return Ok(());
     }
     let receiver = match receiver {
-        Some(receiver) => receiver.to_owned(),
-        None => card_receiver(cards, namespace, session).await?,
+        Receiver::Known(receiver) => receiver.to_owned(),
+        Receiver::Read(reads) => card_receiver(cards, namespace, reads, session).await?,
     };
     // Pending notices supersede one another. Promote only snapshots the inbox delivered.
     let mut retired = Vec::new();
@@ -639,7 +635,7 @@ struct CardRevision<'a> {
 
 async fn publish_card_revision(
     namespace: &str,
-    session: &ResourceObject<TerminalSession>,
+    session: &TerminalRecord,
     receiver: &str,
     CardRevision { revision, card, body, supersedes }: CardRevision<'_>,
     tracker: &CapabilityCardTracker,
@@ -647,7 +643,7 @@ async fn publish_card_revision(
     let inbox = flotilla_resources::convoy::engine::role_inbox(receiver)?;
     let primitives = tracker.primitives();
     let sender = primitives.fleet_role(namespace, "capabilities").await.map_err(|error| error.to_string())?;
-    let name = message_record_name(inbox.as_str(), sender.as_str(), &format!("{}:capabilities@{revision}", session.metadata.name));
+    let name = message_record_name(inbox.as_str(), sender.as_str(), &format!("{}:capabilities@{revision}", session.session_name()));
     let supersedes = match supersedes {
         // Reaped audit data cannot be a predecessor.
         Some(name) => primitives.holds(&inbox, &name).await.map_err(|error| error.to_string())?.then_some(name),
@@ -678,13 +674,16 @@ async fn publish_card_revision(
 }
 
 /// The crew address a session's capability Messages are sent to: its role in its convoy's vessel.
-async fn card_receiver(cards: &CardRecords, namespace: &str, session: &ResourceObject<TerminalSession>) -> Result<String, String> {
-    let TerminalSessionSource::Agent { context, .. } = &session.spec.source else {
-        return Err("capability Messages require an agent session".into());
-    };
-    let convoy = cards.convoys.get_read(namespace, &context.convoy).await.map_err(|error| error.to_string())?.object;
-    let vessel = cards.vessels.get_read(namespace, &context.vessel_ref).await.map_err(|error| error.to_string())?.object;
-    Ok(flotilla_resources::crew_role_address(&convoy.spec.project_ref, &context.convoy, &vessel.spec.vessel_name, &session.spec.role))
+async fn card_receiver(
+    cards: &CardRecords,
+    namespace: &str,
+    reads: &dyn LifecycleReads,
+    session: &TerminalRecord,
+) -> Result<String, String> {
+    let vessel = session.vessel.as_deref().filter(|_| session.is_agent()).ok_or("capability Messages require an agent session")?;
+    let vessel = reads.vessels()?.find(vessel)?.ok_or_else(|| format!("vessel {vessel} not found"))?;
+    let convoy = cards.convoys.get_read(namespace, &vessel.convoy).await.map_err(|error| error.to_string())?.object;
+    Ok(flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, vessel.work(), &session.role))
 }
 
 /// Advisory launch observation: callers can warn and still launch with the card.
@@ -694,9 +693,10 @@ pub async fn observe_launch_card(
     name: &str,
     card: &str,
     tracker: &CapabilityCardTracker,
+    reads: &dyn LifecycleReads,
 ) -> Result<(), String> {
-    let session = cards.terminals.get(namespace, name).await.map_err(|error| error.to_string())?;
-    observe_card(cards, namespace, &session, card, tracker).await?;
+    let session = reads.terminals()?.get(name, None)?.ok_or_else(|| format!("terminal session {name} not found"))?;
+    observe_card(cards, namespace, &session, card, tracker, reads).await?;
     let observation = tracker.observation(namespace, name).await;
     let mut observation = observation.lock().await;
     observation.delivered = Some(card.to_string());
@@ -852,10 +852,9 @@ pub async fn refresh_cards(
             .await
             .map_err(|error| format!("read the sessions for capability cards: {error}"))??
     };
-    let phase = |record: &TerminalRecord| record.read_view(namespace, None, None, None).status.map(|status| status.phase);
     let live = sessions
         .iter()
-        .filter(|record| phase(record).is_none_or(|phase| matches!(phase, TerminalSessionPhase::Starting | TerminalSessionPhase::Running)))
+        .filter(|record| matches!(record.state(), TerminalState::Starting | TerminalState::Running))
         .map(|record| record.session_name())
         .collect::<BTreeSet<_>>();
     let named = sessions.iter().map(|record| record.session_name()).collect::<BTreeSet<_>>();
@@ -889,14 +888,14 @@ pub async fn refresh_cards(
     // read 208 convoys one session at a time).
     let mut convoys = BTreeMap::new();
     for record in &sessions {
-        if record.is_agent() && phase(record).is_none_or(|phase| phase == TerminalSessionPhase::Starting) {
+        if record.is_agent() && record.state() == TerminalState::Starting {
             // A card to try again stays to try once its session runs.
             if retried.contains(record.session_name()) {
                 failed.insert(record.session_name().to_owned());
             }
             continue;
         }
-        if !record.is_agent() || phase(record) != Some(TerminalSessionPhase::Running) {
+        if !record.is_agent() || !record.is_running() {
             continue;
         }
         let held = Held { vessels: &mut vessels, convoys: &mut convoys };
@@ -980,15 +979,14 @@ async fn refresh_record_card(
             .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == work))
             .map(|requirement| requirement.credential_refs.clone())
             .ok_or_else(|| format!("vessel {work} missing from convoy {}'s snapshot", convoy.metadata.name))?;
-        let session = record.read_view(namespace, Some(&vessel.terminal_holder()), None, None);
-        let credentials = source.credentials(&session.spec.env_ref, &credential_refs).await?;
-        let endpoints = source.endpoints(&session.spec.env_ref, &session.metadata.name).await?;
+        let credentials = source.credentials(&record.environment, &credential_refs).await?;
+        let endpoints = source.endpoints(&record.environment, record.session_name()).await?;
         let read = CardRead { cards, namespace, convoy: &convoy, work: Some(work) };
-        let (card, image) = render_card(&read, &(&session.spec).into(), &credentials, &endpoints, reads, accounts).await?;
+        let (card, image) = render_card(&read, &record.into(), &credentials, &endpoints, reads, accounts).await?;
         // Noted with what the card found, so the next change to the build is judged against it.
         tracker.reads().images.note(namespace, record.session_name(), image);
-        let receiver = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, work, &session.spec.role);
-        observe(cards, namespace, &session, &card, tracker, Some(&receiver)).await
+        let receiver = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &vessel.convoy, work, &record.role);
+        observe(cards, namespace, record, &card, tracker, Receiver::Known(&receiver)).await
     }
 }
 

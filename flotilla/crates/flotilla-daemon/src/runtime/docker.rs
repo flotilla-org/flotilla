@@ -19,7 +19,7 @@ use flotilla_paths::path_context::ExecutionEnvironmentPath;
 use flotilla_protocol::{ConfiguredResourceLimits, EnvironmentId};
 use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provisioning::reconcilers::{EnvironmentProvisioning, EnvironmentRuntime, LocalProvisioning};
-use flotilla_resources::{EnvironmentSpec, ResourceError, Vessel, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
+use flotilla_resources::{EnvironmentSpec, ResourceError, CREDENTIAL_PERMISSIONS_ENV, CREDENTIAL_REFS_ENV, CREDENTIAL_SCOPES_ENV};
 use tokio::sync::OnceCell;
 use tracing::{info, warn};
 
@@ -630,8 +630,7 @@ impl EnvironmentRuntime for DockerControllerRuntime {
         let mut cleanup_errors =
             forget_environment_state(self.state.credential_store.as_deref(), self.state.agent_material.as_deref(), environment_ref).await;
         if let Some(registry) = self.state.agent_material.as_deref() {
-            let namespace = self.state.daemon.provisioning_namespace().await;
-            let vessels = self.state.daemon.resource_reads().keyed::<Vessel>();
+            let lifecycles = self.state.daemon.lifecycle_reads();
             // Forced deletion may already have removed the resource owners.
             // Admission names environments env-convoy-<32 hex UUID>-<vessel>.
             let mut convoy_ref = environment_ref
@@ -647,10 +646,10 @@ impl EnvironmentRuntime for DockerControllerRuntime {
             // the later-resolved convoy. Preserve the logs and continue cleanup.
             // The environment's holder is its vessel, whose convoy archives it.
             if let Some(vessel) = environment.as_ref().and_then(|environment| environment.vessel.as_ref()) {
-                match vessels.get(&namespace, vessel).await {
-                    Ok(vessel) => convoy_ref = flotilla_resources::account_access::path_component(&vessel.spec.convoy_ref),
-                    Err(ResourceError::NotFound { .. }) => {}
-                    Err(error) => cleanup_errors.push(error.to_string()),
+                match lifecycles.vessels().and_then(|vessels| vessels.find(vessel)) {
+                    Ok(Some(vessel)) => convoy_ref = flotilla_resources::account_access::path_component(&vessel.convoy),
+                    Ok(None) => {}
+                    Err(error) => cleanup_errors.push(error),
                 }
             }
             if !matches!(Path::new(&convoy_ref).components().collect::<Vec<_>>().as_slice(), [std::path::Component::Normal(_)]) {

@@ -65,6 +65,7 @@ pub mod discovered_checkouts;
 pub use digest::{digest_bucket, DIGEST_FANOUT};
 pub mod clone_records;
 pub mod credential_records;
+pub mod crew_changes;
 #[doc(hidden)]
 pub mod definition_provenance;
 pub mod definitions;
@@ -121,6 +122,7 @@ pub mod retention;
 mod review_bundle;
 pub mod standing_roles;
 mod status_patch;
+pub mod terminal_reads;
 pub mod terminal_records;
 #[doc(hidden)]
 pub mod terminal_session;
@@ -130,8 +132,8 @@ pub mod turn_header;
 pub mod vessel;
 mod vessel_occupancy;
 pub mod vessel_planning;
+pub mod vessel_reads;
 pub mod vessel_records;
-pub mod vessel_seats;
 mod watch;
 #[doc(hidden)]
 pub mod workflow_template;
@@ -158,14 +160,14 @@ pub use convoy::{
     convoy_change_request_names, convoy_reference_context, convoy_subject_rows, evaluate_landing_settlement,
     expected_change_request_leaves, expected_checkout_refs, external_patches, instantiate_exit, instantiate_turn_delivery, leaves_seat,
     observed_change_request_subjects, observed_digest_claims, pinned_placement_ref, pinned_workflow_ref, provisioning_patches,
-    select_convoy_child_sources, select_convoy_children, subject_relationship_conflicts, vessel_placement_decision, vessel_placement_pin,
-    BoundChangeRequest, Convoy, ConvoyAttention, ConvoyIssue, ConvoyPhase, ConvoyProvisioningState, ConvoyRepositorySpec, ConvoySpec,
-    ConvoyStatus, ConvoyStatusPatch, CrewCompletionOverride, CrewCompletionRefusalCause, CrewWorkPhase, CrewWorkState, DeclaredSubject,
-    DiscoveredSubject, InputValue, InstantiatedExit, InstantiatedExitEntry, InstantiatedTurnDelivery, IssueSnapshot, LandingClaim,
-    LandingEntry, LandingTurn, LeafMaker, NudgeObligation, QueuedTurnObservation, ResumeIntent, SettlementEvaluation, SettlementMode,
-    SettlementSubject, StallCause, StallEvidenceSource, StallNudge, StallProposedDisposition, StallReason, StallRung, StallSupervisor,
-    StalledCondition, Stalls, SubjectDiscovery, SubjectDiscoverySource, SupersededCrewClaim, TargetMismatch, TurnDeliveryEpisode,
-    TurnDeliveryFailure, TurnDeliveryFailureKind, TurnDeliveryOutcome, TurnDeliveryRung, TurnDeliveryStatus, UnmetSettlementExpectation,
+    subject_relationship_conflicts, vessel_placement_decision, vessel_placement_pin, BoundChangeRequest, Convoy, ConvoyAttention,
+    ConvoyIssue, ConvoyPhase, ConvoyProvisioningState, ConvoyRepositorySpec, ConvoySpec, ConvoyStatus, ConvoyStatusPatch,
+    CrewCompletionOverride, CrewCompletionRefusalCause, CrewWorkPhase, CrewWorkState, DeclaredSubject, DiscoveredSubject, InputValue,
+    InstantiatedExit, InstantiatedExitEntry, InstantiatedTurnDelivery, IssueSnapshot, LandingClaim, LandingEntry, LandingTurn, LeafMaker,
+    NudgeObligation, QueuedTurnObservation, ResumeIntent, SettlementEvaluation, SettlementMode, SettlementSubject, StallCause,
+    StallEvidenceSource, StallNudge, StallProposedDisposition, StallReason, StallRung, StallSupervisor, StalledCondition, Stalls,
+    SubjectDiscovery, SubjectDiscoverySource, SupersededCrewClaim, TargetMismatch, TurnDeliveryEpisode, TurnDeliveryFailure,
+    TurnDeliveryFailureKind, TurnDeliveryOutcome, TurnDeliveryRung, TurnDeliveryStatus, UnmetSettlementExpectation,
     UnresolvedChangeRequestSubject, VesselPlacementPin, WorkCompletionAuthority, WorkPhase, WorkState, WorkflowSnapshot,
     ADOPTED_CHECKOUT_ANNOTATION, CONVOY_UNREADABLE_ANNOTATION, ENSURED_FROM_ANNOTATION, PLACEMENT_SNAPSHOT_ANNOTATION,
     VESSEL_PLACEMENTS_ANNOTATION, WORKFLOW_SNAPSHOT_ANNOTATION,
@@ -262,15 +264,10 @@ pub use review_bundle::{
 };
 pub use status_patch::{NoStatusPatch, StatusPatch};
 pub use terminal_session::{
-    looks_like_terminal_reply, terminal_session_attach_target, terminal_session_attach_target_with_stale_status, CrewSessionStatus,
-    DeliveryRefusals, InnerCommandStatus, ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
-    TerminalBrief, TerminalCrewContext, TerminalOccupancy, TerminalSession, TerminalSessionAttachTarget, TerminalSessionIdentity,
-    TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, TerminalSessionStatus, TerminalSessionTarget,
+    looks_like_terminal_reply, terminal_session_name, DeliveryRefusals, ScreenObstruction, TerminalAttention, TerminalAttentionSource,
+    TerminalAttentionState, TerminalBrief, TerminalCrewContext, TerminalOccupancy,
 };
-pub use vessel::{
-    vessel_resource_name, Vessel, VesselImage, VesselPhase, VesselPower, VesselPowerState, VesselSpec, VesselStatus, VesselStorage,
-    ACTUATOR_HOST_REF_ANNOTATION, ACTUATOR_SOURCE_ROOT_ANNOTATION, CONVOY_ADDRESS_ANNOTATION,
-};
+pub use vessel::{vessel_resource_name, VesselPhase, VesselPower, VesselPowerState, VesselStorage, ACTUATOR_SOURCE_ROOT_ANNOTATION};
 pub use vessel_occupancy::{home_copies_first, HostOccupancy};
 pub use watch::{ResourceList, ResourcePosition, ResourceTombstone, WatchEvent, WatchStart, WatchStream};
 pub use workflow_template::{

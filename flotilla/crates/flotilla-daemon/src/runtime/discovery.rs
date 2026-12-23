@@ -26,11 +26,11 @@ use flotilla_provider_runtime::CommandRunner;
 use flotilla_provider_runtime::EnvVars;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    host_direct_environment_name, is_prepared_snapshot, ConditionValue, FreeSpace, FulfilmentFacts, FulfilmentKind, FulfilmentRealisation,
-    Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState, Platform, ResourceError, ResourceObject,
-    SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX,
-    HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY, PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY,
-    TRANSPORT_CAPABILITY,
+    host_direct_environment_name, is_prepared_snapshot, lifecycle_reads::LifecycleReads, ConditionValue, FreeSpace, FulfilmentFacts,
+    FulfilmentKind, FulfilmentRealisation, Host, HostCondition, HostConnection, HostSpec, HostStatusPatch, InputMeta, ModelProbeState,
+    Platform, ResourceError, ResourceObject, SshVesselSlots, AGENT_ADAPTERS_CAPABILITY, CODEX_CENTRAL_LOGIN_CAPABILITY,
+    CREDENTIAL_EXPIRY_CAPABILITY, DOCKER_POLICY_NAME_PREFIX, HELD_CREDENTIALS_CAPABILITY, OWNING_DAEMON_CAPABILITY, PLACEMENT_CAPABILITY,
+    PLACEMENT_SNAPSHOT_KIND, SSH_HOST_CAPABILITY, TRANSPORT_CAPABILITY,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed},
@@ -355,8 +355,13 @@ pub(super) async fn apply_ssh_host_observation(
     // vessels held against the host's cap (#3793).
     let vessel_slots = match profile.max_vessels {
         Some(cap) => {
-            let occupancy =
-                flotilla_store::occupancy::host_occupancy(&crate::kind_reads::occupancy_reads(&reads), namespace, &profile.host_id).await?;
+            let occupancy = flotilla_store::occupancy::host_occupancy(
+                &crate::kind_reads::occupancy_reads(&reads),
+                daemon.lifecycle_reads().as_ref(),
+                namespace,
+                &profile.host_id,
+            )
+            .await?;
             // A probe that found a kind's terminal pool missing keeps it full.
             let pool_missing = ssh
                 .fulfilment_facts
@@ -613,11 +618,12 @@ pub(super) struct FulfilmentReads {
     hosts: Arc<dyn KindListed<Host>>,
     kinds: Arc<dyn KindListed<FulfilmentKind>>,
     occupancy: OccupancyReads,
+    lifecycles: Arc<dyn LifecycleReads>,
 }
 
 impl FulfilmentReads {
-    pub(super) fn of(reads: &ResourceReads) -> Self {
-        Self { hosts: reads.listed(), kinds: reads.listed(), occupancy: crate::kind_reads::occupancy_reads(reads) }
+    pub(super) fn of(reads: &ResourceReads, lifecycles: Arc<dyn LifecycleReads>) -> Self {
+        Self { hosts: reads.listed(), kinds: reads.listed(), occupancy: crate::kind_reads::occupancy_reads(reads), lifecycles }
     }
 }
 
@@ -664,7 +670,7 @@ pub(super) async fn observe_fulfilment_facts(
     let host_spec =
         hosts.iter().find(|host| host.metadata.name == host_ref).map(|host| &host.spec).filter(|host| host.connection.is_daemon());
     let occupancy = match host_spec.and_then(|host| host.max_vessels) {
-        Some(_) => Some(flotilla_store::occupancy::host_occupancy(&reads.occupancy, namespace, host_ref).await?),
+        Some(_) => Some(flotilla_store::occupancy::host_occupancy(&reads.occupancy, reads.lifecycles.as_ref(), namespace, host_ref).await?),
         None => None,
     };
     let mut facts = BTreeMap::new();

@@ -1,0 +1,152 @@
+//! What changes a vessel's or a terminal session's reading: each change to a record that
+//! [`crate::vessel_reads`] or [`crate::terminal_reads`] joins, as the vessel, session or convoy it
+//! changes the reading of. A reader told of one reads it again; nothing is kept here.
+
+use std::{collections::BTreeSet, sync::Arc};
+
+use futures::{stream::BoxStream, StreamExt};
+use tokio::sync::broadcast::{self, error::RecvError};
+
+use crate::{
+    checkout_records::{CheckoutHolder, Launches},
+    lifecycle_reads::{LifecycleReads, RecordChange},
+    terminal_records::launched,
+};
+
+/// A vessel or session that may read differently.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CrewChange {
+    /// Any vessel of this convoy may: its own record changed, or a checkout held for it.
+    Convoy(String),
+    /// This vessel launch may, of this convoy, where the launch is still held.
+    Vessel { vessel: String, convoy: Option<String> },
+    /// This session may, and the vessel launch it is held for, of this convoy.
+    Session { session: String, vessel: Option<String>, convoy: Option<String> },
+    /// Any may.
+    Every,
+}
+
+impl CrewChange {
+    /// The convoy it is about, where it names one.
+    pub fn convoy(&self) -> Option<&str> {
+        match self {
+            Self::Convoy(convoy) => Some(convoy),
+            Self::Vessel { convoy, .. } | Self::Session { convoy, .. } => convoy.as_deref(),
+            Self::Every => None,
+        }
+    }
+
+    /// The vessel launch it is about, where it names one.
+    pub fn vessel(&self) -> Option<&str> {
+        match self {
+            Self::Vessel { vessel, .. } => Some(vessel),
+            Self::Session { vessel, .. } => vessel.as_deref(),
+            Self::Convoy(_) | Self::Every => None,
+        }
+    }
+}
+
+/// The changes from now on. A record set `reads` does not serve tells none.
+pub fn changes(reads: Arc<dyn LifecycleReads>) -> BoxStream<'static, CrewChange> {
+    let mut sources: Vec<BoxStream<'static, CrewChange>> = Vec::new();
+    if let Ok(vessels) = reads.vessels() {
+        sources.push(records(vessels.changes(), Arc::clone(&reads), |reads, name| Ok(vec![vessel(reads, name)?])));
+    }
+    if let Ok(terminals) = reads.terminals() {
+        sources.push(records(terminals.changes(), Arc::clone(&reads), |reads, name| session(reads, name)));
+        sources.push(names(terminals.observations().subscribe(), Arc::clone(&reads), |reads, name| session(reads, name)));
+    }
+    if let Ok(environments) = reads.environments() {
+        sources.push(records(environments.changes(), Arc::clone(&reads), environment));
+    }
+    if let Ok(feeders) = reads.feeders() {
+        sources.push(records(feeders.changes(), Arc::clone(&reads), |reads, name| {
+            reads.feeders()?.get(name)?.map(|feeder| vessel(reads, &feeder.vessel)).transpose().map(Vec::from_iter)
+        }));
+    }
+    if let Ok(checkouts) = reads.checkouts() {
+        sources.push(records(checkouts.changes(), Arc::clone(&reads), |reads, name| {
+            let holder = reads.checkouts()?.launches(Launches::Named { name, home: None })?.pop().and_then(|launch| launch.holder);
+            Ok(match holder {
+                Some(CheckoutHolder::Convoy(convoy)) => vec![CrewChange::Convoy(convoy)],
+                _ => Vec::new(),
+            })
+        }));
+    }
+    if let Ok(convoys) = reads.convoys() {
+        let convoy = |_: &dyn LifecycleReads, name: &str| Ok(vec![CrewChange::Convoy(name.to_owned())]);
+        sources.push(records(convoys.changes(), Arc::clone(&reads), convoy));
+        sources.push(names(convoys.memory().subscribe(), Arc::clone(&reads), convoy));
+    }
+    futures::stream::select_all(sources).boxed()
+}
+
+fn vessel(reads: &dyn LifecycleReads, name: &str) -> Result<CrewChange, String> {
+    let convoy = reads.vessels()?.find(name)?.map(|launch| launch.convoy);
+    Ok(CrewChange::Vessel { vessel: name.to_owned(), convoy })
+}
+
+fn session(reads: &dyn LifecycleReads, launch: &str) -> Result<Vec<CrewChange>, String> {
+    let session = launched(launch).to_owned();
+    // A session's name is of one vessel launch at every home holding it.
+    let vessels: BTreeSet<String> = reads.terminals()?.named(launch)?.into_iter().filter_map(|record| record.vessel).collect();
+    if vessels.is_empty() {
+        return Ok(vec![CrewChange::Session { session, vessel: None, convoy: None }]);
+    }
+    vessels
+        .into_iter()
+        .map(|vessel| {
+            let convoy = reads.vessels()?.find(&vessel)?.map(|launch| launch.convoy);
+            Ok(CrewChange::Session { session: session.clone(), vessel: Some(vessel), convoy })
+        })
+        .collect()
+}
+
+/// An environment's change: of the vessel it is held for, and of every session in it.
+fn environment(reads: &dyn LifecycleReads, name: &str) -> Result<Vec<CrewChange>, String> {
+    let held_for = reads.environments()?.find(name)?.and_then(|environment| environment.vessel);
+    let mut changed: BTreeSet<CrewChange> = held_for.map(|name| vessel(reads, &name)).transpose()?.into_iter().collect();
+    let terminals = reads.terminals()?;
+    for launch in terminals.of_environment(name, terminals.home())? {
+        changed.extend(session(reads, &launch.name)?);
+    }
+    Ok(changed.into_iter().collect())
+}
+
+type Told = fn(&dyn LifecycleReads, &str) -> Result<Vec<CrewChange>, String>;
+
+fn records(changes: broadcast::Receiver<RecordChange>, reads: Arc<dyn LifecycleReads>, told: Told) -> BoxStream<'static, CrewChange> {
+    followed(changes, move |change| match change {
+        RecordChange::Changed { name, .. } => read(reads.as_ref(), &name, told),
+        RecordChange::Rescanned => vec![CrewChange::Every],
+    })
+}
+
+fn names(changes: broadcast::Receiver<String>, reads: Arc<dyn LifecycleReads>, told: Told) -> BoxStream<'static, CrewChange> {
+    followed(changes, move |name| read(reads.as_ref(), &name, told))
+}
+
+/// What `name`'s change changes; anything, where that cannot be read.
+fn read(reads: &dyn LifecycleReads, name: &str, told: Told) -> Vec<CrewChange> {
+    told(reads, name).unwrap_or_else(|error| {
+        tracing::debug!(record = name, %error, "whose reading a record changed is unknown");
+        vec![CrewChange::Every]
+    })
+}
+
+/// Each of `changes` as `told` tells it, and everything after any were missed.
+fn followed<T: Clone + Send + 'static>(
+    changes: broadcast::Receiver<T>,
+    told: impl Fn(T) -> Vec<CrewChange> + Send + 'static,
+) -> BoxStream<'static, CrewChange> {
+    futures::stream::unfold((changes, told), |(mut changes, told)| async move {
+        let changed = match changes.recv().await {
+            Ok(change) => told(change),
+            Err(RecvError::Lagged(_)) => vec![CrewChange::Every],
+            Err(RecvError::Closed) => return None,
+        };
+        Some((futures::stream::iter(changed), (changes, told)))
+    })
+    .flatten()
+    .boxed()
+}

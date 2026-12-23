@@ -5,7 +5,7 @@ use async_trait::async_trait;
 use flotilla_crew::ports::{Suspendable, VesselSuspension};
 use flotilla_environment::environment::{ObservationState, ProvisionedEnvironment, StoppedCause};
 use flotilla_protocol::EnvironmentId;
-use flotilla_resources::{FulfilmentCostClass, ResourceObject, Vessel};
+use flotilla_resources::{convoy::vessel_fulfilment_kind, vessel_reads::VesselRead, FulfilmentCostClass};
 
 use super::state::ControllerRuntimeState;
 use crate::kind_reads::card_records;
@@ -16,16 +16,18 @@ pub(super) struct RuntimeVesselSuspension {
 
 #[async_trait]
 impl VesselSuspension for RuntimeVesselSuspension {
-    async fn suspendable(&self, namespace: &str, vessel: &ResourceObject<Vessel>) -> Result<Option<Suspendable>, String> {
+    async fn suspendable(&self, namespace: &str, vessel: &VesselRead) -> Result<Option<Suspendable>, String> {
         let state = self.state.upgrade().ok_or("the provider runtime has stopped")?;
-        let Some(environment) = vessel.status.as_ref().and_then(|status| status.environment_ref.clone()) else { return Ok(None) };
+        let Some(environment) = vessel.environment_name().map(str::to_owned) else { return Ok(None) };
         let Some(record) = state.environment(&environment).await? else { return Ok(None) };
         // Only the environment's home holds its handle.
         if record.home != state.daemon.lifecycle_reads().home()? {
             return Ok(None);
         }
-        let kind =
-            card_records(&state.daemon.resource_reads()).fulfilment_kinds.get_read(namespace, &vessel.spec.fulfilment_kind_ref).await;
+        let records = card_records(&state.daemon.resource_reads());
+        let Ok(convoy) = records.convoys.get_read(namespace, &vessel.launch.convoy).await else { return Ok(None) };
+        let kind = vessel_fulfilment_kind(&convoy.object, vessel.work());
+        let kind = records.fulfilment_kinds.get_read(namespace, &kind).await;
         let Ok(kind) = kind else { return Ok(None) };
         let (FulfilmentCostClass::Metered, Some(grace)) = (kind.object.spec.cost_class, kind.object.spec.idle_suspend_grace_seconds) else {
             return Ok(None);

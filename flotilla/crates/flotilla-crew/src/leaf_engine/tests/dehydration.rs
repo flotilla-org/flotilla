@@ -8,7 +8,10 @@ use super::*;
 use crate::leaf_engine::stalls::{DEFAULT_IDLE_GRACE_SECONDS, TURN_INACTIVITY_BOUND};
 use crate::ports::{Suspendable, VesselSuspension};
 use flotilla_environment::environment::power::{Activity, ProcessTree, VesselPower};
-use flotilla_resources::{Clock as _, Vessel, VesselPowerState};
+use flotilla_resources::{
+    vessel_reads::{self, VesselRead},
+    Clock as _, VesselPowerState,
+};
 use flotilla_store_testkit::PausedClock;
 
 const GRACE_SECONDS: u64 = 60;
@@ -89,7 +92,7 @@ struct Metered(Arc<Provider>);
 
 #[async_trait]
 impl VesselSuspension for Metered {
-    async fn suspendable(&self, _: &str, _: &ResourceObject<Vessel>) -> Result<Option<Suspendable>, String> {
+    async fn suspendable(&self, _: &str, _: &VesselRead) -> Result<Option<Suspendable>, String> {
         let grace = chrono::Duration::seconds(i64::try_from(GRACE_SECONDS).expect("grace"));
         Ok(Some(Suspendable { environment: "env".into(), grace, power: Arc::clone(&self.0) as Arc<dyn VesselPower> }))
     }
@@ -118,9 +121,9 @@ async fn metered_coder(
 }
 
 /// The power the work's vessel shows.
-async fn power(case: &Case) -> Option<VesselPowerState> {
-    let vessel = case.home.leaf_reads().vessels.get_read("flotilla", &case.vessel).await.expect("the vessel");
-    vessel.object.status.and_then(|status| status.power).map(|power| power.state)
+fn power(case: &Case) -> Option<VesselPowerState> {
+    let vessel = vessel_reads::get(case.home.reads().as_ref(), &case.vessel).expect("read").expect("the vessel");
+    vessel.power().map(|power| power.state)
 }
 
 // A coder idle waiting for a delivery, whose vessel runs nothing but the harness, has its vessel
@@ -132,7 +135,7 @@ async fn an_idle_crew_is_suspended_after_its_grace() {
     assert_eq!(provider.suspends(), 0, "suspended before its grace ran out");
     elapse(10, &loop_task).await;
     assert_eq!(provider.suspends(), 1, "not suspended once its grace ran out");
-    assert_eq!(power(&case).await, Some(VesselPowerState::Suspended), "the vessel does not show it is suspended");
+    assert_eq!(power(&case), Some(VesselPowerState::Suspended), "the vessel does not show it is suspended");
 }
 
 // A vessel whose processes beyond the harness are at work is not suspended, however long its
@@ -142,7 +145,7 @@ async fn a_vessel_at_work_is_not_suspended() {
     let (case, provider, loop_task) = metered_coder(Processes::Building, TerminalAttentionState::Idle).await;
     elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) - 10, &loop_task).await;
     assert_eq!(provider.suspends(), 0, "a vessel at work was suspended");
-    assert_eq!(power(&case).await, None);
+    assert_eq!(power(&case), None);
 }
 
 // A crew mid-turn is never suspended: one silent past the turn bound is judged so, as before,
@@ -165,7 +168,7 @@ async fn a_crew_mid_turn_is_not_suspended() {
 async fn a_delivery_resumes_the_vessel_first() {
     let (case, provider, loop_task) = metered_coder(Processes::Harness, TerminalAttentionState::Idle).await;
     elapse(GRACE_SECONDS + 5, &loop_task).await;
-    assert_eq!(power(&case).await, Some(VesselPowerState::Suspended), "precondition: the vessel is suspended");
+    assert_eq!(power(&case), Some(VesselPowerState::Suspended), "precondition: the vessel is suspended");
     // The idle nudge is a delivery; the vendor takes ten minutes to switch.
     elapse(u64::from(DEFAULT_IDLE_GRACE_SECONDS) - GRACE_SECONDS + 600, &loop_task).await;
     assert_eq!(provider.resumes(), 1, "the delivery did not resume the vessel");
@@ -174,5 +177,5 @@ async fn a_delivery_resumes_the_vessel_first() {
     elapse(2, &loop_task).await;
     assert!(nudges(&case) > 0, "the delivery did not go once the vessel resumed");
     assert_eq!(provider.resumes(), 1, "the vessel was resumed again");
-    assert_eq!(power(&case).await, Some(VesselPowerState::Running), "the vessel does not show it is running");
+    assert_eq!(power(&case), Some(VesselPowerState::Running), "the vessel does not show it is running");
 }

@@ -107,7 +107,7 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
     if publication_fails {
         let before = held.convoy().await.status;
         for _ in 0..repeats {
-            crew.handoff_with(&context, &short, "review this", vec![carried.clone()], &[], &catalog(&surface))
+            crew.handoff_with(&context, &short, "review this", vec![carried.clone()], &[], &catalog(&surface, held.engine.reads()))
                 .await
                 .expect_err("receiver publication fails");
             assert_eq!(held.convoy().await.status, before);
@@ -117,7 +117,9 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
     }
     for index in 0..repeats {
         let target = if index % 2 == 0 { short.as_str() } else { reviewer.as_str() };
-        crew.handoff_with(&context, target, "review this", vec![carried.clone()], &[], &catalog(&surface)).await.expect("handoff");
+        crew.handoff_with(&context, target, "review this", vec![carried.clone()], &[], &catalog(&surface, held.engine.reads()))
+            .await
+            .expect("handoff");
         // The handoff delivers the reviewer its task: it is wanted running, and its vessel starts it.
         assert!(held.convoy().await.status.expect("status").crew_work["review"]["reviewer"].task_assigned);
         // The crew's view of a local Message spells its receiver by the vessel that holds it.
@@ -132,9 +134,9 @@ async fn cross_vessel_handoff_case(remote: bool, publication_fails: bool, receiv
         }
     }
     for invalid in [format!("{launch}/missing/reviewer"), "other/review/reviewer".into(), "principal:operator".into(), "coder".into()] {
-        crew.handoff(&context, &invalid, "review", &catalog(&surface)).await.expect_err("invalid crew target");
+        crew.handoff(&context, &invalid, "review", &catalog(&surface, held.engine.reads())).await.expect_err("invalid crew target");
     }
-    crew.handoff(&context, &short, "", &catalog(&surface)).await.expect_err("empty handoff");
+    crew.handoff(&context, &short, "", &catalog(&surface, held.engine.reads())).await.expect_err("empty handoff");
     assert_eq!(home.messages.views().await.expect("inbox").len(), repeats);
 }
 
@@ -162,14 +164,17 @@ async fn a_handoff_passes_a_given_up_launch_for_its_relaunch() {
     engine.fixture().terminals.give_up(&gave_up, "provider registry unavailable for environment resume-env");
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
     let target = format!("{}/review/reviewer", held.launch);
-    let error = crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect_err("a lone given-up holder");
+    let error =
+        crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads())).await.expect_err("a lone given-up holder");
     assert!(error.contains("failed provisioning and cannot be revived"), "{error}");
 
     engine.fixture().vessels.step(&first, VesselStep::Lost { reason: "its environment disappeared".into() });
     let relaunched = engine.vessel(&held.launch, "review", "resume-env");
     assert_ne!(relaunched, first);
     engine.launch_session(&TerminalsFixture::agent(&relaunched, "reviewer", "resume-env"));
-    crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect("the relaunch's live session holds the role");
+    crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads()))
+        .await
+        .expect("the relaunch's live session holds the role");
 }
 
 // Behaviour: a handoff no holder will come for is refused, and its sender's seat stalls with the
@@ -185,7 +190,8 @@ async fn a_handoff_no_holder_will_come_for_stalls_its_sender() {
     engine.fixture().terminals.give_up(&gave_up, "provider registry unavailable for environment resume-env");
     let context = CrewCommandContext::builder().convoy(held.launch.clone()).vessel_ref(held.vessel.clone()).role("coder".into()).build();
     let target = format!("{}/review/reviewer", held.launch);
-    let error = crew.handoff(&context, &target, "review this", &catalog(&reads)).await.expect_err("no holder will come");
+    let error =
+        crew.handoff(&context, &target, "review this", &catalog(&reads, held.engine.reads())).await.expect_err("no holder will come");
     assert!(error.contains("failed provisioning and cannot be revived"), "{error}");
 
     let status = held.convoy().await.status.expect("status");
@@ -251,7 +257,7 @@ async fn operator_supervision_messages_working_crew() {
             actor_crew_id: None,
             principal: Some(&principal),
         },
-        &catalog(&surface),
+        &catalog(&surface, held.engine.reads()),
     )
     .await
     .expect("operator guidance");
@@ -328,7 +334,7 @@ fn governor_rulings_reply_to_the_source_escalation(tc: hegel::TestCase) {
                 actor_crew_id: Some(&governor_crew),
                 principal: None,
             },
-            &catalog(&reads),
+            &catalog(&reads, held.engine.reads()),
         )
         .await
         .expect("governor ruling");
@@ -404,7 +410,7 @@ async fn supervisor_decision_survives_authority_disappearing_after_publication()
                 actor_crew_id: None,
                 principal: Some(&principal),
             },
-            &catalog(&surface),
+            &catalog(&surface, held.engine.reads()),
         )
         .await
         .expect_err("the ruling cannot apply to an ended convoy");
@@ -577,7 +583,6 @@ async fn lost_vessel_resume_explains_rehydration() {
         .accounts(Arc::clone(&held.engine.home.engine.ports.accounts))
         .leaf_subscriptions(crew.leaf_subscriptions.clone())
         .lifecycle_reads(Arc::clone(held.engine.convoys().reads()))
-        .vessel_seats(Arc::clone(&crew.vessel_seats))
         .work_credential_reconciler(RwLock::new(Some(probe.clone() as Arc<dyn WorkCredentialReconciler>)))
         .clock(crew.clock.clone())
         .provisioning_namespace(crew.provisioning_namespace.clone())
@@ -672,7 +677,7 @@ async fn escalation_without_receiver_preserves_owner() {
                 actor_crew_id: None,
                 principal: Some(&PrincipalRef { namespace: "flotilla".into(), name: "alice".into() }),
             },
-            &catalog(&reads),
+            &catalog(&reads, held.engine.reads()),
         )
         .await;
     assert!(
@@ -859,7 +864,7 @@ async fn run_escalation_scenarios(
                     actor_crew_id: Some(&bosun),
                     principal: None,
                 },
-                &catalog(&surface),
+                &catalog(&surface, held.engine.reads()),
             )
             .await;
         let after = held.convoy().await.status.expect("status").stalled;
@@ -900,7 +905,7 @@ async fn run_escalation_scenarios(
                             actor_crew_id: Some(&bosun),
                             principal: None,
                         },
-                        &catalog(&surface),
+                        &catalog(&surface, held.engine.reads()),
                     )
                     .await;
                 assert!(duplicate.is_err(), "the old supervisor no longer owns the stall");
@@ -951,7 +956,7 @@ async fn collocated_escalation_refuses_a_concurrent_change_to_the_seat() {
                     actor_crew_id: Some(&bosun),
                     principal: None,
                 },
-                &catalog(&surface),
+                &catalog(&surface, held.engine.reads()),
             )
             .await;
         let error = result.expect_err("a concurrent change to the coder's seat refuses the transfer");
@@ -1036,7 +1041,7 @@ async fn resume_with_an_unreadable_recorded_escalation_goes_unlinked() {
             actor_crew_id: Some(&bosun),
             principal: None,
         },
-        &catalog(&reads),
+        &catalog(&reads, held.engine.reads()),
     )
     .await
     .expect("the ruling is admitted without its link");
@@ -1219,7 +1224,7 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
     // Delivery's rule: the escalated stall's turns reach the governor, and not the bystander.
     let projects = surface.listed::<flotilla_resources::Project>().listed("flotilla").await.expect("projects");
     let convoys = surface.listed::<ResourceConvoy>().listed("flotilla").await.expect("convoys");
-    let whole = catalog(&surface);
+    let whole = catalog(&surface, held.engine.reads());
     let declarations = flotilla_store::CascadeDeclarations::load(&whole.cascade, "flotilla").await.expect("declarations");
     let receivers = flotilla_messaging::MessageReceiverSnapshot::load(&whole.receivers, "flotilla").await.expect("receivers");
     let reaches = |seat: StallSupervisor| {
@@ -1242,10 +1247,11 @@ async fn the_governor_resumes_a_stall_escalated_past_the_crew_rungs() {
     for (actor, refusal) in
         [(bystander_crew.as_str(), "supervision does not reach the bystander"), ("unrelated-crew", "a crew with no seat")]
     {
-        let error = crew.supervise(resume(&held.launch, actor), &catalog(&surface)).await.expect_err(refusal);
+        let error = crew.supervise(resume(&held.launch, actor), &catalog(&surface, held.engine.reads())).await.expect_err(refusal);
         assert!(error.contains("does not own this supervision rung"), "{refusal}: {error}");
     }
-    let accepted = crew.supervise(resume(&held.launch, &governor_crew), &catalog(&surface)).await.expect("the governor's resume");
+    let accepted =
+        crew.supervise(resume(&held.launch, &governor_crew), &catalog(&surface, held.engine.reads())).await.expect("the governor's resume");
     assert_eq!(accepted, flotilla_protocol::CommandValue::Ok);
 }
 
@@ -1262,7 +1268,9 @@ async fn a_peer_handoff_leaves_its_receivers_stall_for_guidance() {
     let stall = |status: &flotilla_resources::ConvoyStatus| status.stalls.about(Some(("work", "coder"))).cloned();
     let stalled = stall(&held.convoy().await.status.expect("status")).expect("the coder's stall");
 
-    crew.handoff(&context("aide"), &format!("{}/work/coder", held.launch), "Done.", &catalog(&reads)).await.expect("the aide's handoff");
+    crew.handoff(&context("aide"), &format!("{}/work/coder", held.launch), "Done.", &catalog(&reads, held.engine.reads()))
+        .await
+        .expect("the aide's handoff");
     let status = held.convoy().await.status.expect("status");
     assert!(status.crew_work["work"]["coder"].task_assigned, "the handoff gives the coder its work");
     assert_eq!(stall(&status), Some(stalled), "a peer's turn is not guidance: the stall stays as it was");
@@ -1307,7 +1315,7 @@ async fn a_stall_resumed_by_the_operator_withdraws_its_escalation() {
             actor_crew_id: None,
             principal: Some(&principal),
         },
-        &catalog(&reads),
+        &catalog(&reads, held.engine.reads()),
     )
     .await
     .expect("the operator's resume");

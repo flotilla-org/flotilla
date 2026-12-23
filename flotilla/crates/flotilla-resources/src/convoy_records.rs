@@ -483,13 +483,18 @@ impl ConvoyRecord {
         Some((at, ledger))
     }
 
+    /// Its phase, each work's and each crew member's, derived from `joins`.
+    pub fn derive(&self, joins: &ConvoyJoins<'_>) -> view::ConvoyReading {
+        let vessels = joins.works.iter().map(|(work, facts)| (work.clone(), facts.reading)).collect();
+        let crew = self.crew_readings(joins.working, joins.notes);
+        let snapshot = &self.admission.workflow_snapshot;
+        view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &crew, standing: self.standing() })
+    }
+
     /// The launch as an old Convoy object in `namespace`, its phases derived from `joins`.
     pub fn read_view(&self, namespace: &str, joins: ConvoyJoins<'_>) -> ResourceObject<Convoy> {
         let snapshot = &self.admission.workflow_snapshot;
-        let readings = self.crew_readings(joins.working, joins.notes);
-        let vessels: BTreeMap<String, VesselReading> = joins.works.iter().map(|(work, facts)| (work.clone(), facts.reading)).collect();
-        let derived =
-            view::derive(&ConvoyFacts { ended: self.end(), snapshot, vessels: &vessels, crew: &readings, standing: self.standing() });
+        let derived = self.derive(&joins);
         let notes = joins.notes.cloned().unwrap_or_default();
         let finished_at = self.held_end().map(|(_, at)| at);
 

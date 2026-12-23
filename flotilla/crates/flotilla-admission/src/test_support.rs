@@ -135,9 +135,8 @@ pub(crate) fn kinds_of(engine: &flotilla_provisioning_testkit::EngineReads) -> c
         credential_grants: reads.listed(),
         credentials: reads.listed(),
         image_layers: reads.listed(),
-        terminals: reads.listed(),
         change_requests: reads.listed(),
-        vessels: reads.listed(),
+        crews: engine.lifecycle(),
         dispatch_weights: reads.listed(),
     }
 }

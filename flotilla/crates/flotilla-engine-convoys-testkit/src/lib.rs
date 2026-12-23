@@ -26,6 +26,7 @@ pub use home::EngineHome;
 pub struct EngineConvoysHome {
     convoys: Arc<Convoys>,
     reads: Arc<dyn LifecycleReads>,
+    records: Arc<EngineConvoyRecords>,
     meter: Arc<Meter>,
     path: EngineConvoyPath,
     _dir: Option<tempfile::TempDir>,
@@ -51,13 +52,14 @@ impl EngineConvoysHome {
         let stalls = flotilla_engine_messages::awaiting::OpenAwaiting::open(service).expect("the open AwaitingReply records");
         let records =
             EngineConvoyRecords::new(&home, Arc::clone(service), Arc::clone(convoys.memory()), stalls).expect("the convoys' records");
+        let records = Arc::new(records);
         // The views hear their changes from the store's log, on the test's runtime.
         drop(records.follow().expect("follow the convoy log"));
         let meter = Arc::new(Meter::default());
-        let reads: Arc<dyn LifecycleReads> = Arc::new(WithConvoys::new(reads, records, Arc::clone(&meter)));
+        let reads: Arc<dyn LifecycleReads> = Arc::new(WithConvoys::new(reads, Arc::clone(&records), Arc::clone(&meter)));
         flotilla_provisioning_testkit::serve(surface, Arc::new(ConvoyViews::new(namespace, Arc::clone(&reads))));
         let path: EngineConvoyPath = Arc::new(ConvoyEngine::new(Arc::clone(&convoys), surface.listed(), clock));
-        Self { convoys, reads, meter, path, _dir: None }
+        Self { convoys, reads, records, meter, path, _dir: None }
     }
 
     /// The keyed gets made through [`Self::reads`] so far, for read-cost tests.
@@ -79,6 +81,11 @@ impl EngineConvoysHome {
     /// The lifecycle reads the views compose with, with this home's convoys added.
     pub fn reads(&self) -> &Arc<dyn LifecycleReads> {
         &self.reads
+    }
+
+    /// `reads` with this home's convoys added, as [`Self::reads`] adds them.
+    pub fn serving(&self, reads: Arc<dyn LifecycleReads>) -> Arc<dyn LifecycleReads> {
+        Arc::new(WithConvoys::new(reads, Arc::clone(&self.records), Arc::clone(&self.meter)))
     }
 
     /// [`Self::over`] a new decided store at `home`, which lives as long as the value.

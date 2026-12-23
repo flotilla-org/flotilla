@@ -11,7 +11,7 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     dispatch_weights::FLEET_WEIGHTS, AtLimit, Convoy, ConvoyPhase, CredentialGrant, CredentialSpec, DispatchWeights, DispatchWeightsSpec,
-    FulfilmentKind, Host, Message, ResourceObject, TerminalSession, TerminalSessionSource, Weight,
+    FulfilmentKind, Host, Message, ResourceObject, Weight,
 };
 
 use crate::{
@@ -449,12 +449,7 @@ async fn a_launch_without_a_login_is_refused_and_the_crew_says_why() {
     let since = flotilla_resources::clock::now();
     let convoy = start(&fleet, "logged-out", Some("claude-a")).await;
     logged_in(&fleet, "claude-a", 1, since).await;
-    let sessions = fleet.list::<TerminalSession>().await;
-    let vessel = sessions.iter().find_map(|session| match &session.spec.source {
-        TerminalSessionSource::Agent { context, .. } if context.convoy == convoy => Some(context.vessel_ref.clone()),
-        _ => None,
-    });
-    let vessel = vessel.expect("the coder's vessel");
+    let vessel = crate::text(&crate::crew_terminal(&fleet, &convoy, "coder").await, "vessel").to_owned();
 
     std::fs::write(fleet.config_dir().join("claude-a.token"), "").expect("the login is emptied");
     assert!(fleet.end_crew(&convoy, "coder"));

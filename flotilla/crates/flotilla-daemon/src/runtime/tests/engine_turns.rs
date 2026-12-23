@@ -225,12 +225,10 @@ impl EngineCrew {
         self.phase(name).await.is_some_and(|phase| phase.has_delivery_evidence())
     }
 
-    /// The crew's session as its view reads here, with what this home observes of it.
-    fn session_status(&self) -> flotilla_resources::TerminalSessionStatus {
+    /// The crew's session as it reads here, with what this home observes of it.
+    fn session(&self) -> TerminalRead {
         let reads = self.daemon.lifecycle_reads();
-        let terminals = reads.terminals().expect("terminal sessions");
-        let record = terminals.get(&self.launch, None).expect("read the launch").expect("the launch");
-        record.read_view(NAMESPACE, None, terminals.observations().get(&self.launch).as_ref(), None).status.expect("status")
+        terminal_reads::get(reads.as_ref(), &self.launch).expect("read the session").expect("the session")
     }
 
     /// The time on the daemon's clock.
@@ -299,9 +297,9 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a held turn is typed once");
     assert!(!crew.delivered("held-turn").await, "nothing yet confirms the held turn");
     // The session's view shows the held turn, so the crew reads as delivery unconfirmed.
-    let held = crew.session_status();
-    assert!(held.delivery_unconfirmed_since.is_some(), "the view shows the held turn");
-    assert_eq!(flotilla_resources::crew_attention(Some(&held), None), Some(flotilla_protocol::CrewAttention::DeliveryUnconfirmed));
+    let held = crew.session();
+    assert!(held.observation.delivery_unconfirmed_since.is_some(), "the view shows the held turn");
+    assert_eq!(flotilla_resources::crew_attention(&held, None), Some(flotilla_protocol::CrewAttention::DeliveryUnconfirmed));
     let after = crew.now() + chrono::Duration::milliseconds(1);
     match evidence {
         Evidence::Working => {
@@ -314,7 +312,7 @@ async fn held_turn_confirmed(adapter: &str, evidence: Evidence) -> bool {
     assert_eq!(pool.deliveries.load(Ordering::SeqCst), 1, "a confirmed turn is never retyped");
     let confirmed = crew.delivered("held-turn").await;
     if confirmed {
-        assert_eq!(crew.session_status().delivery_unconfirmed_since, None, "a confirmed turn is no longer shown held");
+        assert_eq!(crew.session().observation.delivery_unconfirmed_since, None, "a confirmed turn is no longer shown held");
     }
     confirmed
 }
@@ -903,8 +901,7 @@ async fn a_turn_cleat_refuses_for_controller_input_is_typed_once_the_controller_
         assert_eq!(probe.retries.load(Ordering::SeqCst), 0, "no harness restart");
         assert_eq!(probe.draft.lock().expect("composer").as_deref(), abandoned.then_some(DRAFT), "the draft is typed back");
         assert!(crew.state.composer_drafts.held("agent").is_empty(), "nothing left held in memory");
-        let sessions = crew.daemon.resource_reads().listed::<TerminalSession>();
-        assert_eq!(sessions.get(NAMESPACE, "agent").await.expect("session").status.expect("status").crew.expect("crew").id, crew.launch);
+        assert_eq!(crew.session().launch.name, crew.launch);
     }
 }
 

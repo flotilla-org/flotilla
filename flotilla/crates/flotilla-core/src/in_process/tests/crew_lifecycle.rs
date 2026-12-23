@@ -5,8 +5,8 @@ use chrono::{DateTime, Utc};
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, DaemonEvent, HostName};
 use flotilla_resources::{
-    Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector, TerminalAttention, TerminalAttentionSource,
-    TerminalAttentionState, TerminalSession as ResourceTerminalSession, TerminalSessionPhase as ResourceTerminalSessionPhase,
+    terminal_reads::TerminalState, Convoy as ResourceConvoy, ConvoyPhase, ConvoySpec, CrewSource, CrewWorkPhase, Selector,
+    TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
 };
 use futures::StreamExt;
 
@@ -507,15 +507,12 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         .await;
     probe.fail_next.store(false, std::sync::atomic::Ordering::SeqCst);
     let convoys = resources.listed::<ResourceConvoy>();
-    let sessions = resources.listed::<ResourceTerminalSession>();
-    let session = sessions.get("flotilla", "resume-staging-session").await.expect("session");
-    let original_cwd = session.spec.cwd.clone();
     // The session runs in a realised vessel, so its exit interrupts the seat.
     probe.engine.vessels.ready(&ensure_vessel(&probe.engine, &probe.convoy, "work"), "resume-env");
     let terminals = &probe.engine.terminals;
-    let exited = terminals.record("resume-staging-session").name;
-    terminals.ready(&exited, "resume-staging-pool-session", &Default::default());
-    terminals.exited(&exited, "exit 0");
+    let exited = terminals.record("resume-staging-session");
+    terminals.ready(&exited.name, "resume-staging-pool-session", &Default::default());
+    terminals.exited(&exited.name, "exit 0");
     let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
     assert_eq!(status.phase, ConvoyPhase::Interrupted, "its work is unfinished, interrupted by the exit");
     daemon
@@ -529,11 +526,9 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         )
         .await
         .expect("resume exited agent");
-    let session = sessions.get("flotilla", "resume-staging-session").await.expect("same session");
-    assert_eq!(session.spec.cwd, original_cwd);
-    assert_eq!(session.status.expect("session status").phase, ResourceTerminalSessionPhase::Starting);
-    let relaunched = terminals.record("resume-staging-session").name;
-    assert_ne!(relaunched, exited, "the resume starts the session's next launch");
+    let relaunched = terminals.record("resume-staging-session");
+    assert_ne!(relaunched.name, exited.name, "the resume starts the session's next launch");
+    assert_eq!((relaunched.cwd.as_str(), relaunched.state()), (exited.cwd.as_str(), TerminalState::Starting));
     assert!(resources
         .listed::<flotilla_resources::Message>()
         .local("flotilla")
@@ -542,7 +537,7 @@ async fn resume_relaunches_exited_active_and_interrupted_crew() {
         .iter()
         .any(|message| message.spec.body.contains("Recover the unfinished review")));
     // The pool starts the next launch: the coder is at work again.
-    terminals.ready(&relaunched, "resume-staging-pool-session-2", &Default::default());
+    terminals.ready(&relaunched.name, "resume-staging-pool-session-2", &Default::default());
     let status = convoys.get("flotilla", &probe.convoy).await.expect("convoy").status.expect("status");
     assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
 }

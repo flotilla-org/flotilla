@@ -9,8 +9,7 @@ use crate::{
     resource::define_resource,
     status_patch::StatusPatch,
     workflow_template::{parse_leaf_template, template_leaf, ExitDeclaration, SubjectVariable, TurnDeliveryRule, VesselRequirement},
-    InputMeta, ReadResourceObject, ReplicationClass, RepositoryKey, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    SettlementClaimEvidence, ACTUATOR_HOST_REF_ANNOTATION, CONVOY_LABEL,
+    InputMeta, ReplicationClass, RepositoryKey, ResourceError, ResourceObject, SettlementClaimEvidence,
 };
 
 pub mod admission;
@@ -125,6 +124,15 @@ pub struct VesselPlacementPin {
 pub fn vessel_placement_pin(convoy: &ResourceObject<Convoy>, vessel: &str) -> Option<VesselPlacementPin> {
     let encoded = convoy.metadata.annotations.get(VESSEL_PLACEMENTS_ANNOTATION)?;
     serde_json::from_str::<BTreeMap<String, VesselPlacementPin>>(encoded).ok()?.remove(vessel)
+}
+
+/// The fulfilment kind work `vessel` of `convoy` is realised from: its own pin's, else its convoy's;
+/// empty where neither names one.
+pub fn vessel_fulfilment_kind(convoy: &ResourceObject<Convoy>, vessel: &str) -> String {
+    vessel_placement_pin(convoy, vessel)
+        .map(|pin| pin.kind_ref)
+        .or_else(|| pinned_placement_ref(convoy).map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// A vessel's placement decision: its pin's, else the convoy-wide one.
@@ -533,63 +541,6 @@ pub fn bound_change_request_address(
         .ok_or_else(|| format!("bound change request repository {} is absent from convoy", bound.repository_ref))?;
     let number = bound.id.parse::<u64>().map_err(|_| format!("change request id `{}` is not a numeric forge number", bound.id))?;
     crate::address::remote_change_request_address(&repository.url, number, forges).map(Some)
-}
-
-/// Select the authoritative child observation for each object name.
-///
-/// The actuator host wins when placement identifies one, followed by a local
-/// object and then any replica. Keeping this selection shared ensures lifecycle
-/// decisions and their derived wake subscriptions consume identical evidence.
-/// Origin admission belongs to the supplying read boundary. Selection preserves
-/// its provenance; stored origin annotations confer no authority or preference.
-pub fn select_convoy_children<T: Resource + Clone>(
-    convoy: &ResourceObject<Convoy>,
-    sources: &[ReadResourceObject<T>],
-) -> BTreeMap<String, ResourceObject<T>> {
-    select_convoy_child_sources(convoy, sources)
-        .into_iter()
-        .map(|(name, source)| {
-            // Plain projections retain the read boundary's origin, never a stored origin claim.
-            let mut object = source.object;
-            object.metadata.annotations.remove(crate::ORIGIN_ROOT_ANNOTATION);
-            if let ResourceProvenance::Replica { origin_root, .. } = source.provenance {
-                object.metadata.annotations.insert(crate::ORIGIN_ROOT_ANNOTATION.into(), origin_root.to_string());
-            }
-            (name, object)
-        })
-        .collect()
-}
-
-/// Select the same authoritative children while retaining their typed origin for keyed reads.
-pub fn select_convoy_child_sources<T: Resource + Clone>(
-    convoy: &ResourceObject<Convoy>,
-    sources: &[ReadResourceObject<T>],
-) -> BTreeMap<String, ReadResourceObject<T>> {
-    let target_host_ref = convoy
-        .status
-        .as_ref()
-        .and_then(|status| status.placement_decision.as_ref())
-        .map(|decision| decision.target_host.reference.as_str());
-    let mut selected = BTreeMap::<String, (u8, ReadResourceObject<T>)>::new();
-    for source in sources {
-        if source.object.metadata.labels.get(CONVOY_LABEL) != Some(&convoy.metadata.name) {
-            continue;
-        }
-        let actuator_matches = target_host_ref
-            .is_some_and(|target| source.object.metadata.annotations.get(ACTUATOR_HOST_REF_ANNOTATION).is_some_and(|host| host == target));
-        let priority = if actuator_matches {
-            2
-        } else if matches!(source.provenance, ResourceProvenance::Local) {
-            1
-        } else {
-            0
-        };
-        let name = source.object.metadata.name.clone();
-        if selected.get(&name).is_none_or(|(current_priority, _)| priority > *current_priority) {
-            selected.insert(name, (priority, source.clone()));
-        }
-    }
-    selected.into_iter().map(|(name, (_, object))| (name, object)).collect()
 }
 
 /// Hardwired world-terminal leaves armed while a convoy is Landing.
@@ -3979,6 +3930,7 @@ mod claimed_resume_tests {
 #[cfg(test)]
 mod admission_tests {
     use super::*;
+    use crate::Resource;
 
     // Frozen admission evidence round-trips into the initial placement decision;
     // every other status field keeps its default and absent evidence stays absent.
@@ -4136,77 +4088,6 @@ mod issue_placement_label_tests {
         let frozen: ConvoyIssue = serde_json::from_value(serde_json::to_value(&issue).unwrap()).unwrap();
         assert_eq!(frozen.placement_needs(), (needs, warnings));
         assert!(crate::CapabilityNeed::parse_ad_hoc(invalid).is_err());
-    }
-}
-
-#[cfg(test)]
-mod selected_child_provenance_tests {
-    use super::*;
-
-    // A projected child's origin comes from trusted read provenance, never a stored annotation.
-    // Both local and replica selection leave the input resource unchanged.
-    #[test]
-    fn selected_children_preserve_trusted_origins() {
-        let convoy = ResourceObject::<Convoy> {
-            metadata: crate::ObjectMeta {
-                name: "crew".into(),
-                namespace: "test".into(),
-                resource_version: "1".into(),
-                labels: BTreeMap::new(),
-                annotations: BTreeMap::new(),
-                owner_references: vec![],
-                finalizers: vec![],
-                deletion_timestamp: None,
-                creation_timestamp: chrono::DateTime::UNIX_EPOCH,
-                merge: None,
-            },
-            spec: ConvoySpec::builder().workflow_ref("workflow".into()).project_ref("test".into()).build(),
-            status: None,
-        };
-        let mut child = convoy.clone();
-        child.metadata.name = "child".into();
-        child.metadata.labels.insert(CONVOY_LABEL.into(), "crew".into());
-        child.metadata.annotations.insert(crate::ORIGIN_ROOT_ANNOTATION.into(), "forged".into());
-        for provenance in [
-            ResourceProvenance::Local,
-            ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("actual"),
-                last_synced_at: chrono::DateTime::UNIX_EPOCH,
-            },
-            ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("untrusted"),
-                last_synced_at: chrono::DateTime::UNIX_EPOCH,
-            },
-        ] {
-            let expected = match &provenance {
-                ResourceProvenance::Local => None,
-                ResourceProvenance::Replica { origin_root, .. } => Some(origin_root.to_string()),
-            };
-            let source = ReadResourceObject { object: child.clone(), provenance };
-            let selected = select_convoy_children(&convoy, std::slice::from_ref(&source));
-            assert_eq!(selected["child"].metadata.annotations.get(crate::ORIGIN_ROOT_ANNOTATION).map(String::as_str), expected.as_deref());
-            assert_eq!(source.object.metadata.annotations[crate::ORIGIN_ROOT_ANNOTATION], "forged");
-        }
-        let local = ReadResourceObject { object: child.clone(), provenance: ResourceProvenance::Local };
-        let mut untrusted_child = child.clone();
-        untrusted_child.spec.workflow_ref = "untrusted-workflow".into();
-        untrusted_child.metadata.annotations.insert(crate::ORIGIN_ROOT_ANNOTATION.into(), "actual".into());
-        let untrusted = ReadResourceObject {
-            object: untrusted_child,
-            provenance: ResourceProvenance::Replica {
-                origin_root: flotilla_protocol::NodeId::new("untrusted"),
-                last_synced_at: chrono::DateTime::UNIX_EPOCH,
-            },
-        };
-        // An origin claim in an untrusted child's annotations cannot elevate it over a local child.
-        for sources in [[untrusted.clone(), local.clone()], [local.clone(), untrusted.clone()]] {
-            let selected = select_convoy_children(&convoy, &sources);
-            assert_eq!(selected["child"].spec.workflow_ref, child.spec.workflow_ref);
-            assert!(!selected["child"].metadata.annotations.contains_key(crate::ORIGIN_ROOT_ANNOTATION));
-        }
-        let mut unrelated = untrusted;
-        unrelated.object.metadata.labels.insert(CONVOY_LABEL.into(), "other-crew".into());
-        assert!(select_convoy_children(&convoy, &[unrelated]).is_empty());
     }
 }
 

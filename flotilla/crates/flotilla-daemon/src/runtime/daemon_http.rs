@@ -31,7 +31,7 @@ pub(super) async fn vessel_hooks(
     session_name: &str,
 ) -> Option<crate::server::HookLaunch> {
     let endpoint = state.hook_endpoint.as_ref()?;
-    let sessions = state.daemon.resource_reads().keyed::<flotilla_resources::TerminalSession>();
+    let sessions = state.daemon.lifecycle_reads();
     match state.environment(env_ref).await {
         Ok(Some(environment)) if environment.spec.docker.is_some() || environment.spec.cloud_sandbox.is_some() => {}
         Ok(_) => return None,
@@ -45,7 +45,7 @@ pub(super) async fn vessel_hooks(
         Err(error) => Err(error),
     };
     match served {
-        Ok(origin) => endpoint.vessel_claude_code_launch(&origin?, &*sessions, namespace, session_name).await,
+        Ok(origin) => endpoint.vessel_claude_code_launch(&origin?, sessions.as_ref(), namespace, session_name).await,
         Err(error) => {
             warn!(environment = %env_ref, session = %session_name, %error, "no daemon forward in the vessel; Claude Code keeps command hooks");
             None

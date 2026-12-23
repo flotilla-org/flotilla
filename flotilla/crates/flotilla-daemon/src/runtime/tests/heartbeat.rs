@@ -193,14 +193,14 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
     let runtime_health = RuntimeHealth::default();
     let entered = Arc::new(Notify::new());
     let release = Arc::new(Notify::new());
-    let surface = daemon.resource_reads();
+    let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
     let probe_host = host_id.clone();
     let probe_pools = profile.available_pools.clone();
     let probe_runner = Arc::new(GatedProbeRunner { entered: Arc::clone(&entered), release: Arc::clone(&release) });
     let cache_runner = probe_runner.clone();
     let probe = tokio::spawn(async move {
         observe_fulfilment_facts(
-            &FulfilmentReads::of(&surface),
+            &FulfilmentReads::of(&surface, lifecycles),
             NAMESPACE,
             &probe_host,
             &probe_pools,
@@ -281,7 +281,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         );
     }
     let cached_facts = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -313,7 +313,7 @@ async fn heartbeat_does_not_wait_for_fulfilment_probe_and_publishes_later_facts(
         flotilla_resources::clock::now() - chrono::Duration::minutes(10);
     let failing_runner = Arc::new(DiscoveryMockRunner::builder().build());
     let after_failure = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
         NAMESPACE,
         &host_id,
         &profile.available_pools,
@@ -613,7 +613,7 @@ async fn unresolved_fulfilment_provider_publishes_unknown() {
                     let pools = if pool { vec!["pool".into()] } else { Vec::new() };
                     let mut model_probes = ModelProbeState::default();
                     let observed = observe_fulfilment_facts(
-                        &FulfilmentReads::of(&surface),
+                        &FulfilmentReads::of(&surface, surface.lifecycle()),
                         NAMESPACE,
                         "host",
                         &pools,
@@ -665,7 +665,7 @@ async fn headless_host_is_not_granted_a_gui_session() {
     for (display, granted) in [(None, false), (Some(":0"), true)] {
         let env = TestEnvVars::new(display.map(|display| ("DISPLAY", display.to_string())));
         observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
             NAMESPACE,
             &host_id,
             &["fake-terminals".to_string()],
@@ -707,7 +707,7 @@ async fn a_host_given_pinned_harnesses_reports_their_pins_without_installing_the
     assert!(pins.contains_key("claude-code") && pins.contains_key("codex"), "{pins:?}");
     for (pinned, expected) in [(BTreeMap::new(), BTreeMap::new()), (pins.clone(), pins.clone())] {
         let facts = observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
             NAMESPACE,
             &host_id,
             &["fake-terminals".to_string()],
@@ -767,12 +767,12 @@ async fn capped_docker_kind_publishes_free_slots_from_the_hosts_vessels() {
         .expect("Docker kind");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let observe = |previous: BTreeMap<String, FulfilmentFacts>| {
-        let surface = daemon.resource_reads();
+        let (surface, lifecycles) = (daemon.resource_reads(), daemon.lifecycle_reads());
         let host_id = host_id.clone();
         let runner = runner.clone();
         async move {
             observe_fulfilment_facts(
-                &FulfilmentReads::of(&surface),
+                &FulfilmentReads::of(&surface, lifecycles),
                 NAMESPACE,
                 &host_id,
                 &["cleat".to_string()],
@@ -854,7 +854,7 @@ async fn unknown_observation_keeps_a_gui_grant() {
     kinds.create(NAMESPACE, &empty_meta("host-direct-kiwi"), observed).await.expect("kind with an observed GUI");
     let runner = Arc::new(DiscoveryMockRunner::builder().build());
     let facts = observe_fulfilment_facts(
-        &FulfilmentReads::of(&daemon.resource_reads()),
+        &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
         NAMESPACE,
         &host_id,
         &["fake-terminals".to_string()],

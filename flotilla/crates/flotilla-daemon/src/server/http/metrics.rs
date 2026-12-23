@@ -669,7 +669,8 @@ mod tests {
                 binding_name, requester_address, AccessName, AccountBindingSpec, BindingState, CredentialName, EpochEntry, PendingBinding,
                 Selection,
             },
-            Selector, TerminalBrief, TerminalCrewContext, TerminalSessionSource, TerminalSessionSpec,
+            terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
+            TerminalBrief,
         };
         use flotilla_schema::{Records, State, Timestamp};
 
@@ -686,19 +687,22 @@ mod tests {
             // Aboard a ready vessel of `convoy`, as a crew is.
             let vessel = engine(&daemon).vessels.request(convoy, "work", &host);
             engine(&daemon).vessels.ready(&vessel, "host-direct");
-            let spec = TerminalSessionSpec {
-                env_ref: "host-direct".into(),
+            let spec = TerminalLaunchRequest {
+                session: session.to_string(),
+                environment: "host-direct".into(),
+                vessel: Some(vessel),
                 role: "coder".into(),
-                source: TerminalSessionSource::Agent {
-                    selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
-                    brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: "work".into(), copies: Vec::new() },
-                    context: Box::new(TerminalCrewContext { namespace: NAMESPACE.into(), convoy: convoy.into(), vessel_ref: vessel }),
-                },
+                pool: "test".into(),
                 cwd: "/workspace".into(),
                 env: Default::default(),
-                pool: "test".into(),
+                source: TerminalLaunchSource::Agent {
+                    capability: "code".into(),
+                    adapter: None,
+                    model: None,
+                    brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: "work".into(), copies: Vec::new() },
+                },
             };
-            run_session(&daemon, session, &spec, &Default::default());
+            run_session(&daemon, &spec, &Default::default());
         };
         crew("terminal-bound-coder", "bound");
         crew("terminal-unbound-coder", "unbound");

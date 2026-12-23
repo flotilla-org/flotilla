@@ -1,13 +1,13 @@
 use super::*;
-use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::vessel_seats::VesselSeats;
+use flotilla_provisioning_testkit::{EngineFixture, TerminalsFixture};
 
 // Behaviour (#3629 layer 8, #3108): a vessel's seats are the newest launch of each session the
 // engine holds for it, by role: a relaunch serves its role in place of the launch it follows, and
 // another vessel's launches serve none of its seats.
 #[tokio::test(start_paused = true)]
 async fn a_vessels_seats_are_the_newest_launches_it_holds() {
-    let terminals = TerminalsFixture::default();
+    let engine = EngineFixture::at("home");
+    let terminals = &engine.terminals;
     let coder = terminals.request(&TerminalsFixture::agent("vessel-a", "coder", "env-a"));
     terminals.ready(&coder, "s1", &Default::default());
     terminals.exited(&coder, "exit 0");
@@ -16,14 +16,8 @@ async fn a_vessels_seats_are_the_newest_launches_it_holds() {
     let reviewer = terminals.request(&TerminalsFixture::agent("vessel-a", "reviewer", "env-a"));
     terminals.request(&TerminalsFixture::agent("vessel-b", "coder", "env-a"));
 
-    let seats = flotilla_store::EngineVesselSeats::new(terminals.reads.clone());
-    let served: BTreeMap<String, Option<String>> = seats
-        .seats(NAMESPACE, "vessel-a")
-        .await
-        .expect("seats")
-        .into_iter()
-        .map(|(role, session)| (role, flotilla_resources::terminal_records::launch_of(&session.object).map(str::to_owned)))
-        .collect();
+    let seats = terminal_reads::seats(engine.reads().as_ref(), "vessel-a").expect("seats");
+    let served: BTreeMap<String, String> = seats.into_iter().map(|(role, session)| (role, session.launch.name)).collect();
     assert_ne!(coder, relaunched);
-    assert_eq!(served, BTreeMap::from([("coder".to_string(), Some(relaunched)), ("reviewer".to_string(), Some(reviewer))]));
+    assert_eq!(served, BTreeMap::from([("coder".to_string(), relaunched), ("reviewer".to_string(), reviewer)]));
 }

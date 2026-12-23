@@ -716,10 +716,12 @@ pub(crate) struct Catalog {
 }
 
 impl Catalog {
-    /// The stored tables alone: no derived table or named query serves a subject.
+    /// The tables that hold subjects: the stored ones and those served from memory. No derived
+    /// table or named query serves a subject.
     pub(crate) fn stores(
         reads: ResourceReads,
         service: Option<Arc<flotilla_schema_sqlite::stream::Service>>,
+        memory: Vec<Arc<dyn MemoryTable>>,
         subjects: SubjectTables,
         incarnation: String,
     ) -> Self {
@@ -728,7 +730,7 @@ impl Catalog {
             service,
             subjects,
             derived: Vec::new(),
-            memory: Vec::new(),
+            memory,
             keyed: Vec::new(),
             queries: None,
             incarnation,
@@ -796,7 +798,19 @@ impl Catalog {
                 }
                 Ok(homes.into_iter().next().map_or(Held::Nowhere, Held::At))
             }
-            _ => Err(format!("`{}` is not a stored table", subject.table)),
+            source @ TableSource::Memory { .. } => {
+                let query = Query::parse(&[], table).map_err(|failure| failure.to_string())?;
+                let rows = source.read(table, &query).await.map_err(|failure| failure.to_string())?.rows;
+                let Some(row) = rows.into_iter().find(|row| row.get(ADDRESS).and_then(Value::as_str) == Some(address.as_str())) else {
+                    return Ok(Held::Nowhere);
+                };
+                let here = self.service.as_ref().map(|service| service.home());
+                match row.get("home").and_then(Value::as_str) {
+                    Some(home) if Some(home) != here => Ok(Held::At(home.to_owned())),
+                    _ => Ok(Held::Here(row)),
+                }
+            }
+            _ => Err(format!("`{}` serves no subjects", subject.table)),
         }
     }
 }
@@ -870,7 +884,7 @@ pub(crate) enum TableSource {
         name: String,
         incarnation: String,
     },
-    /// A table this host serves from its memory, which starts again with each daemon run.
+    /// A table this host reads from its memory, whose positions start again with each daemon run.
     Memory {
         table: Arc<dyn MemoryTable>,
         name: String,
@@ -1081,6 +1095,10 @@ impl TableSource {
         if REGISTERED_RESOURCE_KINDS.iter().any(|kind| kind.plural == subject.table) {
             return Ok(descriptor(subject.table, Some(subject)));
         }
+        let memory = catalog.memory.iter().map(|memory| memory.description()).find(|set| set.tables[0].name == subject.table);
+        if let Some(set) = memory {
+            return Ok(one_table(set).table);
+        }
         let service = catalog.service.clone().ok_or_else(|| bad("not_found", "no decided store serves engine tables"))?;
         let source = Self::Decided { service, name: subject.table.to_owned(), subject: Some(*subject) };
         source.describe_stored().map(|description| description.table)
@@ -1189,7 +1207,9 @@ impl TableSource {
                 Ok(Snapshot { rows, sequence: 1, incarnation: incarnation.clone(), summary: None })
             }
             Self::Memory { table, incarnation, .. } => {
-                let (rows, sequence) = table.rows();
+                let table = Arc::clone(table);
+                let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || table.rows()));
+                let (rows, sequence) = read.await.map_err(|error| Failure::from(error.to_string()))?.map_err(Failure::from)?;
                 Ok(Snapshot {
                     rows: rows.into_iter().filter(|row| query.keeps(row)).collect(),
                     sequence,

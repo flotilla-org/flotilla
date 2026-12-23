@@ -228,40 +228,38 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
         .lock()
         .await
         .insert(handle.backing_id().to_string(), super::super::environments::ActiveProvisionedEnvironment { handle });
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: env_id.to_string(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: env_id.to_string(),
+        vessel: Some(vessel.clone()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some("claude-code".to_string()), model: None, shape: None },
+        pool: "fake-terminals".to_string(),
+        cwd: workspace.display().to_string(),
+        env: BTreeMap::from([
+            ("DECLARED_VALUE".into(), "hello declared crew".into()),
+            ("CLAUDE_CODE_OAUTH_TOKEN".into(), "superseded-spec-token".into()),
+        ]),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some("claude-code".to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: convoy.clone(),
-                vessel_ref: vessel.clone(),
-            }),
         },
-        cwd: workspace.display().to_string(),
-        env: BTreeMap::from([
-            ("DECLARED_VALUE".into(), "hello declared crew".into()),
-            ("CLAUDE_CODE_OAUTH_TOKEN".into(), "superseded-spec-token".into()),
-        ]),
-        pool: "fake-terminals".to_string(),
     };
-    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let launch_name = match observation {
-        LaunchObservationRecord::Present => request_session(&daemon, "terminal-demo-work-coder", &spec),
+        LaunchObservationRecord::Present => request_session(&daemon, &spec),
         _ => first_launch("terminal-demo-work-coder"),
     };
     bind_account(&daemon, &convoy, "coder", "claude-max", "test@example.com").await;
     let tags: [flotilla_terminal::TerminalSessionTag; 0] = [];
 
     let launched = TerminalControllerRuntime { state }
-        .ensure_session("terminal-demo-work-coder", &launch_name, (&spec).into(), &tags)
+        .ensure_session(&TerminalRecord { name: launch_name.clone(), ..requested(&spec) }, &tags)
         .await
         .expect("launch contained Claude with its granted credential");
 
@@ -282,7 +280,12 @@ pub(super) async fn assert_contained_claude_invocation_home(observation: LaunchO
     match observation {
         LaunchObservationRecord::Present => {
             let expected = hooks
-                .vessel_claude_code_launch("http://127.0.0.1:15080", &*sessions, NAMESPACE, "terminal-demo-work-coder")
+                .vessel_claude_code_launch(
+                    "http://127.0.0.1:15080",
+                    daemon.lifecycle_reads().as_ref(),
+                    NAMESPACE,
+                    "terminal-demo-work-coder",
+                )
                 .await
                 .expect("token");
             assert_eq!(value(flotilla_agent::CLAUDE_CODE_HOOK_URL_ENV), Some(expected.base_url));

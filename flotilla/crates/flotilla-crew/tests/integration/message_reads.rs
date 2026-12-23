@@ -14,7 +14,7 @@ use flotilla_provisioning_testkit::{EngineFixture, OtherHome, TerminalsFixture};
 use flotilla_resources::{
     artifact::blob_digest_of, attentions::Attentions, terminal_records::TerminalLaunchFacts, vessel_records::VesselLaunchRequest, Artifact,
     ArtifactSpec, Convoy, ConvoyEnsure, ConvoyEnsureSpec, ConvoySpec, InputMeta, Project, ProjectSpec, Repository, RepositorySpec,
-    TerminalSession, Vessel, ENSURED_FROM_ANNOTATION,
+    ENSURED_FROM_ANNOTATION,
 };
 use flotilla_store::{
     kind_ports::ApplyMeta,
@@ -82,8 +82,6 @@ impl Home {
         home._third.replicate_to(home.home.service());
         // The views are filled once, at their first read, as a running daemon's already are.
         home.home.listed::<Convoy>().local(NAMESPACE).await.expect("the convoy views");
-        home.home.listed::<TerminalSession>().local(NAMESPACE).await.expect("the session views");
-        home.home.listed::<Vessel>().local(NAMESPACE).await.expect("the vessel views");
         // So are the held joins role routing reads.
         home.holders().await;
         home
@@ -270,9 +268,8 @@ async fn holders_read_beside_ended(ended: usize) -> Cost {
         terminals.ready(&launch, &format!("pool-ended-{n}"), &TerminalLaunchFacts::default());
         terminals.release(&launch);
     }
-    // The session views and the held joins take these launches in at their next read, as a
+    // The held joins take these launches in at their next read, as a
     // running daemon's took them in as they ended: that is not the pass's cost.
-    home.home.listed::<TerminalSession>().local(NAMESPACE).await.expect("the session views");
     home.holders().await;
     let before = home.meters();
     let holders = home.measured(home.holders()).await;

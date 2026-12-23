@@ -12,7 +12,7 @@ use flotilla_messaging::ReceiverCatalog;
 use flotilla_protocol::HostName;
 use flotilla_resources::{
     ClaimExit, ConvoyPhase, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, EnvironmentSpec, ExitDeclaration, FulfilmentKind,
-    FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector, Vessel,
+    FulfilmentKindSpec, FulfilmentRealisation, HostDirectEnvironmentSpec, InputMeta, Message, MessageExpectation, Selector,
     VesselRequirement, WorkPhase, WorkState, WorkflowSnapshot,
 };
 use flotilla_store::CascadeCatalog;
@@ -127,7 +127,6 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         realisation: None,
         cap: None,
     });
-    placement.keyed::<Vessel>().get("flotilla", &held).await.expect("placement vessel");
     // The vessel is realised and its crew seated; its session's launch runs the crew's agent at
     // the placement.
     let _vessels = flotilla_orchestration_testkit::run_vessels(
@@ -135,12 +134,11 @@ async fn modern_remote_nudge_uses_ordinary_message_admission() {
         "flotilla",
         VesselPlanning::new(
             VesselPlanningReads {
-                vessels: placement.keyed(),
                 convoys: placement.keyed(),
                 repositories: placement.keyed(),
                 kinds: placement.keyed(),
                 artifacts: placement.keyed(),
-                receivers: ReceiverCatalog { convoys: placement.listed(), terminals: placement.listed() },
+                receivers: ReceiverCatalog { convoys: placement.listed(), sessions: placement_daemon.lifecycle_reads() },
                 cascade: CascadeCatalog {
                     projects: placement.listed(),
                     designations: placement.keyed(),

@@ -4,11 +4,12 @@ use flotilla_resources::*;
 // presence, inherited shape, ancestry and subscription priority determine reach.
 use std::collections::{BTreeMap, BTreeSet};
 
+use flotilla_resources::terminal_reads::TerminalRead;
 use serde::{Deserialize, Serialize};
 
 use crate::{
     CascadeCatalog, CascadeDeclarations, CascadeSources, Convoy, MessageReceiverSnapshot, Project, ReceiverCatalog, ResolvedCascade,
-    ResourceError, TerminalSession, CONVOY_LABEL, ROLE_LABEL, VESSEL_LABEL,
+    ResourceError,
 };
 
 /// A charter notice's record name: one per receiver, sender and charter revision.
@@ -131,7 +132,7 @@ fn topic_candidates_from_declarations(
                     continue;
                 }
                 if sender.is_some_and(|sender| {
-                    sender == address || holder.as_ref().is_some_and(|holder| terminal_has_address(&holder.object, &name, sender))
+                    sender == address || holder.as_ref().is_some_and(|holder| terminal_has_address(holder, &name, sender))
                 }) {
                     continue;
                 }
@@ -141,7 +142,7 @@ fn topic_candidates_from_declarations(
                         address,
                         relation: crate::MessageRelation::Supervisor,
                         project: name.clone(),
-                        terminal: holder.map(|holder| holder.object.metadata.name),
+                        terminal: holder.map(|holder| holder.name().to_owned()),
                     },
                 ));
             }
@@ -152,12 +153,11 @@ fn topic_candidates_from_declarations(
     Ok(result)
 }
 
-fn terminal_has_address(terminal: &crate::ResourceObject<TerminalSession>, project: &str, address: &str) -> bool {
+fn terminal_has_address(terminal: &TerminalRead, project: &str, address: &str) -> bool {
     matches!(flotilla_resources::parse_crew_role_address(address), Some((p, convoy, vessel, role))
         if p == project
-        && terminal.metadata.labels.get(CONVOY_LABEL).is_some_and(|value| *value == convoy)
-        && terminal.metadata.labels.get(VESSEL_LABEL).is_some_and(|value| value == vessel)
-        && terminal.metadata.labels.get(ROLE_LABEL).is_some_and(|value| value == role))
+        && terminal.convoy() == Some(convoy.as_str())
+        && terminal.seats(vessel, role))
 }
 
 pub async fn crew_address_book(
@@ -212,7 +212,7 @@ pub async fn crew_address_book(
                             address,
                             relation: crate::MessageRelation::Peer,
                             project: candidate_project.into(),
-                            terminal: holder.map(|holder| holder.object.metadata.name),
+                            terminal: holder.map(|holder| holder.name().to_owned()),
                         });
                     }
                 }
@@ -230,7 +230,7 @@ pub async fn crew_address_book(
 pub struct CharterBriefInput<'a> {
     pub project: &'a crate::ResourceObject<Project>,
     pub convoy: Option<&'a crate::ResourceObject<Convoy>>,
-    pub holder: &'a crate::ResourceObject<TerminalSession>,
+    pub holder: &'a TerminalRead,
     pub role: &'a str,
     pub revision: &'a str,
     pub cascade: &'a ResolvedCascade,
@@ -306,23 +306,19 @@ async fn reconcile_charter_notifications_from_receivers(
     receivers: &MessageReceiverSnapshot,
     projects: Vec<&ResourceObject<Project>>,
 ) -> Result<(), ResourceError> {
-    use crate::{Intent, IntentExpectation, IntentReference, MessageRelation, ResourceProvenance, TerminalSessionSource};
+    use crate::{Intent, IntentExpectation, IntentReference, MessageRelation};
     let namespace = inbox.namespace();
     // Nothing is admitted before the fleet is designated.
     let Some(sender) = inbox.sender().await? else { return Ok(()) };
     let convoys = receivers.convoys();
     let mut cascades = BTreeMap::new();
     for holder in receivers.terminals() {
-        if !matches!(holder.provenance, ResourceProvenance::Local) {
-            continue;
-        }
-        let TerminalSessionSource::Agent { context, .. } = &holder.object.spec.source else { continue };
-        let labels = &holder.object.metadata.labels;
-        let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == context.convoy).map(|source| &source.object);
+        let Some(vessel) = holder.holder.as_ref().filter(|_| holder.here && holder.launch.is_agent()) else { continue };
+        let convoy = convoys.iter().find(|convoy| convoy.object.metadata.name == vessel.convoy).map(|source| &source.object);
         let Some(project) = convoy.map(|convoy| &convoy.spec.project_ref) else { continue };
-        let (Some(vessel), Some(role)) = (labels.get(VESSEL_LABEL), labels.get(ROLE_LABEL)) else { continue };
-        let (project_name, role, receiver) =
-            (project.clone(), role.clone(), flotilla_resources::crew_role_address(project, &context.convoy, vessel, role));
+        let role = holder.role().to_owned();
+        let (project_name, receiver) =
+            (project.clone(), flotilla_resources::crew_role_address(project, &vessel.convoy, vessel.work(), &role));
         let Some(project) = projects.iter().find(|project| project.metadata.name == project_name) else { continue };
         let Some(revision) = flotilla_resources::role_cascade::project_charter_revision(project) else { continue };
         // Its brief was rendered from its convoy's frozen workflow cascade.
@@ -353,7 +349,7 @@ async fn reconcile_charter_notifications_from_receivers(
                 CharterBriefInput::builder()
                     .project(project)
                     .maybe_convoy(convoy)
-                    .holder(&holder.object)
+                    .holder(holder)
                     .role(&role)
                     .revision(&revision)
                     .cascade(cascade)

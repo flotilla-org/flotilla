@@ -16,7 +16,7 @@ use flotilla_daemon::blobs::TieredBlobStore;
 use flotilla_daemon::runtime::DaemonRuntime;
 use flotilla_daemon::runtime::RuntimeOptions;
 use flotilla_daemon_api::daemon::DaemonHandle;
-use flotilla_daemon_testkit::engine::{admit_convoy, current_launch, engine, run_session, runtime_terminals, session_request};
+use flotilla_daemon_testkit::engine::{admit_convoy, current_launch, engine, run_session, runtime_terminals};
 use flotilla_daemon_testkit::server::apply_convoy_replica_feed;
 use flotilla_daemon_testkit::server::seed_trusted_remote_convoy_project;
 use flotilla_daemon_testkit::server::spawn_in_memory_request_mesh;
@@ -62,15 +62,16 @@ use flotilla_provider_runtime::ChannelLabel;
 use flotilla_provider_runtime::CommandOutput;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_read_surface::ResourceReads;
+use flotilla_resources::terminal_reads::{self, TerminalState};
 use flotilla_resources::terminal_records::{
     AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecords,
 };
 use flotilla_resources::{
     Artifact, ArtifactSpec, ArtifactSubjectBinding, CompletionCondition, Convoy, ConvoyPhase as ResourceConvoyPhase, ConvoySpec,
     ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, CrewWorkState, FulfilmentKind, FulfilmentKindSpec, Host, HostSpec, HostStatus,
-    InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, Selector, TerminalBrief, TerminalCrewContext,
-    TerminalSession, TerminalSessionSource, TerminalSessionSpec, VesselRequirement, WorkPhase as ResourceWorkPhase, WorkState,
-    WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY, ROLE_LABEL,
+    InputMeta, Message, RepositoryKey, Resource, ResourceError, ResourceProvenance, TerminalBrief, VesselRequirement,
+    WorkPhase as ResourceWorkPhase, WorkState, WorkflowSnapshot, WorkflowTemplate, WorkflowTemplateSpec, AGENT_ADAPTERS_CAPABILITY,
+    ROLE_LABEL,
 };
 use flotilla_store::kind_ports::{ApplyMeta, KindListed};
 use flotilla_store::off_frame;
@@ -775,53 +776,6 @@ fn generated_partition_heal_restart_preserves_tombstones(tc: hegel::TestCase) {
         }
         drop(mesh);
     })
-}
-
-#[test]
-fn generated_session_lookup_covers_remote_home_for_local_only_fault_model() {
-    // Generator coverage control: a local-only lookup fails for a drawn remote home.
-    // The request-level session rows exercise production routing separately.
-    let failure = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        hegel::Hegel::new(|tc: hegel::TestCase| {
-            let home = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let issuer = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
-            let runtime = tokio::runtime::Builder::new_current_thread().enable_all().start_paused(true).build().expect("paused runtime");
-            runtime.block_on(async {
-                let hosts = vec![
-                    empty_daemon_named("session-a").await,
-                    empty_daemon_named("session-b").await,
-                    empty_daemon_named("session-c").await,
-                ];
-                let mesh = spawn_in_memory_request_mesh(hosts).await.expect("request mesh");
-                let name = "remote-session";
-                mesh.hosts[home]
-                    .resource_reads()
-                    .keyed::<TerminalSession>()
-                    .create(
-                        "flotilla",
-                        &InputMeta::builder().name(name.to_string()).build(),
-                        TerminalSessionSpec::builder()
-                            .env_ref(mesh.hosts[home].local_environment_id().to_string())
-                            .role("coder".to_string())
-                            .source(TerminalSessionSource::Tool { command: "shell".to_string() })
-                            .cwd("/tmp".to_string())
-                            .pool("cleat".to_string())
-                            .build(),
-                    )
-                    .await
-                    .expect("home session");
-                eventually(Duration::from_secs(5), Duration::from_millis(10), "issuer sees federated session", || async {
-                    mesh.hosts[issuer].resource_reads().keyed::<TerminalSession>().get_read("flotilla", name).await.is_ok()
-                })
-                .await;
-                let local_only = mesh.hosts[issuer].resource_reads().keyed::<TerminalSession>().get("flotilla", name).await.is_ok();
-                assert!(local_only, "local-only TerminalSession lookup missed a session homed on {home} from issuer {issuer}");
-            });
-        })
-        .settings(hegel::Settings::new().test_cases(12).seed(Some(2318)))
-        .run();
-    }));
-    assert!(failure.is_err(), "the local-only TerminalSession fault escaped the generated CI budget");
 }
 
 // The checkout on another host is the engine's, released at its home when its convoy ends
@@ -1704,6 +1658,25 @@ fn crew_vessel(
     })
 }
 
+/// The launch of a coder aboard `vessel` in `environment`, at `cwd`.
+fn crew_launch(environment: &str, vessel: &str, cwd: String) -> TerminalLaunchRequest {
+    TerminalLaunchRequest {
+        session: "terminal-artifact-coder".into(),
+        environment: environment.into(),
+        vessel: Some(vessel.into()),
+        role: "coder".into(),
+        pool: "cleat".into(),
+        cwd,
+        env: Default::default(),
+        source: TerminalLaunchSource::Agent {
+            capability: "coding".into(),
+            adapter: None,
+            model: None,
+            brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: String::new(), copies: vec![] },
+        },
+    }
+}
+
 #[tokio::test]
 async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home() {
     let leader = empty_daemon_named("artifact-crew-host").await;
@@ -1716,18 +1689,7 @@ async fn artifact_requests_store_body_locally_and_route_envelope_to_convoy_home(
     let vessel = crew_vessel(&engine(&leader).vessels, &leader, convoy, &follower);
     let launch = run_session(
         &leader,
-        "terminal-artifact-coder",
-        &TerminalSessionSpec::builder()
-            .env_ref(leader.local_environment_id().to_string())
-            .role("coder".to_string())
-            .source(TerminalSessionSource::Agent {
-                selector: Selector::for_capability("coding"),
-                brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: String::new(), copies: vec![] },
-                context: Box::new(TerminalCrewContext { namespace: namespace.into(), convoy: convoy.into(), vessel_ref: vessel.clone() }),
-            })
-            .cwd(workspace.path().to_string_lossy().into_owned())
-            .pool("cleat".to_string())
-            .build(),
+        &crew_launch(&leader.local_environment_id().to_string(), &vessel, workspace.path().to_string_lossy().into_owned()),
         &crew_facts("codex", "trusted"),
     );
     let caller = CommandCaller {
@@ -1956,27 +1918,14 @@ async fn artifact_environment_reference_contract() {
         let vessel = crew_vessel(&vessels, &leader, convoy, &follower);
         // A runtime composed this daemon: the launch is written at its home as its controller writes it.
         let terminals = runtime_terminals(&leader);
-        let launch = terminals.request(&session_request(
-            "terminal-artifact-coder",
-            &TerminalSessionSpec::builder()
-                .env_ref(env_ref)
-                .role("coder".to_string())
-                .source(TerminalSessionSource::Agent {
-                    selector: Selector::for_capability("coding"),
-                    brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: String::new(), copies: vec![] },
-                    context: Box::new(TerminalCrewContext {
-                        namespace: namespace.into(),
-                        convoy: convoy.into(),
-                        vessel_ref: vessel.clone(),
-                    }),
-                })
-                .cwd(if environment_kind == ArtifactEnvironment::LocalHostDirect {
-                    workspace.path().to_string_lossy().into_owned()
-                } else {
-                    "/crew".into()
-                })
-                .pool("cleat".to_string())
-                .build(),
+        let launch = terminals.request(&crew_launch(
+            &env_ref,
+            &vessel,
+            if environment_kind == ArtifactEnvironment::LocalHostDirect {
+                workspace.path().to_string_lossy().into_owned()
+            } else {
+                "/crew".into()
+            },
         ));
         terminals.ready(&launch, "terminal-artifact-coder", &crew_facts("codex", "trusted"));
         let caller = CommandCaller {
@@ -3188,12 +3137,9 @@ async fn replicate_governor_to_source(a: &InProcessDaemon, b: &InProcessDaemon, 
 /// `a` reads the session of crew `crew_id`, held for its vessel: a's engine follows the log
 /// replicated in, and its session listing catches up with it.
 async fn await_replicated_session(a: &InProcessDaemon, crew_id: &str) {
-    let sessions = a.resource_reads().listed::<TerminalSession>();
+    let reads = a.lifecycle_reads();
     eventually(Duration::from_secs(5), Duration::from_millis(10), "the source reads the replicated session", || async {
-        sessions.listed("flotilla").await.expect("sessions").iter().map(|source| &source.object).any(|session| {
-            session.status.as_ref().and_then(|status| status.crew.as_ref()).is_some_and(|crew| crew.id == crew_id)
-                && session.metadata.labels.contains_key(flotilla_resources::VESSEL_LABEL)
-        })
+        terminal_reads::get(reads.as_ref(), crew_id).expect("sessions").is_some_and(|session| session.holder.is_some())
     })
     .await;
 }
@@ -3552,7 +3498,6 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
     });
     terminals.ready(&launch, "exited-session", &Default::default());
     terminals.exited(&launch, "agent exited");
-    let sessions = backend.listed::<TerminalSession>();
     if remote_home {
         apply_convoy_replica_feed(&topology.leader, "flotilla", &convoy, topology.follower_host.clone()).await;
     }
@@ -3577,9 +3522,9 @@ async fn exited_crew_resume_scenario(remote_home: bool, interrupted: bool) {
     let (node, result) = await_command_finished(&mut events, id).await;
     assert_eq!(node, *home.node_id());
     assert!(matches!(result, CommandValue::ConvoyBriefQueued { .. }), "resume rejected: {result:?}");
-    let session = sessions.get("flotilla", "exited-session").await.expect("same terminal");
-    assert_eq!(session.status.expect("status").phase, flotilla_resources::TerminalSessionPhase::Starting);
-    assert_eq!(session.spec.cwd, "/warm/checkout");
+    let session = terminal_reads::get(home.lifecycle_reads().as_ref(), "exited-session").expect("sessions").expect("same terminal");
+    assert_eq!(session.state(), TerminalState::Starting);
+    assert_eq!(session.launch.cwd, "/warm/checkout");
     let inbox = backend.listed::<flotilla_resources::Message>().local("flotilla").await.unwrap();
     assert_eq!(inbox.len(), 1);
     assert!(inbox[0].spec.body.contains("finish the review"));
@@ -4177,12 +4122,9 @@ async fn capabilities_routing_scenario(remote: bool, workflows: bool) {
         // The leader routes by the owner's launches, which reach it with the owner's log over the
         // topology's own change streams. A copy sent beside them races their rounds: a round
         // staged before the launch installs after it and resets the home without it.
-        let sessions = topology.leader.resource_reads().listed::<TerminalSession>();
+        let reads = topology.leader.lifecycle_reads();
         eventually(Duration::from_secs(5), Duration::from_millis(10), "the owner's session should replicate to the leader", || async {
-            sessions
-                .get_read("flotilla", "capabilities-terminal")
-                .await
-                .is_ok_and(|read| matches!(read.provenance, ResourceProvenance::Replica { .. }))
+            terminal_reads::get(reads.as_ref(), &launch).expect("sessions").is_some_and(|session| !session.here)
         })
         .await;
         apply_convoy_replica_feed(&topology.follower, "flotilla", &convoy, topology.leader_host.clone()).await;
