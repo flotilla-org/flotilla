@@ -88,6 +88,19 @@ uishell_terminal_image_diagnostics(void)
   uishell_terminal_image_cache_apply_with_ops(&cache, &update, &ops);
   IMAGE_CHECK(cache.first_resource->valid && test.uploads == 7, "allocation retry succeeds without generation change");
   uishell_terminal_image_cache_apply_with_ops(&cache, &empty, &ops);
+  // The lookup's four bytes are no PNG: refused once, and not fetched again
+  // until the generation changes.
+  resource.format = CLEAT_IMAGE_FORMAT_PNG;
+  resource.generation = placement.generation = 4;
+  U64 lookups = test.lookups;
+  uishell_terminal_image_cache_apply_with_ops(&cache, &update, &ops);
+  IMAGE_CHECK(!cache.first_resource->valid && cache.first_resource->refused && test.uploads == 7 && test.lookups == lookups + 1, "undecodable image draws nothing");
+  uishell_terminal_image_cache_apply_with_ops(&cache, &update, &ops);
+  IMAGE_CHECK(test.lookups == lookups + 1, "refused image is not fetched again at the same generation");
+  resource.generation = placement.generation = 5;
+  uishell_terminal_image_cache_apply_with_ops(&cache, &update, &ops);
+  IMAGE_CHECK(test.lookups == lookups + 2 && cache.first_resource->refused, "new generation is fetched again");
+  uishell_terminal_image_cache_apply_with_ops(&cache, &empty, &ops);
   arena_release(cache.arena);
   arena_release(cache.placement_arena);
 

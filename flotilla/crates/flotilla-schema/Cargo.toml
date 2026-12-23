@@ -14,6 +14,7 @@ rigging-condition = {workspace = true}
 chrono = {workspace = true, features = ["clock", "serde"]}
 serde = {workspace = true, features = ["derive", "rc"]}
 sha2 = {workspace = true}
+hex = {workspace = true}
 thiserror = {workspace = true}
 
 [dev-dependencies]

@@ -12,6 +12,7 @@ flotilla-resources = {workspace = true}
 serde = {workspace = true, features = ["derive", "rc"]}
 serde_json = {workspace = true}
 sha2 = {workspace = true}
+hex = {workspace = true}
 
 [dev-dependencies]
 # No test uses it: flotilla-resources brings tokio in, and the build graph wants its test

@@ -6,6 +6,8 @@
 #define BUILD_CONSOLE_INTERFACE 1
 #define R_BACKEND R_BACKEND_STUB
 #define WM_STUB 1
+// Draws no colour bitmaps, so it needs no core library.
+#define FP_PNG_GLYPHS 0
 #include "base/base_inc.h"
 #include "window_manager/window_manager_inc.h"
 #include "render/render_inc.h"

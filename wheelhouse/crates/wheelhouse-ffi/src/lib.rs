@@ -40,6 +40,7 @@ pub mod composer;
 pub mod dashboard;
 pub mod dock;
 pub mod documents;
+pub mod image;
 /// cbindgen:ignore
 pub mod jackstay;
 pub mod lifecycle;
@@ -63,6 +64,7 @@ pub use composer::*;
 pub use dashboard::*;
 pub use dock::*;
 pub use documents::*;
+pub use image::*;
 pub use lifecycle::*;
 pub use overview::*;
 pub use rich_text::*;

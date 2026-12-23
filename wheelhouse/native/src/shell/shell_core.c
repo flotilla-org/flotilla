@@ -13072,13 +13072,6 @@ rd_vocab_info_map_insert(Arena *arena, RD_VocabInfoMap *map, RD_VocabInfo *info)
 ////////////////////////////////
 //~ Main Layer Top-Level Calls
 
-#if !defined(STBI_INCLUDE_STB_IMAGE_H)
-# define STB_IMAGE_IMPLEMENTATION
-# define STBI_ONLY_PNG
-# define STBI_ONLY_BMP
-# include "third_party/stb/stb_image.h"
-#endif
-
 internal void
 rd_init(CmdLine *cmdln)
 {
@@ -13478,26 +13471,17 @@ rd_init(CmdLine *cmdln)
     }
     
     // rjf: deserialize raw image data from best entry's offset
-    U8 *image_data = 0;
-    Vec2S32 image_dim = {0};
+    WhImage image = {0};
     if(best_entry != 0)
     {
-      U8 *file_data_ptr = data.str + best_entry->image_data_off;
-      U64 file_data_size = best_entry->image_data_size;
-      int width = 0;
-      int height = 0;
-      int components = 0;
-      image_data = stbi_load_from_memory(file_data_ptr, file_data_size, &width, &height, &components, 4);
-      image_dim.x = width;
-      image_dim.y = height;
+      wh_image_decode(data.str + best_entry->image_data_off, best_entry->image_data_size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &image);
     }
+    Vec2S32 image_dim = v2s32((S32)image.width, (S32)image.height);
     
     // rjf: hand to the window manager & upload to gpu texture
-    wm_set_application_icon(image_dim, image_data);
-    rd_state->icon_texture = r_tex2d_alloc(R_ResourceKind_Static, image_dim, R_Tex2DFormat_RGBA8, image_data);
+    wm_set_application_icon(image_dim, image.rgba);
+    rd_state->icon_texture = r_tex2d_alloc(R_ResourceKind_Static, image_dim, R_Tex2DFormat_RGBA8, image.rgba);
     
-    // rjf: release
-    stbi_image_free(image_data);
     scratch_end(scratch);
   }
   

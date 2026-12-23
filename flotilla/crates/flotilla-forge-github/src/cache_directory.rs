@@ -6,6 +6,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 
+use flotilla_provider_runtime::atomic_write::{write_atomic, Durability, TEMPORARY_PREFIX};
 use serde::{de::DeserializeOwned, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::{task::JoinHandle, time::Instant};
@@ -52,32 +53,10 @@ impl CacheDirectory {
 
     /// Replace what is stored under `key`, durably and in one step.
     pub fn write(&self, key: &str, value: &impl Serialize) -> Result<(), String> {
-        use std::{
-            io::{BufWriter, Write},
-            sync::atomic::{AtomicU64, Ordering},
-        };
-        static SERIAL: AtomicU64 = AtomicU64::new(0);
         let _ = self.sweep_when_due();
         std::fs::create_dir_all(&self.path).map_err(|e| e.to_string())?;
-        let temporary = self.path.join(format!(".poll-{}-{}.tmp", std::process::id(), SERIAL.fetch_add(1, Ordering::Relaxed)));
-        let result = (|| {
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create_new(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::OpenOptionsExt;
-                options.mode(0o600);
-            }
-            let mut writer = BufWriter::new(options.open(&temporary).map_err(|e| e.to_string())?);
-            serde_json::to_writer(&mut writer, value).map_err(|e| e.to_string())?;
-            writer.flush().map_err(|e| e.to_string())?;
-            writer.get_ref().sync_all().map_err(|e| e.to_string())?;
-            std::fs::rename(&temporary, self.file(key)).map_err(|e| e.to_string())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(temporary);
-        }
-        result
+        let contents = serde_json::to_vec(value).map_err(|e| e.to_string())?;
+        write_atomic(&self.file(key), &contents, Some(0o600), Durability::File).map_err(|e| e.to_string())
     }
 
     /// Keep `key`'s file from the sweep: something still uses what it holds.
@@ -124,7 +103,8 @@ fn sweep(directory: &Path) {
     for path in entries.flatten().map(|entry| entry.path()) {
         let Some(name) = path.file_name().and_then(|name| name.to_str()) else { continue };
         let stored = name.strip_suffix(".json").is_some_and(|key| key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        let abandoned = name.starts_with(".poll-") && name.ends_with(".tmp");
+        // `.poll-` is what this cache named its temporaries before `write_atomic`.
+        let abandoned = (name.starts_with(TEMPORARY_PREFIX) || name.starts_with(".poll-")) && name.ends_with(".tmp");
         if (stored || abandoned) && unused_for(&path).is_some_and(|age| age > KEPT_UNUSED) {
             match std::fs::remove_file(&path) {
                 Ok(()) => removed += 1,
@@ -161,7 +141,8 @@ mod tests {
         }
         age(&cache, "recent", 6);
         let old = SystemTime::now() - Duration::from_secs(8 * 24 * 60 * 60);
-        for name in [".poll-1-1.tmp", "notes.json"] {
+        let abandoned = [".poll-1-1.tmp".to_owned(), format!("{TEMPORARY_PREFIX}x1.tmp")];
+        for name in abandoned.iter().map(String::as_str).chain(["notes.json"]) {
             std::fs::File::create(root.path().join(name)).and_then(|file| file.set_modified(old)).expect("other file");
         }
         assert_eq!(cache.read::<String>("read").expect("read").as_deref(), Some("read"));
@@ -172,7 +153,9 @@ mod tests {
         cache.sweep_when_due().expect("the sweep is due").await.expect("swept");
         assert!(cache.sweep_when_due().is_none(), "one sweep a day");
         assert_eq!(cache.read::<String>("unused").expect("read"), None);
-        assert!(!root.path().join(".poll-1-1.tmp").exists());
+        for name in &abandoned {
+            assert!(!root.path().join(name).exists(), "{name} was left");
+        }
         for kept in ["read", "held", "recent"] {
             assert!(cache.file(kept).exists(), "{kept} is in use or recent");
         }

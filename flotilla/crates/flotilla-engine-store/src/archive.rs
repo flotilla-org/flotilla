@@ -33,6 +33,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use flotilla_address::encode;
 use flotilla_schema::{Cause, ChangeHeader, Code, CodeEnum, Event, Identity, Kind, KindCode, NewChange, Timestamp};
 use flotilla_schema_sqlite::{Read, ResourceId, Snapshot, Stamp, Store, StoreError, Write, MAX_PAGE};
 use flotilla_state_machines::{Machine, Resource};
@@ -118,17 +119,10 @@ impl Bundle {
 }
 
 /// The object key of a resource's bundle: `archive/<home>/<kind code>/<name>`, each segment
-/// percent-encoded outside the URI-unreserved characters, so the key is its own canonical path.
+/// percent-encoded as an address's are, outside the URI-unreserved characters, so the key is its
+/// own canonical path.
 pub fn bundle_key(identity: &Identity) -> String {
-    fn segment(text: &str) -> String {
-        text.bytes()
-            .map(|byte| match byte {
-                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
-                _ => format!("%{byte:02X}"),
-            })
-            .collect()
-    }
-    format!("archive/{}/{}/{}", segment(&identity.home), segment(identity.kind.as_str()), segment(&identity.name))
+    format!("archive/{}/{}/{}", encode(&identity.home), encode(identity.kind.as_str()), encode(&identity.name))
 }
 
 /// Why the archive could not do what it was asked.

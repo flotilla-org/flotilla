@@ -14,7 +14,7 @@ python3 tools/generate_terminal_emoji_presentation_ranges.py --check \
 tools/run-freetype-color-smoke-tests.sh
 tools/validate-terminal-fixture-ppm.py --self-test
 
-zig cc -target x86_64-windows-gnu -c -Inative/src tools/dwrite_syntax_probe.c \
+zig cc -target x86_64-windows-gnu -c -Inative/src -Icrates/wheelhouse-ffi/include tools/dwrite_syntax_probe.c \
   -o /tmp/uishell_dwrite_syntax_probe.o \
   -Wno-undefined-internal -Wno-unknown-attributes
 

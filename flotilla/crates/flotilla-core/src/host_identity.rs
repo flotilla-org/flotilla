@@ -176,12 +176,7 @@ pub fn resolve_or_create_host_id(state_dir: &Path) -> Result<HostId, String> {
 
 fn node_id_from_public_key(public_key: &VerifyingKey) -> NodeId {
     let fingerprint = Sha256::digest(public_key.to_bytes());
-    let mut truncated = String::with_capacity(32);
-    for byte in &fingerprint[..16] {
-        use std::fmt::Write as _;
-        let _ = write!(&mut truncated, "{byte:02x}");
-    }
-    NodeId::new(truncated)
+    NodeId::new(hex::encode(&fingerprint[..16]))
 }
 
 fn read_signing_key(path: &Path) -> Result<SigningKey, String> {
@@ -596,14 +591,13 @@ mod tests {
         assert!(!dir.path().join("node-id").exists(), "legacy node-id file should not be used");
     }
 
+    // A node ID is stored and shared between hosts, so a public key (RFC 8032's first test key)
+    // always has the same one: the first 16 bytes of its SHA-256 in lowercase hex.
     #[test]
     fn node_id_is_derived_from_public_key_fingerprint() {
-        let dir = tempfile::tempdir().unwrap();
-        let node_id = resolve_or_create_node_id(dir.path()).unwrap();
-        let pub_bytes = fs::read(dir.path().join("node.pub")).unwrap();
-        let pub_array: [u8; 32] = pub_bytes.try_into().unwrap();
-        let public_key = VerifyingKey::from_bytes(&pub_array).unwrap();
-        assert_eq!(node_id, node_id_from_public_key(&public_key));
+        let key = hex::decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a").unwrap();
+        let public_key = VerifyingKey::from_bytes(&key.try_into().unwrap()).unwrap();
+        assert_eq!(node_id_from_public_key(&public_key).as_str(), "21fe31dfa154a261626bf854046fd227");
     }
 
     #[test]

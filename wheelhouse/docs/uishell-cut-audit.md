@@ -302,7 +302,6 @@ Currently active in the `uishell` build:
 - `stb_sprintf`: core base formatting. Keep for now.
 - `martins_hash`: base MD5/SHA helpers. Keep for now unless base hashing is rewritten.
 - `xxHash`: base strings, font cache, eval, and eval visualization. Keep for now.
-- `stb_image`: used by RAD core icon loading. Could be removed after shell owns icon/window initialization.
 
 Removed:
 
@@ -313,6 +312,7 @@ Removed:
 - `zydis`: x64 disassembler payload; removed after `disasm_inc` left the shell unity.
 - `bn_arm64_disasm`: ARM64 disassembler payload; removed after `disasm_inc` left the shell unity.
 - `sinfl`: only used by deleted DWARF compressed-section parsing.
+- `stb_image`: the app icon, Kitty images and colour-emoji strikes now decode through `wh_image_decode` (#5114).
 
 ## Cut Order
 
@@ -333,7 +333,7 @@ Removed:
    - Done for executable/object-format readers: `coff`, `pe`, `elf`, `macho`, and `gnu` have been deleted.
    - The temporary `native/src/uishell/uishell_debug_support.h` shim was removed once those readers left the unity.
 6. Make shell own app icon/window bootstrap.
-   - Then remove `stb_image` if no other shell path needs bitmap decoding.
+   - `stb_image` is gone: PNGs decode through `wh_image_decode` (#5114).
 7. Reassess base-level third party.
    - `stb_sprintf`, `xxHash`, and `martins_hash` are small, core-level dependencies. Keep them until there is a specific reason to replace them.
 

@@ -122,6 +122,8 @@ internal U64 fp_user_axis_values_from_normalized(String8 fvar, String8 avar, S16
 internal B32 fp_colr_glyph_has_layers(String8 colr, U32 glyph_id);
 internal FP_GlyphRaster fp_glyph_raster_scaled(Arena *arena, FP_GlyphRaster src, F32 scale);
 internal String8 fp_sfnt_table(String8 font, U32 face_index, U32 tag);
+// arena_push as a library's allocator callback (wh_image_decode, wh_text); user is the Arena.
+internal void *fp_arena_alloc(void *user, size_t size, size_t align);
 internal B32 fp_cbdt_png(String8 cblc, String8 cbdt, U32 glyph_id, F32 size_px, String8 *png_out, S16 *left_out, S16 *top_out, U32 *ppem_out);
 
 ////////////////////////////////

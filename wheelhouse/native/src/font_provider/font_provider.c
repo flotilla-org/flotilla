@@ -152,6 +152,12 @@ fp_sfnt_table(String8 font, U32 face_index, U32 tag)
   return result;
 }
 
+internal void *
+fp_arena_alloc(void *user, size_t size, size_t align)
+{
+  return arena_push((Arena *)user, size, Max(align, 1), 0);
+}
+
 // The PNG CBDT holds for a glyph, from the strike nearest above size_px (or
 // the largest): CoreText doesn't draw CBDT. left and top are in the strike's
 // pixels, as FP_GlyphRaster's are.

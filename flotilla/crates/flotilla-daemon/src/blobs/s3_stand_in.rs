@@ -149,7 +149,7 @@ impl S3StandIn {
         for part in [REGION, "s3", "aws4_request"] {
             key = mac(&key, part.as_bytes());
         }
-        let expected: String = mac(&key, to_sign.as_bytes()).iter().map(|byte| format!("{byte:02x}")).collect();
+        let expected = hex::encode(mac(&key, to_sign.as_bytes()));
         if field("Signature")? != expected {
             return Err("signature does not verify".into());
         }

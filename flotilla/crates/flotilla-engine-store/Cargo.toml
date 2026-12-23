@@ -6,6 +6,7 @@ description = "The ADR 0064 engine's storage port: Log and ReceiptLog over floti
 license = "Apache-2.0 OR MIT"
 
 [dependencies]
+flotilla-address = {workspace = true}
 flotilla-cbor = {workspace = true}
 flotilla-schema = {workspace = true}
 flotilla-schema-sqlite = {workspace = true}

@@ -4,6 +4,8 @@
 //! Memory belongs to the conversation, a convoy's crew role, not to one thread of it, so it is
 //! keyed by those and outlives a thread. It is not shared between harnesses.
 
+use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
+
 use crate::session_log::{is_segment, padded, PADDED};
 
 /// One tree of a harness's memory files under its home: every file beneath `root`, whose
@@ -105,15 +107,11 @@ fn is_name(name: &str) -> bool {
     !matches!(name, "" | "." | "..") && !name.contains(['/', '\0'])
 }
 
+/// What a key's segment escapes, `~` included; bytes past ASCII are always escaped.
+const ESCAPED: &AsciiSet = &NON_ALPHANUMERIC.remove(b'.').remove(b'_').remove(b'-');
+
 fn escape(segment: &str) -> String {
-    let mut escaped = String::with_capacity(segment.len());
-    for byte in segment.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-' => escaped.push(byte as char),
-            _ => escaped.push_str(&format!("%{byte:02X}")),
-        }
-    }
-    escaped
+    utf8_percent_encode(segment, ESCAPED).to_string()
 }
 
 fn unescape(segment: &str) -> Option<String> {
