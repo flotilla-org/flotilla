@@ -1,5 +1,5 @@
-//! Framing and displayed-pose picking for the [spatial overview](../../SPATIAL-COMPOSITION.md).
-use super::HitBox;
+//! Framing and displayed-pose picking for the [spatial overview](../SPATIAL-COMPOSITION.md).
+use crate::world::HitBox;
 use glam::{vec3, Vec2, Vec3};
 use prism_world::Camera;
 

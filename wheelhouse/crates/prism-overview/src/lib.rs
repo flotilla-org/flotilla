@@ -41,7 +41,31 @@ fn slab(m: &mut Mesh, p: Vec3, w: f32, d: f32, h: f32, c: Vec3, e: f32) {
 }
 
 #[cfg(target_os = "macos")]
-mod native;
+mod cast;
 #[cfg(target_os = "macos")]
-pub use native::{submit, submit_flat, FlatTile, Layer, LayerOptions, MotionProvider, MAX};
+mod layer;
+#[cfg(target_os = "macos")]
+mod motion;
+#[cfg(target_os = "macos")]
+mod scene;
+#[cfg(target_os = "macos")]
+mod targets;
+#[cfg(target_os = "macos")]
+mod terrain;
+#[cfg(all(test, target_os = "macos"))]
+mod testing;
+#[cfg(target_os = "macos")]
+mod tiles;
+#[cfg(target_os = "macos")]
+mod view;
+#[cfg(target_os = "macos")]
+mod world;
+#[cfg(target_os = "macos")]
+pub use layer::{submit_flat, Layer, LayerOptions};
+#[cfg(target_os = "macos")]
+pub use scene::MotionProvider;
+#[cfg(target_os = "macos")]
+pub use tiles::{FlatTile, MAX};
+#[cfg(target_os = "macos")]
+pub use world::submit;
 pub mod surface;

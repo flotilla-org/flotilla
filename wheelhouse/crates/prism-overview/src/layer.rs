@@ -1,14 +1,12 @@
 //! Optional Wheelhouse overview underlay. See prism/README.md.
-mod cast;
-mod motion;
-mod targets;
-mod terrain;
-mod tiles;
-mod view;
-mod world;
-use super::slab;
-use glam::{vec3 as v, Vec3};
-use prism_world::{Camera, Mesh, Renderer, Sun};
+use crate::{
+    scene::{flat, next_generation, MotionProvider, Scene},
+    targets::Targets,
+    tiles::{empty_tiles, Batch, FlatTile, Input, Tiles, MAX},
+    world::{self, LensState, Snapshot},
+};
+use glam::vec3 as v;
+use prism_world::{Mesh, Renderer, Sun};
 use std::{
     ffi::c_void,
     ptr, slice,
@@ -19,101 +17,12 @@ use std::{
     },
     thread,
 };
-use targets::Targets;
 use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
-pub use world::submit;
-use world::{HitBox, LensState, Snapshot};
-
-pub use wheelhouse_core::overview::spatial::{Branch, Tile};
-pub const MAX: usize = 512;
-pub use tiles::FlatTile;
-use tiles::{empty_tiles, Batch, Input, Tiles};
-
-/// Two ways to pose the same hierarchy. The request belongs to one view.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum MotionProvider {
-    Static,
-    Cpu,
-    Resident,
-}
-
-fn next_generation() -> u64 {
-    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-}
-
-#[derive(Clone)]
-struct Scene {
-    generation: u64,
-    provider: MotionProvider,
-    tiles: Tiles,
-    branches: Arc<[Branch]>,
-    len: usize,
-    width: u32,
-    height: u32,
-    rev: u64,
-    source_revision: u64,
-    pose: LensState,
-    departure: wheelhouse_core::overview::navigation::Departure,
-}
-impl Scene {
-    fn new() -> Self {
-        Self {
-            branches: Arc::default(),
-            generation: next_generation(),
-            provider: MotionProvider::Static,
-            tiles: empty_tiles(),
-            len: 0,
-            width: 0,
-            height: 0,
-            rev: 0,
-            source_revision: 0,
-            pose: LensState::default(),
-            departure: None,
-        }
-    }
-    fn spatial(&self) -> &[Tile] {
-        let Batch::Spatial(tiles) = self.tiles.view(self.len) else { unreachable!() };
-        tiles
-    }
-    fn flat(&self) -> &[FlatTile] {
-        let Batch::Flat(tiles) = self.tiles.view(self.len) else { unreachable!() };
-        tiles
-    }
-    #[cfg(test)]
-    fn spatial_mut(&mut self) -> &mut [Tile] {
-        let Batch::Spatial(tiles) = Arc::make_mut(&mut self.tiles) else { unreachable!() };
-        &mut tiles[..self.len]
-    }
-    #[cfg(test)]
-    fn update(&mut self, tiles: &[Tile], width: u32, height: u32, spare: &mut [Tiles]) {
-        self.publish(Batch::Spatial(tiles), width, height, spare)
-    }
-    fn publish(&mut self, tiles: Input<'_>, width: u32, height: u32, spare: &mut [Tiles]) {
-        let content = self.tiles.view(self.len) != tiles;
-        if content {
-            if Arc::get_mut(&mut self.tiles).is_none() {
-                // One queued, one rendering, and briefly a newer frame being
-                // coalesced by the worker. Snapshots never retain the input.
-                if let Some(slot) = spare.iter_mut().find(|slot| Arc::strong_count(slot) == 1) {
-                    std::mem::swap(&mut self.tiles, slot);
-                }
-            }
-            Arc::make_mut(&mut self.tiles).write(tiles);
-            self.len = tiles.len();
-        }
-        if content || self.width != width || self.height != height {
-            self.width = width;
-            self.height = height;
-            self.rev += 1;
-        }
-    }
-}
 type Wake = extern "C" fn();
 
 /// The host callback is process-wide and never captures a window pointer.
 #[derive(Default)]
-struct Signal {
+pub(crate) struct Signal {
     wake: Option<Wake>,
     waiting: AtomicBool,
 }
@@ -131,7 +40,7 @@ impl Signal {
 }
 
 // Drop the texture reference before announcing that a slot may be writable.
-struct Lease {
+pub(crate) struct Lease {
     image: Arc<Texture>,
     _release: Release,
 }
@@ -156,22 +65,22 @@ impl Output {
     }
 }
 
-enum Delivery {
+pub(crate) enum Delivery {
     Frame(u64, Arc<Lease>, Option<Snapshot>),
     Full(u64),
     Labels(u64, Snapshot),
 }
 pub struct Layer {
-    scene: Scene,
-    spare: [Tiles; 3],
-    sent: u64,
-    shown: u64,
-    jobs: SyncSender<Scene>,
-    results: Receiver<Delivery>,
-    startup_labels: Option<Snapshot>,
-    displayed: Option<Snapshot>,
-    signal: Arc<Signal>,
-    lease: Option<Arc<Lease>>,
+    pub(crate) scene: Scene,
+    pub(crate) spare: [Tiles; 3],
+    pub(crate) sent: u64,
+    pub(crate) shown: u64,
+    pub(crate) jobs: SyncSender<Scene>,
+    pub(crate) results: Receiver<Delivery>,
+    pub(crate) startup_labels: Option<Snapshot>,
+    pub(crate) displayed: Option<Snapshot>,
+    pub(crate) signal: Arc<Signal>,
+    pub(crate) lease: Option<Arc<Lease>>,
 }
 
 impl Layer {
@@ -194,7 +103,7 @@ impl Layer {
         true
     }
 
-    fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
+    pub(crate) fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
         Self {
             scene: Scene::new(),
             spare: std::array::from_fn(|_| empty_tiles()),
@@ -308,75 +217,6 @@ fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(
     Ok(())
 }
 
-fn flat(mesh: &mut Mesh, s: &Scene) -> Camera {
-    let aspect = s.width as f32 / s.height as f32;
-    let h = 9. / aspect.max(1.);
-    let w = h * aspect;
-    mesh.assemblies.clear();
-    mesh.vertices.clear();
-    mesh.indices.clear();
-    slab(mesh, v(0., -0.16, 0.), w * 1.3, h * 1.3, 0.1, v(0.008, 0.016, 0.032), 0.);
-    for t in s.flat() {
-        let [x, y, r, b] = t.rect;
-        let p = v(((x + r) * 0.5 - 0.5) * w, 0., (0.5 - (y + b) * 0.5) * h);
-        let size = [(r - x) * w, (b - y) * h];
-        // Tint the actual label cell, so split rows never span unrelated tiles.
-        let hue = (t.cluster % 360) as f32 * std::f32::consts::TAU / 360.;
-        let colour = v(hue.cos(), (hue - 2.094).cos(), (hue + 2.094).cos()) * 0.5 + Vec3::splat(0.5);
-        if t.label_bottom > b {
-            let depth = (t.label_bottom - b) * h;
-            slab(
-                mesh,
-                p - Vec3::Y * 0.052 - Vec3::Z * ((size[1] + depth) * 0.5),
-                size[0] * 1.035,
-                depth,
-                0.01,
-                colour * 0.055 + Vec3::splat(0.009),
-                0.,
-            );
-        }
-        let accent = if t.attention != 0 {
-            v(1., 0.27, 0.03)
-        } else if t.current != 0 {
-            v(0.03, 0.9, 0.68)
-        } else if t.label_bottom > b || t.summary_count > 1 {
-            colour * 0.48
-        } else {
-            [v(0.08, 0.28, 0.6), v(0.32, 0.16, 0.55), v(0.02, 0.32, 0.43)][(t.group % 3) as usize]
-        };
-        // A closed cluster has no child tiles. Expose a bounded stack
-        // at its lower edge, leaving exact counts to the native label.
-        for k in (1..t.summary_count.min(8)).rev() {
-            let z = k as f32 / 8.;
-            slab(
-                mesh,
-                p - Vec3::Y * (0.08 + z * 0.04) - Vec3::Z * (size[1] * (0.5 + z * 0.08)),
-                size[0] * (1. - z * 0.14),
-                size[1] * 0.035,
-                0.01,
-                accent * (1. - z * 0.65),
-                0.08,
-            );
-        }
-        let active = t.current != 0 || t.attention != 0;
-        let edge = size[1] * if active { 0.048 } else { 0.016 };
-        slab(
-            mesh,
-            p - Vec3::Y * 0.06,
-            size[0] + edge * 2.,
-            size[1] + edge * 2.,
-            0.06,
-            if active { accent } else { accent * 0.28 },
-            if active { 0.55 } else { 0.01 },
-        );
-        // Native chips and summaries can be translucent. Keep the
-        // selection colour on the rim even when no preview covers it.
-        slab(mesh, p + Vec3::Y * 0.001, size[0], size[1], 0.004, v(0.019, 0.024, 0.033) + accent * 0.028, 0.);
-    }
-    let fov_y = 0.45f32;
-    Camera { eye: v(0., h / (2. * (fov_y * 0.5).tan()), -0.0001), target: Vec3::ZERO, fov_y }
-}
-
 /// Immutable per-window choices. Motion can change independently via Layer::replace_motion.
 #[derive(Clone, Copy, Default)]
 pub struct LayerOptions {
@@ -437,11 +277,18 @@ pub fn submit_flat(layer: &mut Layer, tiles: &[FlatTile], width: u32, height: u3
     unsafe { step(layer, Batch::Flat(tiles), width, height, texture, LensState::default()) }
 }
 
-fn admissible(len: usize, width: u32, height: u32) -> bool {
+pub(crate) fn admissible(len: usize, width: u32, height: u32) -> bool {
     (1..=MAX).contains(&len) && (32..=2048).contains(&width) && (32..=2048).contains(&height)
 }
 
-unsafe fn step(layer: &mut Layer, tiles: Input<'_>, width: u32, height: u32, texture: &mut *const c_void, pose: LensState) -> i32 {
+pub(crate) unsafe fn step(
+    layer: &mut Layer,
+    tiles: Input<'_>,
+    width: u32,
+    height: u32,
+    texture: &mut *const c_void,
+    pose: LensState,
+) -> i32 {
     if !admissible(tiles.len(), width, height) || matches!(tiles, Batch::Flat(_)) != (pose.mode == 0) {
         return -1;
     }
@@ -537,21 +384,8 @@ pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-    struct Counter;
-    thread_local! {pub(super) static ALLOCS:Cell<usize>=const{Cell::new(0)};}
-    #[global_allocator]
-    static ALLOC: Counter = Counter;
-    unsafe impl GlobalAlloc for Counter {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            ALLOCS.with(|n| n.set(n.get() + 1));
-            System.alloc(layout)
-        }
-        unsafe fn dealloc(&self, p: *mut u8, layout: Layout) {
-            System.dealloc(p, layout)
-        }
-    }
+    use crate::testing::ALLOCS;
+    use wheelhouse_core::overview::spatial::Tile;
     #[test]
     #[ignore = "requires Metal"]
     fn a_sleeping_host_only_steps_on_delivery_release_or_disconnect() {

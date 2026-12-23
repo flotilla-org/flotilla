@@ -1,6 +1,6 @@
 //! Metal comparison for the linked observers.
 use super::*;
-use crate::native::{MotionProvider, Targets};
+use crate::targets::Targets;
 use prism_world::{Renderer, Sun};
 use std::time::Instant;
 use wgpu::*;

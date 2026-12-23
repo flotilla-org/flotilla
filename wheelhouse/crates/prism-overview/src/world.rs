@@ -1,10 +1,17 @@
 //! Placement, camera and displayed hit map for SPATIAL-COMPOSITION.md.
-use super::{cast, slab, terrain, view, Branch, Layer, Scene, Tile};
+use crate::{
+    cast,
+    layer::{admissible, step, Layer},
+    scene::{MotionProvider, Scene},
+    slab, terrain,
+    tiles::Batch,
+    view,
+};
 use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
 use std::{ffi::c_void, sync::Arc};
 use wheelhouse_core::overview::navigation::Departure;
-use wheelhouse_core::overview::spatial::SpatialInputs;
+use wheelhouse_core::overview::spatial::{Branch, SpatialInputs, Tile};
 
 pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -70,14 +77,14 @@ pub(super) struct Stage {
     groups: Vec<u64>,
 }
 impl Stage {
-    pub fn set_provider(&mut self, provider: super::MotionProvider) {
+    pub fn set_provider(&mut self, provider: MotionProvider) {
         match provider {
-            super::MotionProvider::Static => {
+            MotionProvider::Static => {
                 self.scratch.motion = None;
                 self.reset();
             }
-            super::MotionProvider::Cpu => self.enable_motion(),
-            super::MotionProvider::Resident => self.enable_gpu_motion(),
+            MotionProvider::Cpu => self.enable_motion(),
+            MotionProvider::Resident => self.enable_gpu_motion(),
         }
     }
 
@@ -434,7 +441,7 @@ pub fn submit(
     if pose.mode == 0
         || inputs.revision() != Some(source_revision)
         || inputs.branches().is_empty()
-        || !super::admissible(inputs.tiles().len(), width, height)
+        || !admissible(inputs.tiles().len(), width, height)
     {
         return -1;
     }
@@ -451,7 +458,7 @@ pub fn submit(
         layer.scene.branches = Arc::from(nodes);
         layer.scene.rev += 1;
     }
-    unsafe { super::step(layer, super::Batch::Spatial(inputs.tiles()), width, height, texture, pose) }
+    unsafe { step(layer, Batch::Spatial(inputs.tiles()), width, height, texture, pose) }
 }
 
 impl Layer {
@@ -562,7 +569,7 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::native::tests::ALLOCS;
+    use crate::testing::ALLOCS;
     fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
         use crate::{OverviewEntry, Presented, WorkspaceId};
         use wheelhouse_core::overview::{OverviewWindow, ViewMode};
@@ -627,7 +634,7 @@ mod tests {
     #[test]
     #[ignore = "needs two Metal workers and a local GPU"]
     fn one_projection_survives_pressure_resize_and_held_input() {
-        use super::super::{LayerOptions, MotionProvider};
+        use crate::layer::LayerOptions;
         use std::time::{Duration, Instant};
         use wheelhouse_core::overview::navigation::{Navigation, SpatialPick};
 
@@ -734,8 +741,8 @@ mod tests {
 
     #[test]
     fn replacement_rejects_late_results_even_after_switching_back() {
-        use super::super::MotionProvider::{Cpu, Resident};
         use std::sync::mpsc::sync_channel;
+        use MotionProvider::{Cpu, Resident};
         let make = || Layer::new(sync_channel(1).0, sync_channel(1).1);
         let mut a = make();
         let b = make();
@@ -884,8 +891,8 @@ mod tests {
         let new = mesh.assemblies.resolve("platform/1").unwrap();
         assert!(Arc::ptr_eq(&original, &mesh.assemblies.get(new).unwrap().source));
         scene.pose = LensState::default();
-        scene.publish(super::super::Batch::Flat(&[crate::FlatTile::default()]), 1200, 900, &mut []);
-        super::super::flat(&mut mesh, &scene);
+        scene.publish(Batch::Flat(&[crate::FlatTile::default()]), 1200, 900, &mut []);
+        crate::scene::flat(&mut mesh, &scene);
         assert!(mesh.assemblies.is_empty());
     }
     #[test]
