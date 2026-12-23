@@ -248,6 +248,9 @@ jobs:
     name: Test
     needs: select
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: write  # drops the action caches a new one replaces
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -286,6 +289,62 @@ jobs:
       - name: No incremental cache
         shell: bash
         run: printf '[flotilla]\nincremental = false\n' >> .buckconfig.local
+      # The action cache (buck2/cache.sh, #5069): main's, restored, so a runner
+      # takes what main last built instead of building every crate cold. Its
+      # salt names what an action's key does not: the runner's OS, C compiler
+      # and C library, the -dev packages the build scripts find, the
+      # checkout's path and the toolchain pin. Pushes to main and manual runs
+      # save the next one when the job passes (actions/cache's post step) and
+      # drop the older ones on their ref; a pull request reads main's and saves
+      # none, as the repository's caches share 10 GB.
+      - name: Name the action cache
+        id: cache-key
+        run: |
+          dpkg-query -W -f '${Package} ${Version}\n' | grep -E -- '-dev |^(gcc|g\+\+|cpp|binutils|libc6|libstdc\+\+6)(-[0-9]+)? ' \
+            > "$RUNNER_TEMP/cache-packages.txt"
+          salt=$(buck2/cache.sh salt --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt")
+          echo "prefix=buck2-action-cache-$salt-" >> "$GITHUB_OUTPUT"
+          sudo mkdir -p /mnt/buck2-action-cache
+          sudo chown "$USER" /mnt/buck2-action-cache
+          df -h / /mnt
+      - name: Restore the action cache
+        if: github.event_name == 'pull_request'
+        uses: actions/cache/restore@v4
+        with:
+          path: /mnt/buck2-action-cache/cas
+          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}
+      - name: Restore the action cache, and save it after the job
+        if: github.event_name != 'pull_request'
+        uses: actions/cache@v4
+        with:
+          path: /mnt/buck2-action-cache/cas
+          key: ${{ steps.cache-key.outputs.prefix }}${{ github.run_id }}
+          restore-keys: ${{ steps.cache-key.outputs.prefix }}
+      # The newest of this salt's on the ref, which the restore took when it
+      # had one, stays until the job saves the next.
+      - name: Drop the older action caches
+        if: github.event_name != 'pull_request'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREFIX: ${{ steps.cache-key.outputs.prefix }}
+        run: |
+          keep=$(gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key "$PREFIX" --sort created_at --order desc \
+            --limit 1 --json key --jq '.[].key')
+          gh cache list --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF" --key buck2-action-cache- --limit 100 --json key --jq '.[].key' \
+            | { grep -vxF "${keep:-none}" || true; } | while read -r key; do
+                gh cache delete "$key" --repo "$GITHUB_REPOSITORY" || true
+              done
+      # A //... build reads and writes about 3.7 GiB under the upload limit.
+      # Each save carries the restored entries forward, so the cap is what a
+      # saved cache comes to once main has moved: 5 GiB (4.6 GiB in the
+      # Actions cache). bazel-remote evicts least recently used first, and
+      # every entry this build looks up or writes is newer than any it does
+      # not, so what it evicts is only what it never touched.
+      - name: Start the action cache
+        run: |
+          buck2/cache.sh start --dir /mnt/buck2-action-cache --max-size 5 --upload-limit 24 \
+            --salt "$ImageOS" --salt-file rust-toolchain.toml --salt-file "$RUNNER_TEMP/cache-packages.txt"
       # The merge base with main, or the commit a push follows: what a pull
       # request builds and tests is what the change between them can affect.
       - name: Select the targets and tests the change can affect
@@ -352,6 +411,11 @@ jobs:
           path: ${{ runner.temp }}/buck2-logs
           if-no-files-found: ignore
           retention-days: 14
+      # Before actions/cache's post step saves it: what it holds after the build
+      # and the tests.
+      - name: Stop the action cache
+        if: ${{ !cancelled() }}
+        run: buck2/cache.sh stop --dir /mnt/buck2-action-cache | tee -a "$GITHUB_STEP_SUMMARY"
 
   wheelhouse-macos:
     name: 'Buck2: macOS'
