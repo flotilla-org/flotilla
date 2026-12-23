@@ -11,6 +11,7 @@ pub const OUTPUT_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[cfg(windows)]
 mod account;
+pub mod atomic_write;
 pub mod available_space;
 pub mod busy;
 pub mod lines;
