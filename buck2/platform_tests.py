@@ -86,7 +86,7 @@ PLATFORMS = {
         "clippy": [
             "cleat", "cleat--no-vt", "drydock-host", "drydock", "drydock-client", "fearnought", "fearnought-client",
             "flotilla-client", "flotilla-manifest", "flotilla-transport",
-            "jackstay", "jackstay-producer", "luchs",
+            "jackstay", "//jackstay:d3d11-source", "jackstay-producer", "luchs",
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
         ],
         "build": [
