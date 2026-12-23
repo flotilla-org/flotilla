@@ -382,6 +382,7 @@ impl DummyEnvironmentProvider {
             return false;
         }
         self.vanished.fetch_add(1, Ordering::Relaxed);
+        #[cfg(unix)]
         handle.runner.fearnought.stop_all();
         self.handles().retain(|_, current| !Arc::ptr_eq(current, &handle));
         self.record(DummyVendorChange::Vanished { id: handle.id.to_string() });
