@@ -18,9 +18,9 @@
 //! relaunch it.
 //!
 //! A pass reads only the convoys it is given, each by its key. The daemon runs passes on the
-//! engine's controller runner: for the convoys a change of a convoy, of a launch here, or of a
-//! checkout an ended convoy's launches wait on names, and at the deadline of a replacement it is
-//! waiting to request; there is no periodic pass. Every live convoy and every launch here
+//! engine's controller runner: for the convoys a change of a convoy, of a launch at any home, or
+//! of a checkout an ended convoy's launches wait on names, and at the deadline of a replacement it
+//! is waiting to request; there is no periodic pass. Every live convoy and every launch here
 //! ([`VesselRequests::live`]) is passed at the start and after missed changes alone.
 
 use std::{
