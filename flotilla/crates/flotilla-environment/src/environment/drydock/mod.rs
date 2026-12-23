@@ -219,6 +219,7 @@ impl DrydockEnvironmentProvider {
             agent,
             power,
             report,
+            states_resources: std::sync::atomic::AtomicBool::new(true),
         }))
     }
 
@@ -528,6 +529,28 @@ fn destroyed(result: Result<(), ApiError>) -> Result<(), String> {
         result => result.map_err(api_error),
     }
 }
+/// What the engine states of `backing`'s resources, unstated figures left absent.
+fn resource_observation(backing: &str, resources: &wire::Resources) -> flotilla_protocol::EnvironmentRuntimeObservation {
+    let memory_limits = resources
+        .memory_limit_bytes
+        .zip(resources.swap_limit_bytes)
+        .map(|(memory_bytes, swap_bytes)| flotilla_protocol::EnvironmentMemoryLimits { memory_bytes, swap_bytes });
+    flotilla_protocol::EnvironmentRuntimeObservation {
+        configured_limits: resources
+            .cpu_shares
+            .and_then(|shares| usize::try_from(shares).ok())
+            .map(|shares| flotilla_protocol::ConfiguredResourceLimits { cpu_shares: Some(shares), ..Default::default() }),
+        container_id: Some(backing.to_owned()),
+        started_at: None,
+        memory_limit_bytes: resources.memory_limit_bytes.filter(|_| memory_limits.is_none()),
+        memory_limits,
+        memory_usage_bytes: resources.memory_bytes,
+        memory_observed_at: resources.memory_bytes.map(|_| flotilla_resources::clock::now().to_rfc3339()),
+        termination: None,
+        out_of_memory: resources.out_of_memory,
+        exit_code: resources.exit_code,
+    }
+}
 fn size(s: &flotilla_resources::CloudSandboxSize) -> wire::Size {
     wire::Size { cpus: f64::from(s.cpus), memory_bytes: s.memory_bytes, disk_bytes: s.disk_bytes }
 }
@@ -591,6 +614,8 @@ struct DrydockEnvironment {
     /// Where the agent's latest connection went: recorded and shown, never decided on.
     report: Arc<std::sync::Mutex<Option<AgentConnectionReport>>>,
     watch: observations::Watch,
+    /// Cleared once a running environment's inspect stated no resources: its engine reports none.
+    states_resources: std::sync::atomic::AtomicBool,
 }
 #[async_trait]
 impl ProvisionedEnvironment for DrydockEnvironment {
@@ -624,28 +649,43 @@ impl ProvisionedEnvironment for DrydockEnvironment {
         Some(flotilla_resources::EnvironmentProviderDescriptor { agent_connection, ..self.descriptor.clone() })
     }
 
+    /// Its state as last reported, and what its engine states of its resources. The events that
+    /// report the state carry no resources, so each observation inspects for them, as Docker's
+    /// does, until an engine that states none for a running vessel has shown so.
     async fn observe(&self) -> ProviderObservation {
+        use std::sync::atomic::Ordering;
         let cached = self.watch.state.read().expect("observation lock").clone();
         // A snapshot may have been collected before this handle was created.
         // Confirm snapshot-derived absence directly before declaring work lost.
         let cached = cached.filter(|state| !matches!(state, ObservationState::Gone { cause: GoneCause::MissingOnList }));
-        let state = if let Some(state) = cached {
-            state
-        } else {
-            match self.api.inspect(&self.instance, &self.backing).await {
-                Ok(e) => observation(e.state),
-                Err(error) if error.is_not_found() => ObservationState::Gone { cause: GoneCause::MissingOnList },
-                Err(e) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(e) } },
+        let inspected = match cached.is_none() || self.states_resources.load(Ordering::Acquire) {
+            true => Some(self.api.inspect(&self.instance, &self.backing).await),
+            false => None,
+        };
+        let mut runtime = None;
+        if let Some(Ok(environment)) = &inspected {
+            match &environment.resources {
+                Some(resources) => runtime = Some(resource_observation(&self.backing, resources)),
+                None if environment.state == wire::Observation::Running => self.states_resources.store(false, Ordering::Release),
+                None => {}
             }
+        }
+        let state = match (cached, inspected) {
+            (Some(state), _) => state,
+            (None, Some(Ok(environment))) => observation(environment.state),
+            (None, Some(Err(error))) if error.is_not_found() => ObservationState::Gone { cause: GoneCause::MissingOnList },
+            (None, Some(Err(error))) => ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message: api_error(error) } },
+            (None, None) => unreachable!("an uncached state is inspected"),
         };
         // Running backing plus a ready agent is the readiness contract. An agent
         // that does not answer is Unknown, never evidence that work is Gone.
         if let (ObservationState::Running, Some(agent)) = (&state, &self.agent) {
             if let Err(message) = VesselAgent::ready(agent).await {
-                return ProviderObservation::new(ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message } });
+                let state = ObservationState::Unknown { reason: UnknownReason::ProviderApiError { message } };
+                return ProviderObservation { runtime, ..ProviderObservation::new(state) };
             }
         }
-        ProviderObservation::new(state)
+        ProviderObservation { runtime, ..ProviderObservation::new(state) }
     }
     async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
         let output = self.runner().run("env", &["-0"], Path::new("/"), &flotilla_provider_runtime::ChannelLabel::Default).await?;

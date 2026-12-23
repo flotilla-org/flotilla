@@ -2,6 +2,7 @@
 //! port; cards contain only scope and effective permissions.
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
 };
 
@@ -14,8 +15,8 @@ use flotilla_resources::lifecycle_reads::LifecycleReads;
 use flotilla_resources::terminal_records::{newest_launches, TerminalRecord};
 use flotilla_resources::vessel_records::VesselRecord;
 use flotilla_resources::{
-    message_record_name, vessel_placement_pin, Convoy, EnvironmentMount, EnvironmentMountMode, FulfilmentKind, MessageRelation,
-    ResourceObject, TerminalSession, TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, Vessel,
+    message_record_name, vessel_placement_pin, Convoy, EnvironmentMount, EnvironmentMountMode, EnvironmentSpec, FulfilmentKind,
+    MessageRelation, ResourceObject, TerminalSession, TerminalSessionPhase, TerminalSessionSource, TerminalSessionSpec, Vessel,
 };
 use flotilla_store::{kind_ports::KindKeyed, load_metrics::carry};
 use sha2::{Digest, Sha256};
@@ -213,12 +214,19 @@ async fn render_card(
     // Backing host/image identities are not reachable capabilities; an equivalent
     // placement move must not generate a capability notice.
     text.push_str("\n### Reachable paths\n");
-    if environment.spec.host_direct.is_some() {
+    let EnvironmentSpec { docker, cloud_sandbox, .. } = &environment.spec;
+    let vessel = docker
+        .as_ref()
+        .map(|docker| (&docker.mounts, &docker.image_build_ref))
+        .or_else(|| cloud_sandbox.as_ref().map(|sandbox| (&sandbox.mounts, &sandbox.image_build_ref)));
+    // A checkout no mount carries is the vessel's own, or the host's.
+    let mounts = vessel.map(|(mounts, _)| mounts.as_slice()).unwrap_or_default();
+    if !mounts.iter().any(|mount| Path::new(spec.cwd).starts_with(&mount.target_path)) {
         text.push_str(&format!("- `{}` (read-write)\n", spec.cwd));
     }
-    if let Some(docker) = &environment.spec.docker {
-        text.push_str(&reachable_paths(&docker.mounts));
-        if let Some(build_ref) = &docker.image_build_ref {
+    if let Some((mounts, image_build_ref)) = vessel {
+        text.push_str(&reachable_paths(mounts));
+        if let Some(build_ref) = image_build_ref {
             let (reads, name) = (Arc::clone(&reads), build_ref.clone());
             let build = tokio::task::spawn_blocking(carry(move || reads.image_builds()?.get(&name)))
                 .await

@@ -5,7 +5,8 @@ use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::table::Row;
+use flotilla_environment::environment::dummy::{DUMMY_MEMORY_BYTES, DUMMY_MEMORY_LIMIT_BYTES};
+use flotilla_protocol::{environment::EnvironmentRuntimeObservation, table::Row, CommandAction, CommandValue};
 use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Runs each behaviour, given the fulfilment kind its vessels are placed by, over both providers.
@@ -26,7 +27,12 @@ macro_rules! over_both_providers {
     };
 }
 
-over_both_providers!(a_leftover_environment_is_reclaimed_after_its_grace, a_restarted_daemon_adopts_its_running_vessels);
+over_both_providers!(
+    a_leftover_environment_is_reclaimed_after_its_grace,
+    a_restarted_daemon_adopts_its_running_vessels,
+    a_vessels_memory_and_its_kill_for_it_are_explained,
+    a_crews_unpushed_work_is_kept_when_its_vessel_goes
+);
 
 fn text<'a>(row: &'a Row, column: &str) -> &'a str {
     row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
@@ -84,4 +90,49 @@ async fn a_restarted_daemon_adopts_its_running_vessels(kind: &str) {
         .wait_row("its environment Gone", "environment", "", |row| text(row, "resource.name") == name && text(row, "state") == "Gone")
         .await;
     assert_eq!(daemon.counts().environments_destroyed, 1);
+}
+
+/// What `flotilla convoy explain` shows of the environment of `convoy`'s coder.
+async fn explained(daemon: &TestDaemon, convoy: &str) -> Option<EnvironmentRuntimeObservation> {
+    let query = CommandAction::QueryExplainConvoy { namespace: None, name: convoy.into() };
+    let CommandValue::ConvoyExplanation(explanation) = daemon.execute(query).await else { panic!("no explanation of {convoy}") };
+    explanation.environment_observations.get("coder").cloned()
+}
+
+// The host's regular pass reports each running vessel's memory use and limit; one killed for memory
+// is lost with that as its reason. Each provider states what its engine does: the drydock one states
+// no swap limit, and none is shown.
+async fn a_vessels_memory_and_its_kill_for_it_are_explained(kind: &str) {
+    let daemon = TestDaemon::builder().agent("turn_delay_ms = 86400000").start().await;
+    let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
+    let name = realised(&daemon).await;
+    tokio::time::sleep(Duration::from_secs(120)).await;
+    let running = explained(&daemon, &convoy).await.expect("a running vessel's observation");
+    assert_eq!(running.memory_usage_bytes, Some(DUMMY_MEMORY_BYTES), "{running:?}");
+    let limit = running.memory_limits.as_ref().map(|limits| limits.memory_bytes).or(running.memory_limit_bytes);
+    assert_eq!(limit, Some(DUMMY_MEMORY_LIMIT_BYTES), "{running:?}");
+    assert_eq!(running.memory_limits.is_some(), kind == DUMMY_FULFILMENT_KIND, "a swap limit only where one is stated: {running:?}");
+    assert_eq!(running.ending(), None, "{running:?}");
+
+    assert!(daemon.vendor().kill_for_memory(&name));
+    daemon.wait_row("its vessel Lost", "vessel", "", |row| text(row, "ending") == "Lost").await;
+    let ended = explained(&daemon, &convoy).await.and_then(|observed| observed.ending()).unwrap_or_default();
+    assert!(ended.contains("memory") && ended.contains("exit code 137"), "{ended}");
+}
+
+// Abandoning a convoy loses no work and pushes nothing (#5106): commits its crew never pushed are
+// saved in the host's clone of the repository before its vessel goes: a removal with nowhere to
+// save them would keep the checkout, and the environment with it.
+async fn a_crews_unpushed_work_is_kept_when_its_vessel_goes(kind: &str) {
+    let daemon = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 86400000").start().await;
+    // The host holds the repository's clone from an earlier vessel's worktree of it.
+    for (kind, saved) in [(DUMMY_FULFILMENT_KIND, 1), (kind, 2)] {
+        let convoy = daemon.dispatch(CrewMix::Coder, kind).await;
+        daemon.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
+        let abandon = CommandAction::ConvoyAbandon { namespace: None, name: convoy.clone(), reason: "the work is not needed".into() };
+        assert_eq!(daemon.execute(abandon).await, CommandValue::ConvoyAbandoned { name: convoy.clone() });
+        daemon.wait_logged("convoy", &convoy, "Retired").await;
+        let counts = daemon.counts();
+        assert_eq!((counts.checkouts_saved, counts.live_environments), (saved, 0), "{counts:?}");
+    }
 }

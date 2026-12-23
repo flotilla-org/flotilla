@@ -114,6 +114,11 @@ pub struct DummyEnvironmentCounts {
 const RUNNING: u8 = 0;
 const STOPPED: u8 = 1;
 const VANISHED: u8 = 2;
+const KILLED_FOR_MEMORY: u8 = 3;
+
+/// The memory every running dummy backing uses, and its limit.
+pub const DUMMY_MEMORY_BYTES: u64 = 256 << 20;
+pub const DUMMY_MEMORY_LIMIT_BYTES: u64 = 1 << 30;
 
 /// Realisation behaviour, taken from the daemon's `[dummy_fleet]` settings.
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -150,6 +155,8 @@ pub enum DummyVendorChange {
     Vanished { id: String },
     /// The vendor stopped it.
     Stopped { id: String },
+    /// Its processes were killed for memory, and it stopped.
+    KilledForMemory { id: String },
     /// A command inside it changed its files.
     Files { id: String, change: DummyFileChange },
     /// Counts carried over from backings no longer held, added to those the other changes make.
@@ -301,6 +308,11 @@ impl DummyEnvironmentProvider {
                     handle.vendor.store(STOPPED, Ordering::Release);
                 }
             }
+            DummyVendorChange::KilledForMemory { id } => {
+                if let Some(handle) = held(&id) {
+                    handle.vendor.store(KILLED_FOR_MEMORY, Ordering::Release);
+                }
+            }
             DummyVendorChange::Files { id, change } => {
                 if let Some(handle) = held(&id) {
                     handle.runner.apply(&change);
@@ -331,8 +343,10 @@ impl DummyEnvironmentProvider {
                 mounts: handle.mounts.clone(),
                 environment: handle.environment.clone().into_iter().collect(),
             });
-            if handle.vendor.load(Ordering::Acquire) == STOPPED {
-                changes.push(DummyVendorChange::Stopped { id: id.clone() });
+            match handle.vendor.load(Ordering::Acquire) {
+                STOPPED => changes.push(DummyVendorChange::Stopped { id: id.clone() }),
+                KILLED_FOR_MEMORY => changes.push(DummyVendorChange::KilledForMemory { id: id.clone() }),
+                _ => {}
             }
             changes.extend(handle.runner.snapshot().into_iter().map(|change| DummyVendorChange::Files { id: id.clone(), change }));
         }
@@ -394,12 +408,22 @@ impl DummyEnvironmentProvider {
 
     /// The vendor stops `environment`'s backing; it stays in the inventory.
     pub fn stop(&self, environment: &str) -> bool {
+        self.end(environment, STOPPED, |id| DummyVendorChange::Stopped { id })
+    }
+
+    /// `environment`'s processes are killed for memory, its main one among them, so its backing
+    /// stops; it stays in the inventory.
+    pub fn kill_for_memory(&self, environment: &str) -> bool {
+        self.end(environment, KILLED_FOR_MEMORY, |id| DummyVendorChange::KilledForMemory { id })
+    }
+
+    fn end(&self, environment: &str, state: u8, change: impl FnOnce(String) -> DummyVendorChange) -> bool {
         let Some(handle) = self.backing(environment) else { return false };
-        let stopped = handle.vendor.compare_exchange(RUNNING, STOPPED, Ordering::AcqRel, Ordering::Acquire).is_ok();
-        if stopped {
-            self.record(DummyVendorChange::Stopped { id: handle.id.to_string() });
+        let ended = handle.vendor.compare_exchange(RUNNING, state, Ordering::AcqRel, Ordering::Acquire).is_ok();
+        if ended {
+            self.record(change(handle.id.to_string()));
         }
-        stopped
+        ended
     }
 
     /// While set, the vendor refuses to realise any new backing.
@@ -425,7 +449,7 @@ impl DummyEnvironmentProvider {
             image_digest: dummy_image_id(image),
             host_version: "dummy".into(),
             module_version: Some("dummy".into()),
-            capabilities: Self::capability_declaration(),
+            capabilities: self.class.capabilities(),
             agent_connection: None,
             mounted: Vec::new(),
         })
@@ -470,7 +494,7 @@ impl EnvironmentProvider for DummyEnvironmentProvider {
         super::ProviderKind::new(class, "dummy")
     }
     fn capabilities(&self) -> Option<super::ProviderCapabilities> {
-        Some(Self::capability_declaration())
+        Some(self.class.capabilities())
     }
 
     fn legacy_input(&self) -> Option<EnvironmentInput> {
@@ -797,6 +821,43 @@ impl super::VesselAgent for DummyVesselAgent {
 }
 
 impl DummyEnvironment {
+    /// What the vendor reports of the backing's memory, in the vendor's own form: a Docker engine
+    /// states both limits and a full account of an exit; a drydockd states what its engine does,
+    /// here no swap limit, and a memory kill beside the exit code.
+    fn resources(&self, vendor: u8) -> flotilla_protocol::EnvironmentRuntimeObservation {
+        use flotilla_protocol::{EnvironmentExitCause, EnvironmentMemoryLimits, EnvironmentTermination};
+        let killed = vendor == KILLED_FOR_MEMORY;
+        let running = vendor == RUNNING;
+        let reported = flotilla_protocol::EnvironmentRuntimeObservation {
+            container_id: Some(self.container_name.clone()),
+            memory_usage_bytes: running.then_some(DUMMY_MEMORY_BYTES),
+            memory_observed_at: running.then(|| flotilla_resources::clock::now().to_rfc3339()),
+            ..Default::default()
+        };
+        if self.descriptor.is_some() {
+            return flotilla_protocol::EnvironmentRuntimeObservation {
+                memory_limit_bytes: Some(DUMMY_MEMORY_LIMIT_BYTES),
+                out_of_memory: Some(killed),
+                exit_code: killed.then_some(137),
+                ..reported
+            };
+        }
+        let termination = killed.then(|| {
+            EnvironmentTermination::builder()
+                .exit_code(137)
+                .signal(9)
+                .oom_killed(true)
+                .cause(EnvironmentExitCause::CgroupOom)
+                .finished_at(flotilla_resources::clock::now().to_rfc3339())
+                .build()
+        });
+        flotilla_protocol::EnvironmentRuntimeObservation {
+            memory_limits: Some(EnvironmentMemoryLimits { memory_bytes: DUMMY_MEMORY_LIMIT_BYTES, swap_bytes: 0 }),
+            termination,
+            ..reported
+        }
+    }
+
     /// Whether the vendor still holds this backing.
     fn held(&self) -> bool {
         !self.destroyed.load(Ordering::Acquire) && self.vendor.load(Ordering::Acquire) != VANISHED
@@ -809,7 +870,9 @@ impl ProvisionedEnvironment for DummyEnvironment {
         self.descriptor.clone()
     }
     fn capabilities(&self) -> super::ProviderCapabilities {
-        DummyEnvironmentProvider::capability_declaration()
+        self.descriptor
+            .as_ref()
+            .map_or_else(|| DummyEnvironmentClass::Container.capabilities(), |descriptor| descriptor.capabilities.clone())
     }
     fn backing_id(&self) -> &str {
         &self.container_name
@@ -831,15 +894,18 @@ impl ProvisionedEnvironment for DummyEnvironment {
         self.mounts.clone()
     }
     async fn observe(&self) -> super::ProviderObservation {
-        super::ProviderObservation::new(if self.destroyed.load(Ordering::Acquire) {
+        let vendor = self.vendor.load(Ordering::Acquire);
+        let state = if self.destroyed.load(Ordering::Acquire) {
             super::ObservationState::Gone { cause: super::GoneCause::DestroyedByRequest }
         } else {
-            match self.vendor.load(Ordering::Acquire) {
+            match vendor {
                 VANISHED => super::ObservationState::Gone { cause: super::GoneCause::EvictedByProvider },
                 STOPPED => super::ObservationState::Stopped { cause: super::StoppedCause::PausedByProvider },
+                KILLED_FOR_MEMORY => super::ObservationState::Stopped { cause: super::StoppedCause::GuestHalted },
                 _ => super::ObservationState::Running,
             }
-        })
+        };
+        super::ProviderObservation { runtime: self.held().then(|| self.resources(vendor)), ..super::ProviderObservation::new(state) }
     }
 
     async fn detect_readiness(&self) -> super::ProviderReadiness {
@@ -1195,9 +1261,12 @@ impl super::EnvironmentDetection for DummyEnvironmentProvider {
     }
 }
 
-impl DummyEnvironmentProvider {
-    fn capability_declaration() -> super::ProviderCapabilities {
-        super::ProviderCapabilities {
+impl DummyEnvironmentClass {
+    /// What a backing of this class can do. A cloud sandbox shares no storage with the host, as a
+    /// drydockd's vessels do not: it takes no live mount, has no reference
+    /// clone, and clones its checkouts inside.
+    fn capabilities(self) -> super::ProviderCapabilities {
+        let mut capabilities = super::ProviderCapabilities {
             material_modes: vec![super::MaterialMode::Frozen, super::MaterialMode::Pushed, super::MaterialMode::Shared],
             checkout_strategies: vec![
                 super::CheckoutStrategy::HostWorktree,
@@ -1211,7 +1280,13 @@ impl DummyEnvironmentProvider {
             per_vessel: true,
             egress_route: super::EgressRoute::Open,
             ..Default::default()
+        };
+        if self == Self::CloudSandbox {
+            capabilities.material_modes.retain(|mode| *mode != super::MaterialMode::Shared);
+            capabilities.checkout_strategies = vec![super::CheckoutStrategy::CloneInVessel];
+            capabilities.reference_root = None;
         }
+        capabilities
     }
 }
 

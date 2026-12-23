@@ -689,20 +689,6 @@ async fn a_checkout_removed_at_once_takes_its_convoys_directory() {
     assert!(!path.exists() && !path.parent().expect("its convoy's directory").exists());
 }
 
-// An abandoned convoy whose checkout holds commits no remote holds has them saved before its
-// checkout is removed: abandoning loses no work, and pushes nothing.
-#[tokio::test(start_paused = true)]
-async fn an_abandoned_convoys_unpushed_work_is_saved() {
-    let fleet = TestDaemon::builder().vcs("unpushed_rate = 1.0").agent("turn_delay_ms = 60000").start().await;
-    let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
-    fleet.wait_row("its checkout realised", "checkout", "", |row| text(row, "state") == "Realised").await;
-    let abandon = CommandAction::ConvoyAbandon { namespace: None, name: name.clone(), reason: "the work is not needed".into() };
-    assert_eq!(fleet.execute(abandon).await, CommandValue::ConvoyAbandoned { name: name.clone() });
-    fleet.wait_row("its checkout removed", "checkout", "", |row| text(row, "state") == "Gone").await;
-    assert_eq!(fleet.counts().checkouts_saved, 1, "its unpushed commits were saved first");
-    fleet.wait_logged("convoy", &name, "Retired").await;
-}
-
 // A landed convoy's dirty worktree is saved, then removed: nothing waits for a person.
 #[tokio::test(start_paused = true)]
 async fn a_dirty_worktree_is_saved_then_removed() {

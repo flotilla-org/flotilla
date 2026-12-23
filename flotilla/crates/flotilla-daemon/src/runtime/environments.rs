@@ -400,8 +400,17 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
         Some(handle) => Some(handle),
         None => provider.inspect(&id).await?,
     };
-    match handle {
-        Some(handle) => match handle.observe().await.state {
+    let observed = match &handle {
+        Some(handle) => Some(handle.observe().await),
+        None => None,
+    };
+    if let Some(runtime) = observed.as_ref().and_then(|observed| observed.runtime.as_ref()) {
+        record_environment_observation(state, &id, runtime).await?;
+    }
+    // How it ended, by what its provider last stated: the backing's own evidence goes with it.
+    let ending = || known_ending(state, &id);
+    match handle.zip(observed.map(|observed| observed.state)) {
+        Some((handle, observed)) => match observed {
             // Suspended while its crew waits: a delivery resumes it.
             observed if super::suspension::suspended(handle.as_ref(), &observed) => Ok(()),
             ObservationState::Running => {
@@ -425,14 +434,15 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
                 Ok(())
             }
             ObservationState::Gone { cause } => {
-                mark_unavailable_environment(state, &id, BackingDisposition::Lost, &format!("cloud sandbox gone: {cause:?}")).await
+                let message = format!("cloud sandbox gone: {cause:?}{}", ending());
+                mark_unavailable_environment(state, &id, BackingDisposition::Lost, &message).await
             }
             ObservationState::Stopped { cause } => {
                 mark_unavailable_environment(
                     state,
                     &id,
                     BackingDisposition::Lost,
-                    &format!("cloud sandbox stopped and resume is unavailable: {cause:?}"),
+                    &format!("cloud sandbox stopped and resume is unavailable: {cause:?}{}", ending()),
                 )
                 .await
             }
@@ -447,11 +457,19 @@ async fn reconcile_cloud_environment(state: &Arc<ControllerRuntimeState>, enviro
                 state,
                 &id,
                 BackingDisposition::Lost,
-                "cloud sandbox missing from authoritative provider inventory",
+                &format!("cloud sandbox missing from authoritative provider inventory{}", ending()),
             )
             .await
         }
     }
+}
+
+/// What this home has observed of how environment `env_id` ended, to follow a loss's reason; empty
+/// when nothing is known.
+fn known_ending(state: &ControllerRuntimeState, env_id: &EnvironmentId) -> String {
+    let reads = state.daemon.lifecycle_reads();
+    let held = reads.environments().ok().and_then(|environments| environments.observations().get(env_id.as_str()));
+    held.and_then(|held| held.ending()).map(|ending| format!("; {ending}")).unwrap_or_default()
 }
 
 /// Records `observation` of environment `env_id` in this home's memory and, when it changed,
@@ -508,10 +526,15 @@ pub(super) async fn backing_gone_now(state: &Arc<ControllerRuntimeState>, env_re
             if super::suspension::suspended(handle.as_ref(), &observed.state) {
                 return None;
             }
+            if let Some(runtime) = &observed.runtime {
+                if let Err(error) = record_environment_observation(state, &id, runtime).await {
+                    warn!(environment = %id, %error, "cannot record the environment's runtime observation");
+                }
+            }
             match (observed.runtime.as_ref().and_then(|runtime| runtime.termination.as_ref()), &observed.state) {
                 (Some(termination), _) => format!("environment {env_ref} {termination}"),
-                (None, state @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. })) => {
-                    format!("environment {env_ref} is not running (observation: {state:?})")
+                (None, stopped @ (ObservationState::Stopped { .. } | ObservationState::Gone { .. })) => {
+                    format!("environment {env_ref} is not running (observation: {stopped:?}){}", known_ending(state, &id))
                 }
                 (None, ObservationState::Running | ObservationState::Unknown { .. }) => return None,
             }
