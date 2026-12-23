@@ -361,7 +361,9 @@ impl ConvoyAdmission {
         if let Err(error) = snapshot.insert::<Repository>(&namespace, ReadResourceList { items: repositories }) {
             return (Vec::new(), vec![error.to_string()]);
         }
-        self.reads(AdmissionKinds::of_snapshot(&snapshot)).repository_change_request_candidates(repository_keys, false).await
+        self.reads(AdmissionKinds::of_snapshot(&snapshot, Arc::clone(&self.kinds.crews)))
+            .repository_change_request_candidates(repository_keys, false)
+            .await
     }
 
     pub async fn resolve_convoy_change_request(
@@ -553,7 +555,7 @@ impl ConvoyAdmission {
         snapshot.insert::<Repository>(ReadResourceList { items: repositories })?;
         snapshot.insert::<ResourceChangeRequest>(ReadResourceList { items: observations })?;
         snapshot.insert_definitions::<Forge>(forges)?;
-        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
     async fn resolve_observed_convoy_change_request_from_inventory(
@@ -1180,7 +1182,7 @@ impl ConvoyAdmission {
         if self.brief_artifact_writer.read().await.is_none()
             || !workflow.vessels.iter().flat_map(|vessel| &vessel.crew).any(|crew| matches!(crew.source, CrewSource::Agent { .. }))
         {
-            return Ok(AdmissionKinds::of_snapshot(&ViewSnapshot::default()));
+            return Ok(AdmissionKinds::of_snapshot(&ViewSnapshot::default(), Arc::clone(&self.kinds.crews)));
         }
         let mut snapshot = RequestSnapshot::new(self.home.clone(), namespace);
         let names = spec
@@ -1199,7 +1201,7 @@ impl ConvoyAdmission {
         snapshot
             .insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog(&*self.kinds.convoy_ensures, namespace).await?)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet_designations(&*self.kinds.designations, namespace).await?)?;
-        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
     async fn brief_read_inventory(
@@ -1210,7 +1212,6 @@ impl ConvoyAdmission {
         workflow: &WorkflowTemplateSpec,
         evidence: BriefEvidence<'_>,
     ) -> Result<AdmissionKinds, String> {
-        use flotilla_resources::TerminalSession as ResourceTerminalSession;
         use flotilla_resources::{CrewDefaults, FleetDesignation};
         let read_source = evidence.definitions;
         let repository_names = spec
@@ -1231,26 +1232,8 @@ impl ConvoyAdmission {
         let defaults = flotilla_store::read_definition_catalog(&*read_source.crew_defaults, namespace).await?;
         let ensures = flotilla_store::read_definition_catalog(&*read_source.convoy_ensures, namespace).await?;
         let fleet = fleet_designations(&*read_source.designations, namespace).await?;
-        let (convoy_query, visible) = brief_convoy_query(&spec.project_ref, name, workflow, &projects, &defaults, &fleet, &ensures)?;
+        let (_, visible) = brief_convoy_query(&spec.project_ref, name, workflow, &projects, &defaults, &fleet, &ensures)?;
         let convoys = ReadResourceList { items: evidence.convoys.to_vec() };
-        let terminal_query = StoreQuery {
-            any_of: Some(
-                std::iter::once(StoreQuery::related_kind(
-                    "metadata.labels.\"flotilla.work/convoy\"",
-                    "Convoy",
-                    "metadata.name",
-                    convoy_query,
-                ))
-                .chain(visible.iter().map(|project| StoreQuery {
-                    field_prefixes: BTreeMap::from([("metadata.annotations.\"flotilla.work/role-address\"".into(), format!("{project}/"))]),
-                    ..Default::default()
-                }))
-                .collect(),
-            ),
-            include_replicas: true,
-            ..Default::default()
-        };
-        let terminals = self.kinds.terminals.query(namespace, &terminal_query).await.map_err(|error| error.to_string())?;
         // The visible projects' ensures, from the declarations the request read.
         let ensures: Vec<ResourceObject<ConvoyEnsure>> =
             ensures.into_iter().filter(|ensure| visible.contains(&ensure.spec.project_ref)).collect();
@@ -1258,9 +1241,8 @@ impl ConvoyAdmission {
         snapshot.insert_definitions::<CrewDefaults>(defaults)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet)?;
         snapshot.insert::<ResourceConvoy>(convoys)?;
-        snapshot.insert::<ResourceTerminalSession>(ReadResourceList { items: terminals })?;
         snapshot.insert_definitions::<ConvoyEnsure>(ensures)?;
-        Ok(AdmissionKinds::of_snapshot(&snapshot.finish()))
+        Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
     pub async fn write_admission_briefs(
@@ -2452,7 +2434,11 @@ impl AdmissionReadContext<'_> {
                 .collect::<Vec<_>>();
             let mut found = RequestSnapshot::new(owner.home.clone(), namespace);
             found.insert::<Repository>(ReadResourceList { items: repository_sources.clone() })?;
-            if let Some(holder) = owner.reads(AdmissionKinds::of_snapshot(&found.finish())).forge_branch_holder(&keys, branch).await {
+            if let Some(holder) = owner
+                .reads(AdmissionKinds::of_snapshot(&found.finish(), Arc::clone(&owner.kinds.crews)))
+                .forge_branch_holder(&keys, branch)
+                .await
+            {
                 return Err(format!("branch `{branch}` is already held by {holder}; choose another branch"));
             }
         }
@@ -2509,9 +2495,9 @@ impl AdmissionReadContext<'_> {
         snapshot.insert::<CredentialSpec>(ReadResourceList { items: credentials })?;
         let capped =
             hosts.iter().filter(|host| host.object.spec.max_vessels.is_some()).map(|host| host.object.metadata.name.clone()).collect();
-        let occupancy = host_occupancies(&kinds.occupancy(), namespace, &capped).await?;
+        let occupancy = host_occupancies(&kinds.occupancy(), kinds.crews.as_ref(), namespace, &capped).await?;
         snapshot.insert::<ResourceHost>(ReadResourceList { items: hosts })?;
-        let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish()));
+        let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&kinds.crews)));
         reads.occupancy = occupancy;
         reads.preview = preview.then(Default::default);
         Ok(reads)
@@ -2536,7 +2522,7 @@ impl AdmissionReadContext<'_> {
     async fn vessel_occupancy(&self, namespace: &str, host: &str) -> Result<flotilla_resources::HostOccupancy, String> {
         match self.occupancy.get(host) {
             Some(occupancy) => Ok(occupancy.clone()),
-            None => host_occupancy(&self.kinds.occupancy(), namespace, host).await,
+            None => host_occupancy(&self.kinds.occupancy(), self.kinds.crews.as_ref(), namespace, host).await,
         }
     }
 
@@ -6246,7 +6232,8 @@ mod tests {
                     let query = fixture.owner.brief_query("flotilla", "target", &spec, &workflow, &snapshot).await.unwrap().unwrap();
                     let inventory = fixture.engine.reads().listed::<ResourceConvoy>().query("flotilla", &query).await.unwrap();
                     // Incomplete prepared evidence must refuse, never fall back to native reads.
-                    let missing = AdmissionKinds::of_snapshot(&flotilla_store::ViewSnapshot::default());
+                    let missing =
+                        AdmissionKinds::of_snapshot(&flotilla_store::ViewSnapshot::default(), Arc::clone(fixture.engine.convoys.reads()));
                     let error = fixture
                         .owner
                         .write_admission_briefs_from_inventory(

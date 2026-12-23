@@ -28,7 +28,7 @@ use flotilla_resources::StatusPatch;
 use flotilla_resources::{
     external_patches, Artifact, ChangeRequest, Convoy, ConvoyAttention, HoldAct, Issue, LeafMaker, NudgeObligation, ObservedChecks,
     Project, ResourceError, RetryCeiling, StallEvidenceSource, StallRung, SupervisionTarget, TerminalAttention, TerminalAttentionSource,
-    TerminalAttentionState, TerminalSession, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, TurnDeliveryRung,
+    TerminalAttentionState, TurnDeliveryEpisode, TurnDeliveryOutcome, TurnDeliveryRule, TurnDeliveryRung,
 };
 use flotilla_resources::{
     lifecycle_reads::RecordChange,

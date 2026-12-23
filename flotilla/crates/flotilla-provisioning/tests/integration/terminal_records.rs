@@ -2,11 +2,28 @@
 //! stepped as the TerminalSession controller steps them, and read back through it with the facts
 //! each was realised with.
 
-use flotilla_protocol::LifecycleReading;
-use flotilla_provisioning_testkit::TerminalsFixture;
-use flotilla_resources::terminal_records::{
-    launched, newest_launches, AgentLaunch, TerminalLaunchFacts, TerminalRecord, TerminalRecords, TerminalRenewal,
+use std::{
+    collections::BTreeSet,
+    sync::{mpsc, Arc, Mutex},
+    time::Duration,
 };
+
+use flotilla_protocol::LifecycleReading;
+use flotilla_provisioning_testkit::{EngineFixture, EngineReads, OtherHome, TerminalsFixture};
+use flotilla_resources::{
+    crew_changes::{self, CrewChange},
+    environment_records::LaunchFacts,
+    lifecycle_reads::LifecycleReads,
+    terminal_reads::{self, TerminalState},
+    terminal_records::{
+        launched, newest_launches, AgentLaunch, TerminalLaunchFacts, TerminalLaunchRequest, TerminalRecord, TerminalRecords,
+        TerminalRenewal,
+    },
+    vessel_records::VesselStep,
+    EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy,
+};
+use flotilla_schema_sqlite::stream::{CommitListener, Committed};
+use futures::{stream::BoxStream, StreamExt};
 
 fn facts() -> TerminalLaunchFacts {
     TerminalLaunchFacts {
@@ -22,14 +39,12 @@ fn facts() -> TerminalLaunchFacts {
     }
 }
 
-/// The session views over `lifecycle`, served through a read surface as the composition root serves them.
-fn session_reads(
-    lifecycle: std::sync::Arc<dyn flotilla_resources::lifecycle_reads::LifecycleReads>,
-) -> flotilla_read_surface::ResourceReads {
-    let reads = flotilla_read_surface::ResourceReads::new();
-    reads.serve_in("flotilla");
-    flotilla_provisioning_testkit::serve(&reads, std::sync::Arc::new(flotilla_store::TerminalViews::new("flotilla", lifecycle)));
-    reads
+/// A host-direct environment on this home.
+fn host_direct() -> EnvironmentSpec {
+    EnvironmentSpec {
+        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
+        ..EnvironmentSpec::default()
+    }
 }
 
 fn names(records: Vec<TerminalRecord>) -> Vec<String> {
@@ -121,288 +136,150 @@ async fn a_session_never_requested_here_cannot_be_renewed() {
     assert!(fixture.terminals.get("terminal-v9-lead", None).expect("read").is_none());
 }
 
-// Behaviour (#3108): TerminalSession reads are served from the launches. Each
-// session reads as its newest launch, with the engine's identity, phase and ending reason, and
-// its writes are refused: sessions are requested and renewed through the terminal port. Its
-// live Vessel launch holds an ended session for its resume; once the vessel ends too, nothing
-// holds it and it retires: absent from the listing and from a read by name (#4421).
+// Behaviour (#3108): each session reads as its newest launch, with the engine's identity, state and
+// ending reason. Its live Vessel launch holds an ended session for its resume; once the vessel ends
+// too, nothing holds it and it is absent, listed and by name (#4421).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn session_reads_see_each_sessions_newest_launch() {
-    use std::sync::Arc;
-
-    use flotilla_provisioning::engine::reads::{LifecycleReadPort, StoreReads};
-    use flotilla_provisioning_testkit::VesselsFixture;
-    use flotilla_resources::{terminal_records::TerminalRecords, vessel_records::VesselRecords, TerminalSession, TerminalSessionPhase};
-
-    let fixture = TerminalsFixture::default();
-    let vessels = VesselsFixture::over(&fixture.home, Arc::clone(&fixture.store));
-    let vessel = vessels.request("c1", "v1", "host-a");
-    let reads = Arc::new(
-        LifecycleReadPort::new(StoreReads::new(Arc::clone(&fixture.store)), fixture.home.clone())
-            .with_terminals(Arc::clone(&fixture.terminals) as Arc<dyn TerminalRecords>)
-            .with_vessels(Arc::clone(&vessels.vessels) as Arc<dyn VesselRecords>),
-    );
-    let surface = session_reads(reads);
-    let sessions = surface.of::<TerminalSession>().expect("sessions served");
-    let request = flotilla_resources::terminal_records::TerminalLaunchRequest {
-        vessel: Some(vessel.clone()),
-        ..TerminalsFixture::agent("v1", "lead", "env-a")
-    };
-    let read = || async { sessions.get("flotilla", &request.session).await.expect("session").status.expect("status") };
+async fn a_session_reads_as_its_newest_launch() {
+    let engine = EngineFixture::default();
+    let fixture = &engine.terminals;
+    let vessel = engine.vessels.request("c1", "v1", "host-a");
+    let request = TerminalsFixture::agent(&vessel, "lead", "env-a");
+    let read = || terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read").expect("session");
 
     let first = fixture.request(&request);
-    assert_eq!(read().await.phase, TerminalSessionPhase::Starting);
+    assert_eq!(read().state(), TerminalState::Starting);
     fixture.ready(&first, "engine identity", &facts());
-    let running = read().await;
-    assert_eq!(running.phase, TerminalSessionPhase::Running);
-    assert_eq!(running.session_id.as_deref(), Some("engine identity"));
+    let running = read();
+    assert_eq!((running.state(), running.launch.name.as_str()), (TerminalState::Running, first.as_str()));
+    assert_eq!(running.launch.reading, LifecycleReading::Ready { identity: "engine identity".into() });
+    assert_eq!((running.convoy(), running.work()), (Some("c1"), Some("v1")), "joined with its holder");
     fixture.exited(&first, "agent exited with code 0");
-    assert_eq!(read().await.phase, TerminalSessionPhase::Stopped, "an exited agent waits for its resume");
+    assert_eq!(read().state(), TerminalState::Stopped, "an exited agent waits for its resume");
 
     let TerminalRenewal::Started(second) = fixture.terminals.renew(&request.session).expect("renew") else { panic!("next launch") };
-    assert_eq!(read().await.phase, TerminalSessionPhase::Starting, "the newest launch is read");
+    assert_eq!(read().state(), TerminalState::Starting, "the newest launch is read");
     fixture.ready(&second, "s2", &facts());
     fixture.failed(&second, "engine ending reason");
-    let failed = read().await;
-    assert_eq!(failed.phase, TerminalSessionPhase::Failed);
-    assert!(failed.message.expect("reason").contains("engine ending reason"));
+    let failed = read();
+    assert_eq!(failed.state(), TerminalState::Failed);
+    assert!(failed.launch.reading.reason().expect("reason").contains("engine ending reason"));
+    let listed = || terminal_reads::listed(engine.reads().as_ref()).expect("list").len();
+    assert_eq!(listed(), 1, "its live vessel holds the ended session");
 
-    assert_eq!(sessions.local("flotilla").await.expect("list").len(), 1, "its live vessel holds the ended session");
-
-    // The vessel ends: nothing holds the failed launch, so it retires.
-    vessels.step(&vessel, flotilla_resources::vessel_records::VesselStep::Failed { cause: "no capacity".into(), retryable: false });
-    assert!(sessions.local("flotilla").await.expect("list").is_empty(), "an unheld ended session leaves the listing");
-    assert!(sessions.get("flotilla", &request.session).await.is_err(), "and reads by name as absent");
-    assert!(sessions.delete("flotilla", &request.session).await.is_err(), "a session ends with its holder; it is not deleted");
+    // The vessel ends: nothing holds the failed launch.
+    engine.vessels.step(&vessel, VesselStep::Failed { cause: "no capacity".into(), retryable: false });
+    assert_eq!(listed(), 0, "an unheld ended session leaves the listing");
+    assert!(terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read").is_none(), "and reads by name as absent");
 }
 
-// Behaviour (#3108): a session's view says when its environment cannot serve it, from the
-// Environment's own record: not ready while the launch waits on it, or ended under a running
-// launch (explained as the provider being unavailable; terminal_health's tests).
+// Behaviour: a session two homes hold (its vessel placed anew) reads by name as this home's; one only
+// others hold reads as the first of theirs, naming its home.
 #[tokio::test(start_paused = true)]
-async fn a_sessions_view_explains_an_environment_that_cannot_serve_it() {
-    use std::sync::Arc;
-
-    use flotilla_provisioning_testkit::EnvironmentFixture;
-    use flotilla_resources::{environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession};
-
-    let environments = EnvironmentFixture::at("home");
-    let terminals = TerminalsFixture::over("home", Arc::clone(&environments.store));
-    let environments = environments.serving_terminals(terminals.terminals.clone() as Arc<dyn TerminalRecords>);
-    let surface = session_reads(environments.reads.clone());
-    let status = || async {
-        let session = surface.keyed::<TerminalSession>().get("flotilla", "terminal-work-coder").await.expect("session view");
-        session.status.expect("status")
+async fn a_session_reads_by_name_as_this_homes_where_it_holds_one() {
+    let store = EngineReads::open("home");
+    let hold = |engine: &EngineFixture| {
+        let vessel = engine.vessels.request("c", "work", "host");
+        engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
+        TerminalsFixture::agent(&vessel, "coder", "env").session
     };
-
-    let spec = EnvironmentSpec {
-        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
-        ..EnvironmentSpec::default()
-    };
-    environments.request("env", &spec, None);
-    let launch = terminals.request(&TerminalsFixture::agent("work", "coder", "env"));
-    // Waiting on an environment still being realised.
-    assert_eq!(status().await.environment_unavailable.as_deref(), Some("environment env: being realised"));
-
-    environments.ready("env", "backing", LaunchFacts::default());
-    assert_eq!(status().await.environment_unavailable, None, "a ready environment serves a waiting launch");
-    terminals.ready(&launch, "crew-session", &facts());
-    assert_eq!(status().await.environment_unavailable, None, "a ready environment serves a running launch");
-
-    environments.lose("env", "cgroup_oom");
-    assert_eq!(status().await.environment_unavailable.as_deref(), Some("environment env: cgroup_oom"));
-}
-
-/// The next change a watcher of the sessions hears: what happened, to which session, and its phase.
-async fn next_session(
-    watch: &mut futures::stream::BoxStream<
-        'static,
-        Result<flotilla_resources::ReadWatchEvent<flotilla_resources::TerminalSession>, flotilla_resources::ResourceError>,
-    >,
-) -> (&'static str, String, Option<flotilla_resources::TerminalSessionPhase>) {
-    use flotilla_resources::ReadWatchEvent;
-    use futures::StreamExt;
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), watch.next()).await.expect("a change").expect("watching");
-    match event.expect("read") {
-        ReadWatchEvent::Added(read) => ("added", read.object.metadata.name, read.object.status.map(|status| status.phase)),
-        ReadWatchEvent::Modified(read) => ("modified", read.object.metadata.name, read.object.status.map(|status| status.phase)),
-        ReadWatchEvent::Deleted(read) => ("deleted", read.object.metadata.name, None),
-        ReadWatchEvent::DeletedByName { tombstone, .. } => ("deleted", tombstone.name, None),
+    let read = |session: &str| terminal_reads::get(store.lifecycle().as_ref(), session).expect("read").expect("session");
+    let mut session = String::new();
+    for home in ["b", "a"] {
+        let other = store.other_home(home);
+        session = hold(&EngineFixture::over_service(other.service()));
+        store.receive(&other);
+        assert_eq!(read(&session).origin(), Some(home));
     }
+    assert_eq!(hold(&store.engine), session, "the same session");
+    assert_eq!(read(&session).origin(), None);
 }
 
-/// The next change a watcher of the sessions hears, added or modified, and its version.
-async fn next_version(
-    watch: &mut futures::stream::BoxStream<
-        'static,
-        Result<flotilla_resources::ReadWatchEvent<flotilla_resources::TerminalSession>, flotilla_resources::ResourceError>,
-    >,
-) -> (&'static str, u64) {
-    use flotilla_resources::ReadWatchEvent;
-    use futures::StreamExt;
-    let event = tokio::time::timeout(std::time::Duration::from_secs(5), watch.next()).await.expect("a change").expect("watching");
-    let (told, read) = match event.expect("read") {
-        ReadWatchEvent::Added(read) => ("added", read),
-        ReadWatchEvent::Modified(read) => ("modified", read),
-        other => panic!("not an added or modified session: {other:?}"),
-    };
-    (told, read.object.metadata.resource_version.parse().expect("a version"))
-}
-
-// Behaviour (#3108): a session's next launch in place of one that ended is a Modified change at a
-// version past every version the ended launch was told at, though the new launch's own record has
-// been written once and the ended one three times: a view's version follows how far the log was
-// read, never the record it shows.
+// Behaviour (#3108): a session says when its environment cannot serve it, from the Environment's own
+// record: not ready while the launch waits on it, or ended under a running launch (explained as the
+// provider being unavailable; terminal_health's tests).
 #[tokio::test(start_paused = true)]
-async fn a_sessions_next_launch_moves_its_version_past_the_last() {
-    use std::sync::Arc;
-
-    use flotilla_resources::{environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession};
-
-    let store = flotilla_provisioning_testkit::OtherHome::open("home");
-    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let _followers = [
-        engine.terminals.terminals.follow(Arc::clone(store.service())).expect("follow sessions"),
-        engine.environments.environments.follow(Arc::clone(store.service())).expect("follow environments"),
-        engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
-    ];
-    let surface = session_reads(engine.reads());
-    let mut watch = surface.listed::<TerminalSession>().watch("flotilla").await.expect("watch sessions");
-
-    let spec = EnvironmentSpec {
-        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
-        ..EnvironmentSpec::default()
+async fn a_session_explains_an_environment_that_cannot_serve_it() {
+    let engine = EngineFixture::default();
+    let unavailable = || {
+        let session = terminal_reads::get(engine.reads().as_ref(), "terminal-work-coder").expect("read").expect("session");
+        session.environment_unavailable
     };
-    engine.environments.request("env", &spec, None);
+    engine.environments.request("env", &host_direct(), None);
+    let launch = engine.terminals.request(&TerminalsFixture::agent("work", "coder", "env"));
+    // Waiting on an environment still being realised.
+    assert_eq!(unavailable().as_deref(), Some("environment env: being realised"));
+
     engine.environments.ready("env", "backing", LaunchFacts::default());
-    let vessel = engine.vessels.request("c", "work", "host");
-    let request = TerminalsFixture::agent(&vessel, "coder", "env");
-    let first = engine.terminals.request(&request);
-    let (told, requested) = next_version(&mut watch).await;
-    assert_eq!(told, "added");
-    engine.terminals.ready(&first, "sid", &facts());
-    let (_, running) = next_version(&mut watch).await;
-    engine.terminals.exited(&first, "agent exited");
-    let (_, stopped) = next_version(&mut watch).await;
-    assert!(requested < running && running < stopped, "each change of the launch moves the version on");
+    assert_eq!(unavailable(), None, "a ready environment serves a waiting launch");
+    engine.terminals.ready(&launch, "crew-session", &facts());
+    assert_eq!(unavailable(), None, "a ready environment serves a running launch");
 
-    let TerminalRenewal::Started(_) = engine.terminals.terminals.renew(&request.session).expect("renew") else { panic!("next launch") };
-    let (told, starting) = next_version(&mut watch).await;
-    assert_eq!(told, "modified", "the next launch is a change of the session");
-    assert!(starting > stopped, "the next launch's version {starting} is past the ended one's {stopped}");
-}
-
-// Behaviour (#3108): the session listing a watcher reads keeps up with each change its passes
-// compose: a launch's edges, its environment's end, its next launch in its place, and its release.
-#[tokio::test(start_paused = true)]
-async fn the_session_listing_follows_each_launch_and_its_environment() {
-    use std::sync::Arc;
-
-    use flotilla_resources::{
-        environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession, TerminalSessionPhase,
-    };
-
-    let store = flotilla_provisioning_testkit::OtherHome::open("home");
-    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let _followers = [
-        engine.terminals.terminals.follow(Arc::clone(store.service())).expect("follow sessions"),
-        engine.environments.environments.follow(Arc::clone(store.service())).expect("follow environments"),
-        engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
-    ];
-    let surface = session_reads(engine.reads());
-    let sessions = surface.listed::<TerminalSession>();
-    let mut watch = sessions.watch("flotilla").await.expect("watch sessions");
-    let listed = || async { sessions.listed("flotilla").await.expect("list").into_iter().map(|read| read.object).collect::<Vec<_>>() };
-
-    let spec = EnvironmentSpec {
-        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
-        ..EnvironmentSpec::default()
-    };
-    engine.environments.request("env", &spec, None);
-    engine.environments.ready("env", "backing", LaunchFacts::default());
-    let vessel = engine.vessels.request("c", "work", "host");
-    let request = TerminalsFixture::agent(&vessel, "coder", "env");
-    let first = engine.terminals.request(&request);
-    assert_eq!(next_session(&mut watch).await, ("added", request.session.clone(), Some(TerminalSessionPhase::Starting)));
-    engine.terminals.ready(&first, "sid", &facts());
-    assert_eq!(next_session(&mut watch).await, ("modified", request.session.clone(), Some(TerminalSessionPhase::Running)));
-    let shown = listed().await;
-    assert_eq!(shown.len(), 1);
-    assert_eq!(shown[0].metadata.labels.get(flotilla_resources::VESSEL_LABEL).map(String::as_str), Some("work"), "joined with its holder");
-
-    // Its environment's end is composed into its view, though the launch did not change.
     engine.environments.lose("env", "cgroup_oom");
-    assert_eq!(next_session(&mut watch).await.0, "modified");
-    let shown = listed().await;
-    assert_eq!(shown[0].status.as_ref().and_then(|status| status.environment_unavailable.as_deref()), Some("environment env: cgroup_oom"));
+    assert_eq!(unavailable().as_deref(), Some("environment env: cgroup_oom"));
+}
 
-    // The session's next launch is read in place of the one that exited.
+/// Every change `followed` tells until it is quiet, each once.
+async fn told(followed: &mut BoxStream<'static, CrewChange>) -> BTreeSet<CrewChange> {
+    let mut told = BTreeSet::new();
+    while let Ok(change) = tokio::time::timeout(Duration::from_secs(5), followed.next()).await {
+        told.insert(change.expect("following"));
+    }
+    told
+}
+
+// Behaviour (#3108, #5273): a follower is told of each change to what a vessel or a session reads,
+// as the convoy, vessel and session that may read differently, and reads the change once told: the
+// session's own edges and what is observed of it, its next launch in its place, and the end of its
+// environment, which changes no record of either. What concerns neither is not told as theirs.
+#[tokio::test(start_paused = true)]
+async fn each_change_a_crew_reads_is_told_as_what_it_changes() {
+    let store = OtherHome::open("home");
+    let engine = EngineFixture::over_service(store.service());
+    let _followers = [
+        engine.terminals.terminals.follow(Arc::clone(store.service())).expect("follow sessions"),
+        engine.environments.environments.follow(Arc::clone(store.service())).expect("follow environments"),
+        engine.vessels.vessels.follow(Arc::clone(store.service())).expect("follow vessels"),
+    ];
+    let mut followed = crew_changes::changes(engine.reads());
+    let session = |request: &TerminalLaunchRequest| terminal_reads::get(engine.reads().as_ref(), &request.session).expect("read");
+
+    engine.environments.request("env", &host_direct(), None);
+    engine.environments.ready("env", "backing", LaunchFacts::default());
+    assert_eq!(told(&mut followed).await, BTreeSet::new(), "an environment no crew is in");
+    let vessel = engine.vessels.request("c", "work", "host");
+    let of_vessel = CrewChange::Vessel { vessel: vessel.clone(), convoy: Some("c".into()) };
+    assert_eq!(told(&mut followed).await, BTreeSet::from([of_vessel.clone()]));
+
+    let request = TerminalsFixture::agent(&vessel, "coder", "env");
+    let of_session =
+        BTreeSet::from([CrewChange::Session { session: request.session.clone(), vessel: Some(vessel.clone()), convoy: Some("c".into()) }]);
+    let first = engine.terminals.request(&request);
+    assert_eq!(told(&mut followed).await, of_session);
+    engine.terminals.ready(&first, "sid", &facts());
+    assert_eq!(told(&mut followed).await, of_session);
+    assert_eq!(session(&request).expect("session").state(), TerminalState::Running);
+    engine.terminals.terminals.observations().update(&first, |observation| observation.occupancy = TerminalOccupancy::Occupied);
+    assert_eq!(told(&mut followed).await, of_session);
+    assert_eq!(session(&request).expect("session").observation.occupancy, TerminalOccupancy::Occupied);
+
+    engine.environments.lose("env", "cgroup_oom");
+    assert_eq!(told(&mut followed).await, of_session, "its environment's end");
+    assert_eq!(session(&request).expect("session").environment_unavailable.as_deref(), Some("environment env: cgroup_oom"));
+
     engine.terminals.exited(&first, "agent exited");
-    assert_eq!(next_session(&mut watch).await, ("modified", request.session.clone(), Some(TerminalSessionPhase::Stopped)));
+    assert_eq!(told(&mut followed).await, of_session);
     let TerminalRenewal::Started(second) = engine.terminals.terminals.renew(&request.session).expect("renew") else {
         panic!("next launch")
     };
-    assert_eq!(next_session(&mut watch).await, ("modified", request.session.clone(), Some(TerminalSessionPhase::Starting)));
-
-    // A released launch leaves the listing.
+    assert_eq!(told(&mut followed).await, of_session);
+    assert_eq!(session(&request).expect("session").launch.name, second);
     engine.terminals.release(&second);
-    assert_eq!(next_session(&mut watch).await, ("deleted", request.session.clone(), None));
-    assert!(listed().await.is_empty());
-}
+    assert_eq!(told(&mut followed).await, of_session);
+    assert!(session(&request).is_none(), "a released launch is absent");
 
-// Behaviour (d15): a listing read made while no commit has landed since the session listing last
-// passed reads it as published: it reads no store, so it waits on no pass. A writer still reads its
-// commit back at its next read, without waiting for any follower, and an observation at the next
-// read after it.
-#[tokio::test(start_paused = true)]
-async fn a_listing_read_with_no_commit_since_the_last_pass_reads_no_store() {
-    use flotilla_resources::{
-        environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalOccupancy, TerminalSession,
-        TerminalSessionPhase,
-    };
-    use flotilla_store::load_metrics::measure;
-
-    let store = flotilla_provisioning_testkit::OtherHome::open("home");
-    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let surface = session_reads(engine.reads());
-    let sessions = surface.listed::<TerminalSession>();
-    let listed = || async { sessions.listed("flotilla").await.expect("list").into_iter().map(|read| read.object).collect::<Vec<_>>() };
-
-    let spec = EnvironmentSpec {
-        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
-        ..EnvironmentSpec::default()
-    };
-    engine.environments.request("env", &spec, None);
-    engine.environments.ready("env", "backing", LaunchFacts::default());
-    let vessel = engine.vessels.request("c", "work", "host");
-    let request = TerminalsFixture::agent(&vessel, "coder", "env");
-    let first = engine.terminals.request(&request);
-    assert_eq!(listed().await.len(), 1, "the writer reads its request back");
-
-    let (shown, reads) = measure(listed()).await;
-    assert_eq!(shown.len(), 1);
-    let stored: Vec<_> = reads
-        .iter()
-        .filter(|(kind, counts)| !kind.ends_with(" port") && counts.keyed + counts.index + counts.whole_kind > 0)
-        .map(|(kind, _)| kind.clone())
-        .collect();
-    assert!(stored.is_empty(), "a read with nothing committed since the last pass reads no store, but read {stored:?}");
-
-    engine.terminals.ready(&first, "sid", &facts());
-    let shown = listed().await;
-    assert_eq!(
-        shown[0].status.as_ref().map(|status| status.phase),
-        Some(TerminalSessionPhase::Running),
-        "the writer reads its commit back"
-    );
-
-    let observed = engine.terminals.terminals.observations().update(&first, |observation| {
-        observation.occupancy = TerminalOccupancy::Occupied;
-    });
-    assert!(observed);
-    let shown = listed().await;
-    let occupancy = shown[0].status.as_ref().map(|status| status.occupancy);
-    assert_eq!(occupancy, Some(TerminalOccupancy::Occupied), "an observation is read at the next read");
+    engine.environments.request("env-held", &host_direct(), Some(&vessel));
+    assert_eq!(told(&mut followed).await, BTreeSet::from([of_vessel]), "the environment held for the vessel");
 }
 
 // Behaviour (d16 finding 1): a read made by anyone who has learned of a commit sees it. Here the
@@ -411,27 +288,10 @@ async fn a_listing_read_with_no_commit_since_the_last_pass_reads_no_store() {
 // never the listing published before the realise.
 #[tokio::test(start_paused = true)]
 async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
-    use std::{
-        sync::{mpsc, Arc, Mutex},
-        time::Duration,
-    };
-
-    use flotilla_resources::{
-        environment_records::LaunchFacts, EnvironmentSpec, HostDirectEnvironmentSpec, TerminalSession, TerminalSessionPhase,
-    };
-    use flotilla_schema_sqlite::stream::{CommitListener, Committed};
-
     type Read = Box<dyn FnOnce() + Send>;
 
-    async fn phase_of(
-        sessions: &dyn flotilla_store::kind_ports::KindListed<TerminalSession>,
-        session: &str,
-    ) -> Option<TerminalSessionPhase> {
-        let listed = sessions.listed("flotilla").await.expect("list");
-        listed.into_iter().find(|read| read.object.metadata.name == session)?.object.status.map(|status| status.phase)
-    }
-
-    let store = flotilla_provisioning_testkit::OtherHome::open("home");
+    let state_of = |reads: &dyn LifecycleReads, session: &str| terminal_reads::get(reads, session).expect("read").map(|read| read.state());
+    let store = OtherHome::open("home");
     // Listening before the views start: told of each commit before their cursors are.
     let armed: Arc<Mutex<Option<Read>>> = Arc::default();
     let listener: Arc<CommitListener> = {
@@ -444,30 +304,22 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         })
     };
     store.service().on_commit(Arc::downgrade(&listener));
-    let engine = flotilla_provisioning_testkit::EngineFixture::over_service(store.service());
-    let surface = session_reads(engine.reads());
-    let sessions = surface.listed::<TerminalSession>();
-
-    let spec = EnvironmentSpec {
-        host_direct: Some(HostDirectEnvironmentSpec { host_ref: "home".into(), repo_default_dir: "/work".into() }),
-        ..EnvironmentSpec::default()
-    };
-    engine.environments.request("env", &spec, None);
+    let engine = EngineFixture::over_service(store.service());
+    engine.environments.request("env", &host_direct(), None);
     engine.environments.ready("env", "backing", LaunchFacts::default());
-    let runtime = tokio::runtime::Handle::current();
     for n in 0..8 {
         let vessel = engine.vessels.request(&format!("c{n}"), "work", "host");
         let launch = engine.terminals.request(&TerminalsFixture::agent(&vessel, "coder", "env"));
         let session = launched(&launch).to_owned();
-        let requested = phase_of(&*sessions, &session).await;
-        assert!(requested.is_some_and(|phase| phase != TerminalSessionPhase::Running), "requested, not yet realised: {requested:?}");
+        let requested = state_of(engine.reads().as_ref(), &session);
+        assert!(requested.is_some_and(|state| state != TerminalState::Running), "requested, not yet realised: {requested:?}");
 
         let (sent, read) = mpsc::channel();
-        let (sessions_, runtime_, session_) = (Arc::clone(&sessions), runtime.clone(), session.clone());
+        let (reads, session) = (engine.reads(), session.clone());
         let reader: Read = Box::new(move || {
             let (done, finished) = mpsc::channel();
             std::thread::spawn(move || {
-                let _ = sent.send(runtime_.block_on(phase_of(&*sessions_, &session_)));
+                let _ = sent.send(state_of(reads.as_ref(), &session));
                 let _ = done.send(());
             });
             // A read served without the store's lock answers at once; one that reads the store
@@ -477,9 +329,9 @@ async fn a_read_told_of_a_realise_commit_reads_the_session_realised() {
         *armed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(reader);
         engine.terminals.ready(&launch, "sid", &facts());
 
-        let phase = tokio::task::spawn_blocking(move || read.recv_timeout(Duration::from_secs(30)).expect("the read answers"))
+        let state = tokio::task::spawn_blocking(move || read.recv_timeout(Duration::from_secs(30)).expect("the read answers"))
             .await
             .expect("the read");
-        assert_eq!(phase, Some(TerminalSessionPhase::Running), "a read told of the realise reads the session realised");
+        assert_eq!(state, Some(TerminalState::Running), "a read told of the realise reads the session realised");
     }
 }

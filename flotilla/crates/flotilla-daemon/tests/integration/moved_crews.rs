@@ -2,6 +2,7 @@
 //! session logs to one fleet store. After the roll nothing touches the convoy, and no resync comes
 //! due: each step is woken by the one before it.
 
+use crate::text;
 use std::{
     ops::Range,
     sync::{Arc, Mutex},
@@ -116,10 +117,6 @@ impl ObjectStore for Uplink {
     async fn copy_if_not_exists(&self, from: &Path, to: &Path) -> Result<()> {
         self.store.copy_if_not_exists(from, to).await
     }
-}
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
 
 /// A standing role whose crew's first launch runs on `old`, the convoy's home.

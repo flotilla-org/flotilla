@@ -19,9 +19,10 @@ use flotilla_agent::{ClaudeCodeHookTransport, SharedAgentStateStore, CLAUDE_CODE
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{AgentHookTerminalRef, AgentStatus, AttachableId, EnvironmentId};
 use flotilla_resources::{
-    Selector, TerminalAttentionState, TerminalBrief, TerminalCrewContext, TerminalSession, TerminalSessionSource, TerminalSessionSpec,
+    lifecycle_reads::LifecycleReads,
+    terminal_records::{TerminalLaunchRequest, TerminalLaunchSource},
+    TerminalAttentionState, TerminalBrief,
 };
-use flotilla_store::kind_ports::KindKeyed;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
 
@@ -30,7 +31,7 @@ use super::{
     tcp::{TOKEN_DIRECTORY, TOKEN_FILE},
     CallerAuth, HookEndpoint, HookLaunch, HttpRouter, ListenAddress, ListenerOrigin, LoginStore, TcpListener,
 };
-use crate::server::tests::{empty_daemon, launch_of};
+use crate::server::tests::{empty_daemon, launch_of, session_read};
 use crate::testkits::engine::engine;
 use crate::testkits::engine::run_session;
 
@@ -55,7 +56,7 @@ fn attachable(session_name: &str) -> AttachableId {
 struct Daemon {
     _tmp: tempfile::TempDir,
     daemon: Arc<InProcessDaemon>,
-    sessions: Arc<dyn KindKeyed<TerminalSession>>,
+    sessions: Arc<dyn LifecycleReads>,
     agents: SharedAgentStateStore,
     logins: Arc<LoginStore>,
     hooks: HookEndpoint,
@@ -72,7 +73,7 @@ impl Daemon {
             running_crew_terminal_in(&daemon, session, environment);
         }
         let reads = daemon.resource_reads();
-        let sessions = reads.keyed::<TerminalSession>();
+        let sessions = daemon.lifecycle_reads();
         let agents = flotilla_agent::shared_in_memory_agent_state_store();
         let logins = Arc::new(LoginStore::new(Arc::new(flotilla_store_testkit::PausedClock::start())));
         let hooks = HookEndpoint::with_key(HookKey::generate().expect("hook key"));
@@ -95,13 +96,11 @@ impl Daemon {
     }
 
     async fn hook_caller(&self, name: &str) -> CallerAuth {
-        let session = self.sessions.get(NAMESPACE, name).await.expect("session");
-        CallerAuth::Hook { terminal: terminal(name), generation: super::hooks::launch_generation(&session) }
+        CallerAuth::Hook { terminal: terminal(name), generation: launch_of(&self.daemon, name) }
     }
 
     async fn attention(&self, session_name: &str) -> Option<TerminalAttentionState> {
-        let session = self.sessions.get(NAMESPACE, session_name).await.expect("terminal session");
-        session.status.and_then(|status| status.attention).map(|attention| attention.state)
+        session_read(&self.daemon, session_name).observation.attention.map(|attention| attention.state)
     }
 
     fn agent(&self, id: &AttachableId) -> Option<(AgentStatus, Option<String>)> {
@@ -120,19 +119,22 @@ fn running_crew_terminal(daemon: &InProcessDaemon, session_name: &str) {
 }
 
 fn running_crew_terminal_in(daemon: &InProcessDaemon, session_name: &str, env_ref: &str) {
-    let spec = TerminalSessionSpec {
-        env_ref: env_ref.into(),
+    let spec = TerminalLaunchRequest {
+        session: session_name.to_string(),
+        environment: env_ref.into(),
+        vessel: Some("v".into()),
         role: "coder".into(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
-            brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: "work".into(), copies: Vec::new() },
-            context: Box::new(TerminalCrewContext { namespace: NAMESPACE.into(), convoy: "c".into(), vessel_ref: "v".into() }),
-        },
+        pool: "test".into(),
         cwd: "/workspace".into(),
         env: Default::default(),
-        pool: "test".into(),
+        source: TerminalLaunchSource::Agent {
+            capability: "code".into(),
+            adapter: None,
+            model: None,
+            brief: TerminalBrief { artifact_digest: None, path: "brief.md".into(), content: "work".into(), copies: Vec::new() },
+        },
     };
-    run_session(daemon, session_name, &spec, &Default::default());
+    run_session(daemon, &spec, &Default::default());
 }
 
 /// The JSON Claude Code sends a hook: the documented common input fields and the event's own.
@@ -326,7 +328,7 @@ impl Listening {
 
     /// Claude Code as a host-direct crew in `session_name` runs it: the settings overlay and
     /// launch environment the runtime gives that session.
-    async fn claude_code(&self, sessions: &dyn KindKeyed<TerminalSession>, session_name: &str) -> ClaudeCode {
+    async fn claude_code(&self, sessions: &dyn LifecycleReads, session_name: &str) -> ClaudeCode {
         let launch = self.hooks.claude_code_launch(sessions, NAMESPACE, session_name).await.expect("listener is bound");
         assert_eq!(launch.base_url, format!("http://127.0.0.1:{}/v1/hooks/claude-code", self.port));
         claude_code_launched(launch, session_name)
@@ -363,7 +365,7 @@ async fn host_direct_claude_code_hooks_update_their_terminal_over_http() {
     let daemon = Daemon::new().await;
     let state = tempfile::tempdir().expect("state dir");
     let tcp = Listening::start(&daemon, state.path()).await;
-    let claude = tcp.claude_code(&*daemon.sessions, CODER).await;
+    let claude = tcp.claude_code(daemon.sessions.as_ref(), CODER).await;
     let coder = attachable(CODER);
 
     let start = claude.fire("SessionStart", "startup", &hook_input("SessionStart", "s-1", serde_json::json!({"source": "startup"}))).await;
@@ -482,7 +484,7 @@ async fn hook_tokens_are_bound_to_their_terminal_and_survive_restarts() {
     let daemon = Daemon::new().await;
     let state = tempfile::tempdir().expect("state dir");
     let first = Listening::start(&daemon, state.path()).await;
-    let token = first.hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await.expect("endpoint").token;
+    let token = first.hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await.expect("endpoint").token;
     let stop = "/v1/hooks/claude-code/stop";
     assert_eq!(first.post(stop, Some(&format!("Bearer {token}"))).await, 200);
     assert_eq!(first.post(stop, Some(&format!("Bearer {}", first.file_token))).await, 200, "the user's file token");
@@ -505,7 +507,7 @@ async fn hook_tokens_are_bound_to_their_terminal_and_survive_restarts() {
     let restarted = Listening::start(&daemon, state.path()).await;
     assert_ne!(restarted.file_token, file_token, "the file token is replaced at each start");
     assert_eq!(restarted.post(stop, Some(&format!("Bearer {token}"))).await, 200, "a running crew's token still verifies");
-    assert_eq!(restarted.hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await.expect("endpoint").token, token);
+    assert_eq!(restarted.hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await.expect("endpoint").token, token);
 }
 
 // Without a TCP listener there is no host-direct hook endpoint, and those launches keep
@@ -515,7 +517,7 @@ async fn no_listener_means_no_host_direct_hook_endpoint() {
     let daemon = Daemon::new().await;
     let state = tempfile::tempdir().expect("state dir");
     let hooks = HookEndpoint::load(state.path()).expect("hook key");
-    assert_eq!(hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await, None);
+    assert_eq!(hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await, None);
 }
 
 // The hook URL is fixed into each crew's settings at launch, so only a listener with a
@@ -531,7 +533,7 @@ async fn only_a_fixed_listen_port_serves_hooks() {
     let key = hooks.key().cloned().expect("loaded key");
     let listener = TcpListener::bind(&ephemeral, state.path(), Arc::clone(&logins), key.clone()).await.expect("bind port 0");
     hooks.publish(&listener);
-    assert_eq!(hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await, None, "port 0 keeps command hooks");
+    assert_eq!(hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await, None, "port 0 keeps command hooks");
     drop(listener);
 
     // A probed free port can be taken before the listener binds it; probe again if so.
@@ -548,7 +550,7 @@ async fn only_a_fixed_listen_port_serves_hooks() {
     };
     let hooks = HookEndpoint::load(state.path()).expect("hook key");
     hooks.publish(&listener);
-    let launch = hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await.expect("a fixed port serves hooks");
+    let launch = hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await.expect("a fixed port serves hooks");
     assert_eq!(launch.base_url, format!("http://127.0.0.1:{port}/v1/hooks/claude-code"));
 }
 
@@ -576,7 +578,7 @@ async fn recreated_terminal_refuses_old_hook_token() {
     let daemon = Daemon::new().await;
     let state = tempfile::tempdir().expect("state");
     let listener = Listening::start(&daemon, state.path()).await;
-    let old = listener.hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await.expect("launch");
+    let old = listener.hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await.expect("launch");
     let route = "/v1/hooks/claude-code/stop";
     assert_eq!(listener.post(route, Some(&format!("Bearer {}", old.token))).await, 200);
     daemon.end(CODER);
@@ -585,7 +587,7 @@ async fn recreated_terminal_refuses_old_hook_token() {
     running_crew_terminal(&daemon.daemon, CODER);
     assert_eq!(listener.post(route, Some(&format!("Bearer {}", old.token))).await, 401);
     assert_eq!(daemon.attention(CODER).await, None);
-    let fresh = listener.hooks.claude_code_launch(&*daemon.sessions, NAMESPACE, CODER).await.expect("new launch");
+    let fresh = listener.hooks.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, CODER).await.expect("new launch");
     assert_eq!(listener.post(route, Some(&format!("Bearer {}", fresh.token))).await, 200);
 }
 
@@ -641,7 +643,7 @@ fn hook_mac_binds_generation(tc: hegel::TestCase) {
 async fn missing_terminal_keeps_command_hooks() {
     let daemon = Daemon::new().await;
     let endpoint = HookEndpoint::listening_at("http://127.0.0.1:7878");
-    assert_eq!(endpoint.claude_code_launch(&*daemon.sessions, NAMESPACE, "missing").await, None);
+    assert_eq!(endpoint.claude_code_launch(daemon.sessions.as_ref(), NAMESPACE, "missing").await, None);
 }
 
 fn hook_post_with(event: &str, input: &serde_json::Value, token: &str) -> Request<Body> {
@@ -711,7 +713,7 @@ impl ForwardedVessel {
     async fn launch(&self, daemon: &Daemon, session_name: &str) -> HookLaunch {
         daemon
             .hooks
-            .vessel_claude_code_launch(&format!("http://{}", self.tcp), &*daemon.sessions, NAMESPACE, session_name)
+            .vessel_claude_code_launch(&format!("http://{}", self.tcp), daemon.sessions.as_ref(), NAMESPACE, session_name)
             .await
             .expect("launch")
     }
@@ -740,7 +742,7 @@ async fn vessel_hook_posts_need_a_live_token_for_a_terminal_in_that_vessel() {
         async move {
             daemon
                 .hooks
-                .vessel_claude_code_launch("http://127.0.0.1:15080", &*daemon.sessions, NAMESPACE, session_name)
+                .vessel_claude_code_launch("http://127.0.0.1:15080", daemon.sessions.as_ref(), NAMESPACE, session_name)
                 .await
                 .expect("launch")
         }
@@ -751,7 +753,7 @@ async fn vessel_hook_posts_need_a_live_token_for_a_terminal_in_that_vessel() {
     assert_eq!(daemon.attention(VESSEL_CODER).await, Some(TerminalAttentionState::Idle));
     assert_eq!(daemon.agent(&attachable(VESSEL_CODER)).map(|(status, _)| status), Some(AgentStatus::Idle));
 
-    let generation = super::hooks::launch_generation(&daemon.sessions.get(NAMESPACE, VESSEL_CODER).await.expect("session"));
+    let generation = launch_of(&daemon.daemon, VESSEL_CODER);
     let foreign = HookKey::generate().expect("other key").mint(&terminal(VESSEL_CODER), &generation);
     let mut parts: Vec<&str> = token.split('.').collect();
     let other = base64::Engine::encode(&base64::engine::general_purpose::URL_SAFE_NO_PAD, OTHER_CODER);

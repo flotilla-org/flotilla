@@ -321,7 +321,7 @@ struct SshHostRuntime {
     pool: Arc<FakeTerminalPool>,
     agents: Arc<RunnerVesselAgents>,
     vessel: VesselPaths,
-    spec: flotilla_resources::TerminalSessionSpec,
+    spec: TerminalLaunchRequest,
     // Only the Linux-only acceptance tests use this.
     #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
     /// The host's discovery bag, which places each vessel's paths.
@@ -441,26 +441,25 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
         ])))))
         .with_skill_trees(LocalSkillSource::trees(temp.path())),
     );
-    let spec = flotilla_resources::TerminalSessionSpec {
-        env_ref: ENVIRONMENT.to_string(),
+    let spec = TerminalLaunchRequest {
+        session: "terminal-demo-work-coder".into(),
+        environment: ENVIRONMENT.to_string(),
+        vessel: Some(launch.clone()),
         role: "coder".to_string(),
-        source: TerminalSessionSource::Agent {
-            selector: Selector { capability: "code".to_string(), adapter: Some(adapter.to_string()), model: None, shape: None },
+        pool: "cleat".to_string(),
+        cwd: checkout,
+        env: session_env,
+        source: TerminalLaunchSource::Agent {
+            capability: "code".to_string(),
+            adapter: Some(adapter.to_string()),
+            model: None,
             brief: flotilla_resources::TerminalBrief {
                 artifact_digest: None,
                 path: ".flotilla/briefs/coder.md".to_string(),
                 content: "Implement the issue.".to_string(),
                 copies: Vec::new(),
             },
-            context: Box::new(flotilla_resources::TerminalCrewContext {
-                namespace: NAMESPACE.to_string(),
-                convoy: convoy.clone(),
-                vessel_ref: launch.clone(),
-            }),
         },
-        cwd: checkout,
-        env: session_env,
-        pool: "cleat".to_string(),
     };
     SshHostRuntime { _temp: temp, daemon_home, daemon, convoy, state, pool, agents, vessel, spec, bag, purser }
 }
@@ -495,9 +494,7 @@ impl SshHostRuntime {
     async fn launch(&self) -> Result<LaunchedSession, String> {
         let SshHostRuntime { state, pool, agents, vessel, spec, .. } = self;
         let before = pool.ensured.lock().await.len();
-        let launched = TerminalControllerRuntime { state: Arc::clone(state) }
-            .ensure_session("terminal-demo-work-coder", &first_launch("terminal-demo-work-coder"), spec.into(), &[])
-            .await;
+        let launched = TerminalControllerRuntime { state: Arc::clone(state) }.ensure_session(&requested(spec), &[]).await;
         let ensured = pool.ensured.lock().await;
         if let Err(error) = launched {
             assert_eq!(ensured.len(), before, "a refused launch started a session");
@@ -654,12 +651,12 @@ impl SshHostRuntime {
     /// Move the crew to its work's next launch, a new vessel of its convoy on the same host, as
     /// one replacing a retired vessel is: the same home, under another vessel agent.
     async fn move_to_vessel(&mut self) {
-        let TerminalSessionSource::Agent { context, .. } = &mut self.spec.source else { panic!("an agent session") };
         let fixture = engine(&self.daemon);
-        fixture.vessels.step(&context.vessel_ref, flotilla_resources::vessel_records::VesselStep::Released);
+        let retired = self.spec.vessel.as_deref().expect("a crew's session");
+        fixture.vessels.step(retired, flotilla_resources::vessel_records::VesselStep::Released);
         let launch = fixture.vessels.request(&self.convoy, "work", self.daemon.local_host_id().expect("local host").as_str());
         self.vessel = VesselPaths::new(&self.bag, &VesselKey::new(&EnvironmentId::new(ENVIRONMENT), &launch)).expect("vessel paths");
-        context.vessel_ref = launch;
+        self.spec.vessel = Some(launch);
     }
 }
 
@@ -1109,7 +1106,7 @@ async fn bound_ssh_host_crew_with(
         None => bind_account(&runtime.daemon, &runtime.convoy, "coder", "claude-box-a", "box-a@example.com").await,
         Some((home, ahead)) => bind_account_from_home(&runtime.daemon, home, &runtime.convoy, "coder", "claude-box-a", ahead).await,
     }
-    let launch = request_session(&runtime.daemon, "terminal-demo-work-coder", &runtime.spec);
+    let launch = request_session(&runtime.daemon, &runtime.spec);
     runtime.launch().await.expect("bound launch");
     let session_id = runtime.pool.ensured.lock().await.last().expect("launched").session_name.clone();
     engine(&runtime.daemon).terminals.ready(&launch, &session_id, &Default::default());
@@ -1358,7 +1355,7 @@ async fn a_rebind_during_a_slow_launch_stops_the_session_once_it_runs() {
     let reads = runtime.daemon.lifecycle_reads();
     let running = reads.terminals().expect("terminals").get("terminal-demo-work-coder", None).expect("read").expect("running");
     engine.terminals.exited(&running.name, "the crew restarts");
-    let launch = request_session(&runtime.daemon, "terminal-demo-work-coder", &runtime.spec);
+    let launch = request_session(&runtime.daemon, &runtime.spec);
     let state = Arc::clone(&runtime.state);
     let controller = tokio_util::task::AbortOnDropHandle::new(tokio::spawn(run_provision_controller(state, NAMESPACE.into())));
     settle().await;
@@ -1693,14 +1690,14 @@ async fn a_rotated_central_login_is_pushed_into_the_ssh_host_crew_home() {
     let launched = landed(runtime.deliveries().await);
 
     write_central_login(&runtime.daemon_home, "access-two");
-    let retry = super::super::access_layer::redeliver_central_logins(&runtime.state, NAMESPACE, true).await.expect("redelivery pass");
+    let retry = super::super::access_layer::redeliver_central_logins(&runtime.state, true).await.expect("redelivery pass");
 
     assert_eq!(retry, None, "nothing left to retry");
     assert_holds_central_copy(&host, &home, "access-two");
     let rotated = landed(runtime.deliveries().await);
     assert_ne!(rotated, launched, "the access records the rotated copy");
     let writes = host.writes.lock().expect("writes").len();
-    super::super::access_layer::redeliver_central_logins(&runtime.state, NAMESPACE, false).await.expect("idle pass");
+    super::super::access_layer::redeliver_central_logins(&runtime.state, false).await.expect("idle pass");
     assert_eq!(host.writes.lock().expect("writes").len(), writes, "an unchanged copy is not pushed again");
     assert_eq!(host.entry(format!("{HOST_HOME}/.codex/auth.json")), Some(HostEntry::File(r#"{"tokens":"host-login"}"#.into())));
 }
@@ -1719,7 +1716,7 @@ async fn a_failed_login_push_is_explained_and_retried() {
         let [delivery] = deliveries.as_slice() else { panic!("one access: {deliveries:?}") };
         delivery.retry.clone()
     };
-    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, NAMESPACE, rotated);
+    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, rotated);
     host.refused.lock().expect("refused").insert(PathBuf::from(format!("{home}/auth.json")));
 
     write_central_login(&runtime.daemon_home, "access-two");
@@ -1755,7 +1752,7 @@ async fn an_exhausted_login_push_waits_for_the_next_rotation() {
     let runtime = ssh_host_runtime(ssh_host(&host, &runtime_dir), "codex").await;
     runtime.launch().await.expect("delivered");
     let home = requester_home_at(HOST_BASE, &runtime.convoy, "codex");
-    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, NAMESPACE, rotated);
+    let redeliver = |rotated| super::super::access_layer::redeliver_central_logins(&runtime.state, rotated);
     let attempts = || async {
         let [delivery] = runtime.deliveries().await.try_into().expect("one access");
         delivery.retry.map(|retry| retry.attempts)

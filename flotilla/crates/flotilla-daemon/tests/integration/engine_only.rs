@@ -2,13 +2,12 @@
 //! convoy from admission to delivery, and every fact it reads or writes on the way is
 //! an engine record.
 
+use std::collections::BTreeMap;
+
+use crate::text;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_protocol::table::Row;
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
+use flotilla_protocol::table::{Message as TableMessage, Row};
 
 /// A row whose `column` names `name`: a reference to it, or an address ending in it.
 fn names<'a>(column: &'a str, name: &'a str) -> impl Fn(&Row) -> bool + 'a {
@@ -300,53 +299,82 @@ async fn delivered_convoy(daemon: &TestDaemon) {
     assert_eq!((counts.change_requests_opened, counts.crews_failed, counts.command_errors), (1, 0, 0), "{counts:?}");
 }
 
-// The resource commands read vessels from the engine's launches and refuse to write them, naming
-// where a vessel is seen; neither reaches the old store.
+// The resource commands neither read nor delete vessels and terminal sessions, and say where they
+// are read.
 #[tokio::test(start_paused = true)]
-async fn the_resource_commands_read_vessels_from_the_engine_and_refuse_writes() {
+async fn the_resource_commands_refuse_vessels_and_terminal_sessions_naming_their_tables() {
     use flotilla_protocol::{CommandAction, CommandValue};
     let daemon = TestDaemon::builder().start().await;
-    let listed = daemon
-        .execute(CommandAction::QueryResourceList { namespace: "flotilla".into(), kind: "vessels".into(), include_replicas: true })
-        .await;
-    assert!(!matches!(listed, CommandValue::Error { .. }), "listed: {listed:?}");
-    let deleted = daemon
-        .execute(CommandAction::ResourceDelete {
-            namespace: "flotilla".into(),
-            kind: "Vessel".into(),
-            name: "any#1".into(),
-            replica_origin: None,
-        })
-        .await;
-    match deleted {
-        CommandValue::Error { message } => assert!(message.contains("flotilla convoy explain"), "{message}"),
-        other => panic!("not refused: {other:?}"),
+    for (kind, table) in [("vessels", "flotilla table vessels"), ("TerminalSession", "flotilla table terminal_session")] {
+        let list = CommandAction::QueryResourceList { namespace: "flotilla".into(), kind: kind.into(), include_replicas: true };
+        let delete =
+            CommandAction::ResourceDelete { namespace: "flotilla".into(), kind: kind.into(), name: "any#1".into(), replica_origin: None };
+        for action in [list, delete] {
+            match daemon.execute(action).await {
+                CommandValue::Error { message } => assert!(message.contains(table), "{message}"),
+                other => panic!("{kind} not refused: {other:?}"),
+            }
+        }
     }
 }
 
-// A home's vessel and terminal session launches reach a peer by following its log: listed there
-// through the resource commands, never through the old store.
+// A home's vessel and terminal session launches reach a peer by following its log, and its tables
+// list them there.
 #[tokio::test(start_paused = true)]
 async fn vessels_and_terminal_sessions_reach_a_peer_by_log_following() {
-    use flotilla_resources::{TerminalSession, Vessel};
     let (a, b) = tokio::join!(
         TestDaemon::builder().settings("host_name = \"engine-a\"\n").start(),
         TestDaemon::builder().settings("host_name = \"engine-b\"\n").start()
     );
     a.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await;
-    a.wait("a vessel at its home", |_: &flotilla_resources::ResourceObject<Vessel>| true).await;
-    a.wait("a terminal session at its home", |_: &flotilla_resources::ResourceObject<TerminalSession>| true).await;
-    let (vessels, sessions) = (names_of(a.list::<Vessel>().await), names_of(a.list::<TerminalSession>().await));
-    let _peering = TestDaemon::link(&a, &b).await;
-    for name in &vessels {
-        b.wait("the vessel at the peer", |vessel: &flotilla_resources::ResourceObject<Vessel>| vessel.metadata.name == *name).await;
+    let tables = [("vessels", "metadata.name"), ("terminal_session", "resource.name")];
+    let mut held = Vec::new();
+    for (table, name) in tables {
+        a.wait_row("one at its home", table, "", |_| true).await;
+        held.extend(a.rows(table, "").await.iter().map(|row| (table, name, text(row, name).to_owned())));
     }
-    for name in &sessions {
-        b.wait("the session at the peer", |session: &flotilla_resources::ResourceObject<TerminalSession>| session.metadata.name == *name)
-            .await;
+    let _peering = TestDaemon::link(&a, &b).await;
+    for (table, column, name) in &held {
+        b.wait_row("it at the peer", table, "", |row| text(row, column) == name).await;
     }
 }
 
-fn names_of<T: flotilla_resources::Resource>(objects: Vec<flotilla_resources::ResourceObject<T>>) -> std::collections::BTreeSet<String> {
-    objects.into_iter().map(|object| object.metadata.name).collect()
+// Behaviour (#5273): the `vessels` table streams a vessel from its request to its release, when its
+// row goes, and a client following it holds the rows a listing reads. A ready vessel's row says
+// where it is, and its address is under its convoy's.
+#[tokio::test(start_paused = true)]
+async fn a_watch_of_vessels_agrees_with_their_listing() {
+    let daemon = TestDaemon::builder().start().await;
+    let mut watch = daemon.watch_table("vessels").await;
+    let convoy = daemon.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
+    let mut held: BTreeMap<String, Row> = BTreeMap::new();
+    let (mut ready, mut released) = (false, false);
+    let mut parent = String::new();
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(60 * 60);
+    while !released {
+        assert!(tokio::time::Instant::now() < deadline, "the vessel is not released: {held:?}");
+        match watch.next().await {
+            TableMessage::Rows { rows, .. } => held.extend(rows.into_iter().map(|row| (text(&row, "metadata.name").to_owned(), row))),
+            TableMessage::Upsert { row, .. } => {
+                assert_eq!(text(&row, "spec.convoy_ref"), convoy);
+                parent = text(&row, "convoy").to_owned();
+                let became_ready = text(&row, "status.phase") == "Ready" && !ready;
+                ready |= became_ready;
+                let changed = text(&row, "metadata.name").to_owned();
+                held.insert(changed, row.clone());
+                if became_ready {
+                    assert!(!text(&row, "environment").is_empty() && !text(&row, "host").is_empty(), "{row:?}");
+                    assert!(!parent.is_empty() && text(&row, "address").starts_with(&format!("{parent}/vessel:")), "{row:?}");
+                    assert_eq!(held.values().cloned().collect::<Vec<_>>(), daemon.rows("vessels", "").await);
+                }
+            }
+            TableMessage::Delete { key, .. } => released = held.remove(key[0].as_str().expect("a name")).is_some(),
+            TableMessage::Resync { reason } => panic!("the table streams without a resync: {reason}"),
+            _ => {}
+        }
+    }
+    // Its role may be served by a later convoy, so one that is over goes by its own name.
+    assert!(parent.ends_with(&format!("/convoy:{}", convoy.replace('#', "%23"))), "{parent}");
+    assert!(ready && held.is_empty(), "{held:?}");
+    assert!(daemon.rows("vessels", "").await.is_empty());
 }

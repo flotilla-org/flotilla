@@ -8,9 +8,8 @@
 //! A launch's number is ordered within the home that holds it.
 //!
 //! Whatever names a vessel (an environment's or terminal session's holder, a crew's context) names
-//! the launch, so a replacement launch does not keep its predecessor's dependents. The old Vessel
-//! shape is a read view composed here from the record and what it is joined with
-//! ([`VesselRecord::read_view`]); nothing is stored in it.
+//! the launch, so a replacement launch does not keep its predecessor's dependents. What a
+//! vessel is joined with for its readers is in [`crate::vessel_reads`].
 
 use crate::lifecycle_reads::RecordChange;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,14 +18,7 @@ use chrono::{DateTime, Utc};
 use flotilla_protocol::LifecycleReading;
 
 pub use crate::clone_records::launched;
-use crate::{
-    checkout_records::CheckoutLaunch,
-    environment_records::EnvironmentRecord,
-    feeder_records::FeederRecord,
-    terminal_records::{TerminalHolderView, TerminalRecord},
-    Convoy, CrewSource, CrewWorkPhase, ResourceObject, Stance, Vessel, VesselPhase, VesselRequirement, WorkPhase,
-    ACTUATOR_HOST_REF_ANNOTATION, ACTUATOR_SOURCE_ROOT_ANNOTATION,
-};
+use crate::{feeder_records::FeederRecord, terminal_records::TerminalRecord, CrewSource, VesselPhase, VesselRequirement};
 
 /// One launch of a vessel as a reader sees it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -66,7 +58,12 @@ impl VesselRecord {
 
     /// The phase its reading shows ([`VesselPhase::from_reading`]).
     pub fn phase(&self) -> VesselPhase {
-        VesselPhase::from_reading(Some(&self.reading), None)
+        VesselPhase::from_reading(&self.reading)
+    }
+
+    /// Whether it is leased away from its convoy's home.
+    pub fn away_from_convoy(&self) -> bool {
+        self.convoy_home != self.home
     }
 
     /// The environment it was realised in, while it is.
@@ -473,235 +470,11 @@ fn worked_issue_sources(subjects: &[crate::DeclaredSubject]) -> Vec<flotilla_pro
     sources
 }
 
-/// Whether crew member `index` of `requirement` is wanted running in `convoy`: it is Working or
-/// Interrupted, or it starts with its vessel and the work is launching or running.
-pub fn crew_active(convoy: &ResourceObject<Convoy>, requirement: &VesselRequirement, index: usize) -> bool {
-    let Some(member) = requirement.crew.get(index) else { return false };
-    let status = convoy.status.as_ref();
-    let work_phase = status.and_then(|status| status.work.get(&requirement.name)).map(|work| work.phase);
-    let crew_phase =
-        status.and_then(|status| status.crew_work.get(&requirement.name)).and_then(|crew| crew.get(&member.role)).map(|work| work.phase);
-    matches!(crew_phase, Some(CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
-        || (matches!(crew_phase, None | Some(CrewWorkPhase::Pending))
-            && requirement.starts_eagerly(index)
-            && matches!(work_phase, Some(WorkPhase::Launching | WorkPhase::Running)))
-}
-
-/// What a vessel's read view is joined with, each as it reads where the view is composed.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct VesselJoins<'a> {
-    /// Its convoy, when it can be read.
-    pub convoy: Option<&'a ResourceObject<Convoy>>,
-    /// The environment it runs in, or is held for it while it is provisioned.
-    pub environment: Option<&'a EnvironmentRecord>,
-    /// Every launch of each terminal session held for it.
-    pub terminals: &'a [TerminalRecord],
-    /// Every launch of each feeder held for it.
-    pub feeders: &'a [FeederRecord],
-    /// Its convoy's checkouts at its home.
-    pub checkouts: &'a [CheckoutLaunch],
-}
-
-/// Why the first of `checkouts` of `repositories` that is still being made is not ready, by its
-/// newest launch: what it waits on, when its latest try said, or its reading's reason.
-fn unready_checkout(checkouts: &[CheckoutLaunch], repositories: &BTreeSet<crate::RepositoryKey>) -> Option<String> {
-    let latest = crate::checkout_records::latest_launches(
-        checkouts.iter().filter(|checkout| repositories.contains(checkout.spec.repo_ref())).cloned(),
-    );
-    latest.into_values().find_map(|checkout| {
-        let making = matches!(
-            checkout.reading,
-            LifecycleReading::InProgress | LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }
-        );
-        making.then(|| {
-            let reason = checkout.waiting.clone().or_else(|| checkout.reading.reason()).unwrap_or_default();
-            format!("its convoy's checkout {} is not ready: {reason}", checkout.checkout_name())
-        })
-    })
-}
-
-impl VesselRecord {
-    /// What this launch says about the terminal sessions held for it: all from the launch itself,
-    /// so a session's view needs no join of the vessel's.
-    pub fn terminal_holder(&self) -> TerminalHolderView {
-        TerminalHolderView { convoy: self.convoy.clone(), vessel_name: self.work().to_owned(), annotations: self.annotations() }
-    }
-
-    /// The actuator annotations: a launch away from its convoy's home names that home and its host.
-    fn annotations(&self) -> BTreeMap<String, String> {
-        let mut annotations = BTreeMap::new();
-        if self.convoy_home != self.home {
-            annotations.insert(ACTUATOR_SOURCE_ROOT_ANNOTATION.to_owned(), self.convoy_home.clone());
-            annotations.insert(ACTUATOR_HOST_REF_ANNOTATION.to_owned(), self.host.clone());
-        }
-        annotations
-    }
-
-    /// This launch in the old Vessel shape, for readers not yet converted to records: a read
-    /// view only, never written. Named as the launch; its resource version is a digest the store
-    /// computes. What it does not hold itself is derived from `joins`.
-    pub fn read_view(&self, namespace: &str, joins: VesselJoins<'_>) -> ResourceObject<Vessel> {
-        use crate::{ObjectMeta, OwnerReference, Resource, VesselSpec, VesselStatus, CONVOY_LABEL, VESSEL_LABEL};
-        let work = self.work().to_owned();
-        let convoy = joins.convoy;
-        let requirement = convoy
-            .and_then(|convoy| convoy.status.as_ref())
-            .and_then(|status| status.workflow_snapshot.as_ref())
-            .and_then(|snapshot| snapshot.vessels.iter().find(|requirement| requirement.name == work));
-        let pin = convoy.and_then(|convoy| crate::vessel_placement_pin(convoy, &work));
-        let placement_decision = convoy.and_then(|convoy| crate::vessel_placement_decision(convoy, &work));
-        let fulfilment_kind_ref = pin
-            .as_ref()
-            .map(|pin| pin.kind_ref.clone())
-            .or_else(|| convoy.and_then(crate::pinned_placement_ref).map(str::to_owned))
-            .unwrap_or_default();
-        let repositories: BTreeSet<_> = match (convoy, requirement) {
-            (Some(convoy), Some(requirement)) => requirement
-                .repository_refs
-                .clone()
-                .unwrap_or_else(|| convoy.spec.repositories.iter().map(|repository| repository.repo_ref.clone()).collect())
-                .into_iter()
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        let adopted_checkout_refs = convoy
-            .map(|convoy| {
-                convoy
-                    .spec
-                    .adopted_checkout_refs
-                    .iter()
-                    .filter(|(repo_ref, _)| repositories.contains(*repo_ref))
-                    .map(|(repo_ref, checkout)| (repo_ref.clone(), checkout.clone()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let terminals: Vec<TerminalRecord> =
-            crate::terminal_records::newest_launches(joins.terminals.iter().cloned()).into_values().collect();
-        let interrupted = match (convoy, requirement) {
-            (Some(convoy), Some(requirement)) => {
-                self.interrupted_roles(requirement, joins.terminals, joins.feeders, |index| crew_active(convoy, requirement, index))
-            }
-            _ => BTreeMap::new(),
-        };
-        let ready = matches!(self.reading, LifecycleReading::Ready { .. });
-        let phase = self.phase_with(&interrupted);
-        let environment = joins.environment;
-        let message = if phase == VesselPhase::Interrupted {
-            interrupted_message(&interrupted)
-        } else if self.reading.ended() || matches!(self.reading, LifecycleReading::Retrying { .. } | LifecycleReading::Exhausted { .. }) {
-            self.reading.reason()
-        } else if !ready {
-            match environment {
-                Some(environment) => (!environment.reading.is_ready()).then(|| match environment.reading.reason() {
-                    Some(reason) => format!("environment {}: {reason}", environment.name),
-                    None => format!("environment {} to become ready", environment.name),
-                }),
-                // No environment is made until its checkouts are (#4800): what one waits on.
-                None => unready_checkout(joins.checkouts, &repositories),
-            }
-        } else {
-            None
-        };
-
-        let launch = environment.and_then(|environment| environment.launch.as_ref());
-        let mut configured_limits = launch.and_then(|launch| launch.configured_limits.clone());
-        if let Some(jobs) = terminals.iter().find_map(|terminal| terminal.facts.as_ref()?.build_jobs) {
-            let terminal = flotilla_protocol::ConfiguredResourceLimits {
-                build_jobs: Some(jobs as usize),
-                linker_threads: Some(jobs as usize),
-                ..Default::default()
-            };
-            configured_limits = Some(configured_limits.unwrap_or_default().with_overrides(terminal));
-        }
-        let mut checkout_refs = BTreeMap::new();
-        let mut degraded = BTreeMap::new();
-        for checkout in
-            joins.checkouts.iter().filter(|checkout| checkout.reading.is_ready() && repositories.contains(checkout.spec.repo_ref()))
-        {
-            checkout_refs.insert(checkout.spec.repo_ref().clone(), checkout.checkout_name().to_owned());
-            if let Some(message) = &checkout.degraded {
-                degraded.insert(checkout.checkout_name().to_owned(), message.clone());
-            }
-        }
-        // A host's own environment runs with the host's trust; any other is contained.
-        let stance =
-            environment.filter(|_| ready).map(
-                |environment| {
-                    if environment.spec.host_direct.is_some() {
-                        Stance::Trusted
-                    } else {
-                        Stance::Contained
-                    }
-                },
-            );
-
-        let annotations = self.annotations();
-        ResourceObject {
-            metadata: ObjectMeta {
-                name: self.name.clone(),
-                namespace: namespace.to_owned(),
-                resource_version: self.name.clone(),
-                labels: BTreeMap::from([(CONVOY_LABEL.to_owned(), self.convoy.clone()), (VESSEL_LABEL.to_owned(), work.clone())]),
-                annotations,
-                owner_references: vec![OwnerReference {
-                    api_version: format!("{}/{}", Convoy::API_PATHS.group, Convoy::API_PATHS.version),
-                    kind: Convoy::API_PATHS.kind.to_owned(),
-                    name: self.convoy.clone(),
-                    controller: true,
-                }],
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: self.requested_at,
-                merge: None,
-            },
-            spec: VesselSpec { convoy_ref: self.convoy.clone(), vessel_name: work, fulfilment_kind_ref, adopted_checkout_refs },
-            status: Some(VesselStatus {
-                degraded,
-                configured_limits,
-                phase,
-                placement_decision,
-                message,
-                observed_kind_ref: None,
-                observed_kind_version: None,
-                environment_ref: self.environment().map(str::to_owned).or_else(|| environment.map(|environment| environment.name.clone())),
-                image_ref: launch.and_then(|launch| launch.image_ref.clone()),
-                local_image_id: launch.and_then(|launch| launch.local_image_id.clone()),
-                registry_digest: launch.and_then(|launch| launch.registry_digest.clone()),
-                image: None,
-                storage: launch.and_then(|launch| launch.provider_descriptor.as_ref()).map(crate::VesselStorage::of),
-                checkout_refs,
-                terminal_session_refs: terminals.iter().map(|terminal| terminal.session_name().to_owned()).collect(),
-                interrupted_roles: interrupted.into_keys().collect(),
-                started_at: Some(self.requested_at),
-                ready_at: ready.then_some(self.since),
-                requested_stance: stance,
-                effective_stance: stance,
-                power: environment.and_then(|environment| environment.power.clone()),
-            }),
-        }
-    }
-}
-
-/// The engine's launch `obj`, a vessel read view homed at `origin` (`None` for this home), or
-/// `None` when the engine holds none.
-pub fn engine_vessel(
-    reads: &dyn crate::lifecycle_reads::LifecycleReads,
-    obj: &ResourceObject<Vessel>,
-    origin: Option<&str>,
-) -> Result<Option<VesselRecord>, String> {
-    reads.vessels()?.get(&obj.metadata.name, origin)
-}
-
 #[cfg(test)]
 mod tests {
     use chrono::TimeZone;
 
     use super::*;
-    use crate::{
-        terminal_records::{TerminalLaunchSource, PROCESS_EXITED},
-        ConvoyPhase, ConvoySpec, ConvoyStatus, CrewWorkState, ObjectMeta, WorkState, WorkflowSnapshot,
-    };
 
     fn at(seconds: i64) -> DateTime<Utc> {
         Utc.timestamp_opt(seconds, 0).single().expect("time")
@@ -722,193 +495,20 @@ mod tests {
         }
     }
 
-    fn convoy(work: WorkPhase, crew: Option<CrewWorkPhase>) -> ResourceObject<Convoy> {
-        let workflow = crate::single_agent_workflow_spec();
-        ResourceObject {
-            metadata: ObjectMeta {
-                name: "c".into(),
-                namespace: "flotilla".into(),
-                resource_version: "1".into(),
-                labels: BTreeMap::new(),
-                annotations: BTreeMap::new(),
-                owner_references: Vec::new(),
-                finalizers: Vec::new(),
-                deletion_timestamp: None,
-                creation_timestamp: at(0),
-                merge: None,
-            },
-            spec: ConvoySpec::builder().workflow_ref("wf".into()).project_ref("flotilla".into()).build(),
-            status: Some(ConvoyStatus {
-                phase: ConvoyPhase::Active,
-                workflow_snapshot: Some(WorkflowSnapshot {
-                    cascade: None,
-                    stall_nudges: Default::default(),
-                    supervision: None,
-                    exit: workflow.exit,
-                    turn_delivery: workflow.turn_delivery,
-                    vessels: workflow.vessels,
-                }),
-                work: BTreeMap::from([("work".into(), WorkState::builder().phase(work).build())]),
-                crew_work: crew
-                    .map(|phase| {
-                        BTreeMap::from([("work".into(), BTreeMap::from([("coder".into(), CrewWorkState::builder().phase(phase).build())]))])
-                    })
-                    .unwrap_or_default(),
-                ..Default::default()
-            }),
-        }
-    }
-
-    fn terminal(reading: LifecycleReading) -> TerminalRecord {
-        TerminalRecord {
-            name: "terminal-c-work#2-coder#1".into(),
-            home: "kiwi".into(),
-            environment: "env-c-work-2".into(),
-            environment_home: "kiwi".into(),
-            vessel: Some("c-work#2".into()),
-            role: "coder".into(),
-            pool: "cleat".into(),
-            cwd: "/work".into(),
-            env: BTreeMap::new(),
-            source: TerminalLaunchSource::Tool { command: "true".into() },
-            requested_at: at(10),
-            since: at(30),
-            reading,
-            facts: None,
-            agent_session: None,
-        }
-    }
-
-    // The engine's reading decides the view's phase; an ending or a retry says why.
+    // The engine's reading decides the phase.
     #[test]
-    fn the_reading_decides_phase_and_message() {
-        let cases = [
-            (LifecycleReading::InProgress, VesselPhase::Provisioning, None),
-            (
-                LifecycleReading::Retrying { failures: 1, next: at(0), cause: "c".into() },
-                VesselPhase::Provisioning,
-                Some("c (1 failed; next try at 1970-01-01T00:00:00+00:00)"),
-            ),
-            (LifecycleReading::Exhausted { cause: "c".into() }, VesselPhase::Failed, Some("c (attempts spent)")),
-            (LifecycleReading::Ready { identity: "env".into() }, VesselPhase::Ready, None),
-            (LifecycleReading::Lost { reason: None }, VesselPhase::Lost, Some("observed absent")),
-            (LifecycleReading::Released, VesselPhase::Released, Some("released")),
-            (LifecycleReading::Failed { reason: "boom".into() }, VesselPhase::Failed, Some("boom")),
-            (LifecycleReading::GaveUp { cause: "host gone".into() }, VesselPhase::Failed, Some("host gone")),
-        ];
-        for (reading, phase, message) in cases {
-            let view = record("kiwi", reading.clone()).read_view("flotilla", VesselJoins::default());
-            let status = view.status.expect("status");
-            assert_eq!(status.phase, phase, "{reading:?}");
-            assert_eq!(status.message.as_deref(), message, "{reading:?}");
-            assert_eq!(status.ready_at, (phase == VesselPhase::Ready).then_some(at(20)), "{reading:?}");
-            assert_eq!(status.started_at, Some(at(10)));
-        }
-    }
-
-    // A view is named by its launch, labelled with its convoy and work, and placed on another
-    // home than its convoy's says where it came from.
-    #[test]
-    fn a_view_is_named_by_its_launch() {
-        let view = record("pear", LifecycleReading::InProgress).read_view("flotilla", VesselJoins::default());
-        assert_eq!(view.metadata.name, "c-work#2");
-        assert_eq!(view.spec.convoy_ref, "c");
-        assert_eq!(view.spec.vessel_name, "work");
-        assert_eq!(view.metadata.labels.get(crate::CONVOY_LABEL).map(String::as_str), Some("c"));
-        assert_eq!(view.metadata.labels.get(crate::VESSEL_LABEL).map(String::as_str), Some("work"));
-        assert_eq!(view.metadata.annotations.get(ACTUATOR_SOURCE_ROOT_ANNOTATION).map(String::as_str), Some("kiwi"));
-        assert_eq!(view.metadata.annotations.get(ACTUATOR_HOST_REF_ANNOTATION).map(String::as_str), Some("pear"));
-        let home = record("kiwi", LifecycleReading::InProgress).read_view("flotilla", VesselJoins::default());
-        assert!(home.metadata.annotations.is_empty());
-    }
-
-    // A ready vessel whose wanted agent's launch exited, or was lost by its pool, reads
-    // Interrupted until it runs again; one whose crew is not wanted running stays Ready.
-    #[test]
-    fn an_exited_or_lost_wanted_agent_interrupts_a_ready_vessel() {
-        let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
-        let mut exited = terminal(LifecycleReading::Lost { reason: Some(format!("{PROCESS_EXITED}: 0")) });
-        exited.source = TerminalLaunchSource::Agent {
-            capability: "code".into(),
-            adapter: None,
-            model: None,
-            brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
-        };
-        let mut lost = exited.clone();
-        lost.reading = LifecycleReading::Lost { reason: Some("its pool no longer has it".into()) };
-        let running = terminal(LifecycleReading::Ready { identity: "pool-1".into() });
-        let cases = [
-            (WorkPhase::Running, Some(CrewWorkPhase::Working), &exited, VesselPhase::Interrupted),
-            (WorkPhase::Running, Some(CrewWorkPhase::Working), &lost, VesselPhase::Interrupted),
-            (WorkPhase::Running, None, &exited, VesselPhase::Interrupted),
-            (WorkPhase::Running, Some(CrewWorkPhase::Working), &running, VesselPhase::Ready),
-            (WorkPhase::Running, Some(CrewWorkPhase::Done), &exited, VesselPhase::Ready),
-        ];
-        for (work, crew, terminal, phase) in cases {
-            let convoy = convoy(work, crew);
-            let terminals = [terminal.clone()];
-            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, feeders: &[], checkouts: &[] };
-            let status = ready.read_view("flotilla", joins).status.expect("status");
-            assert_eq!(status.phase, phase, "{work:?} {crew:?} {:?}", terminal.reading);
-            assert_eq!(status.interrupted_roles.contains("coder"), phase == VesselPhase::Interrupted);
-            assert_eq!(status.terminal_session_refs, vec!["terminal-c-work#2-coder".to_owned()]);
-        }
-
-        // Its next launch keeps the vessel Interrupted until it runs; only the newest is shown.
-        let convoy = convoy(WorkPhase::Interrupted, Some(CrewWorkPhase::Interrupted));
+    fn the_reading_decides_the_phase() {
         for (reading, phase) in [
-            (LifecycleReading::InProgress, VesselPhase::Interrupted),
-            (LifecycleReading::Ready { identity: "pool-2".into() }, VesselPhase::Ready),
+            (LifecycleReading::InProgress, VesselPhase::Provisioning),
+            (LifecycleReading::Retrying { failures: 1, next: at(0), cause: "c".into() }, VesselPhase::Provisioning),
+            (LifecycleReading::Exhausted { cause: "c".into() }, VesselPhase::Failed),
+            (LifecycleReading::Ready { identity: "env".into() }, VesselPhase::Ready),
+            (LifecycleReading::Lost { reason: None }, VesselPhase::Lost),
+            (LifecycleReading::Released, VesselPhase::Released),
+            (LifecycleReading::Failed { reason: "boom".into() }, VesselPhase::Failed),
+            (LifecycleReading::GaveUp { cause: "host gone".into() }, VesselPhase::Failed),
         ] {
-            let mut next = exited.clone();
-            next.name = "terminal-c-work#2-coder#3".into();
-            next.reading = reading;
-            let terminals = [lost.clone(), next];
-            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &terminals, feeders: &[], checkouts: &[] };
-            let status = ready.read_view("flotilla", joins).status.expect("status");
-            assert_eq!(status.phase, phase);
-            assert_eq!(status.terminal_session_refs, vec!["terminal-c-work#2-coder".to_owned()]);
-        }
-    }
-
-    fn feeder(launch: u64, reading: LifecycleReading) -> FeederRecord {
-        FeederRecord {
-            name: format!("feeder-c-work#2-coder#{launch}"),
-            home: "kiwi".into(),
-            environment: "env-c-work-2".into(),
-            vessel: "c-work#2".into(),
-            cwd: "/work".into(),
-            agent_session: None,
-            agent: None,
-            harness: "dummy".into(),
-            model: None,
-            shape: "feeder".into(),
-            brief: crate::TerminalBrief { path: "BRIEF.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() },
-            reading,
-        }
-    }
-
-    // Behaviour (#4622): a ready vessel whose wanted feeder seat was lost with its server reads
-    // Interrupted until its relaunch runs. A launch that exited on its own or was released is not
-    // relaunched, so it interrupts nothing, even after an earlier loss.
-    #[test]
-    fn a_feeder_lost_with_its_server_interrupts_until_its_relaunch_runs() {
-        use crate::feeder_records::{FEEDER_EXITED, SERVER_EXITED};
-        let ready = record("kiwi", LifecycleReading::Ready { identity: "env-c-work-2".into() });
-        let convoy = convoy(WorkPhase::Running, Some(CrewWorkPhase::Working));
-        let lost = feeder(1, LifecycleReading::Lost { reason: Some(SERVER_EXITED.into()) });
-        let cases = [
-            (vec![lost.clone()], VesselPhase::Interrupted),
-            (vec![lost.clone(), feeder(2, LifecycleReading::InProgress)], VesselPhase::Interrupted),
-            (vec![lost.clone(), feeder(2, LifecycleReading::Ready { identity: "f-2".into() })], VesselPhase::Ready),
-            (vec![lost.clone(), feeder(2, LifecycleReading::Lost { reason: Some(FEEDER_EXITED.into()) })], VesselPhase::Ready),
-            (vec![lost, feeder(2, LifecycleReading::Released)], VesselPhase::Ready),
-        ];
-        for (feeders, phase) in cases {
-            let joins = VesselJoins { convoy: Some(&convoy), environment: None, terminals: &[], feeders: &feeders, checkouts: &[] };
-            let status = ready.read_view("flotilla", joins).status.expect("status");
-            assert_eq!(status.phase, phase, "{:?}", feeders.last().map(|feeder| &feeder.reading));
-            assert_eq!(status.interrupted_roles.contains("coder"), phase == VesselPhase::Interrupted);
+            assert_eq!(record("kiwi", reading.clone()).phase(), phase, "{reading:?}");
         }
     }
 

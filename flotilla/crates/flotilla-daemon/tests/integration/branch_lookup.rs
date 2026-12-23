@@ -4,9 +4,9 @@
 
 use std::time::Duration;
 
+use crate::text;
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{CrewMix, DUMMY_FULFILMENT_KIND};
-use flotilla_resources::{ResourceObject, Vessel, VesselPhase};
 
 /// How long the dummy forge takes to look a branch up: longer than the checkout's backoffs reach
 /// in that time, within the harness's wait.
@@ -36,11 +36,9 @@ async fn a_checkout_waiting_on_its_branch_lookup_says_so_until_it_is_answered() 
     // and what that waits on.
     let checkout = waiting["launch_of"].as_str().expect("its checkout").to_owned();
     daemon
-        .wait("the vessel says which checkout it waits on", |vessel: &ResourceObject<Vessel>| {
-            vessel.status.as_ref().is_some_and(|status| {
-                status.phase == VesselPhase::Provisioning
-                    && status.message.as_deref().is_some_and(|message| message.contains(&checkout) && message.contains("forge observer"))
-            })
+        .wait_row("the vessel says which checkout it waits on", "vessels", "", |vessel| {
+            let message = text(vessel, "message");
+            text(vessel, "status.phase") == "Provisioning" && message.contains(&checkout) && message.contains("forge observer")
         })
         .await;
 

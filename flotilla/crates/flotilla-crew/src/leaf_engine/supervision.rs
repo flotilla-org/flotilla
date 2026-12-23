@@ -122,11 +122,10 @@ pub(super) fn resolve_target(
         // A person is told through an attention, not sent a supervisor's turn.
         target if super::stalls::named_person(target).is_some() => None,
         SupervisionTarget::Address { address } => receivers.resolve(address).map_err(|error| error.to_string())?.map(|holder| {
-            let labels = &holder.object.metadata.labels;
             (
-                labels.get(flotilla_resources::CONVOY_LABEL).cloned().unwrap_or_else(|| convoy.metadata.name.clone()),
-                labels.get(flotilla_resources::VESSEL_LABEL).cloned().unwrap_or_default(),
-                labels.get(flotilla_resources::ROLE_LABEL).cloned().unwrap_or_else(|| holder.object.spec.role.clone()),
+                holder.convoy().map_or_else(|| convoy.metadata.name.clone(), str::to_owned),
+                holder.work().unwrap_or_default().to_owned(),
+                holder.role().to_owned(),
                 StallRung::Governor,
             )
         }),
@@ -194,11 +193,10 @@ pub fn supervises(
             }
             SupervisionTarget::Address { address } if !address.starts_with("principal:") => {
                 receivers.resolve(&address).map_err(|error| error.to_string())?.and_then(|holder| {
-                    let labels = &holder.object.metadata.labels;
                     Some(StallSupervisor {
-                        convoy: labels.get(flotilla_resources::CONVOY_LABEL)?.clone(),
-                        vessel: labels.get(flotilla_resources::VESSEL_LABEL)?.clone(),
-                        role: labels.get(flotilla_resources::ROLE_LABEL).cloned().unwrap_or_else(|| holder.object.spec.role.clone()),
+                        convoy: holder.convoy()?.to_owned(),
+                        vessel: holder.work()?.to_owned(),
+                        role: holder.role().to_owned(),
                     })
                 })
             }

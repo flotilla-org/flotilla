@@ -14,10 +14,12 @@ use flotilla_protocol::{agent_choice::fed_shape, LifecycleReading};
 use flotilla_resources::{
     address::artifact_slot_record_name,
     feeder_records::{FeederLaunchRequest, FeederRecord},
+    terminal_reads::TerminalState,
     terminal_records::{launched, TerminalLaunchRequest, TerminalLaunchSource, TerminalRecord},
+    terminal_session_name,
     vessel_planning::{Held, HeldKind},
-    CrewSource, CrewWorkPhase, ResourceError, ResourceObject, TerminalBrief, TerminalSessionIdentity, TerminalSessionPhase, Vessel,
-    WorkPhase, BRIEF_ARTIFACTS_ANNOTATION,
+    vessel_reads::VesselRead,
+    CrewSource, CrewWorkPhase, ResourceError, TerminalBrief, WorkPhase, BRIEF_ARTIFACTS_ANNOTATION,
 };
 
 use super::{legible_waiting_for, Seating, VesselPlanning};
@@ -49,20 +51,14 @@ impl VesselPlanning {
     /// Seats `obj`'s crews with `seating`: what the first crew not yet running waits for, starting
     /// its session when `act`, else only reading what it would do. When `act`, each session it
     /// found or started is added to `held`.
-    pub(super) async fn seat(
-        &self,
-        obj: &ResourceObject<Vessel>,
-        seating: &Seating,
-        act: bool,
-        held: &mut Vec<Held>,
-    ) -> Result<Seated, ResourceError> {
-        let (convoy, requirement, vessel_index) = (&seating.convoy, &seating.requirement, seating.vessel_index);
+    pub(super) async fn seat(&self, obj: &VesselRead, seating: &Seating, act: bool, held: &mut Vec<Held>) -> Result<Seated, ResourceError> {
+        let (convoy, requirement) = (&seating.convoy, &seating.requirement);
         let starts_active = |index: usize, process: &flotilla_resources::CrewSpec| {
             requirement.starts_eagerly(index)
                 || convoy
                     .status
                     .as_ref()
-                    .and_then(|status| status.crew_work.get(&obj.spec.vessel_name))
+                    .and_then(|status| status.crew_work.get(obj.work()))
                     .and_then(|crew| crew.get(&process.role))
                     .is_some_and(|work| matches!(work.phase, CrewWorkPhase::Working | CrewWorkPhase::Interrupted))
         };
@@ -74,36 +70,23 @@ impl VesselPlanning {
                     None => continue,
                 }
             }
-            let identity = TerminalSessionIdentity::builder()
-                .vessel_ref(obj.metadata.name.clone())
-                .convoy(obj.spec.convoy_ref.clone())
-                .vessel(obj.spec.vessel_name.clone())
-                .role(process.role.clone())
-                .vessel_index(vessel_index)
-                .crew_index(crew_index)
-                .labels(process.labels.clone())
-                .build();
-            let terminal_name = identity.name();
-            match self.terminal_session(&terminal_name) {
-                Ok((record, existing)) => {
+            let terminal_name = terminal_session_name(&obj.launch.name, &process.role);
+            match self.terminals()?.get(&terminal_name, None).map_err(ResourceError::other)? {
+                Some(record) => {
                     if act {
                         held.push(held_terminal(&record));
                     }
-                    let phase = existing.status.as_ref().map(|status| status.phase);
-                    if phase == Some(TerminalSessionPhase::Failed) {
-                        let message = existing
-                            .status
-                            .as_ref()
-                            .and_then(|status| status.message.clone())
-                            .unwrap_or_else(|| format!("terminal session {terminal_name} stopped"));
-                        return Ok(Seated::Failed(message));
+                    let state = record.state();
+                    let stopped = || record.not_running().unwrap_or_else(|| format!("terminal session {terminal_name} stopped"));
+                    if state == TerminalState::Failed {
+                        return Ok(Seated::Failed(stopped()));
                     }
                     // A crew agent that exited or whose launch its pool lost interrupts its work:
                     // its next launch waits for the convoy to record that interruption.
                     let agent = matches!(process.source, CrewSource::Agent { .. });
-                    if phase == Some(TerminalSessionPhase::Stopped) || (agent && phase == Some(TerminalSessionPhase::Lost)) {
+                    if state == TerminalState::Stopped || (agent && state == TerminalState::Lost) {
                         if agent {
-                            let (active, work_phase) = wanted_running(seating, &obj.spec.vessel_name, &process.role, should_start);
+                            let (active, work_phase) = wanted_running(seating, obj.work(), &process.role, should_start);
                             if !active {
                                 continue;
                             }
@@ -113,37 +96,32 @@ impl VesselPlanning {
                             }
                             return Ok(Seated::Waiting(format!("crew {}'s terminal session {terminal_name} to relaunch", process.role)));
                         }
-                        let message = existing
-                            .status
-                            .as_ref()
-                            .and_then(|status| status.message.clone())
-                            .unwrap_or_else(|| format!("terminal session {terminal_name} stopped"));
-                        return Ok(Seated::Failed(message));
+                        return Ok(Seated::Failed(stopped()));
                     }
                     // A tool's launch its pool lost is never revived: the next launch replaces it.
-                    if phase == Some(TerminalSessionPhase::Lost) {
+                    if state == TerminalState::Lost {
                         if act {
                             self.terminals()?.renew(&terminal_name).map_err(ResourceError::other)?;
                         }
                         return Ok(seating.waiting(format!("terminal session {terminal_name} to relaunch")));
                     }
-                    if phase == Some(TerminalSessionPhase::Starting) || (should_start && phase != Some(TerminalSessionPhase::Running)) {
+                    if state == TerminalState::Starting || (should_start && state != TerminalState::Running) {
                         return Ok(seating.waiting(format!("terminal session {terminal_name} to become running")));
                     }
                 }
-                Err(ResourceError::NotFound { .. }) => {
+                None => {
                     if !should_start {
                         continue;
                     }
                     // #3907: a requester whose binding was revoked waits with the
                     // reason; only a rebind or a new authorization starts it again.
-                    if let Some(reason) = self.account_wait(&obj.spec.convoy_ref, process).await? {
+                    if let Some(reason) = self.account_wait(&obj.launch.convoy, process).await? {
                         return Ok(seating.waiting(reason));
                     }
                     let source = match &process.source {
                         CrewSource::Tool { command } => TerminalLaunchSource::Tool { command: command.clone() },
                         CrewSource::Agent { selector, prompt, brief_template } => {
-                            let members = crew_members(seating, &obj.spec.vessel_name, &starts_active);
+                            let members = crew_members(seating, obj.work(), &starts_active);
                             let mut brief = match self
                                 .agent_brief(obj, seating, &process.role, prompt.as_deref(), brief_template.as_deref(), &members)
                                 .await?
@@ -169,7 +147,7 @@ impl VesselPlanning {
                         .request(TerminalLaunchRequest {
                             session: terminal_name.clone(),
                             environment: seating.environment.clone(),
-                            vessel: Some(obj.metadata.name.clone()),
+                            vessel: Some(obj.launch.name.clone()),
                             role: process.role.clone(),
                             pool: seating.pool.clone(),
                             cwd: seating.terminal_cwd.clone(),
@@ -183,7 +161,6 @@ impl VesselPlanning {
                     }
                     return Ok(seating.waiting(format!("terminal session {terminal_name} to become running")));
                 }
-                Err(err) => return Err(err),
             }
         }
 
@@ -196,7 +173,7 @@ impl VesselPlanning {
     #[allow(clippy::too_many_arguments)]
     async fn seat_feeder(
         &self,
-        obj: &ResourceObject<Vessel>,
+        obj: &VesselRead,
         seating: &Seating,
         act: bool,
         held: &mut Vec<Held>,
@@ -205,7 +182,7 @@ impl VesselPlanning {
         should_start: bool,
         starts_active: &(dyn Fn(usize, &flotilla_resources::CrewSpec) -> bool + Sync),
     ) -> Result<Option<Seated>, ResourceError> {
-        let name = feeder_name(&obj.metadata.name, &process.role);
+        let name = feeder_name(&obj.launch.name, &process.role);
         let record = self.feeders()?.get(&name).map_err(ResourceError::other)?;
         if let Some(record) = &record {
             if act {
@@ -222,7 +199,7 @@ impl VesselPlanning {
                 // still wanted running; the convoy reads it Interrupted until that launch runs.
                 // One that exited or was released stays so.
                 LifecycleReading::Lost { .. } if record.lost_with_its_server() => {
-                    if !wanted_running(seating, &obj.spec.vessel_name, &process.role, should_start).0 {
+                    if !wanted_running(seating, obj.work(), &process.role, should_start).0 {
                         return Ok(None);
                     }
                 }
@@ -231,11 +208,11 @@ impl VesselPlanning {
         } else if !should_start {
             return Ok(None);
         }
-        if let Some(reason) = self.account_wait(&obj.spec.convoy_ref, process).await? {
+        if let Some(reason) = self.account_wait(&obj.launch.convoy, process).await? {
             return Ok(Some(seating.waiting(reason)));
         }
         let CrewSource::Agent { prompt, brief_template, .. } = &process.source else { unreachable!("only an agent is fed") };
-        let members = crew_members(seating, &obj.spec.vessel_name, starts_active);
+        let members = crew_members(seating, obj.work(), starts_active);
         let mut brief = match self.agent_brief(obj, seating, &process.role, prompt.as_deref(), brief_template.as_deref(), &members).await? {
             Ok(brief) => brief,
             Err(seated) => return Ok(Some(seated)),
@@ -249,7 +226,7 @@ impl VesselPlanning {
             .request(FeederLaunchRequest {
                 process: name.clone(),
                 environment: seating.environment.clone(),
-                vessel: obj.metadata.name.clone(),
+                vessel: obj.launch.name.clone(),
                 role: process.role.clone(),
                 cwd: seating.terminal_cwd.clone(),
                 harness: choice.harness.clone(),
@@ -270,7 +247,7 @@ impl VesselPlanning {
     /// rendered here. `Err` is what seating it waits for or why it cannot be seated.
     async fn agent_brief(
         &self,
-        obj: &ResourceObject<Vessel>,
+        obj: &VesselRead,
         seating: &Seating,
         role: &str,
         prompt: Option<&str>,
@@ -280,8 +257,8 @@ impl VesselPlanning {
         let (convoy, requirement) = (&seating.convoy, &seating.requirement);
         let context = flotilla_resources::TerminalCrewContext {
             namespace: self.namespace.clone(),
-            convoy: obj.spec.convoy_ref.clone(),
-            vessel_ref: obj.metadata.name.clone(),
+            convoy: obj.launch.convoy.clone(),
+            vessel_ref: obj.launch.name.clone(),
         };
         let mut render_options = self.brief_templates.render_options_with_fork_stance(
             brief_template,
@@ -310,13 +287,12 @@ impl VesselPlanning {
                 copies: Vec::new(),
             }
         } else {
-            let address =
-                flotilla_resources::crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, &obj.spec.vessel_name, role);
+            let address = flotilla_resources::crew_role_address(&convoy.spec.project_ref, &convoy.metadata.name, obj.work(), role);
             let book = flotilla_messaging::crew_address_book(&self.reads.receivers, &self.reads.cascade, &self.namespace, &address).await?;
             let brief = SeatBrief {
                 convoy,
                 context: &context,
-                vessel: &obj.spec.vessel_name,
+                vessel: obj.work(),
                 role,
                 prompt,
                 members,

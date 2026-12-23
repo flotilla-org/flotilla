@@ -67,11 +67,9 @@ pub fn run(
                     .durable_convoys(Box::new(reads.of::<Convoy>()?.view(namespace)))
                     .durable_convoy_ensures(Box::new(reads.of::<flotilla_resources::ConvoyEnsure>()?.view(namespace)))
                     .durable_fulfilment_kinds(Box::new(reads.of::<flotilla_resources::FulfilmentKind>()?.view(namespace)))
-                    .durable_sessions(Box::new(reads.of::<flotilla_resources::TerminalSession>()?.view(namespace)))
                     .durable_projects(Box::new(reads.of::<Project>()?.view(namespace)))
                     .durable_fleet_designation(Box::new(reads.of::<flotilla_resources::FleetDesignation>()?.view(namespace)))
                     .durable_repositories(Box::new(reads.of::<Repository>()?.view(namespace)))
-                    .durable_vessels(Box::new(reads.of::<flotilla_resources::Vessel>()?.view(namespace)))
                     .durable_hosts(Box::new(reads.of::<flotilla_resources::Host>()?.view(namespace)))
                     // Clone has no replication contract; remote failures arrive through Checkout status.
                     .build(),

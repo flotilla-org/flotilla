@@ -10,7 +10,10 @@
 use chrono::{DateTime, Utc};
 use flotilla_protocol::{AgentActivity, AgentSessionReading, CrewAttention};
 
-use crate::{ScreenObstruction, TerminalSessionPhase, TerminalSessionStatus};
+use crate::{
+    terminal_reads::{TerminalRead, TerminalState},
+    ScreenObstruction,
+};
 
 /// The cause an activity read from the agent's screen records. A hook records its native event
 /// name instead.
@@ -293,22 +296,22 @@ pub enum AgentSessionChange {
 /// shows that needs an operator, then what the agent's AgentSession says it is doing. A session
 /// whose launch failed needs a person, for the reason [`crew_attention_reason`] gives (#5169); any
 /// other that is not running, or has no AgentSession yet, has none.
-pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&AgentActivityView>) -> Option<CrewAttention> {
-    let status = status?;
-    match status.phase {
-        TerminalSessionPhase::Running => {}
-        TerminalSessionPhase::Failed => return Some(CrewAttention::NeedsInput),
+pub fn crew_attention(session: &TerminalRead, agent: Option<&AgentActivityView>) -> Option<CrewAttention> {
+    match session.state() {
+        TerminalState::Running => {}
+        TerminalState::Failed => return Some(CrewAttention::NeedsInput),
         _ => return None,
     }
-    if status.delivery_unconfirmed_since.is_some() {
+    let observed = &session.observation;
+    if observed.delivery_unconfirmed_since.is_some() {
         return Some(CrewAttention::DeliveryUnconfirmed);
     }
     // #4795: a terminal that keeps refusing every turn offered it needs a person to clear its
     // screen, as an input prompt does.
-    if status.delivery_refusals.as_ref().is_some_and(crate::DeliveryRefusals::need_attention) {
+    if observed.delivery_refusals.as_ref().is_some_and(crate::DeliveryRefusals::need_attention) {
         return Some(CrewAttention::NeedsInput);
     }
-    match status.idle_obstruction() {
+    match observed.idle_obstruction() {
         Some(ScreenObstruction::ComposerText { .. }) => return Some(CrewAttention::IdleComposerText),
         Some(ScreenObstruction::ScrolledBack) => return Some(CrewAttention::IdleScrolledBack),
         Some(ScreenObstruction::HookReview) | None => {}
@@ -328,25 +331,26 @@ pub fn crew_attention(status: Option<&TerminalSessionStatus>, agent: Option<&Age
 }
 
 /// Why [`crew_attention`] says a person is needed, where the session itself says why: its launch
-/// failed, or its terminal keeps refusing the turns offered it (#5167). `session` is the name its
-/// recovery commands use when the pool gave it none.
-pub fn crew_attention_reason(status: Option<&TerminalSessionStatus>, session: &str) -> Option<String> {
-    let status = status?;
-    match status.phase {
-        TerminalSessionPhase::Failed => status.message.clone(),
-        TerminalSessionPhase::Running if status.delivery_unconfirmed_since.is_some() => status.message.clone(),
-        TerminalSessionPhase::Running => status.refusals_needing_attention(session),
+/// failed, or its terminal keeps refusing the turns offered it (#5167).
+pub fn crew_attention_reason(session: &TerminalRead) -> Option<String> {
+    match session.state() {
+        TerminalState::Failed => session.launch.not_running(),
+        TerminalState::Running if session.observation.delivery_unconfirmed_since.is_some() => {
+            session.observation.delivery_unconfirmable.clone()
+        }
+        TerminalState::Running => session.refusals_needing_attention(),
         _ => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, CrewAttention};
+    use flotilla_protocol::{AgentActivity, AgentSessionEnd, AgentSessionReading, CrewAttention, LifecycleReading};
 
     use super::{crew_attention, home_current, AgentActivityView, HOME_HEARD_WITHIN};
     use crate::{
-        ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState, TerminalSessionPhase, TerminalSessionStatus,
+        terminal_reads::{sample, TerminalRead},
+        ScreenObstruction, TerminalAttention, TerminalAttentionSource, TerminalAttentionState,
     };
 
     fn agent(activity: AgentActivity, current: bool) -> AgentActivityView {
@@ -366,8 +370,8 @@ mod tests {
         }
     }
 
-    fn running() -> TerminalSessionStatus {
-        TerminalSessionStatus { phase: TerminalSessionPhase::Running, ..Default::default() }
+    fn running() -> TerminalRead {
+        sample(LifecycleReading::Ready { identity: "pool-1".into() })
     }
 
     // The age of a reading is not its freshness: an hour-old Working is current while its home
@@ -377,8 +381,8 @@ mod tests {
         let now = crate::clock::fixed();
         let mut old = agent(AgentActivity::Working, true);
         old.reading.activity_since = Some(now - chrono::Duration::hours(1));
-        assert_eq!(crew_attention(Some(&running()), Some(&old)), Some(CrewAttention::Working));
-        assert_eq!(crew_attention(Some(&running()), Some(&agent(AgentActivity::Working, false))), Some(CrewAttention::Unobservable));
+        assert_eq!(crew_attention(&running(), Some(&old)), Some(CrewAttention::Working));
+        assert_eq!(crew_attention(&running(), Some(&agent(AgentActivity::Working, false))), Some(CrewAttention::Unobservable));
         assert!(home_current(Some(now - HOME_HEARD_WITHIN + chrono::Duration::seconds(1)), now));
         assert!(!home_current(Some(now - HOME_HEARD_WITHIN), now));
         assert!(!home_current(None, now));
@@ -392,7 +396,7 @@ mod tests {
             (AgentActivity::Idle, CrewAttention::Idle),
             (AgentActivity::Interrupted, CrewAttention::Idle),
         ] {
-            assert_eq!(crew_attention(Some(&running()), Some(&agent(activity, true))), Some(attention), "{activity:?}");
+            assert_eq!(crew_attention(&running(), Some(&agent(activity, true))), Some(attention), "{activity:?}");
         }
     }
 
@@ -401,24 +405,24 @@ mod tests {
     #[test]
     fn holds_and_obstructions_come_first_and_absence_is_none() {
         let working = agent(AgentActivity::Working, true);
-        let mut status = running();
-        status.delivery_unconfirmed_since = Some(crate::clock::fixed());
-        assert_eq!(crew_attention(Some(&status), Some(&working)), Some(CrewAttention::DeliveryUnconfirmed));
+        let mut session = running();
+        session.observation.delivery_unconfirmed_since = Some(crate::clock::fixed());
+        assert_eq!(crew_attention(&session, Some(&working)), Some(CrewAttention::DeliveryUnconfirmed));
 
-        let mut status = running();
-        status.attention = Some(TerminalAttention {
+        let mut session = running();
+        session.observation.attention = Some(TerminalAttention {
             state: TerminalAttentionState::Unobservable,
             as_of: crate::clock::fixed(),
             source: TerminalAttentionSource::Screen,
         });
-        status.screen_obstruction = Some(ScreenObstruction::ComposerText { reply: None, chars: 3 });
-        assert_eq!(crew_attention(Some(&status), Some(&working)), Some(CrewAttention::IdleComposerText));
+        session.observation.screen_obstruction = Some(ScreenObstruction::ComposerText { reply: None, chars: 3 });
+        assert_eq!(crew_attention(&session, Some(&working)), Some(CrewAttention::IdleComposerText));
 
-        assert_eq!(crew_attention(Some(&running()), None), None);
+        assert_eq!(crew_attention(&running(), None), None);
         let mut ended = working.clone();
         ended.reading.ended = Some(AgentSessionEnd::Lost);
-        assert_eq!(crew_attention(Some(&running()), Some(&ended)), None);
-        let stopped = TerminalSessionStatus { phase: TerminalSessionPhase::Stopped, ..Default::default() };
-        assert_eq!(crew_attention(Some(&stopped), Some(&working)), None);
+        assert_eq!(crew_attention(&running(), Some(&ended)), None);
+        let stopped = sample(LifecycleReading::Released);
+        assert_eq!(crew_attention(&stopped, Some(&working)), None);
     }
 }

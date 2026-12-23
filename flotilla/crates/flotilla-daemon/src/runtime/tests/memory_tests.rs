@@ -155,12 +155,11 @@ async fn memory_incident_survives_backing_loss_and_is_visible_in_explain() {
     // The Vessel controller, the launch's single writer, adopts it and ends it Lost with the
     // backing's cause and where the work is.
     let planning = flotilla_crew::reconcilers::vessel::VesselPlanningReads {
-        vessels: surface.keyed(),
         convoys: surface.keyed(),
         repositories: surface.keyed(),
         kinds: surface.keyed(),
         artifacts: surface.keyed(),
-        receivers: crate::kind_reads::receiver_catalog(&surface),
+        receivers: crate::kind_reads::receiver_catalog(&surface, daemon.lifecycle_reads()),
         cascade: crate::kind_reads::cascade_catalog(&surface),
     };
     let _running = flotilla_orchestration_testkit::run_vessels(

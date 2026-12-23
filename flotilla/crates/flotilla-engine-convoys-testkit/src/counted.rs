@@ -93,7 +93,7 @@ pub(crate) struct WithConvoys {
 }
 
 impl WithConvoys {
-    pub(crate) fn new(reads: Arc<dyn LifecycleReads>, records: EngineConvoyRecords, meter: Arc<Meter>) -> Self {
+    pub(crate) fn new(reads: Arc<dyn LifecycleReads>, records: Arc<EngineConvoyRecords>, meter: Arc<Meter>) -> Self {
         Self {
             vessels: CountedVessels { reads: Arc::clone(&reads), meter: Arc::clone(&meter) },
             convoys: CountedConvoys { records, meter: Arc::clone(&meter) },
@@ -235,7 +235,7 @@ impl VesselRecords for CountedVessels {
 }
 
 struct CountedConvoys {
-    records: EngineConvoyRecords,
+    records: Arc<EngineConvoyRecords>,
     meter: Arc<Meter>,
 }
 
@@ -379,6 +379,10 @@ impl EnvironmentRecords for CountedEnvironments {
 
     fn observations(&self) -> &EnvironmentObservations {
         self.port().observations()
+    }
+
+    fn record_power(&self, name: &str, power: &flotilla_resources::VesselPower) -> Result<(), String> {
+        self.port().record_power(name, power)
     }
 }
 

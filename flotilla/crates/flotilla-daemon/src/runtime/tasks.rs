@@ -28,9 +28,10 @@ use flotilla_discovery::registry::{command_provider_registry, ProviderRegistry};
 use flotilla_environment::environment::EnvironmentInput;
 use flotilla_read_surface::ResourceReads;
 use flotilla_resources::{
-    attentions::Attentions, Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host,
-    HostStatusPatch, ModelProbeState, Project, Repository, Resource, ResourceError, RetryBackoff, TerminalSession, Vessel,
-    WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
+    attentions::Attentions,
+    crew_changes::{self, CrewChange},
+    Artifact, ConvoyEnsure, CredentialGrant, CredentialSpec, FulfilmentFacts, FulfilmentKind, Host, HostStatusPatch, ModelProbeState,
+    Project, Repository, Resource, ResourceError, RetryBackoff, WorkflowTemplate, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT,
 };
 use flotilla_store::load_metrics::{attributed, caller, inherit};
 use flotilla_vcs::vcs::REMOTE_CHECKOUT_ARCHIVE_SWEEP_TIMEOUT;
@@ -258,12 +259,12 @@ async fn retain(
 ) -> String {
     let mut unwritten = blobs.follow_unwritten();
     // Watched before the listing, so no change between the two is missed.
-    let (artifacts, terminals) = (surface.listed::<Artifact>(), surface.listed::<TerminalSession>());
+    let artifacts = surface.listed::<Artifact>();
     let mut changes = match artifacts.watch(namespace).await {
         Ok(changes) => changes.ready_chunks(64),
         Err(error) => return format!("watch artifacts: {error}"),
     };
-    let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: blobs.as_ref(), namespace };
+    let service = ArtifactService { artifacts: &*artifacts, blobs: blobs.as_ref(), namespace };
     let mut retention = match service.retention(grace).await {
         Ok(retention) => retention,
         Err(error) => return format!("list artifacts: {error}"),
@@ -559,7 +560,7 @@ pub(super) fn spawn_vessel_requests(
 ) -> JoinHandle<()> {
     tokio::spawn(async move {
         // The requester and the Vessel reconciler need distinct health keys, while both remain tied to the resource they manage.
-        supervise_controller(Vessel::API_PATHS.plural, supervision, runtime_health, move || {
+        supervise_controller("vessels", supervision, runtime_health, move || {
             let (requests, reads, clock, service) = (requests.clone(), Arc::clone(&reads), Arc::clone(&clock), Arc::clone(&service));
             attributed(caller("VesselRequests"), async move {
                 let policy = VesselRequestsPolicy::new(requests, reads).map_err(ResourceError::other)?;
@@ -576,6 +577,7 @@ pub(super) fn spawn_vessel_requests(
 
 pub(super) fn spawn_sleep_inhibitor_task(
     surface: ResourceReads,
+    lifecycles: Arc<dyn LifecycleReads>,
     namespace: String,
     host_id: String,
     supervision: ControllerSupervision,
@@ -585,7 +587,7 @@ pub(super) fn spawn_sleep_inhibitor_task(
         supervise_controller("sleep_inhibitor", supervision, runtime_health, move || {
             let reads = sleep_inhibitor::SleepInhibitorReads {
                 convoys: surface.listed(),
-                vessels: surface.listed(),
+                lifecycles: Arc::clone(&lifecycles),
                 hosts: surface.keyed(),
                 namespace: namespace.clone(),
             };
@@ -678,7 +680,7 @@ impl LocalFulfilmentProbe {
             }
         };
         match observe_fulfilment_facts(
-            &FulfilmentReads::of(&daemon.resource_reads()),
+            &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
             namespace,
             &profile.host_id,
             &profile.available_pools,
@@ -772,7 +774,7 @@ pub(super) fn spawn_ssh_fulfilment_probe_task(daemon: Arc<InProcessDaemon>, name
                 }
             };
             match observe_fulfilment_facts(
-                &FulfilmentReads::of(&daemon.resource_reads()),
+                &FulfilmentReads::of(&daemon.resource_reads(), daemon.lifecycle_reads()),
                 &namespace,
                 &ssh.provisioning.host_id,
                 &ssh.provisioning.available_pools,
@@ -933,7 +935,6 @@ pub(super) fn spawn_host_description_projection_task(daemon: Arc<InProcessDaemon
 /// Readiness resolves after both watches subscribe and the startup scan completes.
 #[doc(hidden)]
 pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespace: String) -> (JoinHandle<()>, oneshot::Receiver<()>) {
-    let sessions = daemon.resource_reads().keyed::<TerminalSession>();
     let message_path = daemon.crew_message_path();
     let reads = daemon.lifecycle_reads();
     spawn_pending_supervisor_turn_task_with_watches(daemon, namespace, async move {
@@ -945,7 +946,10 @@ pub fn spawn_pending_supervisor_turn_task(daemon: Arc<InProcessDaemon>, namespac
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => None,
             }
         });
-        let sessions = sessions.changes().await?;
+        let sessions = crew_changes::changes(Arc::clone(&reads))
+            .filter(|change| std::future::ready(matches!(change, CrewChange::Session { .. } | CrewChange::Every)))
+            .map(|_| ())
+            .boxed();
         // The Message path's commits, which list no message to hear one.
         let messages = message_path.changes()?.map(|_| ());
         Ok((futures::stream::select(notes, messages).boxed(), sessions))

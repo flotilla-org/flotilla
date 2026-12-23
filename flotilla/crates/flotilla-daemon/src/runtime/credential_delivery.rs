@@ -40,16 +40,20 @@ use flotilla_crew::crew_capabilities::CardScope;
 use flotilla_resources::{
     account_access::AccountChange,
     is_prepared_snapshot,
+    lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
+    terminal_reads::{self, TerminalState},
+    terminal_records::launched,
     vessel_records::{environment_vessels, EnvironmentVessel, EnvironmentVessels, VesselWithoutConvoy},
     CredentialGrant, CredentialGrantSpec, CredentialSpec, FulfilmentGrant, FulfilmentKind, Project, ReadWatchEvent, Repository,
-    RepositoryKey, RepositoryTrust, ResourceError, ResourceProvenance, TerminalSession, TerminalSessionPhase, PLACEMENT_SNAPSHOT_KIND,
+    RepositoryKey, RepositoryTrust, ResourceError, PLACEMENT_SNAPSHOT_KIND,
 };
 use flotilla_store::{
     kind_ports::KindListed,
     load_metrics::{attributed, inherit, ControllerLoadMetrics},
 };
 use futures::{stream, StreamExt};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 use tracing::{debug, info, info_span, warn, Instrument};
 
@@ -255,7 +259,7 @@ impl CredentialDelivery {
         let mut sources = tokio::task::JoinSet::new();
         let reads = self.state.daemon.resource_reads();
         // Each source's reads count for delivery.
-        sources.spawn(inherit(watch_sessions(reads.listed(), self.namespace.clone(), Arc::clone(&self.events))));
+        sources.spawn(inherit(watch_sessions(self.state.daemon.lifecycle_reads(), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_environments(Arc::clone(&self.state), Arc::clone(&self.events))));
         sources.spawn(inherit(watch_named::<Project>(
             reads.listed(),
@@ -372,7 +376,7 @@ impl CredentialDelivery {
             }
         }
         if rotated || due(self.login_retry_at) {
-            self.login_retry_at = match redeliver_central_logins(&self.state, &self.namespace, rotated).await {
+            self.login_retry_at = match redeliver_central_logins(&self.state, rotated).await {
                 Ok(next) => next.and_then(|at| at.to_datetime()).map(|at| {
                     let wait = (at - self.state.daemon.clock().now()).to_std().unwrap_or_default();
                     tokio::time::Instant::now() + wait
@@ -414,7 +418,7 @@ impl CredentialDelivery {
         let reads = self.state.daemon.resource_reads();
         match reconcile_credential_refresh_attention_in(
             &*self.state.daemon.attentions(),
-            &*reads.queried::<flotilla_resources::Vessel>(),
+            self.state.daemon.lifecycle_reads().as_ref(),
             &*reads.keyed::<flotilla_resources::Convoy>(),
             &self.namespace,
             &failing,
@@ -796,56 +800,48 @@ async fn sleep_until(deadline: Option<tokio::time::Instant>) {
 }
 
 /// Names the environment of each crew session at this home whose environment or phase changed.
-async fn watch_sessions(sessions: Arc<dyn KindListed<TerminalSession>>, namespace: String, events: Arc<CredentialEvents>) {
-    let mut seen = BTreeMap::<String, (String, Option<TerminalSessionPhase>)>::new();
-    let mut failures = 0_u32;
-    loop {
-        match sessions.watch(&namespace).await {
-            Ok(mut changes) => {
-                // A reopened watch may have missed changes: deliver everything again.
-                events.record(|pending| pending.all = true);
-                while let Some(change) = changes.next().await {
-                    let change = match change {
-                        Ok(change) => change,
-                        Err(error) => {
-                            debug!(%error, "credential delivery session watch failed");
-                            break;
-                        }
-                    };
-                    failures = 0;
-                    // Only this home's sessions are crews whose credentials it delivers.
-                    let (name, now) = match &change {
-                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) | ReadWatchEvent::Deleted(read)
-                            if !matches!(read.provenance, ResourceProvenance::Local) =>
-                        {
-                            continue;
-                        }
-                        ReadWatchEvent::DeletedByName { provenance, .. } if !matches!(provenance, ResourceProvenance::Local) => continue,
-                        ReadWatchEvent::Added(read) | ReadWatchEvent::Modified(read) => (
-                            read.object.metadata.name.clone(),
-                            Some((read.object.spec.env_ref.clone(), read.object.status.as_ref().map(|status| status.phase))),
-                        ),
-                        ReadWatchEvent::Deleted(read) => (read.object.metadata.name.clone(), None),
-                        ReadWatchEvent::DeletedByName { tombstone, .. } => (tombstone.name.clone(), None),
-                    };
-                    let before = match &now {
-                        Some(now) => seen.insert(name, now.clone()),
-                        None => seen.remove(&name),
-                    };
-                    if before != now {
-                        let named: BTreeSet<String> = before.into_iter().chain(now).map(|(environment, _)| environment).collect();
-                        events.record(|pending| pending.environments.extend(named));
-                    }
-                }
-            }
-            Err(error) => debug!(%error, "credential delivery session watch did not open"),
-        }
-        failures = failures.saturating_add(1);
-        if failures > WATCH_RETRY_LIMIT {
-            warn!(failures, "credential delivery stops watching crew sessions; other events still wake it");
+async fn watch_sessions(reads: Arc<dyn LifecycleReads>, events: Arc<CredentialEvents>) {
+    let followed = reads.terminals().map(|terminals| (terminals.changes(), terminals.home().to_owned()));
+    let (mut changes, here) = match followed {
+        Ok(followed) => followed,
+        Err(error) => {
+            warn!(%error, "credential delivery does not follow crew sessions; other events still wake it");
             return;
         }
-        tokio::time::sleep(RETRY_INITIAL.min(Duration::from_secs(u64::from(failures)))).await;
+    };
+    let mut seen = BTreeMap::<String, (String, TerminalState)>::new();
+    events.record(|pending| pending.all = true);
+    loop {
+        let name = match changes.recv().await {
+            // Only this home's sessions are crews whose credentials it delivers.
+            Ok(RecordChange::Changed { home, .. }) if home != here => continue,
+            Ok(RecordChange::Changed { name, .. }) => launched(&name).to_owned(),
+            // Changes went unseen: deliver everything again.
+            Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => {
+                events.record(|pending| pending.all = true);
+                continue;
+            }
+            Err(RecvError::Closed) => {
+                warn!("credential delivery stops following crew sessions; other events still wake it");
+                return;
+            }
+        };
+        let now = match terminal_reads::get(reads.as_ref(), &name) {
+            Ok(session) => session.filter(|session| session.here).map(|session| (session.launch.environment.clone(), session.state())),
+            Err(error) => {
+                debug!(%error, session = %name, "credential delivery could not read a changed session");
+                events.record(|pending| pending.all = true);
+                continue;
+            }
+        };
+        let before = match &now {
+            Some(now) => seen.insert(name, now.clone()),
+            None => seen.remove(&name),
+        };
+        if before != now {
+            let named: BTreeSet<String> = before.into_iter().chain(now).map(|(environment, _)| environment).collect();
+            events.record(|pending| pending.environments.extend(named));
+        }
     }
 }
 

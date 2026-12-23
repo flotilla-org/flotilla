@@ -5,9 +5,9 @@ use std::sync::Arc;
 use flotilla_agent::account_access::AccountDeclarations;
 use flotilla_messaging::ReceiverCatalog;
 use flotilla_resources::{
-    ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights, FleetDesignation, Forge,
-    FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance,
-    TerminalSession, Vessel, WorkflowTemplate,
+    lifecycle_reads::LifecycleReads, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec, CrewDefaults, DispatchWeights,
+    FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Project, ReadResourceObject, Repository, Resource, ResourceError,
+    ResourceObject, ResourceProvenance, WorkflowTemplate,
 };
 use flotilla_store::{
     kind_ports::{KindKeyed, KindListed, KindQueried},
@@ -33,16 +33,17 @@ pub struct AdmissionKinds {
     pub credential_grants: Arc<dyn KindQueried<CredentialGrant>>,
     pub credentials: Arc<dyn KindQueried<CredentialSpec>>,
     pub image_layers: Arc<dyn KindListed<ImageLayer>>,
-    pub terminals: Arc<dyn KindListed<TerminalSession>>,
     pub change_requests: Arc<dyn KindQueried<ChangeRequest>>,
-    pub vessels: Arc<dyn KindListed<Vessel>>,
+    /// The vessels and terminal sessions held.
+    pub crews: Arc<dyn LifecycleReads>,
     /// The fleet's dispatch weights (#4783).
     pub dispatch_weights: Arc<dyn KindListed<DispatchWeights>>,
 }
 
 impl AdmissionKinds {
-    /// What `snapshot` holds of each kind; a kind it does not hold refuses every read.
-    pub fn of_snapshot(snapshot: &ViewSnapshot) -> Self {
+    /// What `snapshot` holds of each kind, and the `crews` held; a kind it does not hold refuses
+    /// every read.
+    pub fn of_snapshot(snapshot: &ViewSnapshot, crews: Arc<dyn LifecycleReads>) -> Self {
         Self {
             projects: snapshot.listed(),
             repositories: snapshot.queried(),
@@ -57,9 +58,8 @@ impl AdmissionKinds {
             credential_grants: snapshot.queried(),
             credentials: snapshot.queried(),
             image_layers: snapshot.listed(),
-            terminals: snapshot.listed(),
             change_requests: snapshot.queried(),
-            vessels: snapshot.listed(),
+            crews,
             dispatch_weights: snapshot.listed(),
         }
     }
@@ -77,7 +77,7 @@ impl AdmissionKinds {
     }
 
     pub fn receiver_catalog(&self) -> ReceiverCatalog {
-        ReceiverCatalog { convoys: Arc::clone(&self.convoys), terminals: Arc::clone(&self.terminals) }
+        ReceiverCatalog { convoys: Arc::clone(&self.convoys), sessions: Arc::clone(&self.crews) }
     }
 
     /// What account access is resolved from, for harnesses that declare `declarations`.
@@ -93,11 +93,7 @@ impl AdmissionKinds {
     }
 
     pub fn occupancy(&self) -> OccupancyReads {
-        OccupancyReads {
-            convoys: Arc::clone(&self.convoys),
-            vessels: Arc::clone(&self.vessels),
-            templates: Arc::clone(&self.workflow_templates),
-        }
+        OccupancyReads { convoys: Arc::clone(&self.convoys), templates: Arc::clone(&self.workflow_templates) }
     }
 }
 

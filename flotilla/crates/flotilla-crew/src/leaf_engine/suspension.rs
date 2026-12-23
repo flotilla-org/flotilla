@@ -11,8 +11,10 @@ use chrono::{DateTime, Utc};
 use flotilla_environment::environment::power::{Activity, ProcessTree};
 use flotilla_protocol::AgentActivity;
 use flotilla_resources::{
-    agent_activity::AgentActivityView, ResourceObject, TerminalSession, TerminalSessionPhase, Vessel, VesselPhase, VesselPower,
-    VesselPowerState, CONVOY_LABEL, VESSEL_LABEL,
+    agent_activity::AgentActivityView,
+    terminal_reads::TerminalRead,
+    vessel_reads::{self, VesselRead},
+    VesselPhase, VesselPower, VesselPowerState,
 };
 
 use super::LeafSubscriptionTable;
@@ -83,32 +85,28 @@ fn sample(activity: &Activity) -> Option<Sample> {
 
 /// A crew seat as the suspension judge reads it.
 pub(super) struct Seat<'a> {
-    pub(super) session: &'a ResourceObject<TerminalSession>,
-    pub(super) vessel: &'a ResourceObject<Vessel>,
+    pub(super) session: &'a TerminalRead,
+    pub(super) vessel: &'a VesselRead,
     pub(super) agent: Option<&'a AgentActivityView>,
     /// A message to the seat is on its way.
     pub(super) message_waiting: bool,
 }
 
 /// The vessel launch of work `work` among a convoy's `vessels` that runs or may run its crew.
-pub(super) fn seat_vessel<'a>(vessels: &'a BTreeMap<String, ResourceObject<Vessel>>, work: &str) -> Option<&'a ResourceObject<Vessel>> {
+pub(super) fn seat_vessel<'a>(vessels: &'a BTreeMap<String, VesselRead>, work: &str) -> Option<&'a VesselRead> {
     vessels
         .values()
-        .filter(|vessel| vessel.metadata.labels.get(VESSEL_LABEL).is_some_and(|label| label == work))
-        .find(|vessel| vessel.status.as_ref().is_some_and(|status| matches!(status.phase, VesselPhase::Ready | VesselPhase::Interrupted)))
-}
-
-fn suspended(vessel: &ResourceObject<Vessel>) -> bool {
-    vessel.status.as_ref().and_then(|status| status.power.as_ref()).is_some_and(|power| power.state == VesselPowerState::Suspended)
+        .filter(|vessel| vessel.work() == work)
+        .find(|vessel| matches!(vessel.phase, VesselPhase::Ready | VesselPhase::Interrupted))
 }
 
 impl LeafSubscriptionTable {
-    async fn suspendable(&self, namespace: &str, vessel: &ResourceObject<Vessel>) -> Option<Suspendable> {
+    async fn suspendable(&self, namespace: &str, vessel: &VesselRead) -> Option<Suspendable> {
         let suspension = self.inner.vessel_suspension.lock().await.clone();
         match suspension.suspendable(namespace, vessel).await {
             Ok(found) => found,
             Err(error) => {
-                tracing::warn!(vessel = %vessel.metadata.name, %error, "whether the vessel can be suspended is unknown");
+                tracing::warn!(vessel = %vessel.name(), %error, "whether the vessel can be suspended is unknown");
                 None
             }
         }
@@ -129,21 +127,21 @@ impl LeafSubscriptionTable {
     /// and suspended once its crew has idled waiting for the kind's grace with nothing running.
     /// The instant it is to be judged again, if one is.
     pub(super) async fn judge_suspension(&self, namespace: &str, now: DateTime<Utc>, seat: Seat<'_>) -> Option<DateTime<Utc>> {
-        if suspended(seat.vessel) {
+        if seat.vessel.is_suspended() {
             if seat.message_waiting {
                 if let Err(error) = self.wake_vessel(namespace, seat.vessel).await {
-                    tracing::warn!(vessel = %seat.vessel.metadata.name, %error, "a message waits on a suspended vessel that did not resume");
+                    tracing::warn!(vessel = %seat.vessel.name(), %error, "a message waits on a suspended vessel that did not resume");
                 }
             }
             return None;
         }
-        if seat.message_waiting || seat.session.status.as_ref().is_none_or(|status| status.phase != TerminalSessionPhase::Running) {
+        if seat.message_waiting || !seat.session.is_running() {
             return None;
         }
         // Between turns: a turn under way, a prompt to answer or an unknown reading never idles.
         let agent = seat.agent.filter(|agent| matches!(agent.live_activity(), Some(AgentActivity::Idle | AgentActivity::Interrupted)))?;
         // A resume restarts the quiet clock: the delivery it was for has yet to be answered.
-        let resumed = seat.vessel.status.as_ref().and_then(|status| status.power.as_ref()).map(|power| power.since);
+        let resumed = seat.vessel.power().map(|power| power.since);
         let quiet_since = agent.quiet_since()?.max(resumed.unwrap_or(DateTime::<Utc>::MIN_UTC));
         let suspendable = self.suspendable(namespace, seat.vessel).await?;
         let due = quiet_since + suspendable.grace;
@@ -154,18 +152,18 @@ impl LeafSubscriptionTable {
         let activity = match suspendable.power.activity().await {
             Ok(activity) => activity,
             Err(error) => {
-                tracing::warn!(vessel = %seat.vessel.metadata.name, %error, "the vessel's process activity is unread; it stays running");
+                tracing::warn!(vessel = %seat.vessel.name(), %error, "the vessel's process activity is unread; it stays running");
                 return Some(now + suspendable.grace);
             }
         };
-        let name = &seat.vessel.metadata.name;
+        let name = seat.vessel.name();
         let previous = self.inner.activity_samples.lock().expect("activity samples").get(name).cloned();
         let judged = idleness(&activity, previous.as_ref(), grace_ms);
         if let Some(sample) = sample(&activity) {
             // The older sample stays until it is a grace behind, so an unknown tree is compared
             // across one.
             if previous.as_ref().is_none_or(|previous| sample.at_ms.saturating_sub(previous.at_ms) >= grace_ms) {
-                self.inner.activity_samples.lock().expect("activity samples").insert(name.clone(), sample);
+                self.inner.activity_samples.lock().expect("activity samples").insert(name.to_owned(), sample);
             }
         }
         if let Idleness::AskAfter(after) = judged {
@@ -186,11 +184,11 @@ impl LeafSubscriptionTable {
 
     /// Resumes `vessel` when it is suspended, answering once its provider has settled and its
     /// agent answers.
-    pub(super) async fn wake_vessel(&self, namespace: &str, vessel: &ResourceObject<Vessel>) -> Result<(), String> {
-        if !suspended(vessel) {
+    pub(super) async fn wake_vessel(&self, namespace: &str, vessel: &VesselRead) -> Result<(), String> {
+        if !vessel.is_suspended() {
             return Ok(());
         }
-        let name = &vessel.metadata.name;
+        let name = vessel.name();
         let suspendable = self
             .suspendable(namespace, vessel)
             .await
@@ -220,15 +218,8 @@ impl LeafSubscriptionTable {
 
     /// Resumes work `work`'s vessel in `convoy` for a delivery, when it is suspended.
     async fn wake_seat(&self, namespace: &str, convoy: &str, work: &str) -> Result<(), String> {
-        let labels = BTreeMap::from([(CONVOY_LABEL.to_owned(), convoy.to_owned()), (VESSEL_LABEL.to_owned(), work.to_owned())]);
-        let vessels = self
-            .inner
-            .reads
-            .vessels
-            .query(namespace, &flotilla_store::StoreQuery::labels(&labels, true, true))
-            .await
-            .map_err(|error| error.to_string())?;
-        let vessels = vessels.into_iter().map(|read| (read.object.metadata.name.clone(), read.object)).collect::<BTreeMap<_, _>>();
+        let vessels = vessel_reads::of_convoy(self.inner.lifecycle_reads.as_ref(), convoy)?;
+        let vessels = vessels.into_iter().map(|vessel| (vessel.name().to_owned(), vessel)).collect::<BTreeMap<_, _>>();
         match seat_vessel(&vessels, work) {
             Some(vessel) => self.wake_vessel(namespace, vessel).await,
             None => Ok(()),

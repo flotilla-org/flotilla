@@ -13,7 +13,7 @@ use flotilla_resources::{
         MATERIALIZED_PROJECT_ANNOTATION, SOURCE_COMMIT_ANNOTATION, SOURCE_ENTRY_PATH_ANNOTATION, SOURCE_REPOSITORY_ANNOTATION,
     },
     dispatch_weights::FLEET_WEIGHTS,
-    Convoy, DispatchWeights, FulfilmentKind, InputDefinition, InputType, Vessel, WorkflowStart, TASK_WORKFLOW,
+    Convoy, DispatchWeights, FulfilmentKind, InputDefinition, InputType, WorkflowStart, TASK_WORKFLOW,
 };
 use serde_json::{json, Value};
 
@@ -212,7 +212,7 @@ async fn a_preview_writes_nothing_and_reads_no_forge() {
     let preview = fleet.preview(params.clone()).await;
     assert!(preview.ready, "{preview:?}");
     assert!(preview.unchecked.iter().any(|unchecked| unchecked.contains("pull request")), "{:?}", preview.unchecked);
-    assert!(fleet.fleet.list::<Convoy>().await.is_empty() && fleet.fleet.list::<Vessel>().await.is_empty());
+    assert!(fleet.fleet.list::<Convoy>().await.is_empty() && fleet.fleet.rows("vessels", "").await.is_empty());
     assert_eq!(format!("{:?}", fleet.fleet.counts()), format!("{before:?}"));
 
     let outcome = fleet.on_project("convoy.start", params).await;

@@ -8,7 +8,7 @@ use flotilla_dummy_fleet::{
     CrewScript,
 };
 use flotilla_protocol::{CommandAction, CommandValue, CrewCommandContext};
-use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject, TerminalSession};
+use flotilla_resources::{Convoy, ConvoyPhase, ResourceObject};
 
 /// Starts convoy `name` of the lone coder's workflow as the operator, titled `title`.
 async fn start_titled(fleet: &TestDaemon, name: &str, title: &str) {
@@ -59,8 +59,8 @@ async fn a_crew_started_convoy_records_its_starter_and_titles_resolve_nearest_fi
         .await
         .metadata
         .name;
-    let session = fleet.wait("the governor's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "governor").await;
-    let crew_id = session.status.expect("status").crew.expect("crew identity").id;
+    let session = crate::crew_terminal(&fleet, &governor, "governor").await;
+    let crew_id = crate::text(&session, "resource.name").to_owned();
 
     let started_by = child.spec.started_by.clone().expect("a convoy a crew started records its starter");
     let address: flotilla_address::Address = started_by.session.parse().expect("the starter's session address");

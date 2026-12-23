@@ -11,8 +11,11 @@ use chrono::Duration;
 use flotilla_agent::brief_artifact::BriefArtifactWriter;
 use flotilla_protocol::CallerCrew;
 use flotilla_resources::{
-    address::artifact_slot_record_name, Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject, TerminalSession,
-    TerminalSessionSource,
+    address::artifact_slot_record_name,
+    lifecycle_reads::LifecycleReads,
+    terminal_reads::{self, TerminalRead},
+    terminal_records::launched,
+    Artifact, ArtifactSpec, InputMeta, ReadWatchEvent, ResourceError, ResourceObject,
 };
 use flotilla_store::kind_ports::KindListed;
 
@@ -218,8 +221,6 @@ impl flotilla_crew::children::ArtifactBodies for BlobArtifactBodies {
 /// The daemon owns both the envelope write and every blob-store operation.
 pub struct ArtifactService<'a> {
     pub artifacts: &'a dyn KindListed<Artifact>,
-    /// Listed: a caller's session is found by its crew id, which no index answers.
-    pub terminals: &'a dyn KindListed<TerminalSession>,
     pub blobs: &'a dyn BlobStore,
     pub namespace: &'a str,
 }
@@ -227,11 +228,12 @@ pub struct ArtifactService<'a> {
 impl ArtifactService<'_> {
     pub async fn put(
         &self,
+        crews: &dyn LifecycleReads,
         caller: &CallerCrew,
         input: ArtifactPutInput,
         retention_days: &BTreeMap<String, u64>,
     ) -> Result<ResourceObject<Artifact>, String> {
-        let (name, spec) = self.prepare_put(caller, input, retention_days).await?;
+        let (name, spec) = self.prepare_put(crews, caller, input, retention_days).await?;
         let written = async {
             let prior = match self.artifacts.get(self.namespace, &name).await {
                 Ok(prior) => Some(prior),
@@ -260,11 +262,12 @@ impl ArtifactService<'_> {
 
     pub async fn prepare_put(
         &self,
+        crews: &dyn LifecycleReads,
         caller: &CallerCrew,
         input: ArtifactPutInput,
         retention_days: &BTreeMap<String, u64>,
     ) -> Result<(String, ArtifactSpec), String> {
-        let producer = self.stamped_role(caller).await?;
+        let producer = self.caller_session(crews, caller)?.launch.role;
         if input.kind.is_empty() || input.subject.is_empty() || input.media_type.is_empty() {
             return Err("artifact kind, subject, and media type must be nonempty".into());
         }
@@ -319,26 +322,22 @@ impl ArtifactService<'_> {
         Ok((name, spec))
     }
 
-    async fn stamped_role(&self, caller: &CallerCrew) -> Result<String, String> {
-        Ok(self.caller_session(caller).await?.spec.role)
-    }
-
-    pub async fn caller_session(&self, caller: &CallerCrew) -> Result<ResourceObject<TerminalSession>, String> {
+    /// The session of the crew calling: its crew id names the launch, which is its session's newest
+    /// here and has started its agent.
+    pub fn caller_session(&self, crews: &dyn LifecycleReads, caller: &CallerCrew) -> Result<TerminalRead, String> {
         if caller.namespace != self.namespace {
             return Err("crew namespace does not match daemon namespace".into());
         }
-        let sessions = self.terminals.local(self.namespace).await.map_err(|error| error.to_string())?;
-        let session = sessions
-            .iter()
-            .find(|session| session.status.as_ref().and_then(|status| status.crew.as_ref()).is_some_and(|crew| crew.id == caller.crew_id))
+        let session = terminal_reads::get(crews, launched(&caller.crew_id))?
+            .filter(|session| session.here && session.launch.name == caller.crew_id && session.launch.agent().is_some())
             .ok_or_else(|| "calling process has no active crew session".to_string())?;
-        if session.spec.role != caller.role
-            || !matches!(&session.spec.source, TerminalSessionSource::Agent { context, .. }
-                if context.convoy == caller.convoy && context.vessel_ref == caller.vessel)
+        if session.role() != caller.role
+            || session.convoy() != Some(caller.convoy.as_str())
+            || session.launch.vessel.as_deref() != Some(caller.vessel.as_str())
         {
             return Err("calling crew identity does not match daemon session".into());
         }
-        Ok(session.clone())
+        Ok(session)
     }
 
     pub async fn list(
@@ -577,9 +576,9 @@ mod tests {
         let agent = AgentLaunch { adapter: "codex".into(), model: None, stance: "trusted".into(), home: None, version: None };
         engine.terminals.ready(&crew, "crew-session", &TerminalLaunchFacts { agent: Some(agent), ..Default::default() });
         let blobs = MemoryBlobStore::default();
+        let reads = home.convoys.reads().as_ref();
         let retention = BTreeMap::from([("review-round".to_string(), 10)]);
-        let terminals = home.reads().listed::<TerminalSession>();
-        let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: &blobs, namespace };
+        let service = ArtifactService { artifacts: &*artifacts, blobs: &blobs, namespace };
         // The crew as its session reads: its convoy is the launch its vessel serves.
         let caller = CallerCrew::builder()
             .namespace(namespace.to_string())
@@ -601,30 +600,37 @@ mod tests {
                 "media type" => invalid.media_type.clear(),
                 _ => {}
             }
-            let error = service.prepare_put(&caller, invalid, &retention).await.expect_err("reject invalid artifact input");
+            let error = service.prepare_put(reads, &caller, invalid, &retention).await.expect_err("reject invalid artifact input");
             assert!(error.contains(expected), "unexpected validation error: {error}");
         }
         // A subject may describe a foreign convoy, commit or review; it never
         // selects artifact ownership or overwrites that convoy's envelope.
-        let foreign_subject = service.put(&caller, input("other-convoy", BTreeMap::new(), b"evidence"), &retention).await.unwrap();
+        let foreign_subject = service.put(reads, &caller, input("other-convoy", BTreeMap::new(), b"evidence"), &retention).await.unwrap();
         assert_eq!(foreign_subject.spec.convoy, convoy);
         assert_eq!(foreign_subject.spec.subject, "other-convoy");
         assert!(service.list(Some("other-convoy"), None, None).await.unwrap().is_empty());
         artifacts.delete(namespace, &foreign_subject.metadata.name).await.unwrap();
         let first = service
-            .put(&caller, input("head-1", BTreeMap::from([("disposition".into(), serde_json::json!("approve"))]), b"one"), &retention)
+            .put(
+                reads,
+                &caller,
+                input("head-1", BTreeMap::from([("disposition".into(), serde_json::json!("approve"))]), b"one"),
+                &retention,
+            )
             .await
             .expect("put first body");
         assert_eq!(first.spec.producer, "coder");
         assert_eq!(service.get(&format!("artifact/{}", first.metadata.name)).await.expect("get address"), b"one");
         assert_eq!(service.get(&first.spec.digest).await.expect("get digest"), b"one");
-        let second = service.put(&caller, input("head-1", BTreeMap::new(), b"two"), &retention).await.expect("replace latest");
+        let second = service.put(reads, &caller, input("head-1", BTreeMap::new(), b"two"), &retention).await.expect("replace latest");
         assert_eq!(second.metadata.name, first.metadata.name);
         assert_eq!(service.list(Some(convoy), Some("review-round"), Some("head-1")).await.expect("list").len(), 1);
         assert_eq!(service.get(&second.metadata.name).await.expect("get latest"), b"two");
         let remote_home = EngineHome::open_in("remote", namespace);
-        let (remote_name, remote_spec) =
-            service.prepare_put(&caller, input("head-2", BTreeMap::new(), b"remote"), &retention).await.expect("prepare remote envelope");
+        let (remote_name, remote_spec) = service
+            .prepare_put(reads, &caller, input("head-2", BTreeMap::new(), b"remote"), &retention)
+            .await
+            .expect("prepare remote envelope");
         remote_home
             .reads()
             .keyed::<Artifact>()
@@ -638,7 +644,7 @@ mod tests {
         );
         let mut spoofed = caller.clone();
         spoofed.role = "reviewer".into();
-        assert!(service.put(&spoofed, input("head-1", BTreeMap::new(), b"spoof"), &retention).await.is_err());
+        assert!(service.put(reads, &spoofed, input("head-1", BTreeMap::new(), b"spoof"), &retention).await.is_err());
 
         let mut expired = second.spec.clone();
         expired.expires_at = flotilla_resources::clock::now() - Duration::days(1);
@@ -672,7 +678,6 @@ mod tests {
         let blobs = TieredBlobStore::new(state.path(), Vec::new());
         let home = EngineReads::open_in("this-home", namespace);
         let artifacts = home.listed::<Artifact>();
-        let terminals = home.listed::<TerminalSession>();
         let spec = |subject: &str, digest: String| {
             ArtifactSpec::builder()
                 .convoy("demo".into())
@@ -696,7 +701,7 @@ mod tests {
             .create(namespace, &InputMeta::builder().name(name("expired")).build(), spec("expired", digest.as_str().to_owned()))
             .await
             .expect("expired artifact");
-        let service = ArtifactService { artifacts: &*artifacts, terminals: &*terminals, blobs: &blobs, namespace };
+        let service = ArtifactService { artifacts: &*artifacts, blobs: &blobs, namespace };
 
         let reaped = reap_expired(&service).await;
         assert!(reaped.referenced().is_empty());

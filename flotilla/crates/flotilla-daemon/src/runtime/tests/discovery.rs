@@ -1,7 +1,6 @@
 use super::*;
 use crate::runtime::discovery::crew_pool_available;
 use crate::testkits::engine::engine;
-use crate::testkits::engine::session_request;
 
 #[cfg(unix)]
 #[tokio::test(start_paused = true)]
@@ -303,75 +302,43 @@ async fn ssh_host_provisions_clone_and_worktree_through_its_runner() {
         let commands = commands.lock().expect("command log");
         assert!(commands.iter().any(|command| command == "git"));
     }
-    // #3804: a tool's identity label selects its vessel for launch, observation
-    // and teardown. Unlabelled or empty identities cannot use the host pool.
+    // #3804: a tool's launch names its vessel, which selects it for launch, observation and
+    // teardown. A launch held for no vessel cannot use the host pool, whatever it runs.
     let terminal = TerminalControllerRuntime { state: Arc::clone(&state) };
-    let sessions = daemon.resource_reads().listed::<TerminalSession>();
-    let identity = flotilla_resources::TerminalSessionIdentity::builder()
-        .vessel_ref("ssh-crew-work".to_string())
-        .convoy("ssh-crew".to_string())
-        .vessel("work".to_string())
-        .role("shell".to_string())
-        .vessel_index(0)
-        .crew_index(0)
-        .build();
-    let spec = TerminalSessionSpec::builder()
-        .env_ref(environment_id.to_string())
-        .role("shell".to_string())
-        .source(TerminalSessionSource::Tool { command: "sh".to_string() })
-        .cwd(worktree_path.display().to_string())
-        .pool("cleat".to_string())
-        .build();
-    // The tool's launch is held by its vessel.
-    let mut request = session_request(&identity.name(), &spec);
-    request.vessel = Some(identity.vessel_ref.clone());
-    let launch = engine(&daemon).terminals.request(&request);
-    let session = sessions.get(NAMESPACE, &identity.name()).await.expect("tool session");
-    for label in [None, Some("")] {
-        let mut unowned = session.clone();
-        unowned.metadata.labels.remove(flotilla_resources::VESSEL_REF_LABEL);
-        if let Some(label) = label {
-            unowned.metadata.labels.insert(flotilla_resources::VESSEL_REF_LABEL.to_string(), label.to_string());
-        }
-        let error = terminal.ensure_session("unowned", &first_launch("unowned"), (&unowned).into(), &[]).await.expect_err("missing vessel");
+    let request = TerminalLaunchRequest {
+        session: flotilla_resources::terminal_session_name("ssh-crew-work", "shell"),
+        environment: environment_id.to_string(),
+        vessel: Some("ssh-crew-work".to_string()),
+        role: "shell".to_string(),
+        pool: "cleat".to_string(),
+        cwd: worktree_path.display().to_string(),
+        env: BTreeMap::new(),
+        source: TerminalLaunchSource::Tool { command: "sh".to_string() },
+    };
+    let brief = TerminalBrief { path: "brief.md".into(), content: String::new(), artifact_digest: None, copies: Vec::new() };
+    let agent = TerminalLaunchSource::Agent { capability: "code".into(), adapter: None, model: None, brief };
+    for source in [request.source.clone(), agent] {
+        let unowned = TerminalLaunchRequest { vessel: None, source, ..request.clone() };
+        let error = terminal.ensure_session(&requested(&unowned), &[]).await.expect_err("missing vessel");
         assert!(error.contains("requires a session vessel identity"), "{error}");
     }
-    // An empty agent context must be refused even if metadata names a vessel.
-    let mut unowned_agent = session.clone();
-    unowned_agent.spec.source = TerminalSessionSource::Agent {
-        selector: Selector { capability: "code".into(), adapter: None, model: None, shape: None },
-        brief: flotilla_resources::TerminalBrief {
-            path: "brief.md".into(),
-            content: String::new(),
-            artifact_digest: None,
-            copies: Vec::new(),
-        },
-        context: Box::new(flotilla_resources::TerminalCrewContext {
-            namespace: NAMESPACE.into(),
-            convoy: "ssh-crew".into(),
-            vessel_ref: String::new(),
-        }),
-    };
-    let error = terminal
-        .ensure_session("unowned-agent", &first_launch("unowned-agent"), (&unowned_agent).into(), &[])
-        .await
-        .expect_err("empty agent vessel");
-    assert!(error.contains("requires a session vessel identity"), "{error}");
-    let launched = terminal.ensure_session(&identity.name(), &launch, (&session).into(), &[]).await.expect("tool in vessel");
+    let launch = engine(&daemon).terminals.request(&request);
+    let session = engine(&daemon).terminals.record(&launch);
+    let launched = terminal.ensure_session(&session, &[]).await.expect("tool in vessel");
     let session_id = launched.session_id;
     assert_eq!(vessel_pool.0.ensured.lock().await.len(), 1);
     assert!(pool.ensured.lock().await.is_empty(), "host pool must not launch tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, (&session).into()).await.unwrap(), TerminalLiveness::Running);
+    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Running);
     let paths = super::ssh_host_vessels::VesselPaths::new(
         &state.ssh_host[environment_id.as_str()].env_bag,
         &super::ssh_host_vessels::VesselKey::new(&environment_id, "ssh-crew-work"),
     )
     .unwrap();
     assert_eq!(agents.recorded(&paths).tool_pushes, 1);
-    terminal.kill_session(&session_id, (&session).into()).await.expect("kill in vessel");
+    terminal.kill_session(&session_id, &session).await.expect("kill in vessel");
     assert_eq!(vessel_pool.0.killed.lock().await.as_slice(), std::slice::from_ref(&session_id));
     assert!(pool.killed.lock().await.is_empty(), "host pool must not kill tool crews");
-    assert_eq!(terminal.session_liveness(&session_id, (&session).into()).await.unwrap(), TerminalLiveness::Stopped);
+    assert_eq!(terminal.session_liveness(&session_id, &session).await.unwrap(), TerminalLiveness::Stopped);
     environments.cleanup(environment_id.as_str()).await.expect("host-direct Environment is released on the SSH host");
 }
 

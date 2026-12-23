@@ -14,11 +14,8 @@ use flotilla_credentials::{compose_agent_environment, AgentMaterialRegistry, Cre
 use flotilla_crew::ports::WorkCredentialReconciler;
 use flotilla_provider_runtime::CommandRunner;
 use flotilla_resources::attentions::{Attention, Attentions, Sender, Subject};
-use flotilla_resources::{Convoy, RepositoryTrust, ResourceError, Vessel};
-use flotilla_store::{
-    kind_ports::{KindKeyed, KindQueried},
-    StoreQuery,
-};
+use flotilla_resources::{lifecycle_reads::LifecycleReads, vessel_reads, Convoy, RepositoryTrust, ResourceError};
+use flotilla_store::kind_ports::KindKeyed;
 use tracing::{info, warn};
 
 use super::state::ControllerRuntimeState;
@@ -163,7 +160,7 @@ fn told(reason: &str) -> BTreeSet<String> {
 /// attention is acknowledged begins a new episode, so the person is told again.
 pub(super) async fn reconcile_credential_refresh_attention_in(
     attentions: &dyn Attentions,
-    vessels: &dyn KindQueried<Vessel>,
+    lifecycles: &dyn LifecycleReads,
     convoy_records: &dyn KindKeyed<Convoy>,
     namespace: &str,
     errors: &[CredentialRefreshError],
@@ -180,15 +177,15 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     let failing: Vec<_> = if failed.is_empty() {
         Vec::new()
     } else {
-        let standing = StoreQuery {
-            field_values: BTreeMap::from([("status.environment_ref".to_owned(), failed.into_iter().collect())]),
-            ..Default::default()
-        };
-        vessels.query(namespace, &standing).await.map_err(|error| error.to_string())?.into_iter().map(|read| read.object).collect()
+        let home = lifecycles.home()?;
+        let here = vessel_reads::listed_launches(lifecycles)?.into_iter().filter(|vessel| vessel.home == home);
+        let mut held = vessel_reads::of_launches(lifecycles, here.collect())?;
+        held.retain(|vessel| vessel.environment_name().is_some_and(|environment| failed.contains(environment)));
+        held
     };
     // Only a convoy with a vessel whose environment a credential failed in, or with an attention
     // open, has one to raise or clear: each is read by its name, and a terminal one is passed over.
-    let mut named: BTreeSet<String> = failing.iter().map(|vessel| vessel.spec.convoy_ref.clone()).collect();
+    let mut named: BTreeSet<String> = failing.iter().map(|vessel| vessel.launch.convoy.clone()).collect();
     named.extend(open.keys().filter_map(|subject| match subject {
         Subject::Vessel { convoy, .. } => Some(convoy.clone()),
         _ => None,
@@ -216,14 +213,12 @@ pub(super) async fn reconcile_credential_refresh_attention_in(
     // When each vessel's credentials began failing: the episode its attention tells.
     let mut since: BTreeMap<(String, String), DateTime<Utc>> = BTreeMap::new();
     for vessel in &failing {
-        let Some(requirement) = holds_credentials(&vessel.spec.convoy_ref, &vessel.spec.vessel_name) else { continue };
-        let key = (vessel.spec.convoy_ref.clone(), vessel.spec.vessel_name.clone());
+        let Some(requirement) = holds_credentials(&vessel.launch.convoy, vessel.work()) else { continue };
+        let key = (vessel.launch.convoy.clone(), vessel.work().to_owned());
         let failing = held.entry(key.clone()).or_default();
         for error in errors {
             let Some(credential) = error.credential_name.as_ref() else { continue };
-            if vessel.status.as_ref().and_then(|status| status.environment_ref.as_ref()) == Some(&error.environment_ref)
-                && requirement.credential_refs.contains(credential)
-            {
+            if vessel.environment_name() == Some(error.environment_ref.as_str()) && requirement.credential_refs.contains(credential) {
                 failing.insert(credential.clone(), (error.message.clone(), error.should_surface));
                 // The episode began with the vessel's earliest failing credential.
                 if let Some(began) = error.first_failure_at {

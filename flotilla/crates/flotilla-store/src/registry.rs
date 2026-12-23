@@ -8,8 +8,7 @@ use crate::{
     replica::{LAST_SYNCED_AT_ANNOTATION, ORIGIN_ROOT_ANNOTATION},
     AccessDelivery, AccountBinding, AccountProvision, Artifact, ChangeRequest, Convoy, ConvoyEnsure, CredentialGrant, CredentialSpec,
     CrewDefaults, DispatchWeights, FleetDesignation, Forge, FulfilmentKind, Host, ImageLayer, Issue, ManifestRoot, Message, OwnerReference,
-    Project, ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, TerminalSession, Vessel,
-    WorkflowTemplate,
+    Project, ReplicationClass, Repository, Resource, ResourceError, ResourceObject, ResourceProvenance, WorkflowTemplate,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,8 +43,6 @@ enum RegisteredResource {
     Message,
     Project,
     Repository,
-    TerminalSession,
-    Vessel,
     WorkflowTemplate,
 }
 
@@ -80,11 +77,6 @@ pub const REGISTERED_RESOURCE_KINDS: &[RegisteredResourceKind] = &[
     kind::<Message>(RegisteredResource::Message, &[]),
     kind::<Project>(RegisteredResource::Project, &[]),
     kind::<Repository>(RegisteredResource::Repository, &[]),
-    kind::<TerminalSession>(
-        RegisteredResource::TerminalSession,
-        &["terminalsession", "terminal_session", "terminal_sessions", "terminal-session", "terminal-sessions"],
-    ),
-    kind::<Vessel>(RegisteredResource::Vessel, &[]),
     kind::<WorkflowTemplate>(
         RegisteredResource::WorkflowTemplate,
         &["workflowtemplate", "workflow_template", "workflow_templates", "workflow-template", "workflow-templates"],
@@ -109,6 +101,13 @@ pub const RETIRED_RESOURCE_KINDS: &[RetiredResourceKind] = &[
     RetiredResourceKind { kind: "Clone", plural: "clones", aliases: &[], table: "clone" },
     RetiredResourceKind { kind: "Environment", plural: "environments", aliases: &[], table: "environment" },
     RetiredResourceKind { kind: "ImageBuild", plural: "imagebuilds", aliases: &["image-build"], table: "image_build" },
+    RetiredResourceKind {
+        kind: "TerminalSession",
+        plural: "terminalsessions",
+        aliases: &["terminal_session", "terminal_sessions", "terminal-session", "terminal-sessions"],
+        table: "terminal_session",
+    },
+    RetiredResourceKind { kind: "Vessel", plural: "vessels", aliases: &[], table: "vessels" },
 ];
 
 /// The retired kind `kind` names, by its kind, plural or an alias, ignoring case.
@@ -159,8 +158,6 @@ macro_rules! dispatch_resource_kind {
             RegisteredResource::Message => $body::<Message>(),
             RegisteredResource::Project => $body::<Project>(),
             RegisteredResource::Repository => $body::<Repository>(),
-            RegisteredResource::TerminalSession => $body::<TerminalSession>(),
-            RegisteredResource::Vessel => $body::<Vessel>(),
             RegisteredResource::WorkflowTemplate => $body::<WorkflowTemplate>(),
         }
     };
@@ -187,8 +184,6 @@ macro_rules! dispatch_resource_kind {
             RegisteredResource::Message => $body::<Message>($($arg),*),
             RegisteredResource::Project => $body::<Project>($($arg),*),
             RegisteredResource::Repository => $body::<Repository>($($arg),*),
-            RegisteredResource::TerminalSession => $body::<TerminalSession>($($arg),*),
-            RegisteredResource::Vessel => $body::<Vessel>($($arg),*),
             RegisteredResource::WorkflowTemplate => $body::<WorkflowTemplate>($($arg),*),
         }
     };
@@ -234,8 +229,6 @@ pub fn declared_resource_kinds() -> Vec<crate::ResourceKind> {
             RegisteredResource::Message => crate::ResourceKind::of::<Message>(),
             RegisteredResource::Project => crate::ResourceKind::of::<Project>(),
             RegisteredResource::Repository => crate::ResourceKind::of::<Repository>(),
-            RegisteredResource::TerminalSession => crate::ResourceKind::of::<TerminalSession>(),
-            RegisteredResource::Vessel => crate::ResourceKind::of::<Vessel>(),
             RegisteredResource::WorkflowTemplate => crate::ResourceKind::of::<WorkflowTemplate>(),
         })
         .collect()

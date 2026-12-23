@@ -3,6 +3,8 @@
 //! message and convoy controllers, and change-request observation. Only the
 //! providers at the seams are dummies.
 
+use crate::text;
+use flotilla_protocol::table::Row;
 use std::{collections::BTreeMap, time::Duration};
 
 use flotilla_daemon::runtime::RuntimeOptions;
@@ -17,7 +19,7 @@ use flotilla_protocol::{
 };
 use flotilla_resources::{
     Convoy, ConvoyPhase, ConvoyStatus, CrewWorkPhase, FleetDesignation, FleetDesignationSpec, Host, Resource, ResourceObject, StatusPatch,
-    TerminalSession, WorkflowTemplate, FLEET_DESIGNATION_NAME,
+    WorkflowTemplate, FLEET_DESIGNATION_NAME,
 };
 
 /// Long runners' turns in the harness's `[dummy_fleet.agent]`.
@@ -201,12 +203,11 @@ async fn co_located_reviewed_coders_settle_their_own_promises() {
 async fn a_handoff_refuses_to_reassign_a_promise_not_the_senders() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
     let name = fleet.dispatch(CrewMix::CoderReviewer, DUMMY_FULFILMENT_KIND).await;
-    let session = fleet.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
-    let flotilla_resources::TerminalSessionSource::Agent { context: session_context, .. } = session.spec.source else { panic!("agent") };
+    let session = crate::crew_terminal(&fleet, &name, "coder").await;
     let context = flotilla_protocol::query::CrewCommandContext {
         namespace: Some(NAMESPACE.into()),
         convoy: Some(name.clone()),
-        vessel_ref: Some(session_context.vessel_ref),
+        vessel_ref: Some(crate::text(&session, "vessel").to_owned()),
         role: Some("coder".into()),
         ..Default::default()
     };
@@ -239,12 +240,7 @@ async fn a_long_runner_exchanges_its_turns_before_landing() {
 async fn a_crew_sees_the_convoys_other_vessels_crew() {
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
-    let session = fleet
-        .wait("the governor's session", |session: &ResourceObject<TerminalSession>| {
-            session.spec.role == "governor" && session.metadata.labels.get("flotilla.work/convoy") == Some(&name)
-        })
-        .await;
-    let flotilla_resources::TerminalSessionSource::Agent { context: session_context, .. } = session.spec.source else { panic!("agent") };
+    let session = crate::crew_terminal(&fleet, &name, "governor").await;
     let vessels = fleet.get::<Convoy>(&name).await.expect("convoy").status.expect("status").workflow_snapshot.expect("workflow").vessels;
     let aide = vessels.iter().find(|vessel| vessel.crew.iter().any(|crew| crew.role == "aide")).expect("the aide's vessel").name.clone();
     let governor = vessels.iter().find(|vessel| vessel.crew.iter().any(|crew| crew.role == "governor")).expect("governor's").name.clone();
@@ -252,7 +248,7 @@ async fn a_crew_sees_the_convoys_other_vessels_crew() {
     let context = flotilla_protocol::query::CrewCommandContext {
         namespace: Some(NAMESPACE.into()),
         convoy: Some(name.clone()),
-        vessel_ref: Some(session_context.vessel_ref),
+        vessel_ref: Some(crate::text(&session, "vessel").to_owned()),
         role: Some("governor".into()),
         ..Default::default()
     };
@@ -395,31 +391,23 @@ async fn a_crew_reaches_the_daemon_through_its_vessels_forward() {
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("a supervisable stall", stalled(&name)).await;
-    let ours = |session: &ResourceObject<TerminalSession>| match &session.spec.source {
-        flotilla_resources::TerminalSessionSource::Agent { context, .. } => {
-            flotilla_resources::convoy::launch_of(&context.convoy) == flotilla_resources::convoy::launch_of(&name)
-        }
-        _ => false,
-    };
+    let session = crate::crew_terminal(&fleet, &name, "coder").await;
     // The stalled crew's turn stopped: its Stop hook reports it idle.
-    let hooked_idle = |session: &ResourceObject<TerminalSession>| {
-        ours(session)
-            && session.status.as_ref().and_then(|status| status.attention.as_ref()).is_some_and(|attention| {
-                attention.state == flotilla_resources::TerminalAttentionState::Idle
-                    && attention.source == flotilla_resources::TerminalAttentionSource::Hook
-            })
-    };
-    let session = fleet.wait("the crew's hooks report it idle", hooked_idle).await;
+    fleet
+        .wait_row("the crew's hooks report it idle", "agent_session", "", |row| {
+            text(row, "resource.name") == text(&session, "resource.name")
+                && (text(row, "activity"), text(row, "activity_cause")) == ("Idle", "Stop")
+        })
+        .await;
 
-    let socket = fleet.vendor().forward_target(&session.spec.env_ref).expect("the vessel forwards its daemon endpoint");
-    let flotilla_resources::TerminalSessionSource::Agent { context, .. } = &session.spec.source else { unreachable!() };
+    let socket = fleet.vendor().forward_target(text(&session, "environment")).expect("the vessel forwards its daemon endpoint");
     let forged = BTreeMap::from([
         ("FLOTILLA_NAMESPACE".to_string(), NAMESPACE.to_string()),
-        ("FLOTILLA_CONVOY".to_string(), context.convoy.clone()),
-        ("FLOTILLA_VESSEL".to_string(), context.vessel_ref.clone()),
+        ("FLOTILLA_CONVOY".to_string(), name.clone()),
+        ("FLOTILLA_VESSEL".to_string(), text(&session, "vessel").to_owned()),
         ("FLOTILLA_CREW_ROLE".to_string(), "coder".to_string()),
         ("FLOTILLA_CREW_ID".to_string(), "another-crew".to_string()),
-        ("FLOTILLA_TERMINAL_SESSION".to_string(), session.metadata.name.clone()),
+        ("FLOTILLA_TERMINAL_SESSION".to_string(), text(&session, "launch_of").to_owned()),
     ]);
     let refused = match flotilla_client::SocketDaemon::connect_with_crew_claims(
         &socket,
@@ -472,12 +460,11 @@ async fn a_finished_long_runner_handles_a_late_handoff_and_lands() {
         })
     };
     fleet.wait("finished governor and available aide", convoy(&name, ready)).await;
-    let session = fleet.wait("the governor's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "governor").await;
-    let flotilla_resources::TerminalSessionSource::Agent { context: session_context, .. } = session.spec.source else { panic!("agent") };
+    let session = crate::crew_terminal(&fleet, &name, "governor").await;
     let context = flotilla_protocol::query::CrewCommandContext {
         namespace: Some(NAMESPACE.into()),
         convoy: Some(name.clone()),
-        vessel_ref: Some(session_context.vessel_ref),
+        vessel_ref: Some(crate::text(&session, "vessel").to_owned()),
         role: Some("aide".into()),
         ..Default::default()
     };
@@ -634,9 +621,9 @@ async fn an_operator_resumes_and_abandons_convoys_through_their_verbs() {
     let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("refused")), "convoy.resume: {answer}");
     assert!(answer["outcomes"][0]["reason"].as_str().is_some_and(|reason| reason.contains("nowhere")), "convoy.resume: {answer}");
-    let vessels = fleet.list::<flotilla_resources::Vessel>().await;
-    let vessel = vessels.iter().find(|vessel| vessel.spec.convoy_ref == resumed).expect("the resumed convoy's vessel");
-    let params = serde_json::json!({ "prompt": prompt, "vessel": vessel.spec.vessel_name, "role": null });
+    let vessels = fleet.rows("vessels", "").await;
+    let vessel = vessels.iter().find(|vessel| text(vessel, "spec.convoy_ref") == resumed).expect("the resumed convoy's vessel");
+    let params = serde_json::json!({ "prompt": prompt, "vessel": text(vessel, "spec.vessel_name"), "role": null });
     let (status, answer) = flotilla_daemon_testkit::front_door::invoke_verb(&socket, "convoy.resume", &to_resume, params).await;
     assert_eq!((status, &answer["outcomes"][0]["status"]), (200, &serde_json::json!("done")), "convoy.resume: {answer}");
     let told = &answer["outcomes"][0]["result"]["kind"];
@@ -862,11 +849,8 @@ async fn rolling_a_standing_role_relaunches_its_crew_in_the_same_convoy() {
     let first = fleet.wait("the role's convoy", |convoy: &ResourceObject<Convoy>| ensured_from(convoy, "rolled-governor")).await;
     let first = first.metadata.name;
     fleet.wait("the convoy Active", in_phase(&first, ConvoyPhase::Active)).await;
-    let ready = |vessel: &ResourceObject<flotilla_resources::Vessel>| {
-        vessel.spec.convoy_ref == first
-            && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
-    };
-    let launched = fleet.wait("the crew's vessel ready", ready).await.metadata.name;
+    let launched = fleet.wait_row("the crew's vessel ready", "vessels", "", crate::ready_vessel_of(&first)).await;
+    let launched = text(&launched, "metadata.name").to_owned();
 
     declare("rolled-workflow-next").await;
     let rolled = fleet.execute(CommandAction::ConvoyEnsureRoll { namespace: NAMESPACE.into(), name: "rolled-governor".into() }).await;
@@ -884,10 +868,8 @@ async fn finish_roll(fleet: &TestDaemon, first: &str, launched: &str) {
     let why: Vec<&str> = explained.launches.iter().map(|launch| launch.why.as_str()).collect();
     assert_eq!(why, ["admitted", "roll"], "{:?}", explained.launches);
     fleet
-        .wait("the rolled crew's vessel ready", |vessel: &ResourceObject<flotilla_resources::Vessel>| {
-            vessel.spec.convoy_ref == first
-                && vessel.metadata.name != launched
-                && vessel.status.as_ref().is_some_and(|status| status.phase == flotilla_resources::VesselPhase::Ready)
+        .wait_row("the rolled crew's vessel ready", "vessels", "", |vessel| {
+            crate::ready_vessel_of(first)(vessel) && text(vessel, "metadata.name") != launched
         })
         .await;
     let convoys = generations_of(fleet, "rolled-governor").await;
@@ -1030,9 +1012,8 @@ async fn supervised_coder_scenario(action: CrewSupervisionAction) {
     let name = create_through_admission(&fleet, &role, "engine-supervised").await;
     let supervised = |status: &ConvoyStatus| status.stalled.as_ref().is_some_and(|stall| stall.supervisor.is_some());
     fleet.wait("crew-supervised stall", convoy(&name, supervised)).await;
-    let supervisor =
-        fleet.wait("the governor's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "governor").await;
-    let actor = supervisor.status.expect("status").crew.expect("crew identity").id;
+    let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
+    let actor = text(&supervisor, "resource.name").to_owned();
     let mut ruling = supervise(&name, action);
     if let CommandAction::CrewSupervise { actor_crew_id, .. } = &mut ruling {
         *actor_crew_id = Some(actor);
@@ -1318,11 +1299,10 @@ async fn a_session_with_an_unresolved_message_retires_once_it_is_resolved() {
     tokio::time::sleep(Duration::from_secs(60)).await;
     assert_eq!(session_state(&fleet, &session).await.as_deref(), Some("Ended"), "the unanswered stall holds it");
 
-    let supervisor =
-        fleet.wait("the governor's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "governor").await;
+    let supervisor = crate::crew_terminal(&fleet, &name, "governor").await;
     let mut ruling = supervise(&name, CrewSupervisionAction::Resume);
     if let CommandAction::CrewSupervise { actor_crew_id, .. } = &mut ruling {
-        *actor_crew_id = Some(supervisor.status.expect("status").crew.expect("crew identity").id);
+        *actor_crew_id = Some(text(&supervisor, "resource.name").to_owned());
     }
     assert_eq!(fleet.execute(ruling).await, CommandValue::Ok, "the governor rules");
     fleet.wait_logged("agent_session", &session, "Retired").await;
@@ -1464,8 +1444,8 @@ async fn a_long_runner_exchange_survives_a_daemon_restart() {
     let fleet = TestDaemon::builder().settings("host_name = \"restart-proof\"\n").start().await;
     let name = fleet.dispatch(CrewMix::LongRunner, DUMMY_FULFILMENT_KIND).await;
     fleet
-        .wait("both crews launched and exchanging turns", |found: &ResourceObject<TerminalSession>| {
-            found.spec.role == "aide" && fleet.counts().sessions_launched == 2 && fleet.counts().turns_received >= 2
+        .wait_row("both crews launched and exchanging turns", "terminal_session", "", |row| {
+            text(row, "role") == "aide" && fleet.counts().sessions_launched == 2 && fleet.counts().turns_received >= 2
         })
         .await;
     let fleet = fleet.restart().await;
@@ -1818,7 +1798,7 @@ async fn an_unrealised_environment_records_failure_without_a_terminal() {
     let fleet = TestDaemon::builder().environment("failure_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("Failed", in_phase(&name, ConvoyPhase::Failed)).await;
-    assert!(fleet.list::<TerminalSession>().await.is_empty(), "no terminal launches");
+    assert!(fleet.rows("terminal_session", "").await.is_empty(), "no terminal launches");
     assert_eq!(fleet.counts().sessions_launched, 0);
 }
 
@@ -1859,17 +1839,16 @@ async fn input_needed_and_declaration_refusals_are_read_from_their_records() {
         AgentEventType, AgentHarness, AgentHookEvent, AgentHookTerminalRef, AttachableId, AwarenessGrouping, AwarenessKind,
         DeclarationAttentionKind, QueryId, ResultSet, Salience,
     };
-    use flotilla_resources::{DeclarationRefusedCondition, Project, ProjectSpec, ProjectStatusPatch, TerminalAttentionState, CONVOY_LABEL};
+    use flotilla_resources::{DeclarationRefusedCondition, Project, ProjectSpec, ProjectStatusPatch};
 
     let fleet = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet.wait("a stall", stalled(&name)).await;
     // The stalled crew's hook reports it idle; the person's input is asked after that.
-    let attention =
-        |session: &ResourceObject<TerminalSession>| session.status.as_ref()?.attention.as_ref().map(|attention| attention.state);
-    let session = fleet
-        .wait("the crew's session idle", |session: &ResourceObject<TerminalSession>| {
-            session.metadata.labels.get(CONVOY_LABEL) == Some(&name) && attention(session) == Some(TerminalAttentionState::Idle)
+    let session = crate::crew_terminal(&fleet, &name, "coder").await;
+    fleet
+        .wait_row("the crew's session idle", "agent_session", "", |row| {
+            text(row, "resource.name") == text(&session, "resource.name") && text(row, "activity") == "Idle"
         })
         .await;
     let query = QueryId::Awareness { scope: None, grouping: AwarenessGrouping::Convoy, limit: Default::default() };
@@ -1881,7 +1860,7 @@ async fn input_needed_and_declaration_refusals_are_read_from_their_records() {
     let before = fleet.wait_query(query.clone(), |_| true).await;
     assert!(salience(&before) < Some(Salience::Attention), "the stalled vessel is not yet raised: {:?}", salience(&before));
     // The harness asks for permission: its hook records NeedsInput on the crew's AgentSession.
-    let terminal = AgentHookTerminalRef { namespace: session.metadata.namespace.clone(), session_name: session.metadata.name.clone() };
+    let terminal = AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: text(&session, "launch_of").to_owned() };
     fleet
         .agent_hook(
             AgentHookEvent::builder()
@@ -2006,9 +1985,9 @@ macro_rules! replication_kinds {
 
 // Each kind the stalled crew and the fixtures make. Not here, as no stalled dummy crew makes
 // them: AccountBinding and AccountProvision (written only by the account controllers) and
-// ManifestRoot (only by a home's manifest reconciler); nor Clone, Environment, Checkout and
-// ImageBuild, which the resource commands no longer serve: they are the engine's tables (#5086). Message's log following is engine_only's
-// `messages_reach_a_peer_by_log_following`; a build demanded at another home is provisioning's
+// ManifestRoot (only by a home's manifest reconciler); nor Vessel, TerminalSession, Clone,
+// Environment, Checkout and ImageBuild, which the resource commands no longer serve: they are the engine's tables (#5086). Message's, Vessel's and TerminalSession's log following
+// is engine_only's; a build demanded at another home is provisioning's
 // `a_build_demanded_at_another_home_is_built_and_read_at_its_builder`.
 replication_kinds!(
     AccessDelivery,
@@ -2027,8 +2006,6 @@ replication_kinds!(
     Issue,
     Project,
     Repository,
-    TerminalSession,
-    Vessel,
     WorkflowTemplate,
 );
 
@@ -2344,7 +2321,7 @@ async fn an_ops_entry_with_a_field_this_build_does_not_declare_is_applied_and_th
 // the written brief out of reach).
 #[tokio::test(start_paused = true)]
 async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_is_told_the_subpath() {
-    use flotilla_resources::{Convoy, Project, ProjectRepositoryRole, ProjectRepositorySpec, TerminalSessionSource};
+    use flotilla_resources::{Convoy, Project, ProjectRepositoryRole, ProjectRepositorySpec};
 
     let fleet = TestDaemon::builder().agent("turn_delay_ms = 600000").start().await;
     let forge = catalog::forge(&catalog_forge_url(&fleet).await);
@@ -2370,14 +2347,13 @@ async fn a_crew_of_a_project_bound_at_a_subpath_starts_at_the_checkout_root_and_
     let created = fleet.execute(start).await;
     assert!(matches!(created, CommandValue::ConvoyStarted { .. }), "{created:?}");
 
-    let session = fleet.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
-    let TerminalSessionSource::Agent { brief, .. } = &session.spec.source else { panic!("an agent session") };
-    assert!(!brief.copies.is_empty(), "the brief is copied into the checkout");
+    let session = fleet.wait_row("the coder's session", "terminal_session", "", |row| text(row, "role") == "coder").await;
+    let copies = session["source_brief"]["copies"].as_array().expect("the brief's copies").clone();
+    assert!(!copies.is_empty(), "the brief is copied into the checkout");
+    let cwd = text(&session, "cwd").trim_end_matches('/');
     assert!(
-        brief.copies.iter().all(|copy| copy.trim_end_matches('/') == session.spec.cwd.trim_end_matches('/')),
-        "the session starts at the checkout root {:?}, not in the subpath: {}",
-        brief.copies,
-        session.spec.cwd
+        copies.iter().all(|copy| copy.as_str().is_some_and(|copy| copy.trim_end_matches('/') == cwd)),
+        "the session starts at the checkout root {copies:?}, not in the subpath: {cwd}"
     );
     let convoy = fleet.wait("the convoy", |convoy: &ResourceObject<Convoy>| convoy.spec.project_ref == "api").await;
     assert_eq!(
@@ -2432,15 +2408,8 @@ async fn a_brief_to_a_working_crew_waits_visibly_and_is_delivered_once() {
     let turns = fleet.counts().turns_received;
     let first = fleet.execute(resume_with(&name, "Operator note: carry on.")).await;
     assert!(!matches!(first, CommandValue::Error { .. }), "{first:?}");
-    let working = |session: &ResourceObject<TerminalSession>| {
-        session.spec.role == "coder"
-            && session
-                .status
-                .as_ref()
-                .and_then(|status| status.attention.as_ref())
-                .is_some_and(|attention| attention.state == flotilla_resources::TerminalAttentionState::Working)
-    };
-    fleet.wait("the coder's session working", working).await;
+    let working = |row: &Row| text(row, "convoy") == name && text(row, "activity") == "Working";
+    fleet.wait_row("the coder's session working", "agent_session", "", working).await;
 
     let pending = |pending: bool| {
         convoy(&name, move |status| {

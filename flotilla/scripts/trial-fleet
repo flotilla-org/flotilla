@@ -113,6 +113,7 @@ def build(target, log, guest):
                    ['cargo', 'build', '--locked', '-p', 'drydock-agent', '--bin', 'drydock-agent']]
     steps = [
         ['cargo', 'build', '--locked', '--bin', 'flotilla', '--bin', 'flotillad'],
+        ['cargo', 'build', '--locked', '-p', 'flotilla-table', '--bin', 'flotilla-table'],
         *(guest_steps if guest else []),
         ['cargo', 'build', '--locked', '-p', 'flotilla-fake-forge', '--bin', 'flotilla-fake-forge'],
         ['cargo', 'build', '--locked', '-p', 'drydock', '--bin', 'drydockd'],
@@ -128,6 +129,7 @@ def build(target, log, guest):
     return {
         'drydock-host-typescript': typescript,
         'flotilla': target / 'debug/flotilla', 'flotillad': target / 'debug/flotillad',
+        'flotilla-table': target / 'debug/flotilla-table',
         'flotilla-vessel': target / 'debug/flotilla-vessel', 'drydock-agent': target / 'debug/drydock-agent',
         'flotilla-fake-forge': target / 'debug/flotilla-fake-forge',
         'drydockd': target / 'debug/drydockd', 'drydock-host': target / 'debug/drydock-host',
@@ -222,7 +224,7 @@ def stage_generation(root, binaries, tools, guest_tools=None):
     generation = root / 'generation'
     (generation / 'bin').mkdir(parents=True)
     (generation / 'lib').mkdir()
-    for name in ('flotilla', 'flotillad', 'drydockd', 'drydock-host', 'flotilla-fake-forge'):
+    for name in ('flotilla', 'flotillad', 'flotilla-table', 'drydockd', 'drydock-host', 'flotilla-fake-forge'):
         link_or_copy(binaries[name], generation / 'bin' / name)
     shutil.copytree(binaries['drydock-host-typescript'], generation / 'share/flotilla/drydock-host-typescript')
     wrapper = generation / 'bin/drydock-host-typescript'
@@ -530,6 +532,9 @@ class Trial:
         response = json.loads(self.cli('resource', 'list', kind, '--local-only'))
         return [record['object'] for record in response['records'] if record.get('object') is not None]
 
+    def rows(self, table):
+        return json.loads(self.cli('table', table))
+
     def apply(self, kind, name, spec, labels=None):
         document = self.root / 'resources' / f'{kind}-{name}.json'
         document.parent.mkdir(exist_ok=True)
@@ -795,24 +800,31 @@ class Trial:
         agent = SCRIPTED_ADAPTER if self.args.crew == 'scripted' else self.args.crew
         self.cli('convoy', 'start', '--project', TRIAL_PROJECT, '--issue', str(self.issue), '--name', 'trial',
                  '--workflow', 'trial', '--fulfilment', 'trial', '--agent', agent, '--no-attach', timeout=120)
-        convoys = self.objects('convoys')
+        convoys = self.rows('convoys')
         if len(convoys) != 1:
             raise TrialFailure(f'expected one convoy, found {len(convoys)}')
-        self.convoy = convoys[0]['metadata']['name']
+        self.convoy = convoys[0]['metadata.name']
         self.convoys.add(self.convoy)
 
     # -- observation -----------------------------------------------------
 
     def failure(self):
         """The first failed or stalled resource in this trial, with its message."""
-        for kind in ('environments', 'vessels', 'terminalsessions', 'convoys'):
-            for item in self.objects(kind):
-                status = item.get('status') or {}
-                if status.get('phase') in ('Failed', 'Lost') or status.get('stalled'):
-                    stall = status.get('stalled')
-                    message = (status.get('message') or status.get('reason')
-                               or (f'stalled: {json.dumps(stall)[:1200]}' if stall else json.dumps(status)[:600]))
-                    return f'{kind[:-1]} {item["metadata"]["name"]} {status.get("phase")}: {message}'
+        for row in self.rows('vessels'):
+            if row['status.phase'] in ('Failed', 'Lost'):
+                return f'vessel {row["metadata.name"]} {row["status.phase"]}: {row.get("message") or "no reason given"}'
+        # A session's newest launch says how it is; an earlier one was replaced.
+        sessions = {row['launch_of']: row for row in sorted(self.rows('terminal_session'), key=lambda row: row['launch'])}
+        for name, row in sessions.items():
+            ended = 'GaveUp' if row['state'] == 'GaveUp' else row.get('ending')
+            if ended in ('GaveUp', 'Failed', 'Lost'):
+                return f'terminal session {name} {ended}: {row.get("ending_reason") or row.get("cause_detail") or "no reason given"}'
+        for row in self.rows('convoys'):
+            status = row.get('status') or {}
+            if row.get('status.phase') == 'Failed' or status.get('stalled'):
+                stall = status.get('stalled')
+                message = status.get('message') or (f'stalled: {json.dumps(stall)[:1200]}' if stall else json.dumps(status)[:600])
+                return f'convoy {row["metadata.name"]} {row.get("status.phase")}: {message}'
         return None
 
     def until(self, what, predicate):
@@ -826,19 +838,19 @@ class Trial:
         except Failed as error:
             raise TrialFailure(f'{what}: {error}') from None
 
-    def phase(self, kind, name_prefix=''):
-        return [(item['metadata']['name'], (item.get('status') or {}).get('phase')) for item in self.objects(kind)
-                if item['metadata']['name'].startswith(name_prefix)]
+    def made(self, *states):
+        """The environments this trial had made that are in one of `states`; the host's own is no trial's."""
+        return [row['resource.name'] for row in self.rows('environment')
+                if not row['resource.name'].startswith('host-direct-') and (not states or row['state'] in states)]
 
     def provisioned(self):
-        ready = self.until('environment Ready', lambda: [name for name, phase in self.phase('environments') if phase == 'Ready'
-                                                         and name != f'host-direct-{self.host}'])
+        ready = self.until('environment Realised', lambda: self.made('Realised'))
         self.environments.update(ready)
-        self.until('vessel Ready', lambda: [name for name, phase in self.phase('vessels') if phase == 'Ready'])
+        self.until('vessel Ready', lambda: [row for row in self.rows('vessels') if row['status.phase'] == 'Ready'])
         return ready
 
     def attached(self):
-        self.until('crew session Running', lambda: [name for name, phase in self.phase('terminalsessions') if phase == 'Running'])
+        self.until('crew session Realised', lambda: [row for row in self.rows('terminal_session') if row['state'] == 'Realised'])
         # `--json attach` names the facet `flotilla attach` selects; view it under a pseudo-terminal
         # (over this account's Tender) and read the crew's screen.
         self.until('attach selects', lambda: json.loads(self.cli('attach', self.convoy, timeout=30)).get('publication'))
@@ -866,7 +878,7 @@ class Trial:
                                 if f'Closes #{self.issue}' in (pull.get('body') or '')])[0]
             self.forge_api('POST', f'/repos/{repository}/pulls/{number}/merge', {'Do': 'merge'})
         # Landing settles on the merged pull request; a stall while it does fails the trial (#4278).
-        self.until('convoy Landed', lambda: [name for name, phase in self.phase('convoys') if phase == 'Landed'])
+        self.until('convoy Landed', lambda: [row for row in self.rows('convoys') if row.get('status.phase') == 'Landed'])
 
     # -- teardown --------------------------------------------------------
 
@@ -874,13 +886,13 @@ class Trial:
         problems = []
         if self.daemon is not None and self.daemon.poll() is None:
             try:
-                self.convoys.update(name for name, _ in self.phase('convoys'))
-                self.environments.update(name for name, _ in self.phase('environments') if not name.startswith('host-direct-'))
-                for name, phase in self.phase('convoys'):
+                convoys = {row['metadata.name']: row.get('status.phase') for row in self.rows('convoys')}
+                self.convoys.update(convoys)
+                self.environments.update(self.made())
+                for name, phase in convoys.items():
                     if phase not in ('Landed', 'Abandoned'):
                         self.cli('convoy', 'abandon', '--reason', 'trial fleet teardown', name, check=False, timeout=60)
-                self.wait('environments destroyed', lambda: not [name for name, _ in self.phase('environments')
-                                                                 if not name.startswith('host-direct-')], timeout=180)
+                self.wait('environments destroyed', lambda: not self.made('Requested', 'Realised', 'Releasing'), timeout=180)
             except (TrialFailure, OSError) as error:
                 problems.append(f'convoy teardown: {error}')
         for process in (self.daemon, self.drydockd, self.forge_process):

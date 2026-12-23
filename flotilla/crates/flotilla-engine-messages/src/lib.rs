@@ -1622,9 +1622,7 @@ impl MessagePrimitives {
             return Ok(self.consumer(agent_session));
         }
         let (vessel, role) = match launch {
-            ports::HeldLaunch::Terminal { terminal, .. } => {
-                (terminal.metadata.labels.get(flotilla_resources::VESSEL_REF_LABEL).cloned(), terminal.spec.role.clone())
-            }
+            ports::HeldLaunch::Terminal { launch, .. } => (launch.vessel.clone(), launch.role.clone()),
             ports::HeldLaunch::Feeder(launch) => (Some(launch.vessel.clone()), launch.role().unwrap_or_default().to_owned()),
         };
         let sessions = Arc::clone(&self.sessions);

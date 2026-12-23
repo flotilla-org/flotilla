@@ -1,18 +1,14 @@
 //! Framed crew transport: a crew's agent hooks. No HTTP, peer traffic, commands, global
 //! subscriptions or administrative requests cross this interface; a crew acts through verbs
 //! (#4967).
-use std::{
-    collections::{BTreeMap, HashMap},
-    sync::Arc,
-};
+use std::{collections::HashMap, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_protocol::{
     versions::{Interface, VersionRange},
     CallerCrew, CommandCaller, EnvironmentId, Message, PrincipalRef, Request,
 };
-use flotilla_resources::{terminal_records::launch_of, TerminalSession, TerminalSessionPhase, TerminalSessionSource, Vessel};
-use flotilla_store::StoreQuery;
+use flotilla_resources::terminal_reads::{self, TerminalState};
 use flotilla_transport::message::MessageSession;
 
 use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispatcher};
@@ -23,41 +19,21 @@ use super::{remote_commands::RemoteCommandRouter, request_dispatch::RequestDispa
 /// starts, adds only what the start gave it.
 pub(super) async fn environment_crews(daemon: &InProcessDaemon, environment: &EnvironmentId) -> Result<Vec<CallerCrew>, String> {
     let namespace = daemon.provisioning_namespace().await;
-    let reads = daemon.resource_reads();
-    let vessels = reads.keyed::<Vessel>();
-    let sessions = reads
-        .listed::<TerminalSession>()
-        .query(
-            &namespace,
-            &StoreQuery { fields: BTreeMap::from([("spec.env_ref".into(), environment.as_str().into())]), ..Default::default() },
-        )
-        .await
-        .map_err(|error| error.to_string())?;
     let mut crews = Vec::new();
-    for session in sessions {
-        let session = session.object;
-        let TerminalSessionSource::Agent { context, .. } = &session.spec.source else { continue };
-        let Some(status) = session.status.as_ref() else { continue };
+    for session in terminal_reads::of_environment(daemon.lifecycle_reads().as_ref(), environment.as_str())? {
         // A launch that has ended places no crew.
-        if matches!(status.phase, TerminalSessionPhase::Stopped | TerminalSessionPhase::Failed | TerminalSessionPhase::Lost) {
+        if !session.launch.is_agent() || matches!(session.state(), TerminalState::Stopped | TerminalState::Failed | TerminalState::Lost) {
             continue;
         }
-        // The crew id is its launch's name, which the request committed.
-        let Some(crew_id) = status.crew.as_ref().map(|crew| crew.id.clone()).or_else(|| launch_of(&session).map(str::to_owned)) else {
-            continue;
-        };
-        let vessel = vessels.get(&namespace, &context.vessel_ref).await.map_err(|error| error.to_string())?;
-        if vessel.spec.convoy_ref != context.convoy || context.namespace != namespace {
-            return Err("EnvironmentIdentityInvalid: session ownership disagrees".into());
-        }
+        let holder = session.holder.as_ref().ok_or("EnvironmentIdentityInvalid: a crew session's vessel is not held here")?;
         crews.push(
             CallerCrew::builder()
                 .namespace(namespace.clone())
-                .convoy(context.convoy.clone())
-                .vessel(context.vessel_ref.clone())
-                .role(session.spec.role)
-                .crew_id(crew_id)
-                .terminal_session(session.metadata.name)
+                .convoy(holder.convoy.clone())
+                .vessel(holder.name.clone())
+                .role(session.role().to_owned())
+                .crew_id(session.launch.name.clone())
+                .terminal_session(session.name().to_owned())
                 .build(),
         );
     }

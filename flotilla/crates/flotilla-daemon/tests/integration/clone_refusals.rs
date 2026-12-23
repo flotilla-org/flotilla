@@ -2,6 +2,7 @@
 //! is offered to no project needing that repository until a clone there succeeds or a credential of
 //! the host changes. Two hosts on virtual time: `closed`, whose git holds no access to the private
 //! repository, and `open`, whose git has it.
+use crate::text;
 use std::{
     path::{Path, PathBuf},
     sync::{
@@ -173,10 +174,6 @@ impl Hosts {
         let CommandValue::PersonInbox(listing) = listing else { panic!("a person inbox: {listing:?}") };
         listing.items
     }
-}
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
 }
 
 // Behaviour: a convoy whose repository's clone is refused fails before any crew runs, naming the

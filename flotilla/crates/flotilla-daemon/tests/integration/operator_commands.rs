@@ -5,7 +5,7 @@
 use flotilla_daemon_testkit::daemon::{TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, CommandAction};
-use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject, TerminalSession};
+use flotilla_resources::{Convoy, ConvoyPhase, CrewWorkPhase, Repository, RepositoryRelation, ResourceObject};
 
 /// The start command of a convoy of `mix` onto the dummy kind, for a test to change before it runs.
 fn start_of(role: &str, mix: CrewMix) -> Box<flotilla_protocol::ConvoyStartIntent> {
@@ -126,14 +126,13 @@ async fn an_operators_forced_completion_settles_a_crew_that_submitted_nothing() 
             convoy.metadata.name == name && convoy.status.as_ref().is_some_and(|status| status.stalled.is_some())
         })
         .await;
-    let session = fleet.wait("the coder's session", |session: &ResourceObject<TerminalSession>| session.spec.role == "coder").await;
-    let flotilla_resources::TerminalSessionSource::Agent { context, .. } = session.spec.source else { panic!("an agent session") };
+    let session = crate::crew_terminal(&fleet, &name, "coder").await;
     let completed = fleet
         .execute(CommandAction::CrewComplete {
             context: flotilla_protocol::query::CrewCommandContext {
                 namespace: Some(NAMESPACE.into()),
                 convoy: Some(name.clone()),
-                vessel_ref: Some(context.vessel_ref),
+                vessel_ref: Some(crate::text(&session, "vessel").to_owned()),
                 role: Some("coder".into()),
                 ..Default::default()
             },

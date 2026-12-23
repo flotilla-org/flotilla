@@ -4,14 +4,14 @@ use std::sync::Arc;
 use flotilla_config::ConfigStore;
 use flotilla_protocol::{CrewCommandContext, HostName};
 use flotilla_resources::{
-    Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, RepositoryKey, Selector,
-    TerminalSession as ResourceTerminalSession, VesselRequirement,
+    Convoy as ResourceConvoy, ConvoySpec, ConvoyStatus, CrewSource, CrewSpec, CrewWorkPhase, RepositoryKey, Selector, VesselRequirement,
 };
 
 use super::support::{admit, convoy_engine, designate_fleet, install_engine_messages, test_engine, SessionStagingProbe, TestEngine};
-use crate::in_process::{InProcessDaemon, TerminalSessionIdentity};
+use crate::in_process::{terminal_session_name, InProcessDaemon};
 use crate::testkits::discovery::fake_discovery;
 use flotilla_provisioning_testkit::Ending;
+use flotilla_resources::terminal_reads;
 use flotilla_resources::terminal_records::{TerminalLaunchRequest, TerminalLaunchSource};
 
 /// A frozen workflow of the one vessel `requirement`.
@@ -95,18 +95,11 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     assert_eq!(status.crew_work, before, "a refused handoff changes no crew's work");
     assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Pending);
 
-    let coder_identity = TerminalSessionIdentity::builder()
-        .vessel_ref(vessel.clone())
-        .convoy(two_crew.clone())
-        .vessel("work".to_string())
-        .role("coder".to_string())
-        .vessel_index(0)
-        .crew_index(0)
-        .build();
+    let coder_session = terminal_session_name(&vessel, "coder");
     // The reviewer's session is named for the launch, as the coder's is.
-    let reviewer_session = format!("terminal-{vessel}-reviewer");
+    let reviewer_session = terminal_session_name(&vessel, "reviewer");
     let coder = engine.terminals.request(&TerminalLaunchRequest {
-        session: coder_identity.name(),
+        session: coder_session.clone(),
         environment: "contained-env".to_string(),
         vessel: Some(vessel.clone()),
         role: "coder".to_string(),
@@ -126,11 +119,9 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
         },
     });
     engine.terminals.ready(&coder, "coder-sid", &Default::default());
-    let sessions = resources.listed::<ResourceTerminalSession>();
     let probe = Arc::new(SessionStagingProbe {
-        reads: resources.clone(),
         convoy: two_crew.clone(),
-        session: coder_identity.name(),
+        session: coder_session.clone(),
         environment: "contained-env".to_string(),
         fail_next: std::sync::atomic::AtomicBool::new(true),
         staged: std::sync::atomic::AtomicUsize::new(0),
@@ -143,7 +134,7 @@ async fn contained_codex_to_claude_handoff_stages_credentials_for_the_latent_rev
     let status = convoys.get("flotilla", &two_crew).await.expect("convoy").status.expect("status");
     assert_eq!(status.crew_work["work"]["coder"].phase, CrewWorkPhase::Working);
     assert_eq!(status.crew_work["work"]["reviewer"].phase, CrewWorkPhase::Pending);
-    assert!(sessions.get("flotilla", &reviewer_session).await.is_err());
+    assert_eq!(terminal_reads::get(daemon.lifecycle_reads().as_ref(), &reviewer_session), Ok(None));
 
     daemon.crew_handoff_internal(&requested, "reviewer", "Please review the implementation.").await.expect("handoff to latent reviewer");
     assert_eq!(probe.staged.load(std::sync::atomic::Ordering::SeqCst), 1);
@@ -237,16 +228,6 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
         .await;
         let engine = test_engine(&daemon);
         let vessel = engine.vessels.request(&concurrent, "work", "test-host");
-        let identity = |role: &str, crew_index| {
-            TerminalSessionIdentity::builder()
-                .vessel_ref(vessel.clone())
-                .convoy(concurrent.clone())
-                .vessel("work".to_string())
-                .role(role.to_string())
-                .vessel_index(0)
-                .crew_index(crew_index)
-                .build()
-        };
         let session_request = |name: String, role: &str, brief: &str| TerminalLaunchRequest {
             session: name,
             environment: "contained-env".to_string(),
@@ -268,13 +249,13 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
             },
         };
         let terminals = &engine.terminals;
-        let governor = terminals.request(&session_request(identity("governor", 0).name(), "governor", "Govern."));
+        let governor = terminals.request(&session_request(terminal_session_name(&vessel, "governor"), "governor", "Govern."));
         terminals.ready(&governor, "governor-sid", &Default::default());
-        let aide = identity("aide", 1);
+        let aide = terminal_session_name(&vessel, "aide");
         daemon
             .set_brief_artifact_writer(Arc::new(ConcurrentSessionCreation {
                 engine: Arc::clone(&engine),
-                request: session_request(aide.name(), "aide", "Created by the vessel controller."),
+                request: session_request(aide.clone(), "aide", "Created by the vessel controller."),
                 ending,
             }))
             .await;
@@ -293,7 +274,7 @@ async fn a_handoff_delivers_to_a_target_session_created_concurrently() {
         }
         handed_off.expect("handoff to a concurrently created session");
 
-        let target = terminals.record(&aide.name());
+        let target = terminals.record(&aide);
         let TerminalLaunchSource::Agent { brief, .. } = &target.source else { panic!("aide must be an agent session") };
         assert_eq!(brief.content, "Created by the vessel controller.", "the controller's session is kept");
         let messages = resources.listed::<flotilla_resources::Message>().local("flotilla").await.expect("messages");

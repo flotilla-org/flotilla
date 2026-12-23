@@ -52,8 +52,10 @@ use axum::{
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
 use flotilla_protocol::{AgentHarness, AgentHookTerminalRef, EnvironmentId};
-use flotilla_resources::{ResourceError, TerminalSession, TerminalSessionPhase};
-use flotilla_store::kind_ports::KindKeyed;
+use flotilla_resources::{
+    lifecycle_reads::LifecycleReads,
+    terminal_reads::{self, TerminalRead, TerminalState},
+};
 use hmac::{Hmac, Mac};
 use sha2::Sha256;
 
@@ -251,12 +253,7 @@ impl HookEndpoint {
 
     /// The Claude Code hook URL and token for a host-direct terminal session, when
     /// flotillad listens on loopback TCP.
-    pub async fn claude_code_launch(
-        &self,
-        sessions: &dyn KindKeyed<TerminalSession>,
-        namespace: &str,
-        session_name: &str,
-    ) -> Option<HookLaunch> {
+    pub async fn claude_code_launch(&self, sessions: &dyn LifecycleReads, namespace: &str, session_name: &str) -> Option<HookLaunch> {
         let origin = self.0.origin.get()?;
         self.launch_at(origin, sessions, namespace, session_name).await
     }
@@ -266,31 +263,28 @@ impl HookEndpoint {
     pub async fn vessel_claude_code_launch(
         &self,
         origin: &str,
-        sessions: &dyn KindKeyed<TerminalSession>,
+        sessions: &dyn LifecycleReads,
         namespace: &str,
         session_name: &str,
     ) -> Option<HookLaunch> {
         self.launch_at(origin.trim_end_matches('/'), sessions, namespace, session_name).await
     }
 
-    async fn launch_at(
-        &self,
-        origin: &str,
-        sessions: &dyn KindKeyed<TerminalSession>,
-        namespace: &str,
-        session_name: &str,
-    ) -> Option<HookLaunch> {
+    async fn launch_at(&self, origin: &str, sessions: &dyn LifecycleReads, namespace: &str, session_name: &str) -> Option<HookLaunch> {
         let key = self.0.key.get()?;
         let terminal = AgentHookTerminalRef { namespace: namespace.to_owned(), session_name: session_name.to_owned() };
-        let session = match sessions.get(namespace, session_name).await {
-            Ok(session) => session,
+        let session = match held(sessions, session_name) {
+            Ok(Some(session)) => session,
+            Ok(None) => {
+                tracing::warn!(%namespace, %session_name, "no such session to mint an HTTP hook token for; launch keeps command hooks");
+                return None;
+            }
             Err(error) => {
                 tracing::warn!(%namespace, %session_name, %error, "cannot mint HTTP hook token; launch keeps command hooks");
                 return None;
             }
         };
-        let generation = launch_generation(&session);
-        Some(HookLaunch { base_url: format!("{origin}{HOOKS_PATH}/claude-code"), token: key.mint(&terminal, &generation) })
+        Some(HookLaunch { base_url: format!("{origin}{HOOKS_PATH}/claude-code"), token: key.mint(&terminal, &session.launch.name) })
     }
 }
 
@@ -332,7 +326,7 @@ async fn handle(
 ) -> Response {
     let (terminal, policy) = match caller {
         CallerAuth::Hook { terminal, generation } => {
-            if !live_terminal(&state, &terminal, &generation, None).await {
+            if !live_terminal(&state, &terminal, &generation, None) {
                 return auth::unauthenticated();
             }
             (Some(terminal), HookIdentityPolicy::PlacedTerminal)
@@ -342,7 +336,7 @@ async fn handle(
             let Some((terminal, generation)) = verified else {
                 return auth::unauthenticated();
             };
-            if !live_terminal(&state, &terminal, &generation, Some(&environment)).await {
+            if !live_terminal(&state, &terminal, &generation, Some(&environment)) {
                 return auth::unauthenticated();
             }
             (Some(terminal), HookIdentityPolicy::PlacedTerminal)
@@ -389,30 +383,29 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
     (values.next().is_none() && scheme.eq_ignore_ascii_case("Bearer")).then_some(token)
 }
 
-/// The generation a hook token binds: the launch the session's read view shows, so the
-/// session's next launch refuses this launch's tokens.
-pub(in crate::server) fn launch_generation(session: &flotilla_resources::ResourceObject<TerminalSession>) -> String {
-    flotilla_resources::terminal_records::launch_of(session).map(str::to_owned).unwrap_or_default()
+/// Session `name` at this home. A hook token's generation is its launch's name, so the session's
+/// next launch refuses this launch's tokens.
+fn held(sessions: &dyn LifecycleReads, name: &str) -> Result<Option<TerminalRead>, String> {
+    Ok(terminal_reads::get(sessions, name)?.filter(|session| session.here))
 }
 
 /// Whether a token's terminal launch still exists, has not ended, and runs in
 /// `environment` when the caller is one. Revocation checks the live instance once per
 /// event. A deletion after this read can race an already-admitted event; subsequent
 /// events are refused.
-async fn live_terminal(
+fn live_terminal(
     state: &super::HttpRouter,
     terminal: &AgentHookTerminalRef,
     generation: &str,
     environment: Option<&EnvironmentId>,
 ) -> bool {
-    match state.reads.keyed::<TerminalSession>().get(&terminal.namespace, &terminal.session_name).await {
-        Ok(session) => {
-            launch_generation(&session) == generation
-                && session.metadata.deletion_timestamp.is_none()
-                && session.status.as_ref().is_none_or(|status| status.phase != TerminalSessionPhase::Stopped)
-                && environment.is_none_or(|environment| session.spec.env_ref == environment.as_str())
-        }
-        Err(ResourceError::NotFound { .. }) => false,
+    let Some(daemon) = &state.daemon else { return false };
+    match held(daemon.lifecycle_reads().as_ref(), &terminal.session_name) {
+        Ok(session) => session.is_some_and(|session| {
+            session.launch.name == generation
+                && session.state() != TerminalState::Stopped
+                && environment.is_none_or(|environment| session.launch.environment == environment.as_str())
+        }),
         Err(error) => {
             tracing::warn!(namespace = %terminal.namespace, session_name = %terminal.session_name, %error, "failed to validate hook token session");
             false

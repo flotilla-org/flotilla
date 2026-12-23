@@ -7,8 +7,8 @@ use async_trait::async_trait;
 use flotilla_protocol::ResourceRef;
 use flotilla_resources::terminal_records::TerminalRecords as _;
 use flotilla_resources::{
-    Convoy as ResourceConvoy, ConvoyStatusPatch, CrewWorkPhase, TerminalAttentionState, TerminalSession as ResourceTerminalSession,
-    TerminalSessionPhase as ResourceTerminalSessionPhase,
+    terminal_reads::{self, TerminalState},
+    Convoy as ResourceConvoy, ConvoyStatusPatch, CrewWorkPhase, TerminalAttentionState,
 };
 use flotilla_store::note_convoy;
 
@@ -350,11 +350,11 @@ async fn fresh_idle_admission_keeps_delivery_evidence_receiver_owned() {
             });
             observation.delivery_unconfirmed_since = unconfirmed.then_some(now);
         });
-        let sessions = surface.keyed::<ResourceTerminalSession>();
-        let status = sessions.get("flotilla", "session").await.expect("freshly idle session").status;
-        assert_eq!(status.as_ref().map(|status| status.phase), Some(ResourceTerminalSessionPhase::Running));
+        let session = || terminal_reads::get(held.engine.reads().as_ref(), "session").expect("read").expect("session");
+        let idle = session();
+        assert_eq!(idle.state(), TerminalState::Running);
         crew.resume("flotilla", &held.launch, "next admitted brief", None, None).await.expect("admit at idle boundary");
-        assert_eq!(sessions.get("flotilla", "session").await.expect("unchanged receiver evidence").status, status);
+        assert_eq!(session(), idle, "unchanged receiver evidence");
         let records = surface.listed::<flotilla_resources::Message>().local("flotilla").await.expect("inbox");
         assert_eq!(records.len(), 1);
         assert!(records[0].status.as_ref().expect("admission status").resolved_receiver.is_none());

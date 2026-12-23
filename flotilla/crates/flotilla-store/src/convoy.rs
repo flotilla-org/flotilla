@@ -414,6 +414,9 @@ pub async fn resolve_convoy_record(
     }
 }
 
+/// The table of the vessels, each work's newest launch as its readers see it.
+pub const VESSELS: &str = "vessels";
+
 /// Registers the project, convoy and vessel subject tables (#4355): `projects` rows, each addressed
 /// as `project:<name>` and captioned by its display name, and `convoys` rows, each addressed as
 /// [`ConvoyName`] selects it ([`ConvoyIdentity::address`]), so a row's address resolves to that
@@ -449,19 +452,10 @@ pub fn register_subjects(registry: &mut flotilla_verbs::VerbRegistry) -> Result<
     })?;
     registry.register_subject(flotilla_verbs::SubjectTable {
         kind: flotilla_address::Kind::Vessel,
-        table: flotilla_resources::Vessel::API_PATHS.plural,
-        address: |document| {
-            let convoy = document["metadata"]["annotations"][flotilla_resources::CONVOY_ADDRESS_ANNOTATION].as_str()?;
-            convoy
-                .parse::<flotilla_address::Address>()
-                .ok()?
-                .child(flotilla_address::Kind::Vessel, document["spec"]["vessel_name"].as_str()?)
-                .ok()
-        },
-        described: &[
-            Described::Parent { column: "spec.convoy_ref", table: CONVOYS, key: "metadata.name" },
-            Described::Role { column: "spec.vessel_name", role: "caption" },
-        ],
+        table: VESSELS,
+        address: |row| row["address"].as_str()?.parse().ok(),
+        // The table's own description marks its columns.
+        described: &[],
         parent: Some("convoy"),
     })?;
     // The fleet's dispatch weights (#4783): its `fleet` record is the fleet's, edited by the

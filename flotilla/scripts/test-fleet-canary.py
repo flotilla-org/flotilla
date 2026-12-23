@@ -225,29 +225,39 @@ class Contract(unittest.TestCase):
 
     @staticmethod
     def host(convoys, vessels):
-        """The installed client answering for the host's convoys and vessels."""
+        """The installed client answering for host `kiwi`: `convoys` as (name, project), `vessels` as
+        (launch, convoy, host, the facts its environment records, if it has one)."""
+        def at(name, **row):
+            return {'resource.home': 'home', 'resource.name': name, **row}
+        environed = [vessel for vessel in vessels if vessel[3] is not None]
+        tables = {
+            'convoy': [at(name, project=project) for name, project in convoys],
+            'vessel': [at(f'{convoy}-work#{launch}', launch=launch, convoy=convoy, host=host) for launch, convoy, host, _ in vessels],
+            'environment': [at(f'env-{launch}', holder=f'vessel:{convoy}-work#{launch}') for launch, convoy, _, _ in environed]
+            + [at('host-direct-kiwi', holder=None)],
+            'environment_launch_facts': [at(f'env-{launch}', **facts) for launch, _, _, facts in environed],
+        }
+
         def run(self, args, *, cwd=None):
-            kind = args[args.index('list') + 1]
-            records = {'convoys': convoys, 'vessels': vessels}[kind]
-            return json.dumps({'records': [{'object': record} for record in records]})
+            if args[2:] == ['resource', 'list', 'hosts', '--local-only']:
+                return json.dumps({'records': [{'object': {'metadata': {'name': 'kiwi'}}}]})
+            assert args[2] == 'table', args
+            return json.dumps(tables[args[3]])
         return patch.object(canary.Commands, 'run', run)
 
-    # The newest vessel among flotilla's crews names the image, however much newer another
-    # project's crews are; a drydock vessel's registry reference is runnable where its digest is not.
+    # The newest vessel among flotilla's crews on this host names the image, however much newer another
+    # project's or host's crews are; a drydock vessel's registry reference is runnable where its digest is not.
     def test_canary_image_is_the_one_flotilla_crews_run(self):
-        def convoy(name, project):
-            return {'metadata': {'name': name, 'labels': {'flotilla.work/project': project}}}
-
-        def vessel(name, convoy, created, **status):
-            return {'metadata': {'name': name, 'creationTimestamp': created}, 'spec': {'convoy_ref': convoy}, 'status': status}
-        convoys = [convoy('convoy-f#1', 'flotilla'), convoy('convoy-p#1', 'porthole')]
-        older = vessel('convoy-f#1-old', 'convoy-f#1', '2026-12-01', local_image_id='sha256:' + 'a' * 64)
-        newest = vessel('convoy-f#1-new', 'convoy-f#1', '2026-12-09', local_image_id='sha256:' + 'b' * 64,
-                        registry_digest='forgejo.example/lab/crew@sha256:' + 'b' * 64)
-        porthole = vessel('convoy-p#1-work', 'convoy-p#1', '2026-12-10', local_image_id='sha256:' + 'c' * 64)
-        host_direct = vessel('convoy-f#1-host', 'convoy-f#1', '2026-12-10')
+        def image(digit):
+            return {'local_image_id': 'sha256:' + digit * 64, 'registry_digest': None}
+        convoys = [('convoy-f#1', 'flotilla'), ('convoy-p#1', 'porthole')]
+        older = (9, 'convoy-f#1', 'kiwi', image('a'))
+        newest = (10, 'convoy-f#1', 'kiwi', {**image('b'), 'registry_digest': 'forgejo.example/lab/crew@sha256:' + 'b' * 64})
+        porthole = (11, 'convoy-p#1', 'kiwi', image('c'))
+        elsewhere = (12, 'convoy-f#1', 'feta', image('d'))
+        host_direct = (13, 'convoy-f#1', 'kiwi', None)
         with patch.dict(os.environ, {}, clear=True):
-            for vessels in ([older, newest, porthole, host_direct], [porthole, host_direct, newest, older]):
+            for vessels in ([older, newest, porthole, elsewhere, host_direct], [host_direct, elsewhere, porthole, newest, older]):
                 with self.host(convoys, vessels):
                     self.assertEqual(canary.live_canary_image(io.StringIO()), 'forgejo.example/lab/crew@sha256:' + 'b' * 64)
             with self.host(convoys, [older, porthole]):
@@ -258,9 +268,8 @@ class Contract(unittest.TestCase):
 
     # Without a flotilla crew image the gate refuses, saying so, and has started nothing.
     def test_no_flotilla_crew_image_refuses_before_starting(self):
-        porthole = {'metadata': {'name': 'convoy-p#1-work', 'creationTimestamp': '2026-12-10'},
-                    'spec': {'convoy_ref': 'convoy-p#1'}, 'status': {'local_image_id': 'sha256:' + 'c' * 64}}
-        convoys = [{'metadata': {'name': 'convoy-p#1', 'labels': {'flotilla.work/project': 'porthole'}}}]
+        porthole = (1, 'convoy-p#1', 'kiwi', {'local_image_id': 'sha256:' + 'c' * 64})
+        convoys = [('convoy-p#1', 'porthole')]
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True), \
                 self.host(convoys, [porthole]), patch.object(canary, 'live_registry_spec', return_value=None), \
                 patch.object(canary.tempfile, 'mkdtemp', return_value=directory), \

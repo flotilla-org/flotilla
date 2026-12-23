@@ -243,11 +243,11 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         }
         if tokio::time::Instant::now() >= deadline {
             let kiwi_convoy = convoys.get(NAMESPACE, &convoy_name).await.expect("kiwi Convoy");
-            let kiwi_vessels = kiwi.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("kiwi Vessels");
-            let feta_vessels = feta.resource_reads().listed::<Vessel>().local(NAMESPACE).await.expect("feta Vessels");
+            let kiwi_vessels = flotilla_resources::vessel_reads::listed(kiwi.lifecycle_reads().as_ref()).expect("kiwi Vessels");
+            let feta_vessels = flotilla_resources::vessel_reads::listed(feta.lifecycle_reads().as_ref()).expect("feta Vessels");
             let feta_clones = feta.lifecycle_reads().clones().and_then(|clones| clones.here());
             let feta_checkouts = feta.lifecycle_reads().checkouts().and_then(|checkouts| checkouts.here());
-            let feta_terminals = feta.resource_reads().listed::<TerminalSession>().local(NAMESPACE).await.expect("feta TerminalSessions");
+            let feta_terminals = sessions_here(&feta);
             let feta_environments = feta.lifecycle_reads().environments().and_then(|environments| environments.live());
             panic!(
                 "remote placement did not reach Running: convoy={kiwi_convoy:?} kiwi_vessels={kiwi_vessels:?} \
@@ -267,9 +267,8 @@ pub(super) async fn remote_shared_clone_placement_reaches_running(docker: bool) 
         .into_iter()
         .find(|launch| !launch.reading.ended())
         .expect("feta's launch of the work");
-    let actuator = feta.resource_reads().keyed::<Vessel>().get(NAMESPACE, &feta_launch.name).await.expect("feta actuator Vessel");
-    assert_eq!(actuator.status.as_ref().map(|status| status.phase), Some(flotilla_resources::VesselPhase::Ready));
-    assert_eq!(actuator.metadata.annotations.get(ACTUATOR_HOST_REF_ANNOTATION).map(String::as_str), Some(feta_host_ref.as_str()));
+    assert!(feta_launch.reading.is_ready(), "{feta_launch:?}");
+    assert_eq!(feta_launch.host, feta_host_ref);
     // The admitting side requests no launch of its own for remote work (#3108): it has no
     // Vessel to fail, only the placement host's replicated launch.
     let kiwi_reads = kiwi.lifecycle_reads();

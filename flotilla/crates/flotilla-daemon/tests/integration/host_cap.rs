@@ -1,14 +1,11 @@
 //! A host's free-space floor and vessel cap, each held by the host's home as it places a lease.
 
+use crate::text;
 use std::time::Duration;
 
 use flotilla_daemon_testkit::daemon::TestDaemon;
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_CLOUD_FULFILMENT_KIND, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{table::Row, CommandAction, CommandValue, FulfilmentRow};
-
-fn text<'a>(row: &'a Row, column: &str) -> &'a str {
-    row.get(column).and_then(serde_json::Value::as_str).unwrap_or_default()
-}
 
 /// A daemon whose own host caps its vessels' own environments at `limit`.
 async fn capped(limit: u32) -> TestDaemon {
