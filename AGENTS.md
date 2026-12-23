@@ -59,9 +59,11 @@ cargo test "${pkgs[@]}" --locked
 ```
 
 CI runs every Rust gate with Buck2 (`buck2.yml`, #5004): Format (stable rustfmt for every
-project), Clippy with `-D warnings` and Test over what the change can affect on Linux, and the
-macOS and Windows jobs over each project's selection there (`buck2/platform_tests.py`). The
-same commands run locally; see "CI gates" in `buck2/README.md`:
+project) and Clippy with `-D warnings` over what the change can affect on Linux, and the
+macOS and Windows jobs over each project's selection there (`buck2/platform_tests.py`). The Linux
+tests (Test) run once per staging batch, not on the pull request, unless it is labelled `ci:full`
+(`flotilla/docs/staging-lane.md`, "The Linux tests"): run the tests of the packages you changed
+before pushing, and say in the pull request what you ran. The same commands run locally; see "CI gates" in `buck2/README.md`:
 
 ```bash
 export PATH="$PWD/.tools/bin:$PATH"   # after buck2/fetch-tools.sh

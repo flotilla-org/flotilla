@@ -186,6 +186,27 @@ def targets():
         target_compatible_with = ["prelude//os:linux"],
     )
 
+    # The staging lane's driver and the Linux Test job it waits for, rehearsed on a real fake forge
+    # and a small Buck repository of their own, with the host's Buck (buck2/fetch-tools.sh).
+    script_test(
+        name = "staging-lane-rehearsal",
+        cmd = ["{python}", "-m", "unittest", "scripts.tests.test_staging_drive"],
+        srcs = [
+            "scripts/staging-lane/drive",
+            "scripts/tests/github_stand_in.py",
+            "scripts/tests/staging_rehearsal.py",
+            "scripts/tests/test_staging_drive.py",
+            "//:.github/workflows/buck2.yml",
+            "//buck2:affected_tests.py",
+            "//buck2:cache_guard.py",
+            "//buck2:linux_test.py",
+            "//buck2:test_shards.py",
+            "//buck2:timing.py",
+        ],
+        env = {"FAKE_FORGE": "$(location :flotilla-fake-forge-bin-flotilla-fake-forge)"},
+        target_compatible_with = ["prelude//os:linux"],
+    )
+
     # The crew-utilities tea wrapper and the Codex harness pin's hook contract.
     script_test(
         name = "crew-image-contracts",

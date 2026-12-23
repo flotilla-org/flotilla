@@ -30,7 +30,7 @@ class GitHub:
     def __init__(self, root):
         self.root, self.repository = Path(root), Path(root) / "origin.git"
         path = self.root / "github.json"
-        self.state = json.loads(path.read_text()) if path.exists() else {"pulls": {}, "checks": {}, "merges": {}, "comments": [], "calls": []}
+        self.state = json.loads(path.read_text()) if path.exists() else {"pulls": {}, "checks": {}, "merges": {}, "comments": [], "calls": [], "pushes": []}
 
     def save(self):
         (self.root / "github.json").write_text(json.dumps(self.state))
@@ -63,9 +63,10 @@ class GitHub:
         for position, number in enumerate(numbers, 1):
             self.pull(number)["stack"] = {"number": 100 + numbers[0], "position": position, "size": len(numbers)}
 
-    def check(self, number, test="success"):
-        """CI finishes on a pull request's head: `test` is what Test concluded."""
-        self.state["checks"][self.pull(number)["head"]] = {"Clippy": "success", "Test": test}
+    def check(self, number, test="skipped on purpose"):
+        """CI finishes on a pull request's head: `test` is what Test concluded. Skipped on purpose (#5207),
+        the select job says so in a notice."""
+        self.state["checks"][self.pull(number)["head"]] = {"Clippy": "success", "Buck2: select": "success", "Test": test}
 
     # What GitHub does.
 
@@ -101,6 +102,7 @@ class GitHub:
                 raise Refused(f"Merge conflict: PR #{pull['number']} has a merge conflict that must be resolved.")
             commits.append(main)
             below = pull
+        self.state["pushes"].append([self.tip("main"), main])  # one push, however many layers (#5214's trial)
         self.git("update-ref", "refs/heads/main", main)
         for pull, commit in zip(pulls, commits):
             pull.update(state="merged", merge_commit=commit)
@@ -130,7 +132,18 @@ class GitHub:
             return self.shown(self.pull(found[1]))
         if found := re.fullmatch(r"commits/(\w+)/check-runs\?per_page=100", path):
             checks = self.state["checks"].get(found[1], {})
-            return {"check_runs": [{"id": i, "name": name, "status": "completed", "conclusion": c} for i, (name, c) in enumerate(checks.items())]}
+            return {"check_runs": [{"id": int(found[1][:8], 16) + i, "name": name, "status": "completed", "conclusion": c.split()[0],
+                                    "check_suite": {"id": 1}} for i, (name, c) in enumerate(checks.items())]}
+        if found := re.fullmatch(r"check-runs/(\d+)/annotations\?per_page=100", path):
+            checks = next(c for head, c in self.state["checks"].items() if int(head[:8], 16) + list(c).index("Buck2: select") == int(found[1]))
+            return [{"title": "Test skipped on purpose"}] if checks["Test"] == "skipped on purpose" else []
+        # A batch's own Test passes at once; staging_rehearsal.py answers these from a real one instead.
+        if path.startswith("actions/workflows/buck2.yml/runs?"):
+            return {"workflow_runs": [{"id": 1, "html_url": "the run", "run_attempt": 1, "status": "completed"}]}
+        if path.startswith("actions/runs/1/jobs?"):
+            return {"jobs": [{"name": "Test", "conclusion": "success"}]}
+        if path.startswith("actions/runs/1/artifacts?"):
+            return {"artifacts": []}
         if found := re.fullmatch(r"pulls/(\d+)/merge-async(/\w+)?", path):
             pull = self.pull(found[1])
             if method == "PUT":
