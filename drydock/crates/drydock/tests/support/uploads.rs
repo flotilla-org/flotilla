@@ -7,7 +7,6 @@ use crate::drydockd::BUILD;
 use drydock_host::module::{ByteStream, Credentials, Exec, GuestFiles, HttpClient, Module, Operations, Provider, ProvisionResult, Result};
 use drydock_protocol::*;
 use std::{
-    collections::BTreeSet,
     io::Write,
     os::unix::fs::{MetadataExt, OpenOptionsExt},
     path::PathBuf,
@@ -24,8 +23,8 @@ const FOLDER: &str = "/opt/drydock";
 pub struct Uploads {
     /// Each vessel's [`FOLDER`], by the vessel's id.
     vessels: Arc<tempfile::TempDir>,
-    /// The inodes of files an upload still has open.
-    writing: Arc<Mutex<BTreeSet<u64>>>,
+    /// The inode each upload still writing has open.
+    writing: Arc<Mutex<Vec<u64>>>,
     stalled: Arc<AtomicBool>,
     /// Has a permit once the first upload is half written.
     pub begun: Arc<Semaphore>,
@@ -84,7 +83,7 @@ impl GuestFiles for Uploading {
         let writer = tokio::spawn(async move {
             let mut open = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(file.mode).open(path).unwrap();
             let inode = open.metadata().unwrap().ino();
-            uploads.writing.lock().unwrap().insert(inode);
+            uploads.writing.lock().unwrap().push(inode);
             let (half, rest) = bytes.split_at(bytes.len() / 2);
             open.write_all(half).unwrap();
             if !uploads.stalled.swap(true, Ordering::SeqCst) {
@@ -92,7 +91,10 @@ impl GuestFiles for Uploading {
                 uploads.release.acquire().await.unwrap().forget();
             }
             open.write_all(rest).unwrap();
-            uploads.writing.lock().unwrap().remove(&inode);
+            drop(open);
+            let mut writing = uploads.writing.lock().unwrap();
+            let at = writing.iter().position(|open| *open == inode).unwrap();
+            writing.remove(at);
             uploads.ended.add_permits(1);
         });
         writer.await.unwrap();
