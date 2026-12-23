@@ -1,6 +1,6 @@
 mod common;
 
-use common::{Want, connect_tracks};
+use common::{Want, connect_tracks, json_lines as commands};
 use jackstay::{
     acquisition::socket::CpuSetupClient,
     affordances::{Domain, Event, Host, Snapshot, Verb},
@@ -261,13 +261,6 @@ impl Drop for Process {
         let _ = self.0.kill();
         let _ = self.0.wait();
     }
-}
-fn commands(path: &std::path::Path) -> Vec<Value> {
-    std::fs::read_to_string(path)
-        .unwrap_or_default()
-        .lines()
-        .filter_map(|line| serde_json::from_str(line).ok())
-        .collect()
 }
 
 #[test]

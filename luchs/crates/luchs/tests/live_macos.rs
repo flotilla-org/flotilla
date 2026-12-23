@@ -889,7 +889,7 @@ const scroller=document.querySelector('#scroll'); scroller.addEventListener('scr
     }
     let deadline = Instant::now() + TIMEOUT;
     loop {
-        let text = std::fs::read_to_string(&log).unwrap();
+        let text = common::written(&log);
         if text.contains("VALUE é🙂zxé🙂zx")
             && text.contains("EVENT keyup q trusted=true")
             && text.contains("SCROLL ")
