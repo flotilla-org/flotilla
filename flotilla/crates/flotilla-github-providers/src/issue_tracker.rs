@@ -204,7 +204,7 @@ impl GitHubIssueProvider {
             }
         }
         while !unfinished.is_empty() {
-            let query = check_pages_query(scope, &unfinished)?;
+            let query = check_pages_query(scope, &unfinished, CHECK_PAGE)?;
             let mut document = self.board_graphql(&query, QueryShape::HistoryChecks, unfinished.len(), telemetry).await?;
             let mut next = Vec::new();
             for (name, oid, _) in unfinished {
@@ -391,19 +391,19 @@ fn board_query(scope: &str, issues: &[serde_json::Value], pulls: &[serde_json::V
 const CHECK_PAGE: &str =
     "nodes { ... on CheckRun { status conclusion } ... on StatusContext { state } } pageInfo { hasNextPage endCursor }";
 
-fn check_cursor(cursor: Option<&serde_json::Value>) -> Result<String, String> {
-    cursor.and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("board check page has no cursor to the next".into())
+pub(crate) fn check_cursor(cursor: Option<&serde_json::Value>) -> Result<String, String> {
+    cursor.and_then(serde_json::Value::as_str).map(str::to_owned).ok_or("check page has no cursor to the next".into())
 }
 
-/// The next check page of each `(alias, commit, cursor)`.
-fn check_pages_query(scope: &str, pages: &[(String, String, String)]) -> Result<String, String> {
+/// The next check page of each `(alias, commit, cursor)`, reading `selection` of it.
+pub(crate) fn check_pages_query(scope: &str, pages: &[(String, String, String)], selection: &str) -> Result<String, String> {
     let quoted = |value: &str| serde_json::to_string(value).map_err(|error| error.to_string());
     let (owner, name) = scope.split_once('/').ok_or("GitHub repository must have owner/name scope")?;
     let mut query =
         format!("query {{ rateLimit {{ cost remaining resetAt }} repository(owner:{},name:{}) {{", quoted(owner)?, quoted(name)?);
     for (alias, oid, cursor) in pages {
         query.push_str(&format!(
-            " {alias}: object(oid:{}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first:100,after:{}) {{ {CHECK_PAGE} }} }} }} }}",
+            " {alias}: object(oid:{}) {{ ... on Commit {{ statusCheckRollup {{ contexts(first:100,after:{}) {{ {selection} }} }} }} }}",
             quoted(oid)?,
             quoted(cursor)?
         ));
