@@ -39,12 +39,11 @@ use flotilla_resources::{
     },
     lifecycle_reads::{record_codes, LifecycleReads, RecordSet},
     terminal_reads::{self, TerminalRead},
-    unreadable::{self, refused_by},
+    unreadable::{self, crew_codes, refused_by},
     ResourceError,
 };
 use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange, lifecycle_reads::RecordChange};
-use flotilla_schema::Identity;
-use flotilla_schema::{Ref, Timestamp};
+use flotilla_schema::{Identity, KindCode, Ref, Timestamp};
 use flotilla_vessel_delivery::DELIVERY_RECORD;
 use futures::{stream::BoxStream, StreamExt};
 use std::ops::ControlFlow;
@@ -538,6 +537,12 @@ impl BindingPolicy {
         self.home.home()
     }
 
+    /// The kinds the runner follows beside the convoys: a convoy is read with its crew's records, so
+    /// a pass refused for one that does not decode waits for its next entry.
+    pub(super) fn followed(&self) -> Vec<KindCode> {
+        crew_codes(self.daemon.lifecycle_reads().as_ref())
+    }
+
     fn pass(&mut self, runner: &mut Runner<BindingPass>, names: impl IntoIterator<Item = String>) {
         for name in names {
             if runner.flying(&name) {
@@ -591,9 +596,11 @@ impl Policy for BindingPolicy {
                 self.failures.remove(&name);
             }
             Err(error) => {
-                // One refused for an unreadable convoy waits for that convoy's next entry.
+                // One refused for an unreadable convoy, or record of its crew, waits for that
+                // record's next entry.
                 let reads = self.daemon.lifecycle_reads();
-                if let Some(unreadable) = refused_by(reads.as_ref(), &record_codes(reads.as_ref(), &[RecordSet::Convoys]), &error) {
+                let kinds: Vec<_> = record_codes(reads.as_ref(), &[RecordSet::Convoys]).into_iter().chain(self.followed()).collect();
+                if let Some(unreadable) = refused_by(reads.as_ref(), &kinds, &error) {
                     tracing::debug!(convoy = %name, %error, "account binding pass waits for a record this build cannot read");
                     self.failures.remove(&name);
                     runner.when_record_changes(&name, unreadable);

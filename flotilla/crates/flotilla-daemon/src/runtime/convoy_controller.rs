@@ -41,7 +41,7 @@ use flotilla_resources::{
     host_records::HostRecords,
     lifecycle_reads::LifecycleReads,
     lifecycle_reads::RecordChange,
-    unreadable::refused_by,
+    unreadable::{no_convoy, refused_by},
     Host, Resource, ResourceError,
 };
 use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
@@ -235,6 +235,7 @@ impl ConvoyPolicy {
                 .map_err(|error| ResourceError::other(error.to_string()))?
                 .map_err(ResourceError::other)?;
                 let Some(convoy) = read else { return Ok(None) };
+                no_convoy([&convoy.object]).map_err(ResourceError::other)?;
                 Ok(Some(reconciler.pass(&convoy.object).await?.requeue_after()))
             }
             .instrument(span),

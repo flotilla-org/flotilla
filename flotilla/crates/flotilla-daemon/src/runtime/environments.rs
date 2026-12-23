@@ -83,15 +83,15 @@ pub(super) async fn reconcile_agent_ready_environment(
 
 async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: &str, only: Option<&EnvironmentId>) -> Result<(), String> {
     // This home's environments: the ones its providers realise.
-    let mut candidates = state.live_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
+    let (mut candidates, whole) =
+        state.readable_environments().await.map_err(|error| format!("list environments for adoption: {error}"))?;
     if let Some(only) = only {
         candidates.retain(|environment| environment.name == only.as_str());
     }
     let local_host_id = CanonicalHostId::resolved(&state.local_host_ref);
     let mut environments = Vec::new();
-    // Lifecycle read errors abort candidate selection: skipping an unreadable environment
-    // could publish the inventory-complete barrier below from incomplete backing evidence.
-    // Keep adoption and that teardown evidence pending until every candidate can be judged.
+    // One this build cannot read is not adopted, and while there is one the inventory-complete
+    // barrier below is not published: its backing evidence would be incomplete. The others are adopted.
     let (cloud, candidates): (Vec<_>, Vec<_>) = candidates.into_iter().partition(|environment| environment.spec.cloud_sandbox.is_some());
     let mut cloud_jobs = Vec::new();
     for environment in cloud {
@@ -136,7 +136,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
             provider.list().await?;
             observed = true;
         }
-        if observed {
+        if observed && whole {
             state.local_backing_observed.send_if_modified(|observed| !std::mem::replace(observed, true));
         }
         return collect_cloud_reconciliations(cloud_reconciliations, Vec::new()).await;
@@ -192,7 +192,7 @@ async fn reconcile_environments(state: &Arc<ControllerRuntimeState>, namespace: 
     // Cloud uncertainty must not suppress the successful Docker inventory
     // barrier used by standing-convoy teardown, and neither does an agent not ready yet: its
     // environment's backing was observed.
-    if only.is_none() && results.iter().all(Result::is_ok) {
+    if only.is_none() && whole && results.iter().all(Result::is_ok) {
         state.local_backing_observed.send_if_modified(|observed| !std::mem::replace(observed, true));
     }
     let mut errors = results.into_iter().filter_map(|result| result.unwrap_or_else(Some)).collect::<Vec<_>>();

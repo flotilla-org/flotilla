@@ -41,6 +41,7 @@ use self::{
 };
 use flotilla_address::{Address, Kind as AddressKind};
 use flotilla_engine_store::{
+    unreadable::Unreadable,
     views::{ViewRead, Views},
     StoreLog,
 };
@@ -199,9 +200,10 @@ struct LiveSessions {
 }
 
 impl Sessions {
-    /// The sessions `home` holds, their Live names read from it.
+    /// The sessions `home` holds, their Live names read from it. One this build cannot decode is not
+    /// named: nothing ends it here.
     fn over(home: Home<AgentSession, StoreLog>) -> Result<Self, String> {
-        let sessions = home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let sessions = home.log().resources_unless::<AgentSession>(|_| false).map_err(|error| format!("AgentSession home: {error}"))?;
         let names = sessions.iter().filter(|session| session.state().end_reason().is_none()).map(|session| session.name().to_owned());
         Ok(Self {
             home,
@@ -302,7 +304,7 @@ impl Sessions {
         role: &str,
         parent_role: &str,
     ) -> Result<Option<StartedBy>, String> {
-        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let sessions = self.of_seats(&convoy.name, &[role, parent_role])?;
         let of_seat = |session: &Arc<Resource<AgentSession>>, role: &str| {
             session.spec().convoy.as_ref() == Some(convoy) && session.spec().role.as_deref() == Some(role)
         };
@@ -484,11 +486,21 @@ impl Sessions {
         }))
     }
 
+    /// This home's sessions, refused while one this build cannot decode is, or may be, of one of
+    /// convoy `convoy`'s seats `roles`: a reader of a seat's sessions decides on those it lacks.
+    fn of_seats(&self, convoy: &str, roles: &[&str]) -> Result<Vec<Arc<Resource<AgentSession>>>, String> {
+        let concerns = |held: &Unreadable| {
+            let role = held.text::<Resource<AgentSession>>("role").unwrap_or_default();
+            held.text::<Resource<AgentSession>>("convoy") == Some(convoy) && roles.contains(&role)
+        };
+        self.home.log().resources_unless::<AgentSession>(concerns).map_err(|error| format!("AgentSession home: {error}"))
+    }
+
     /// The other sessions at this home of the crew that session `name` is of.
     fn crewmates(&self, name: &str) -> Result<Vec<String>, String> {
         let Some(session) = self.get(name)? else { return Ok(Vec::new()) };
         let (Some(convoy), role) = (&session.spec().convoy, &session.spec().role) else { return Ok(Vec::new()) };
-        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let sessions = self.of_seats(&convoy.name, &[role.as_deref().unwrap_or_default()])?;
         let of_crew = sessions.iter().filter(|other| other.spec().convoy.as_ref() == Some(convoy) && other.spec().role == *role);
         Ok(of_crew.map(|other| other.name().to_owned()).filter(|other| other != name).collect())
     }
@@ -513,9 +525,10 @@ impl Sessions {
         Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
     }
 
-    /// The Ended records at this home: the ones retirement waits on.
+    /// The Ended records at this home that read: the ones retirement waits on.
     pub fn ended(&self) -> Result<Vec<Resource<AgentSession>>, String> {
-        let sessions = self.home.resources().map_err(|error| format!("AgentSession home: {error}"))?;
+        let sessions =
+            self.home.log().resources_unless::<AgentSession>(|_| false).map_err(|error| format!("AgentSession home: {error}"))?;
         Ok(sessions.iter().filter(|session| session.label() == AgentSessionLabel::Ended).map(|session| Resource::clone(session)).collect())
     }
 

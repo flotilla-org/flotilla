@@ -34,7 +34,7 @@ use flotilla_state_machines::{
     EdgeEventOf, EdgePayload, InputRead, Label, Log, LogError, Machine, ReadMoved, Resource, StoredState, StoredWrite, Version,
 };
 
-use crate::unreadable::{kept, Kept};
+use crate::unreadable::{kept, Kept, Unreadable};
 
 /// The kinds the engine's first layers moved: Message, and the minimal
 /// AgentSession and the Person its receipts are written on. Codes are the production
@@ -433,13 +433,24 @@ impl StoreLog {
             .collect())
     }
 
-    /// Every resource of `M` at this home.
+    /// Every resource of `M` at this home; refused while one of them is unreadable.
     pub fn resources<M>(&self) -> Result<Vec<Arc<Resource<M>>>, LogError>
     where
         M: Machine,
         Resource<M>: Kind + Send + Sync,
     {
-        Ok(self.viewed()?.every::<Resource<M>>(&self.home).whole().map_err(refused)?.into_iter().map(|found| found.value).collect())
+        self.resources_unless::<M>(|_| true)
+    }
+
+    /// Every resource of `M` at this home that reads; refused while one that does not `concerns`
+    /// the reader.
+    pub fn resources_unless<M>(&self, concerns: impl Fn(&Unreadable) -> bool) -> Result<Vec<Arc<Resource<M>>>, LogError>
+    where
+        M: Machine,
+        Resource<M>: Kind + Send + Sync,
+    {
+        let held = self.viewed()?.every::<Resource<M>>(&self.home).unless(concerns).map_err(refused)?;
+        Ok(held.into_iter().map(|found| found.value).collect())
     }
 }
 

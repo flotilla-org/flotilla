@@ -66,10 +66,18 @@ pub fn no_convoy<'a>(convoys: impl IntoIterator<Item = &'a ResourceObject<Convoy
 /// An unreadable vessel, session or feeder launch that may be of convoy `convoy`'s crew, at any
 /// home: what the crew is doing is then not known. Each is named after the convoy it is of.
 pub fn crew_of(reads: &dyn LifecycleReads, convoy: &str) -> Result<Option<UnreadableRecord>, String> {
-    let held = reads.unreadable(&record_codes(reads, &[RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders]))?;
-    let of = launch_of(convoy);
-    let slug = checkout_path_component(of);
-    Ok(held.into_iter().find(|record| record.name.contains(of) || record.name.contains(&slug)))
+    let held = reads.unreadable(&crew_codes(reads))?;
+    Ok(held.into_iter().find(|record| names_crew_of(&record.name, launch_of(convoy))))
+}
+
+/// The kinds of a crew's records: its vessels, sessions and feeders.
+pub fn crew_codes(reads: &dyn LifecycleReads) -> Vec<KindCode> {
+    record_codes(reads, &[RecordSet::Vessels, RecordSet::Terminals, RecordSet::Feeders])
+}
+
+/// Whether `record`, a crew record's name, may be of a launch of `launch_of`: it is named after it.
+pub fn names_crew_of(record: &str, launch_of: &str) -> bool {
+    record.contains(launch_of) || record.contains(&checkout_path_component(launch_of))
 }
 
 /// The unreadable session launches that may run in environment `environment` (in any, where none
@@ -83,9 +91,19 @@ pub fn sessions_in(reads: &dyn LifecycleReads, environment: Option<&str>) -> Res
 /// The unreadable record of `kinds`, at any home, that `refusal` names: a reader refused for it
 /// waits for its next entry, which alone can change the answer, and not for time.
 pub fn refused_by(reads: &dyn LifecycleReads, kinds: &[KindCode], refusal: &str) -> Option<Identity> {
-    let held = reads.unreadable(kinds).ok()?;
-    let named = held.into_iter().find(|record| refusal.contains(&record.name) && refusal.contains(&record.reason));
+    named_in(reads.unreadable(kinds).ok()?, refusal)
+}
+
+/// The one of `unreadable` that `refusal` names, with its reason.
+pub fn named_in(unreadable: Vec<UnreadableRecord>, refusal: &str) -> Option<Identity> {
+    let named = unreadable.into_iter().find(|record| refusal.contains(&record.name) && refusal.contains(&record.reason));
     named.map(|record| Identity { kind: record.code, name: record.name, home: record.home })
+}
+
+/// Why record `name` was not found: the one of `unreadable` of that name, which is held here and
+/// does not read, else that it is `missing`.
+pub fn not_found(unreadable: &[UnreadableRecord], name: &str, missing: impl Into<String>) -> String {
+    unreadable.iter().find(|record| record.name == name).map_or_else(|| missing.into(), ToString::to_string)
 }
 
 /// Refuses, naming the first of `unreadable`, where it holds any: a decision on what is absent

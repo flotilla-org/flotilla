@@ -18,6 +18,7 @@ use crate::{
     lifecycle_reads::LifecycleReads,
     relaunches::{launch_name, WorkLaunches},
     terminal_records::{newest_launches, TerminalRecord},
+    unreadable::{crew_codes, refused_by},
     vessel_records::{interrupted_message, newest_feeder_launches, VesselRecord},
     Convoy, ReadResourceObject, ResourceObject, ResourceProvenance,
 };
@@ -53,7 +54,7 @@ pub struct Composed {
 
 /// Each launch of `listing` composed in `namespace`, joined with its works' Vessel launches by
 /// their index and their sessions; the launches of one name share one read of their joins. One
-/// that cannot be read is its unreadable view, with why.
+/// that cannot be read, or whose crew's records cannot, is its unreadable view, with why.
 pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: ConvoyListing) -> Result<Vec<Composed>, String> {
     let convoys = reads.convoys()?;
     let here = convoys.home().to_owned();
@@ -70,7 +71,21 @@ pub fn compose_listing(reads: &dyn LifecycleReads, namespace: &str, listing: Con
         by_name.entry(record.name.as_str()).or_default().push(record);
     }
     for (name, records) in by_name {
-        composed.extend(joined(reads, name, &records)?.into_iter().zip(records).map(|((notes, joined), record)| Composed {
+        let joined = match joined(reads, name, &records) {
+            Ok(joined) => joined,
+            // One of its crew's records does not read: what it is doing is not known, and the
+            // other launches are composed.
+            Err(error) if refused_by(reads, &crew_codes(reads), &error).is_some() => {
+                composed.extend(records.into_iter().map(|record| Composed {
+                    home: record.home.clone(),
+                    view: unreadable_view(namespace, &here, &record.unread(error.clone())),
+                    retired: record.retired,
+                }));
+                continue;
+            }
+            Err(error) => return Err(error),
+        };
+        composed.extend(joined.into_iter().zip(records).map(|((notes, joined), record)| Composed {
             home: record.home.clone(),
             view: view_of(namespace, &here, record, notes.as_ref(), &joined),
             retired: record.retired,

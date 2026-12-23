@@ -556,6 +556,9 @@ impl ConvoyAdmission {
         snapshot.insert::<Repository>(ReadResourceList { items: repositories })?;
         snapshot.insert::<ResourceChangeRequest>(ReadResourceList { items: observations })?;
         snapshot.insert_definitions::<Forge>(forges)?;
+        snapshot.copy_unreadable(&*self.kinds.repositories).await?;
+        snapshot.copy_unreadable(&*self.kinds.change_requests).await?;
+        snapshot.copy_unreadable(&*self.kinds.forges).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1202,6 +1205,11 @@ impl ConvoyAdmission {
         snapshot
             .insert_definitions::<ConvoyEnsure>(flotilla_store::read_definition_catalog(&*self.kinds.convoy_ensures, namespace).await?)?;
         snapshot.insert_definitions::<FleetDesignation>(fleet_designations(&*self.kinds.designations, namespace).await?)?;
+        snapshot.copy_unreadable(&*self.kinds.repositories).await?;
+        snapshot.copy_unreadable(&*self.kinds.projects).await?;
+        snapshot.copy_unreadable(&*self.kinds.crew_defaults).await?;
+        snapshot.copy_unreadable(&*self.kinds.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*self.kinds.designations).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1243,6 +1251,11 @@ impl ConvoyAdmission {
         snapshot.insert_definitions::<FleetDesignation>(fleet)?;
         snapshot.insert::<ResourceConvoy>(convoys)?;
         snapshot.insert_definitions::<ConvoyEnsure>(ensures)?;
+        snapshot.copy_unreadable(&*read_source.repositories).await?;
+        snapshot.copy_unreadable(&*read_source.projects).await?;
+        snapshot.copy_unreadable(&*read_source.crew_defaults).await?;
+        snapshot.copy_unreadable(&*read_source.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*read_source.designations).await?;
         Ok(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&self.kinds.crews)))
     }
 
@@ -1875,6 +1888,8 @@ impl ConvoyAdmission {
             Err(ResourceError::NotFound { .. }) => return Ok(Vec::new()),
             Err(error) => return Err(format!("read convoy `{convoy}`: {error}")),
         };
+        // Neither its requesters nor whether it ended is known.
+        flotilla_resources::unreadable::no_convoy([&convoy])?;
         let now = flotilla_schema::Timestamp::from_datetime(&self.clock.now());
         let weights = self.fleet_weights(namespace).await?;
         let readings = self.usage_readings();
@@ -2512,6 +2527,20 @@ impl AdmissionReadContext<'_> {
             hosts.iter().filter(|host| host.object.spec.max_vessels.is_some()).map(|host| host.object.metadata.name.clone()).collect();
         let occupancy = host_occupancies(&kinds.occupancy(), kinds.crews.as_ref(), namespace, &capped).await?;
         snapshot.insert::<ResourceHost>(ReadResourceList { items: hosts })?;
+        // What reads found absent below is told apart from what is held and does not read (#5339).
+        snapshot.copy_unreadable(&*kinds.projects).await?;
+        snapshot.copy_unreadable(&*kinds.crew_defaults).await?;
+        snapshot.copy_unreadable(&*kinds.convoy_ensures).await?;
+        snapshot.copy_unreadable(&*kinds.forges).await?;
+        snapshot.copy_unreadable(&*kinds.workflow_templates).await?;
+        snapshot.copy_unreadable(&*kinds.image_layers).await?;
+        snapshot.copy_unreadable(&*kinds.dispatch_weights).await?;
+        snapshot.copy_unreadable(&*kinds.repositories).await?;
+        snapshot.copy_unreadable(&*kinds.fulfilment_kinds).await?;
+        snapshot.copy_unreadable(&*kinds.credential_grants).await?;
+        snapshot.copy_unreadable(&*kinds.credentials).await?;
+        snapshot.copy_unreadable(&*kinds.hosts).await?;
+        snapshot.copy_unreadable(&*kinds.designations).await?;
         let mut reads = owner.reads(AdmissionKinds::of_snapshot(&snapshot.finish(), Arc::clone(&kinds.crews)));
         reads.occupancy = occupancy;
         reads.preview = preview.then(Default::default);
@@ -3152,6 +3181,12 @@ impl AdmissionReadContext<'_> {
         .map_err(|error| format!("read refused clones: {error}"))?
     }
 
+    /// Why fulfilment kind `pin` was not found.
+    async fn kind_not_found(&self, pin: &str) -> Result<String, String> {
+        let unread = self.kinds.fulfilment_kinds.unreadable().await.map_err(|error| error.to_string())?;
+        Ok(unreadable::not_found(&unread, pin, format!("fulfilment kind `{pin}` does not exist")))
+    }
+
     async fn decide_capability_placement_once(
         &self,
         context: &PlacementContext<'_>,
@@ -3175,7 +3210,7 @@ impl AdmissionReadContext<'_> {
         if purpose == PlacementPurpose::Routing {
             if let Some(pin) = pin {
                 let kind = kinds.into_iter().find(|kind| kind.metadata.name == pin);
-                let kind = kind.ok_or_else(|| format!("fulfilment kind `{pin}` does not exist"))?;
+                let Some(kind) = kind else { return Err(self.kind_not_found(pin).await?) };
                 return Ok((PlacementResolution::selected(kind), Vec::new()));
             }
             if kinds.is_empty() {
@@ -3183,6 +3218,7 @@ impl AdmissionReadContext<'_> {
             }
         }
         if kinds.is_empty() {
+            unreadable::none(self.kinds.fulfilment_kinds.unreadable().await.map_err(|error| error.to_string())?)?;
             return Err(match needs.iter().next() {
                 Some(need) => format!("no fulfilment kind covers role need `{need}`"),
                 None => "no fulfilment kind is registered".to_string(),
@@ -3197,7 +3233,7 @@ impl AdmissionReadContext<'_> {
         );
         if let Some(pin) = pin {
             if !kinds.iter().any(|kind| kind.metadata.name == pin) {
-                return Err(format!("fulfilment kind `{pin}` does not exist"));
+                return Err(self.kind_not_found(pin).await?);
             }
         }
         // Routing takes the records of another home as hints, and refuses on none of them.

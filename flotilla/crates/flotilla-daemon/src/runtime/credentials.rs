@@ -298,7 +298,8 @@ pub(super) async fn redeliver_codex_credentials(state: &ControllerRuntimeState) 
         return Ok(());
     };
     let mut failed = Vec::new();
-    for environment in state.live_environments().await? {
+    // One this build cannot read keeps the copy it has: what it takes is not known.
+    for environment in state.readable_environments().await?.0 {
         let Some(spec) = environment.spec.docker.as_ref() else {
             continue;
         };

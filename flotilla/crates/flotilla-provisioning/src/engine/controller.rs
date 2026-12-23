@@ -58,14 +58,16 @@ use std::{
     sync::Arc,
 };
 
+use crate::stored::{host::HostRecord, launch_facts::EnvironmentLaunchFacts, repository::RepositoryRecord};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use flotilla_engine_store::follow::Followed;
 use flotilla_resources::{
     attentions::{Attention, Attentions, Fact, Reclaiming},
+    unreadable::named_in,
     Clock, LOCAL_RETRY_BACKOFF, LOCAL_RETRY_LIMIT, RELEASE_RETRY_BACKOFF, RELEASE_TOLD_AFTER,
 };
-use flotilla_schema::{reads::carry, Identity, KindCode, Timestamp};
+use flotilla_schema::{reads::carry, Identity, Kind, KindCode, Timestamp};
 use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::lifecycle::{Lifecycle, LifecycleKind, LifecycleState, VanishCause},
@@ -511,6 +513,14 @@ struct LifecyclePolicy<K: LifecycleKind, A: Actuator<K>> {
     release_wakes: BTreeMap<String, Arc<tokio::sync::Notify>>,
 }
 
+/// What `actuator` follows, and the records an environment, a clone or a checkout is made and
+/// looked at with, which any actuator's work may be refused for while one does not read (#5339).
+fn followed<K: LifecycleKind>(actuator: &impl Actuator<K>) -> Vec<KindCode> {
+    let made_with = [EnvironmentLaunchFacts::CODE, HostRecord::CODE, RepositoryRecord::CODE];
+    let kinds: BTreeSet<KindCode> = actuator.followed().into_iter().chain(made_with).collect();
+    kinds.into_iter().collect()
+}
+
 /// What a finished flight leaves to decide for its resource at once.
 enum Landed {
     /// It is judged for its own trigger.
@@ -519,7 +529,8 @@ enum Landed {
     /// it holds once realised; or a realised resource whose backing was found gone or broken after
     /// its holder ended, whose release owns the ending, so the finding ends nothing.
     Again,
-    /// Its next try waits for the time just scheduled.
+    /// Its next try waits for the time just scheduled, or for the entry of a record that does not
+    /// read.
     Waits,
 }
 
@@ -577,7 +588,8 @@ where
         service: Arc<Service>,
         doors: &DoorChanges,
     ) -> Result<Self, StoreError> {
-        let mut runner = Runner::start(records.code(), records.home().to_owned(), actuator.followed(), clock, Arc::clone(&service))?;
+        let mut runner =
+            Runner::start(records.code(), records.home().to_owned(), followed(actuator.as_ref()), clock, Arc::clone(&service))?;
         runner.follow_doors(doors);
         Ok(Self {
             runner,
@@ -1016,6 +1028,12 @@ where
             (Done::Observed(Ok(Backing::Absent { .. } | Backing::Failed { .. }), _), LifecycleState::Requested { .. }) => {
                 self.schedule(runner, name, Some(runner.now()));
             }
+            // An entry of the record it was refused for changes the answer, and time does not.
+            (Done::Observed(Err(cause), _), _)
+                if self.unread_by(&cause).is_some_and(|unread| self.waits_for(runner, name, Trigger::Start, resource.spec(), unread)) =>
+            {
+                waits = true
+            }
             (Done::Observed(Err(cause), _), LifecycleState::Requested { .. }) => {
                 warn!(kind = K::NAME, name, ?cause, "observation failed; realised instead, on its backoff");
                 self.schedule(runner, name, Some(runner.now()));
@@ -1160,19 +1178,37 @@ where
     /// any other, or one of a kind not followed here, on the backoff.
     fn read_refused(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, request: &K::Request, error: ReadError) {
         if let Some(unreadable) = error.unreadable.clone() {
-            let followed = unreadable.kind == self.records.code() || self.actuator.followed().contains(&unreadable.kind);
-            let mut depends = self.actuator.dependencies(request);
-            depends.push(unreadable);
-            runner.link(name, depends);
-            if followed {
-                debug!(kind = K::NAME, name, %error, "waits for a record this build cannot read");
-                let refused = self.refused.entry(name.to_owned()).or_insert(trigger);
-                *refused = trigger.max(*refused);
+            if self.waits_for(runner, name, trigger, request, unreadable) {
                 return;
             }
         }
         warn!(kind = K::NAME, name, %error, "controller read failed");
         self.read_failed(runner, name, trigger);
+    }
+
+    /// Links `name` to record `unreadable`, which this build cannot decode and `name` was refused
+    /// for. Whether its next entry looks at `name` again: it does where its kind is followed here.
+    fn waits_for(&mut self, runner: &mut Runner<Done>, name: &str, trigger: Trigger, request: &K::Request, unreadable: Identity) -> bool {
+        let followed = self.follows().contains(&unreadable.kind);
+        debug!(kind = K::NAME, name, record = unreadable.name, followed, "refused for a record this build cannot read");
+        let mut depends = self.actuator.dependencies(request);
+        depends.push(unreadable);
+        runner.link(name, depends);
+        if followed {
+            let refused = self.refused.entry(name.to_owned()).or_insert(trigger);
+            *refused = trigger.max(*refused);
+        }
+        followed
+    }
+
+    /// The kinds whose entries this controller hears of.
+    fn follows(&self) -> Vec<KindCode> {
+        std::iter::once(self.records.code()).chain(followed(self.actuator.as_ref())).collect()
+    }
+
+    /// The record this build cannot decode that `cause`, an observation's, was refused for.
+    fn unread_by(&self, cause: &Cause) -> Option<Identity> {
+        named_in(self.reads.unreadable(&self.follows()).ok()?, &cause.detail)
     }
 
     /// A read of `name`, woken for `trigger`, failed: it is looked at again on the backoff.

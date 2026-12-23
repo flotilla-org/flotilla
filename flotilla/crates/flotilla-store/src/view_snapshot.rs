@@ -5,7 +5,7 @@ use crate::{
     ResourceKind, SerializedResource, StoreQuery,
 };
 use flotilla_protocol::NodeId;
-use flotilla_resources::{engine_records::PatchStatus, *};
+use flotilla_resources::{engine_records::PatchStatus, unreadable::UnreadableRecord, *};
 use futures::stream::BoxStream;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -24,6 +24,8 @@ type SnapshotObjects = BTreeMap<(String, String), Arc<SnapshotPartition>>;
 #[derive(Debug, Clone, Default)]
 pub struct ViewSnapshot {
     objects: Arc<SnapshotObjects>,
+    /// By kind, the records its maker found held but unreadable.
+    unreadable: Arc<BTreeMap<String, Vec<UnreadableRecord>>>,
     root: Option<NodeId>,
 }
 impl ViewSnapshot {
@@ -68,6 +70,10 @@ impl ViewSnapshot {
             Arc::new(SnapshotPartition { items, index: Arc::new(index), local_names }),
         );
         Ok(())
+    }
+    /// `records` of `T` are held where the snapshot was read, and do not read.
+    pub fn insert_unreadable<T: Resource>(&mut self, records: Vec<UnreadableRecord>) {
+        Arc::make_mut(&mut self.unreadable).insert(T::API_PATHS.kind.into(), records);
     }
     pub(crate) fn insert_partition<T: Resource>(&mut self, namespace: &str, partition: Arc<SnapshotPartition>) {
         Arc::make_mut(&mut self.objects).insert((T::API_PATHS.kind.into(), namespace.into()), partition);
@@ -239,9 +245,9 @@ impl<T: Resource> SnapshotKind<T> {
 
 #[async_trait::async_trait]
 impl<T: Resource> KindKeyed<T> for SnapshotKind<T> {
-    /// None: the snapshot holds what its maker read, who judged what did not read.
-    async fn unreadable(&self) -> Result<Vec<flotilla_resources::unreadable::UnreadableRecord>, ResourceError> {
-        Ok(Vec::new())
+    /// Those its maker put in it; none of a kind whose unreadable records its maker judged itself.
+    async fn unreadable(&self) -> Result<Vec<UnreadableRecord>, ResourceError> {
+        Ok(self.snapshot.unreadable.get(T::API_PATHS.kind).cloned().unwrap_or_default())
     }
 
     async fn get(&self, namespace: &str, name: &str) -> Result<ResourceObject<T>, ResourceError> {

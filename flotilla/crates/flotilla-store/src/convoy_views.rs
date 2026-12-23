@@ -30,6 +30,7 @@ use flotilla_resources::{
     engine_records::{IndexCover, KindRecords, LogPosition, Record, Since, WriteError},
     lifecycle_reads::RecordChange,
     lifecycle_reads::{ChangeCursor, CursorSince, LifecycleReads},
+    unreadable::{crew_codes, names_crew_of, refused_by},
     Convoy, ConvoySpec, ConvoyStatus,
 };
 
@@ -174,6 +175,13 @@ impl ConvoyViews {
         Ok(LogPosition { homes, unlogged: Some(notes) })
     }
 
+    /// Crew record `name`, whose read failed with `error`, where that is because it does not decode;
+    /// else the failure.
+    fn unread(&self, name: String, error: String) -> Result<String, String> {
+        let reads = self.reads.as_ref();
+        refused_by(reads, &crew_codes(reads), &error).map(|_| name).ok_or(error)
+    }
+
     /// The launches whose views may have changed since `position`.
     fn changed_since_now(&self, position: &LogPosition) -> Result<Since, String> {
         let convoys = self.convoys()?;
@@ -193,22 +201,37 @@ impl ConvoyViews {
         let (vessels, terminals) = (self.reads.vessels()?, self.reads.terminals()?);
         names.extend(written.convoys.into_iter().map(|(name, _)| name));
         let mut vessels_written = written.vessels;
+        // Crew records that are gone or do not read, by name: neither says which launch it is of.
+        let mut unnamed = BTreeSet::new();
         for (terminal, home) in written.terminals {
-            if let Some(vessel) = terminals.get(&terminal, Some(&home))?.and_then(|terminal| terminal.vessel) {
-                vessels_written.insert((vessel, home));
+            match terminals.get(&terminal, Some(&home)) {
+                Ok(Some(held)) => vessels_written.extend(held.vessel.map(|vessel| (vessel, home))),
+                Ok(None) => _ = unnamed.insert(terminal),
+                Err(error) => _ = unnamed.insert(self.unread(terminal, error)?),
             }
         }
         if let Ok(feeders) = self.reads.feeders() {
             for (feeder, home) in written.feeders {
-                if let Some(feeder) = feeders.at(&feeder, &home)? {
-                    vessels_written.insert((feeder.vessel, home));
+                match feeders.at(&feeder, &home) {
+                    Ok(Some(held)) => _ = vessels_written.insert((held.vessel, home)),
+                    Ok(None) => _ = unnamed.insert(feeder),
+                    Err(error) => _ = unnamed.insert(self.unread(feeder, error)?),
                 }
             }
         }
         for (vessel, home) in vessels_written {
-            if let Some(vessel) = vessels.get(&vessel, Some(&home))? {
-                names.insert(vessel.convoy);
+            match vessels.get(&vessel, Some(&home)) {
+                Ok(Some(held)) => _ = names.insert(held.convoy),
+                Ok(None) => _ = unnamed.insert(vessel),
+                Err(error) => _ = unnamed.insert(self.unread(vessel, error)?),
             }
+        }
+        // They are named after their launch, which may read again now, or no longer.
+        if !unnamed.is_empty() {
+            let ConvoyListing { records, unreadable } = convoys.every()?;
+            let launches = records.into_iter().map(|launch| (launch.name, launch.launch_of));
+            let launches = launches.chain(unreadable.into_iter().map(|launch| (launch.name, launch.launch_of)));
+            names.extend(launches.filter(|(_, of)| unnamed.iter().any(|record| names_crew_of(record, of))).map(|(name, _)| name));
         }
         Ok(Since::Changed { names, through: LogPosition { homes: through, unlogged: Some(notes) } })
     }

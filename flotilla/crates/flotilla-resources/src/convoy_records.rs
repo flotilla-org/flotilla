@@ -377,6 +377,23 @@ impl ConvoyRecord {
         }
     }
 
+    /// The launch as one that cannot be read, for `reason`: a record its view is composed from does
+    /// not decode, so its state is not known.
+    pub fn unread(&self, reason: String) -> UnreadableLaunch {
+        UnreadableLaunch {
+            name: self.name.clone(),
+            home: self.home.clone(),
+            version: self.version,
+            launch_of: self.launch_of.clone(),
+            launch: self.launch,
+            project: self.project.clone(),
+            role: Some(self.role().to_owned()),
+            workflow_ref: self.workflow_ref.clone(),
+            created_at: self.admitted_at,
+            reason,
+        }
+    }
+
     /// The role it was admitted for.
     pub fn role(&self) -> &str {
         self.admission.ensure_admission.as_ref().map_or(self.admission.role.as_str(), |ensure| ensure.role.as_str())

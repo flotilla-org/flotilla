@@ -50,6 +50,14 @@ use super::discovery::{
 use super::docker::{DockerControllerRuntime, SweptProvider};
 use super::environments::{reconcile_agent_ready_environment, reconcile_provisioned_environments};
 use super::health::{apply_host_heartbeat_with_credentials, DaemonHealthIdentity, HostObservations, RuntimeHealth};
+use flotilla_provisioning::stored::launch_facts::EnvironmentLaunchFacts;
+use flotilla_resources::{
+    lifecycle_reads::{record_codes, RecordSet},
+    unreadable::refused_by,
+};
+use flotilla_schema::Kind;
+
+use super::seed::own_unreadable;
 use super::state::ControllerRuntimeState;
 use super::StartupRestoration;
 use crate::{
@@ -726,6 +734,10 @@ impl LocalFulfilmentProbe {
                     .await
                     {
                         Ok(()) => true,
+                        Err(error) if own_unreadable(daemon.lifecycle_reads().as_ref(), &error.to_string()) => {
+                            debug!(%error, "this host's record does not read; its fulfilment facts are not published");
+                            false
+                        }
                         Err(error) => {
                             warn!(%error, "failed to publish observed fulfilment facts");
                             false
@@ -881,7 +893,11 @@ pub(super) fn spawn_heartbeat_task_with_credentials(
                 apply_host_heartbeat_with_credentials(&daemon, &namespace, &profile, credential_store.as_deref(), &health, &runtime_health)
                     .await
             {
-                warn!(%err, "failed to publish host heartbeat");
+                if own_unreadable(daemon.lifecycle_reads().as_ref(), &err) {
+                    debug!(%err, "this host's record does not read; its heartbeat is not published");
+                } else {
+                    warn!(%err, "failed to publish host heartbeat");
+                }
             }
         }
     }))
@@ -1093,6 +1109,8 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
         let sweeps = Arc::clone(&sweeps);
         async move {
             let reads = state.daemon.lifecycle_reads();
+            let mut kinds = record_codes(reads.as_ref(), &[RecordSet::Environments]);
+            kinds.push(EnvironmentLaunchFacts::CODE);
             futures::future::join_all(sweeps.iter().map(|(swept, sweep)| async {
                 let result = match reads.environments() {
                     Ok(environments) => sweep.lock().await.sweep(environments, &*swept.provider, swept, tokio::time::Instant::now()).await,
@@ -1100,6 +1118,10 @@ pub(super) fn spawn_environment_orphan_sweep_task(state: Arc<ControllerRuntimeSt
                 };
                 if let Err(error) = result {
                     let provider = swept.provider.kind().implementation;
+                    if refused_by(reads.as_ref(), &kinds, &error).is_some() {
+                        debug!(%error, %provider, "orphan environments are not swept while one's records do not read");
+                        return;
+                    }
                     warn!(%error, %provider, host = %state.local_host_ref, "orphan environment sweep failed; will retry");
                 }
             }))

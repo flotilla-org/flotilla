@@ -1786,6 +1786,8 @@ pub async fn snapshot_project_repositories_from_project(
         .into_iter()
         .map(|forge| (forge.metadata.name, forge.spec))
         .collect::<BTreeMap<_, _>>();
+    let unread_forges = forge_records.unreadable().await.map_err(|error| error.to_string())?;
+    let unread_repositories = repository_records.unreadable().await.map_err(|error| error.to_string())?;
     let mut unresolved = Vec::new();
     let mut snapshots = BTreeMap::<RepositoryKey, (String, RepositorySpec, Option<String>, BTreeSet<String>)>::new();
     for entry in entries {
@@ -1799,7 +1801,8 @@ pub async fn snapshot_project_repositories_from_project(
                     RepositoryIdentity::Forge { forge_ref, owner, repo_name } => match forges.get(forge_ref) {
                         Some(forge) => format!("{}/{owner}/{repo_name}", forge.https_url.trim_end_matches('/')),
                         None => {
-                            unresolved.push(format!("repository {}: Forge {forge_ref} unavailable", entry.repo));
+                            let why = unreadable::not_found(&unread_forges, forge_ref, format!("Forge {forge_ref} unavailable"));
+                            unresolved.push(format!("repository {}: {why}", entry.repo));
                             continue;
                         }
                     },
@@ -1838,7 +1841,10 @@ pub async fn snapshot_project_repositories_from_project(
                 }
                 snapshot.3.extend(entry.all_subpaths());
             }
-            None => unresolved.push(format!("repository {}: unavailable", entry.repo)),
+            None => {
+                let why = unreadable::not_found(&unread_repositories, &entry.repo.to_string(), "unavailable");
+                unresolved.push(format!("repository {}: {why}", entry.repo));
+            }
         }
     }
     for (repo_ref, (_, _, default_ref, _)) in &snapshots {

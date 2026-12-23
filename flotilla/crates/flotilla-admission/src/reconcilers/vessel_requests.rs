@@ -183,13 +183,18 @@ impl VesselRequests {
     }
 
     /// Every live convoy, and the convoy of each live launch here: what a pass at the start, or
-    /// after missed changes, is given.
+    /// after missed changes, is given. A launch that does not read names no convoy: its entry does,
+    /// once it reads.
     pub fn live(&self) -> Result<BTreeSet<ConvoyKey>, String> {
         let mut convoys: BTreeSet<ConvoyKey> = self.works.live()?.into_iter().collect();
         let vessels = self.reads.vessels()?;
         let here = vessels.home().to_owned();
         convoys.extend(
-            vessels.at(&here)?.into_iter().filter(|record| !record.reading.ended()).map(|record| (record.convoy, record.convoy_home)),
+            vessels
+                .every()?
+                .into_iter()
+                .filter(|record| record.home == here && !record.reading.ended())
+                .map(|record| (record.convoy, record.convoy_home)),
         );
         Ok(convoys)
     }

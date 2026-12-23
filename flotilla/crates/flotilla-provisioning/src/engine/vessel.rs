@@ -72,13 +72,14 @@ pub struct PlacementLifecycles<L: Log<Vessel>> {
     placements: Mutex<Placements<L>>,
 }
 
-impl<L: Log<Vessel>> PlacementLifecycles<L> {
+impl<L: super::LiveLog<VesselKind>> PlacementLifecycles<L> {
     /// The placements of `home`, named `name`, with the leases of its live vessels put back on
     /// their pinned hosts. Each host holds exactly the shapes leased on it, so every live lease
-    /// fits again: the engine judges no capacity, whatever shape a lease was granted with.
+    /// fits again: the engine judges no capacity, whatever shape a lease was granted with. So the
+    /// lease of a vessel this build cannot decode is left out, and holds nothing else up.
     pub fn new(name: impl Into<String>, home: Home<Vessel, L>) -> Result<Self, String> {
         let mut hosts: BTreeMap<Host, Units> = BTreeMap::new();
-        let vessels = home.resources().map_err(|error| format!("vessel placements: {error}"))?;
+        let vessels = home.log().live().map_err(|error| format!("vessel placements: {error}"))?;
         for (_, lease) in live_leases(vessels.iter().map(Arc::as_ref)) {
             let capacity = hosts.entry(lease.host).or_default();
             for (dimension, units) in lease.request.shape {
@@ -86,13 +87,15 @@ impl<L: Log<Vessel>> PlacementLifecycles<L> {
                 *held = held.saturating_add(units);
             }
         }
-        let (placements, unplaced) = Placements::new(home, hosts).map_err(|error| format!("vessel placements: {error:?}"))?;
+        let (placements, unplaced) = Placements::holding(home, hosts, &vessels).map_err(|error| format!("vessel placements: {error:?}"))?;
         if let Some((id, error)) = unplaced.first() {
             return Err(format!("vessel `{}` could not be restored to its pinned host: {error:?}", id.0));
         }
         Ok(Self { name: name.into(), placements: Mutex::new(placements) })
     }
+}
 
+impl<L: Log<Vessel>> PlacementLifecycles<L> {
     /// The placements, for a read of the ledger or the home.
     pub fn with_placements<T>(&self, read: impl FnOnce(&mut Placements<L>) -> T) -> T {
         read(&mut self.placements.lock().unwrap_or_else(PoisonError::into_inner))

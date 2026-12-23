@@ -83,7 +83,7 @@ use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
     RoutingCloneRuntime, RuntimeOperatorReconciler,
 };
-use self::seed::register_startup_resources;
+use self::seed::{own_unreadable, past_unreadable, register_startup_resources};
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
@@ -412,7 +412,7 @@ impl DaemonRuntime {
             }
         };
         let registered_image_caches = host_images.iter().map(|images| images.instance.clone()).collect::<BTreeSet<_>>();
-        result_phase("prune_unregistered_image_caches", async {
+        let pruned = result_phase("prune_unregistered_image_caches", async {
             flotilla_provisioning::image_inventory::prune_unregistered_caches(
                 &*daemon.resource_reads().keyed(),
                 &options.namespace,
@@ -420,8 +420,8 @@ impl DaemonRuntime {
                 &registered_image_caches,
             )
             .await
-        })
-        .await?;
+        });
+        past_unreadable(daemon.lifecycle_reads().as_ref(), "prune_unregistered_image_caches", pruned.await)?;
         // #3792: SSH hosts run each vessel through its own drydock agent,
         // whose guest forward carries crews to a per-vessel environment socket.
         let ssh_host_vessels = options.environment_sockets.as_ref().map(|sockets| {
@@ -460,11 +460,11 @@ impl DaemonRuntime {
             registered_ssh_profiles.push(ssh);
         }
         let ssh_profiles = registered_ssh_profiles;
-        result_phase(
+        let published = result_phase(
             "publish_local_host_heartbeat",
             apply_host_heartbeat_with_credentials(&daemon, &options.namespace, &profile, Some(&credential_store), &health, &runtime_health),
-        )
-        .await?;
+        );
+        past_unreadable(daemon.lifecycle_reads().as_ref(), "publish_local_host_heartbeat", published.await)?;
 
         let mut tasks = lifecycle_followers;
         tasks.extend([
@@ -597,7 +597,9 @@ impl DaemonRuntime {
                 && root.spec.host == profile.host_id
                 && desired_manifest_root.as_deref() != Some(root.name.as_str())
             {
-                result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await?;
+                if let Err(error) = result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await {
+                    warn!(root = %root.name, %error, "failed to retire a stale manifest root; the next start retries");
+                }
             }
         }
         tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));
@@ -1028,13 +1030,17 @@ fn spawn_controller_loops(
     let vessel = spawn_vessel_controller(&state, provisioning, &mut controllers);
     controllers.extend(vessel);
     if let Some(distributor) = &state.image_inventory {
-        let distributor = Arc::clone(distributor);
+        let (distributor, reads) = (Arc::clone(distributor), state.daemon.lifecycle_reads());
         controllers.push(tokio::spawn(attributed(caller("image inventory"), async move {
             let mut interval = tokio::time::interval(Duration::from_secs(30));
             loop {
                 interval.tick().await;
-                if let Err(reason) = distributor.refresh().await {
-                    tracing::warn!(%reason, "image availability refresh failed");
+                match distributor.refresh().await {
+                    Err(reason) if own_unreadable(reads.as_ref(), &reason) => {
+                        tracing::debug!(%reason, "this host's record does not read; its images are not published");
+                    }
+                    Err(reason) => tracing::warn!(%reason, "image availability refresh failed"),
+                    Ok(_) => {}
                 }
             }
         })));
@@ -1065,7 +1071,7 @@ fn spawn_controller_loops(
                 attributed(Arc::clone(&reads), async move {
                     let code =
                         <flotilla_state_machines::Resource<flotilla_state_machines::machines::convoy::Convoy> as flotilla_schema::Kind>::CODE;
-                    let runner = flotilla_provisioning::engine::controller::Runner::start(code, policy.home().to_owned(), [], clock, service)
+                    let runner = flotilla_provisioning::engine::controller::Runner::start(code, policy.home().to_owned(), policy.followed(), clock, service)
                         .map_err(|error| ResourceError::other(error.to_string()))?;
                     runner.run(policy, wakes).await.map_err(|error| ResourceError::other(error.to_string()))?;
                     Err(ResourceError::other("the account binding wakes ended"))
@@ -1348,6 +1354,7 @@ fn spawn_terminal_controller(
         terminal_actuator::{retry_on_adoption, TerminalActuator, TerminalProbe, TERMINAL_PROBE_EVERY},
     };
     use flotilla_provisioning::terminal_orphans::{sweep_terminal_orphans, TERMINAL_ORPHAN_SWEEP_INTERVAL};
+    use flotilla_resources::unreadable::refused_by;
     let service = state.daemon.decided_store();
     let home = service.home().to_owned();
     let provider = Arc::new(TerminalControllerRuntime { state: Arc::clone(state) });
@@ -1378,14 +1385,19 @@ fn spawn_terminal_controller(
                 retry_on_adoption(Arc::clone(&provider), Arc::clone(&records), awaited, adopted, rechecks),
             )));
             let (orphans, orphan_records) = (Arc::clone(&provider), Arc::clone(&records));
+            let reads = state.daemon.lifecycle_reads();
             tasks.push(spawn_periodic_task(
                 "terminal orphan sweep",
                 TERMINAL_ORPHAN_SWEEP_INTERVAL,
                 PeriodicTaskStart::AfterInterval,
                 move || {
-                    let (provider, records) = (Arc::clone(&orphans), Arc::clone(&orphan_records));
+                    let (provider, records, reads) = (Arc::clone(&orphans), Arc::clone(&orphan_records), Arc::clone(&reads));
                     async move {
                         for error in sweep_terminal_orphans(&*records, &provider).await {
+                            if refused_by(reads.as_ref(), &records.codes(), &error).is_some() {
+                                debug!(%error, "terminal orphans are not swept while a launch does not read");
+                                continue;
+                            }
                             warn!(%error, "terminal orphan sweep failed; will retry");
                         }
                     }

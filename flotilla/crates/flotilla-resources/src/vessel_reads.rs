@@ -21,6 +21,7 @@ use crate::{
     lifecycle_reads::LifecycleReads,
     terminal_reads::chosen,
     terminal_records::{newest_launches, TerminalRecord},
+    unreadable::{crew_codes, refused_by},
     vessel_records::{interrupted_message, VesselRecord},
     Convoy, CrewWorkPhase, RepositoryKey, ResourceObject, Stance, VesselPhase, VesselPower, VesselPowerState, VesselRequirement, WorkPhase,
 };
@@ -174,14 +175,14 @@ fn newest(launches: Vec<VesselRecord>) -> impl Iterator<Item = VesselRecord> {
 }
 
 /// A convoy and its phases, as its vessels are joined with them; none while it is not held here,
-/// or is and does not read.
+/// or is and it or its crew's records do not read.
 type HeldConvoy = Option<(Arc<ConvoyRecord>, ConvoyReading)>;
 
 /// The convoys one read's vessels serve, each read once.
 struct Convoys<'a> {
     reads: &'a dyn LifecycleReads,
     held: BTreeMap<(String, String), HeldConvoy>,
-    /// Those of `held` that are held here and do not read.
+    /// Those of `held` that are held here and do not read, or whose crew's records do not.
     unread: BTreeSet<(String, String)>,
 }
 
@@ -201,10 +202,16 @@ impl<'a> Convoys<'a> {
             self.unread.insert(key.clone());
         }
         let held = match listing.records.into_iter().next() {
-            Some(convoy) => {
-                let phases = phases(self.reads, &convoy)?;
-                Some((Arc::new(convoy), phases))
-            }
+            Some(convoy) => match phases(self.reads, &convoy) {
+                Ok(phases) => Some((Arc::new(convoy), phases)),
+                // Nor does one whose crew's records cannot, whose phases are not known: it costs the
+                // other convoys' vessels nothing.
+                Err(error) if refused_by(self.reads, &crew_codes(self.reads), &error).is_some() => {
+                    self.unread.insert(key.clone());
+                    None
+                }
+                Err(error) => return Err(error),
+            },
             None => None,
         };
         self.held.insert(key, held.clone());

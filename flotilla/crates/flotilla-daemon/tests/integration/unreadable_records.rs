@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 use flotilla_daemon_testkit::daemon::{StoppedDaemon, TestDaemon, NAMESPACE};
 use flotilla_dummy_fleet::catalog::{self, CrewMix, DUMMY_FULFILMENT_KIND};
 use flotilla_protocol::{commands::CommandValue, table::Row, CommandAction};
-use flotilla_resources::{labels::LAUNCH_OF_LABEL, unreadable::unreadable_reason, Convoy, ConvoyPhase, ResourceObject};
+use flotilla_resources::{labels::LAUNCH_OF_LABEL, unreadable::unreadable_reason, Convoy, ConvoyPhase, Project, ResourceObject};
 use flotilla_schema::{Change, Effect, Value};
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 
@@ -25,7 +25,16 @@ const COLUMNS: [&str; 3] = ["started_by_harness", "started_by_thread", "started_
 
 /// Starts convoy `name`, its crew's vessel placed on `kind`: its record's name.
 async fn started_on(daemon: &TestDaemon, name: &str, kind: &str) -> String {
-    let started = daemon.execute(catalog::dispatch(name, CrewMix::Coder.workflow_name(), kind)).await;
+    started_in(daemon, "fleet", name, kind).await
+}
+
+/// [`started_on`], in `project`, whose home the convoy is homed at.
+async fn started_in(daemon: &TestDaemon, project: &str, name: &str, kind: &str) -> String {
+    let mut start = catalog::dispatch(name, CrewMix::Coder.workflow_name(), kind);
+    if let CommandAction::ConvoyStart { intent } = &mut start {
+        intent.project_ref = project.to_owned();
+    }
+    let started = daemon.execute(start).await;
     assert!(matches!(started, CommandValue::ConvoyStarted { .. }), "start {name}: {started:?}");
     daemon.wait("the convoy admitted", |convoy: &ResourceObject<Convoy>| convoy.spec.role == name).await.metadata.name
 }
@@ -50,18 +59,20 @@ async fn written(home: TestDaemon, name: &str, later: Later<'_>) -> StoppedDaemo
     home
 }
 
+/// The decided store under `dir`.
+fn decided(dir: &std::path::Path) -> Option<std::path::PathBuf> {
+    std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find_map(|path| match path.is_dir() {
+        true => decided(&path),
+        false => (path.file_name()? == "decided.sqlite").then_some(path),
+    })
+}
+
 fn write(dir: &std::path::Path, name: &str, later: Later<'_>) {
-    fn find(dir: &std::path::Path) -> Option<std::path::PathBuf> {
-        std::fs::read_dir(dir).ok()?.flatten().map(|entry| entry.path()).find_map(|path| match path.is_dir() {
-            true => find(&path),
-            false => (path.file_name()? == "decided.sqlite").then_some(path),
-        })
-    }
     fn interned(store: &Transaction<'_>, domain: &str, text: &str) -> i64 {
         store.execute("INSERT OR IGNORE INTO strings (domain, s) VALUES (?1, ?2)", [domain, text]).expect("intern");
         store.query_row("SELECT id FROM strings WHERE domain = ?1 AND s = ?2", [domain, text], |row| row.get(0)).expect("interned")
     }
-    let mut store = Connection::open(find(dir).expect("the decided store")).expect("open the decided store");
+    let mut store = Connection::open(decided(dir).expect("the decided store")).expect("open the decided store");
     // The stopped home's last write may still be under way: this one waits for it.
     let store = store.transaction_with_behavior(TransactionBehavior::Immediate).expect("begin");
     let (record, at, seq): (i64, i64, i64) = store
@@ -128,21 +139,43 @@ async fn listed(daemon: &TestDaemon, name: &str) -> Option<bool> {
 }
 
 /// `daemon` holds convoy `name`'s record unreadable, beside `other`, which it serves, and starts
-/// a convoy of its own called `next`.
-async fn costs_that_record_alone(daemon: &TestDaemon, name: &str, other: &str, next: &str) {
+/// a convoy of its own called `next`, in `project`, which is homed there.
+async fn costs_that_record_alone(daemon: &TestDaemon, name: &str, other: &str, project: &str, next: &str) {
     let entry = ["Convoy", name, "started_by_session", LATER_FORM].map(str::to_owned);
     assert_eq!(unreadable(daemon).await, [entry], "the record is listed, with what does not read");
     assert_eq!(listed(daemon, name).await, Some(false), "it is there and unreadable, never absent");
     assert_eq!(listed(daemon, other).await, Some(true), "the other records are served");
-    let next = started(daemon, next).await;
+    let next = started_in(daemon, project, next, DUMMY_FULFILMENT_KIND).await;
+    assert_eq!(home_of(daemon, &next), daemon.home(), "it is this host's own");
     assert_eq!(listed(daemon, &next).await, Some(true), "the host admits its own convoys");
 }
 
-/// Two hosts, each following the other's log.
+/// The home holding convoy `name`'s record, as `daemon`'s store has it.
+fn home_of(daemon: &TestDaemon, name: &str) -> String {
+    let store = Connection::open(decided(&daemon.config_dir()).expect("the decided store")).expect("open the decided store");
+    let home = store.query_row(
+        "SELECT h.s FROM resource_identity i JOIN strings n ON n.id = i.name JOIN strings h ON h.id = i.home
+         JOIN convoy c ON c.id = i.id WHERE n.s = ?1",
+        [name],
+        |row| row.get(0),
+    );
+    home.expect("the convoy's home")
+}
+
+/// The project homed at `here` of the pair below.
+const OWN: &str = "own";
+
+/// Two hosts, each following the other's log. Both declare project `fleet`, whose home is the
+/// first to have made it, `there`; [`OWN`] is `here`'s alone.
 async fn trusted_pair() -> (TestDaemon, TestDaemon) {
-    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
     let there = TestDaemon::builder().agent("stall_rate = 1.0").settings("host_name = \"there\"\n").tender(true).start().await;
+    tokio::time::advance(std::time::Duration::from_secs(1)).await;
+    let here = TestDaemon::builder().settings("host_name = \"here\"\n").tender(true).start().await;
     TestDaemon::trust(&here, &there).await;
+    here.at_least(&there.written()).await;
+    there.at_least(&here.written()).await;
+    let fleet = here.get::<Project>("fleet").await.expect("the fleet's project");
+    here.apply::<Project>(OWN, fleet.spec).await;
     (here, there)
 }
 
@@ -162,27 +195,55 @@ async fn a_home_starts_over_a_record_of_its_own_it_cannot_read() {
     let (elder, other) = (started(&daemon, "elder").await, started(&daemon, "other").await);
     let stopped = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await;
     let daemon = stopped.start().await;
-    costs_that_record_alone(&daemon, &elder, &other, "next").await;
+    costs_that_record_alone(&daemon, &elder, &other, "fleet", "next").await;
+}
+
+/// The warnings naming `convoy` in ten minutes in which only time passes, once `daemon`, just
+/// started, has judged everything.
+async fn tried_on_time(logs: &flotilla_log_testkit::Logs, convoy: &str) -> Vec<String> {
+    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    let before = logs.lines().len();
+    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    let of = convoy.split('#').next().expect("the convoy's name");
+    logs.lines().into_iter().skip(before).filter(|line| line.contains(of)).collect()
 }
 
 // Behaviour (#5339): what waits on a record that does not read waits for its next entry, not for
-// time: ten minutes on, no controller has tried it again and failed.
+// time: ten minutes on, no controller has tried it again and failed. The record is a convoy.
 #[tokio::test(start_paused = true)]
-async fn no_controller_tries_an_unreadable_record_again_on_time() {
+async fn no_controller_tries_an_unreadable_convoy_again_on_time() {
     let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
     let _captured = tracing::dispatcher::set_default(&dispatch);
     let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
     let elder = started(&daemon, "elder").await;
-    let stopped = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await;
-    let daemon = stopped.start().await;
+    let daemon = written(daemon, &elder, Later::StartedBy(LATER_FORM)).await.start().await;
     assert_eq!(listed(&daemon, &elder).await, Some(false));
-    // Each change at the start is judged once; from then on only time passes.
-    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
-    let before = logs.lines().len();
-    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
-    let of = elder.split('#').next().expect("the convoy's name");
-    let tried: Vec<_> = logs.lines().into_iter().skip(before).filter(|line| line.contains(of)).collect();
-    assert!(tried.is_empty(), "{tried:#?}");
+    assert_eq!(tried_on_time(&logs, &elder).await, [] as [String; 0]);
+}
+
+// Behaviour (#5339): the same of a convoy that reads and whose vessel does not: the passes over
+// the convoy read its vessels, so they are refused, and wait for the vessel's next entry.
+#[tokio::test(start_paused = true)]
+async fn no_controller_tries_a_convoy_of_an_unreadable_vessel_again_on_time() {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _captured = tracing::dispatcher::set_default(&dispatch);
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let elder = started(&daemon, "elder").await;
+    daemon
+        .wait("the convoy under way", |convoy: &ResourceObject<Convoy>| {
+            convoy.metadata.name == elder && convoy.status.as_ref().is_some_and(|status| status.phase == ConvoyPhase::Active)
+        })
+        .await;
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
+    // No build writes a priority below 0.
+    assert_eq!(store.execute("UPDATE vessel SET priority = -1", []).expect("rewrite"), 1);
+    drop(store);
+    let daemon = stopped.start().await;
+    let kinds: Vec<_> = unreadable(&daemon).await.into_iter().map(|[kind, _, column, _]| (kind, column)).collect();
+    assert_eq!(kinds, [("Vessel".to_owned(), "priority".to_owned())]);
+    assert_eq!(tried_on_time(&logs, &elder).await, [] as [String; 0]);
 }
 
 // Behaviour (#5339 tests 2 and 3): the same record arriving from another home costs that record,
@@ -192,23 +253,24 @@ async fn no_controller_tries_an_unreadable_record_again_on_time() {
 async fn a_record_from_another_home_is_unreadable_until_an_entry_there_makes_it_read() {
     let (here, there) = trusted_pair().await;
     let (elder, other) = (started(&there, "elder").await, started(&there, "other").await);
+    assert_eq!(home_of(&there, &elder), there.home(), "its home is the one whose log is rewritten");
     here.at_least(&there.written()).await;
     assert_eq!(listed(&here, &elder).await, Some(true));
 
     let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
     let there = followed(&here, stopped, "after").await;
-    costs_that_record_alone(&here, &elder, &other, "running").await;
+    costs_that_record_alone(&here, &elder, &other, OWN, "running").await;
 
     let here = here.restart().await;
-    costs_that_record_alone(&here, &elder, &other, "restarted").await;
+    costs_that_record_alone(&here, &elder, &other, OWN, "restarted").await;
 
     let stopped = written(there, &elder, Later::StartedBy(KNOWN_FORM)).await;
     let there = followed(&here, stopped, "rewritten").await;
     assert_eq!(unreadable(&here).await, [] as [[String; 4]; 0], "an entry it can read clears it");
     assert_eq!(listed(&here, &elder).await, Some(true));
-    let rows = here.rows("convoy", "").await;
-    let read = rows.iter().filter(|row| text(row, "resource.name") == elder).map(|row| text(row, "started_by_session"));
-    assert_eq!(read.collect::<Vec<_>>(), [KNOWN_FORM], "it reads as last written");
+    // By name: its home may have ended and retired it since, which a table does not list.
+    let read = here.get::<Convoy>(&elder).await.expect("the convoy").spec.started_by.expect("who started it");
+    assert_eq!(read.session, KNOWN_FORM, "it reads as last written");
 
     let stopped = written(there, &elder, Later::StartedBy(LATER_FORM)).await;
     let there = followed(&here, stopped, "again").await;
@@ -292,4 +354,121 @@ async fn an_unreadable_message_costs_its_own_seat() {
     assert!(unread[&broken].contains("broken"), "{unread:?}");
     let held = home.messages().seat_standings(NAMESPACE, &seats, &[]).await.expect("the other seat reads");
     assert_eq!(held.iter().map(|message| message.seat.as_str()).collect::<Vec<_>>(), [whole.as_str()]);
+}
+
+/// A table whose first record is broken by a value no build writes in one of its columns (a code no
+/// build has, a number out of its field's range, or another kind's document), and whether the tasks
+/// that need the record say so again on their own tick.
+type Broken = (&'static str, &'static str, bool);
+
+const TICKS: bool = true;
+const QUIET: bool = false;
+const DOCUMENT: &str = "(SELECT kinds FROM convoy LIMIT 1)";
+
+/// Each kind a home with a crew at work holds and that has such a value.
+const BROKEN: [Broken; 16] = [
+    ("agent_session", "state = 'zz'", QUIET),
+    // Its retention stops until it reads, tried ten times.
+    ("artifact", "size = -1", TICKS),
+    ("checkout", "state = 'zz'", QUIET),
+    ("clone", "state = 'zz'", QUIET),
+    ("convoy", "priority = -1", QUIET),
+    ("environment", "state = 'zz'", QUIET),
+    ("environment_launch_facts", "configured_limits_cpus = -1", QUIET),
+    ("forge", "forge_kind = 'zz'", QUIET),
+    ("fulfilment_kind", "cost_class = 'zz'", QUIET),
+    ("host", "max_vessels = -1", QUIET),
+    ("person", "state = 'zz'", QUIET),
+    // A stall is told to the project's people at each check, once they are known.
+    ("project", "definition = ", TICKS),
+    ("repository", "spec = ", QUIET),
+    ("service", "state = 'zz'", QUIET),
+    ("terminal_session", "state = 'zz'", QUIET),
+    ("vessel", "priority = -1", QUIET),
+];
+
+/// A home with convoy `elder`'s crew at work stopped, the first record of `table` broken as `set`,
+/// and the home started again. What it lists, serves and starts, and what it says as only time
+/// passes, is as the record alone being unreadable allows.
+async fn one_broken((table, set, ticks): Broken) {
+    let (dispatch, logs) = flotilla_log_testkit::capture(tracing::Level::WARN);
+    let _captured = tracing::dispatcher::set_default(&dispatch);
+    let daemon = TestDaemon::builder().agent("stall_rate = 1.0").start().await;
+    let elder = started(&daemon, "elder").await;
+    tokio::time::timeout(std::time::Duration::from_secs(600), async {
+        while daemon.rows("agent_session", "").await.is_empty() {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+        }
+    })
+    .await
+    .expect("the crew's session");
+    let dir = daemon.config_dir();
+    let stopped = daemon.stop().await;
+    let store = Connection::open(decided(&dir).expect("the decided store")).expect("open the decided store");
+    let set = if set.ends_with("= ") { format!("{set}{DOCUMENT}") } else { set.to_owned() };
+    let broken = store.execute(&format!("UPDATE {table} SET {set} WHERE id = (SELECT min(id) FROM {table})"), []);
+    assert_eq!(broken, Ok(1), "{table}");
+    let name: String = store
+        .query_row(
+            &format!("SELECT n.s FROM resource_identity i JOIN strings n ON n.id = i.name WHERE i.id = (SELECT min(id) FROM {table})"),
+            [],
+            |row| row.get(0),
+        )
+        .expect("its name");
+    drop(store);
+
+    let daemon = stopped.start().await;
+    let listed_now: Vec<_> = unreadable(&daemon).await.into_iter().map(|[_, name, ..]| name).collect();
+    assert_eq!(listed_now, [name.as_str()], "{table}: the record alone is listed");
+    assert!(listed(&daemon, &elder).await.is_some(), "{table}: the convoy is there");
+    let next = daemon.execute(catalog::dispatch("next", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).await;
+    match &next {
+        CommandValue::ConvoyStarted { .. } => {}
+        CommandValue::Error { message } => {
+            assert!(message.contains(&name) && message.contains("cannot read it"), "{table}: a refusal names the record and why: {message}")
+        }
+        other => panic!("{table}: {other:?}"),
+    }
+    // Each change at the start is judged once; from then on only time passes.
+    tokio::time::sleep(std::time::Duration::from_secs(300)).await;
+    let before = logs.lines().len();
+    tokio::time::sleep(std::time::Duration::from_secs(600)).await;
+    let said: Vec<_> = logs.lines().into_iter().skip(before).filter(|line| line.contains("cannot read it")).collect();
+    assert!(said.is_empty() || ticks && said.len() <= 20, "{table}: {} lines, the last {:?}", said.len(), said.last());
+}
+
+/// Every fourth of [`BROKEN`] from `part`, each failure told.
+async fn each_broken(part: usize) {
+    use futures::FutureExt;
+    let mut failed = Vec::new();
+    for broken in BROKEN.into_iter().skip(part).step_by(4) {
+        if let Err(why) = std::panic::AssertUnwindSafe(one_broken(broken)).catch_unwind().await {
+            let why = why.downcast_ref::<String>().cloned().unwrap_or_default();
+            failed.push(format!("{}: {why}", broken.0));
+        }
+    }
+    assert!(failed.is_empty(), "{failed:#?}");
+}
+
+// Behaviour (#5339): whichever kind the record is of, the daemon starts, lists it, serves the rest
+// and starts a convoy, or refuses it by naming the record and why; and nothing tries it again on
+// time but the named periodic tasks. In four parts, run side by side.
+#[tokio::test(start_paused = true)]
+async fn a_record_of_any_kind_costs_itself_alone_first() {
+    each_broken(0).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_of_any_kind_costs_itself_alone_second() {
+    each_broken(1).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_of_any_kind_costs_itself_alone_third() {
+    each_broken(2).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_record_of_any_kind_costs_itself_alone_fourth() {
+    each_broken(3).await;
 }

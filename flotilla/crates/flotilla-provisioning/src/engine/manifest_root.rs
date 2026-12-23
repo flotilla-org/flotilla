@@ -118,17 +118,20 @@ impl EngineManifestRoots {
         Timestamp::from_datetime(&self.clock.now())
     }
 
-    /// Every root homed here, each generation of each.
-    fn generations(&self) -> Result<Vec<Arc<Resource<ManifestRoot>>>, String> {
-        self.roots.resources().map_err(|error| format!("ManifestRoot home: {error}"))
+    /// Every generation of root `name` homed here; refused while one of them is unreadable.
+    fn generations(&self, name: &str) -> Result<Vec<Arc<Resource<ManifestRoot>>>, String> {
+        let held = self.roots.log().resources_unless::<ManifestRoot>(|held| base(&held.identity.name) == name);
+        let mut held = held.map_err(|error| format!("ManifestRoot home: {error}"))?;
+        held.retain(|root| base(root.name()) == name);
+        Ok(held)
     }
 
     /// Root `name`'s live generation homed here, if any.
     fn live(&self, name: &str) -> Result<Option<Arc<Resource<ManifestRoot>>>, String> {
         Ok(self
-            .generations()?
+            .generations(name)?
             .into_iter()
-            .filter(|root| base(root.name()) == name && matches!(root.state(), RootState::Bound { .. }))
+            .filter(|root| matches!(root.state(), RootState::Bound { .. }))
             .max_by_key(|root| generation(root.name())))
     }
 
@@ -361,7 +364,7 @@ impl ManifestRoots for EngineManifestRoots {
                 }
             }
             if open {
-                let last = self.generations()?.iter().filter(|root| base(root.name()) == name).map(|root| generation(root.name())).max();
+                let last = self.generations(name)?.iter().map(|root| generation(root.name())).max();
                 let next = generation_name(name, last.map_or(0, |last| last + 1));
                 let request = RootRequest {
                     host: declaration.host.clone(),

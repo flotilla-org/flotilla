@@ -21,7 +21,7 @@ use tokio::{
     process::{Child, Command},
     sync::broadcast::error::RecvError,
 };
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 const HEALTHY_RECHECK_INTERVAL: Duration = Duration::from_secs(30);
 const ACQUISITION_RETRY_INTERVAL: Duration = Duration::from_secs(5);
@@ -211,13 +211,16 @@ async fn maintain_and_publish(
         ),
     }
     if let Some(health) = observation.changed {
-        apply_status_patch(
-            &*host.hosts,
-            &host.namespace,
-            &host.host_id,
-            &HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() },
-        )
-        .await?;
+        let patch = HostStatusPatch::SleepInhibition { health, observed_at: flotilla_resources::clock::now() };
+        if let Err(error) = apply_status_patch(&*host.hosts, &host.namespace, &host.host_id, &patch).await {
+            // A Host record that does not read costs the report, never the inhibition: it is
+            // reported again at each check until it can be.
+            if !host.hosts.unreadable().await?.iter().any(|record| record.name == host.host_id) {
+                return Err(error);
+            }
+            debug!(%error, "sleep inhibition health is not reported while this host's record does not read");
+            tracker.published = None;
+        }
     }
     Ok(())
 }
