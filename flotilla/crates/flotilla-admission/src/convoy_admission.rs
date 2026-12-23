@@ -716,7 +716,7 @@ impl ConvoyAdmission {
         let projects = flotilla_store::read_definition_catalog(&*self.kinds.projects, namespace).await.unwrap_or_default();
         let mut project_source = SourceKind::Request;
         let mut named = intent.clone();
-        if named.project_ref.trim().is_empty() {
+        if named.project_ref.is_empty() {
             project_source = SourceKind::Unset;
             if let Some(fleet) = fleet_designations(&*self.kinds.designations, namespace).await.unwrap_or_default().first() {
                 named.project_ref.clone_from(&fleet.spec.project);
