@@ -1387,7 +1387,7 @@ impl MessageDelivery {
             return Ok(None);
         }
         if own {
-            return Ok(unconfirmable(&self.state, holder).await.map(|why| (holder.name.clone(), why)));
+            return Ok(unconfirmable(&self.state, holder).await?.map(|why| (holder.name.clone(), why)));
         }
         let Some(session) = &holder.agent_session else { return Ok(None) };
         let reads = self.state.daemon.lifecycle_reads();
@@ -1397,8 +1397,10 @@ impl MessageDelivery {
             if !ran {
                 continue;
             }
-            if let Some(why) = unconfirmable(&self.state, &launch).await {
-                return Ok(Some((launch.name, why)));
+            match unconfirmable(&self.state, &launch).await {
+                Ok(Some(why)) => return Ok(Some((launch.name, why))),
+                Ok(None) => {}
+                Err(error) => debug!(launch = %launch.name, %error, "whether an earlier launch could confirm a message is not known"),
             }
         }
         Ok(None)

@@ -9,6 +9,11 @@ use serde_json::Value;
 
 use super::*;
 use crate::runtime::session_logs::AgentFiles;
+use flotilla_environment::environment::{
+    host_direct::HostVesselAgent,
+    vessel_ops::{RunnerVesselAgent, UnavailableAgent},
+    EntryKind, EnvironmentTool, VesselAgent,
+};
 
 const HOLD: Duration = Duration::from_secs(5 * 60);
 
@@ -33,6 +38,10 @@ struct Playback {
     behind: TimeDelta,
     /// Whether the lines are written as no version recorded writes them.
     reshaped: bool,
+    /// The text of the next prompt Claude Code takes, where the recording's is another.
+    prompt: Option<String>,
+    /// The pool session Claude Code runs in.
+    session: &'static str,
     hooks: flotilla_agent::SharedAgentStateStore,
     delivery: tokio::task::JoinHandle<()>,
 }
@@ -66,13 +75,14 @@ impl Playback {
             .collect();
         // The screen looks busy throughout, which is evidence of nothing.
         let pool = Arc::new(KeyedPool { inner: FakeTerminalPool::new(), accepted: Default::default() });
-        pool.inner
-            .add_sessions(vec![ProviderTerminalSession::builder()
-                .session_name("agent".into())
+        let session = |name: &str| {
+            ProviderTerminalSession::builder()
+                .session_name(name.into())
                 .status(TerminalStatus::Running)
                 .screen_activity(ScreenActivity::Active)
-                .build()])
-            .await;
+                .build()
+        };
+        pool.inner.add_sessions(vec![session("agent"), session("next-agent")]).await;
         let home = TempDir::new().expect("a harness home");
         let agent = flotilla_resources::terminal_records::AgentLaunch {
             home: Some(home.path().to_string_lossy().into_owned()),
@@ -83,7 +93,20 @@ impl Playback {
         let delivery = tokio::spawn(crew.delivery().run(Arc::default()));
         let shift = crew.now() - events[0].at;
         let hooks = flotilla_agent::shared_in_memory_agent_state_store();
-        Self { crew, pool, home, agent, events, shift, behind: TimeDelta::zero(), reshaped: false, hooks, delivery }
+        Self {
+            crew,
+            pool,
+            home,
+            agent,
+            events,
+            shift,
+            behind: TimeDelta::zero(),
+            reshaped: false,
+            prompt: None,
+            session: "agent",
+            hooks,
+            delivery,
+        }
     }
 
     /// Plays on through the next event that is `what`.
@@ -111,7 +134,7 @@ impl Playback {
         let native = payload["hook_event_name"].as_str().expect("a hook event");
         let event: String =
             native.chars().flat_map(|c| c.is_uppercase().then_some('-').into_iter().chain(c.to_lowercase())).skip(1).collect();
-        send_hook(&self.crew.daemon, &self.hooks, "claude-code", &event, payload).await;
+        send_hook_from(&self.crew.daemon, &self.hooks, self.session, "claude-code", &event, payload).await;
     }
 
     /// Appends `line` to its session's transcript, its times moved to virtual time.
@@ -122,6 +145,9 @@ impl Playback {
                 let recorded: DateTime<Utc> = at.as_str().expect("a time").parse().expect("a time");
                 *at = (recorded + self.shift - self.behind).to_rfc3339_opts(chrono::SecondsFormat::Millis, true).into();
             }
+        }
+        if let Some(prompt) = self.prompt.as_ref().filter(|_| line["promptSource"] == "typed") {
+            line["message"]["content"] = prompt.as_str().into();
         }
         if self.reshaped {
             line["type"] = json!({ "kind": line["type"] });
@@ -164,25 +190,65 @@ impl Playback {
         self.settle().await;
     }
 
-    /// Gives the vessel, as `state` reaches it, an agent that cannot follow a file.
-    async fn blind(&self, state: &ControllerRuntimeState) {
-        let environment = self.crew.profile.host_direct_environment_name();
-        let runner = self.crew.daemon.command_runner_for_environment_ref(&environment).expect("the host's runner");
-        let vessel = TestInteriorEnvironment {
-            id: EnvironmentId::new(&environment),
+    /// Gives environment `environment`, as `state` reaches it, the agent `agent`.
+    async fn vessel(&self, state: &ControllerRuntimeState, environment: &str, agent: Arc<dyn VesselAgent>) {
+        let inner = TestInteriorEnvironment {
+            id: EnvironmentId::new(environment),
             image: ImageId::new("test"),
-            runner,
+            runner: self.runner(),
             env_vars: Default::default(),
             destroyed: Default::default(),
         };
-        state.register_provisioned_environment(environment, Arc::new(vessel)).await;
+        state.register_provisioned_environment(environment.to_owned(), Arc::new(Vessel { inner, agent })).await;
+    }
+
+    fn runner(&self) -> Arc<dyn CommandRunner> {
+        self.crew.daemon.command_runner_for_environment_ref(&self.environment()).expect("the host's runner")
+    }
+
+    fn environment(&self) -> String {
+        self.crew.profile.host_direct_environment_name()
+    }
+
+    /// Messages `names` arrive while no daemon runs.
+    async fn send_unseen(&self, names: &[&str]) {
+        for name in names {
+            self.crew.send(name, "principal:operator", MessageRelation::Supervisor, name).await;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    }
+
+    /// `names` wait untouched: none typed, received or closed.
+    async fn assert_waiting(&self, names: &[&str], case: &str) {
+        assert_eq!(self.typed().await, Vec::<String>::new(), "{case}: nothing is typed");
+        for name in names {
+            assert_eq!(self.crew.phase(name).await, Some(MessagePhase::Deliverable), "{case}: {name} waits");
+        }
+    }
+
+    /// `names` were typed as one turn, which Claude Code now takes: each is received, and typed once.
+    async fn assert_taken_up(&mut self, names: &[&str], case: &str) {
+        let typed = self.typed().await;
+        assert_eq!(typed.len(), 1, "{case}: {typed:?}");
+        assert!(names.iter().all(|name| typed[0].matches(name).count() == 1), "{case}: {typed:?}");
+        self.prompt = Some(typed[0].clone());
+        self.play_through("Stop").await;
+        for name in names {
+            assert!(self.crew.delivered(name).await, "{case}: {name} is received");
+        }
+        assert_eq!(self.typed().await.len(), 1, "{case}: typed once");
     }
 
     /// The crew's next launch, on the same host over the same home, in a pool session of its own.
     fn relaunch(&self) -> String {
+        self.launch_in(&self.environment(), "agent")
+    }
+
+    /// A launch of the crew in environment `environment`, as pool session `session`.
+    fn launch_in(&self, environment: &str, session: &str) -> String {
         self.pool.accepted.lock().expect("keys").clear();
-        let next = request_crew_session(&self.crew.daemon, &self.crew.profile, "claude-code", &self.crew.convoy, "agent");
-        run_crew_session(&self.crew.daemon, &self.agent, &next, "agent");
+        let next = request_crew_session_in(&self.crew.daemon, &self.crew.profile, environment, "claude-code", &self.crew.convoy, session);
+        run_crew_session(&self.crew.daemon, &self.agent, &next, session);
         next
     }
 
@@ -512,7 +578,7 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
 async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again() {
     for restart in [false, true] {
         let mut crew = Playback::of("idle").await;
-        crew.blind(&crew.crew.state).await;
+        crew.vessel(&crew.crew.state, &crew.environment(), Arc::new(BlindAgent(RunnerVesselAgent(crew.runner())))).await;
         for name in ["first", "second"] {
             crew.send(name, name).await;
         }
@@ -520,7 +586,7 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
             crew.stop_daemon().await;
             tokio::time::sleep(Duration::from_secs(1)).await;
             let delivery = crew.crew.restarted_delivery();
-            crew.blind(&delivery.state).await;
+            crew.vessel(&delivery.state, &crew.environment(), Arc::new(BlindAgent(RunnerVesselAgent(crew.runner())))).await;
             crew.start(delivery).await;
         }
         engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "killed");
@@ -533,5 +599,143 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
             let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("restart {restart}: the operator is told of {name}"));
             assert!(told.contains("cannot follow a file"), "{told}");
         }
+    }
+}
+
+// A roll restarts the daemon before a container's agent answers, or before its session is identified;
+// or the agent goes away while the daemon runs.
+#[tokio::test(start_paused = true)]
+async fn messages_wait_for_a_vessels_agent_and_are_then_typed_once() {
+    for (restart, identified) in [(true, false), (true, true), (false, true)] {
+        let case = format!("restart {restart}, identified {identified}");
+        let mut crew = Playback::of("idle").await;
+        if identified {
+            crew.play_through("SessionStart").await;
+        }
+        let away = Arc::new(UnavailableAgent("the container's agent has not answered".into()));
+        let environment = crew.environment();
+        let state = if restart {
+            crew.stop_daemon().await;
+            crew.send_unseen(&["first", "second"]).await;
+            let delivery = crew.crew.restarted_delivery();
+            let state = Arc::clone(&delivery.state);
+            crew.vessel(&state, &environment, away).await;
+            crew.start(delivery).await;
+            state
+        } else {
+            let state = Arc::clone(&crew.crew.state);
+            crew.vessel(&state, &environment, away).await;
+            crew.send_unseen(&["first", "second"]).await;
+            state
+        };
+        tokio::time::sleep(HOLD).await;
+        crew.assert_waiting(&["first", "second"], &case).await;
+        crew.vessel(&state, &environment, Arc::new(HostVesselAgent::new(crew.runner()))).await;
+        tokio::time::sleep(HOLD).await;
+        crew.assert_taken_up(&["first", "second"], &case).await;
+    }
+}
+
+// What an earlier launch cannot tell, its vessel gone, does not close what is due to the next.
+#[tokio::test(start_paused = true)]
+async fn messages_due_after_a_launch_whose_vessel_is_gone_go_to_the_next() {
+    let mut crew = Playback::of("idle").await;
+    crew.play_through("SessionStart").await;
+    crew.stop_daemon().await;
+    crew.send_unseen(&["first", "second"]).await;
+    engine(&crew.crew.daemon).terminals.exited(&crew.crew.launch, "its vessel went");
+    let delivery = crew.crew.restarted_delivery();
+    let state = Arc::clone(&delivery.state);
+    crew.vessel(&state, &crew.environment(), Arc::new(UnavailableAgent("the vessel is gone".into()))).await;
+    let live: Arc<dyn VesselAgent> = Arc::new(HostVesselAgent::new(crew.runner()));
+    let inner = TestInteriorEnvironment {
+        id: EnvironmentId::new("next-vessel"),
+        image: ImageId::new("test"),
+        runner: crew.runner(),
+        env_vars: Default::default(),
+        destroyed: Default::default(),
+    };
+    let next = Arc::new(Vessel { inner, agent: Arc::clone(&live) });
+    let registry = Some(Arc::clone(&crew.crew.registry));
+    crew.crew
+        .daemon
+        .register_provisioned_environment(EnvironmentId::new("next-vessel"), next, EnvironmentBag::new(), registry)
+        .expect("the next vessel");
+    crew.vessel(&state, "next-vessel", live).await;
+    crew.session = "next-agent";
+    crew.launch_in("next-vessel", crew.session);
+    crew.start(delivery).await;
+    crew.assert_taken_up(&["first", "second"], "the next launch").await;
+}
+
+/// A vessel with an agent of the test's choosing.
+struct Vessel {
+    inner: TestInteriorEnvironment,
+    agent: Arc<dyn VesselAgent>,
+}
+
+#[async_trait]
+impl ProvisionedEnvironment for Vessel {
+    flotilla_discovery_testkit::injected_environment_handle!(agent);
+    fn agent(&self) -> Arc<dyn VesselAgent> {
+        Arc::clone(&self.agent)
+    }
+    fn id(&self) -> &EnvironmentId {
+        self.inner.id()
+    }
+    fn image(&self) -> &ImageId {
+        self.inner.image()
+    }
+    fn runner(&self) -> Arc<dyn CommandRunner> {
+        self.inner.runner()
+    }
+    async fn observe(&self) -> flotilla_environment::environment::ProviderObservation {
+        self.inner.observe().await
+    }
+    async fn env_vars(&self) -> Result<HashMap<String, String>, String> {
+        self.inner.env_vars().await
+    }
+    async fn destroy(&self) -> Result<(), String> {
+        self.inner.destroy().await
+    }
+}
+
+/// The agent of a host whose files cannot be followed, as a Windows host's cannot.
+struct BlindAgent(RunnerVesselAgent);
+
+#[async_trait]
+impl VesselAgent for BlindAgent {
+    fn follows_files(&self) -> Result<bool, String> {
+        Ok(false)
+    }
+    async fn ready(&self) -> Result<(), String> {
+        self.0.ready().await
+    }
+    async fn forward_socket(&self, guest: &Path) -> Result<PathBuf, String> {
+        self.0.forward_socket(guest).await
+    }
+    async fn push_tools(&self, tools: &[EnvironmentTool]) -> Result<(), String> {
+        self.0.push_tools(tools).await
+    }
+    fn commands(&self) -> Arc<dyn CommandRunner> {
+        self.0.commands()
+    }
+    async fn writable_base(&self) -> Result<PathBuf, String> {
+        self.0.writable_base().await
+    }
+    async fn stat(&self, path: &Path) -> Result<Option<EntryKind>, String> {
+        self.0.stat(path).await
+    }
+    async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String> {
+        self.0.create_dir(path, mode).await
+    }
+    async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+        self.0.read(path, limit).await
+    }
+    async fn write(&self, path: &Path, bytes: Vec<u8>, mode: u32) -> Result<(), String> {
+        self.0.write(path, bytes, mode).await
+    }
+    async fn symlink(&self, path: &Path, target: &Path) -> Result<(), String> {
+        self.0.symlink(path, target).await
     }
 }

@@ -104,11 +104,23 @@ fn request_crew_session(
     convoy: &str,
     session: &str,
 ) -> String {
+    request_crew_session_in(daemon, profile, &profile.host_direct_environment_name(), adapter, convoy, session)
+}
+
+/// [`request_crew_session`], in environment `environment`.
+fn request_crew_session_in(
+    daemon: &Arc<InProcessDaemon>,
+    profile: &LocalProvisioningProfile,
+    environment: &str,
+    adapter: &str,
+    convoy: &str,
+    session: &str,
+) -> String {
     // The crew's vessel holds its session, which runs its agent under pool session `session`.
     let vessel = engine(daemon).vessels.request(convoy, "work", &profile.host_id);
     engine(daemon).terminals.request(&flotilla_resources::terminal_records::TerminalLaunchRequest {
         session: session.into(),
-        environment: profile.host_direct_environment_name(),
+        environment: environment.into(),
         vessel: Some(vessel),
         role: "coder".into(),
         pool: "turn-probe".into(),
@@ -809,6 +821,18 @@ async fn send_hook(
     event: &str,
     payload: &serde_json::Value,
 ) {
+    send_hook_from(daemon, store, "agent", harness, event, payload).await;
+}
+
+/// [`send_hook`], from pool session `session`.
+async fn send_hook_from(
+    daemon: &Arc<InProcessDaemon>,
+    store: &flotilla_agent::SharedAgentStateStore,
+    session: &str,
+    harness: &str,
+    event: &str,
+    payload: &serde_json::Value,
+) {
     let (harness, parser) = flotilla_agent::parser_for_harness(harness).expect("parser");
     let parsed = parser.parse_event(event, &serde_json::to_vec(payload).expect("payload")).expect("hook");
     tokio::time::advance(Duration::from_millis(1)).await;
@@ -825,7 +849,7 @@ async fn send_hook(
                 .maybe_transcript_path(parsed.transcript_path.clone())
                 .native_codex_hook(parsed.native_codex_hook)
                 .maybe_hook_event(flotilla_agent::hooks::hook_event_name(&harness, event).map(str::to_owned))
-                .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: "agent".into() })
+                .terminal(flotilla_protocol::AgentHookTerminalRef { namespace: NAMESPACE.into(), session_name: session.into() })
                 .build(),
         },
     )

@@ -19,7 +19,7 @@ use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
 
-use super::session_logs::{crew_source, stream_key, CrewLaunch, Source, Waiting};
+use super::session_logs::{stream_key, transcript_source, CrewLaunch, Source, Waiting};
 use super::state::ControllerRuntimeState;
 
 const READ_BYTES: usize = 1 << 20;
@@ -112,7 +112,7 @@ impl Transcript {
     /// agent cannot follow a file.
     async fn find(&self) -> Result<Option<(Source, Follow, SourceFile)>, String> {
         let Some((_, thread)) = self.identity()? else { return Ok(None) };
-        let Some(source) = crew_source(&self.state, &self.launch).await? else { return Ok(None) };
+        let Some(source) = transcript_source(&self.state, &self.launch).await? else { return Ok(None) };
         let follow = Follow::new(Arc::clone(&source.files), source.home.clone(), source.log.files(), thread);
         let file = follow.transcript().await.map_err(|error| error.to_string())?;
         Ok(file.map(|file| (source, follow, file)))
@@ -154,14 +154,16 @@ impl Transcript {
 
 /// Why what `launch`'s transcript does not show cannot be told from what it does not say, where its
 /// harness is one whose transcript tells of prompts: it ran a version whose log is not recorded, or
-/// its vessel's agent cannot follow a file.
-pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Option<String> {
+/// its vessel's agent can never follow a file. An error where that is not known yet.
+pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &TerminalRecord) -> Result<Option<String>, String> {
     if let Some(why) = unrecorded(launch) {
-        return Some(why);
+        return Ok(Some(why));
     }
-    let transcript = Transcript::of(state, launch)?.ok()?;
-    let source = crew_source(state, &transcript.launch).await;
-    matches!(source, Ok(None)).then(|| cannot_confirm(launch, CANNOT_FOLLOW)).flatten()
+    let Some(Ok(transcript)) = Transcript::of(state, launch) else { return Ok(None) };
+    Ok(match transcript_source(state, &transcript.launch).await? {
+        Some(_) => None,
+        None => cannot_confirm(launch, CANNOT_FOLLOW),
+    })
 }
 
 const CANNOT_FOLLOW: Waiting = "its vessel's agent cannot follow a file";
@@ -278,7 +280,7 @@ impl TypedPrompt {
         let mut reading = self.reading.lock().await;
         *reading = PromptReading::default();
         let Ok(transcript) = &self.transcript else { return Ok(()) };
-        let Some(source) = crew_source(&transcript.state, &transcript.launch).await? else {
+        let Some(source) = transcript_source(&transcript.state, &transcript.launch).await? else {
             if let Some(why) = &self.blind {
                 self.unconfirmable.get_or_init(|| why.clone());
             }

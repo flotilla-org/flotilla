@@ -717,19 +717,36 @@ impl Shippers {
     }
 }
 
-/// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
-/// cannot follow a file.
-pub(super) async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+/// Where `launch`'s transcript is shipped from, or none while its vessel's agent does not follow
+/// files: shipping looks again as environments register.
+async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+    let agent = crew_agent(state, launch).await?;
+    if agent.follows_files() != Ok(true) {
+        debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
+        return Ok(None);
+    }
+    Ok(Some(Source::of(launch, agent)))
+}
+
+/// Where `launch`'s transcript is read, or none where its vessel's agent can never follow a file. An
+/// agent not available yet is an error: what it can do is not known.
+pub(super) async fn transcript_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+    let agent = crew_agent(state, launch).await?;
+    Ok(agent.follows_files()?.then(|| Source::of(launch, agent)))
+}
+
+async fn crew_agent(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Arc<dyn VesselAgent>, String> {
     let access = match state.ssh_host.get(&launch.environment) {
         Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
         None => None,
     };
-    let agent = state.vessel_agent(&launch.environment, access.as_deref()).await?;
-    if !agent.follows_files() {
-        debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
-        return Ok(None);
+    state.vessel_agent(&launch.environment, access.as_deref()).await
+}
+
+impl Source {
+    fn of(launch: &CrewLaunch, agent: Arc<dyn VesselAgent>) -> Self {
+        Self { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }
     }
-    Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
 }
 
 /// A `session_logs` row: one stream this host ships, an agent session's log in one store.
