@@ -1,0 +1,194 @@
+//! Messages typed into a crew session that cannot confirm them: closed as failed, with one notice
+//! to a person for the session.
+//!
+//! The notice is an [`Attention`] whose subject is the session and whose references are the
+//! messages, so the store says which session each was typed into. It is sent before they are
+//! closed, and one that closes later sends it again with those it names already, in its place.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use flotilla_address::{Address, Kind};
+use flotilla_state_machines::{
+    machines::message::{DropReason, Message, MessageState},
+    Resource,
+};
+
+use super::{
+    attention::{convoy_of, Attention, Cause, Read},
+    roles::{FleetRoles, OPERATOR, TURN_RULES},
+    MessagePrimitives,
+};
+
+/// A crew session that cannot confirm what was typed into it.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Unconfirmable {
+    /// Its AgentSession.
+    pub session: String,
+    pub why: String,
+    /// Whether the messages are known to have been typed; else they may have been, before the
+    /// daemon restarted.
+    pub typed: bool,
+}
+
+impl Unconfirmable {
+    /// Why a message closed for it failed.
+    fn detail(&self) -> String {
+        let Self { session, why, typed } = self;
+        let how = match typed {
+            true => format!("it was typed into {session}"),
+            false => format!("it may have been typed into {session} before the daemon restarted"),
+        };
+        format!(
+            "{how}; {why}. The crew may have taken it up, so it is not typed again: look at what the crew did, and send it again if it did not"
+        )
+    }
+}
+
+impl MessagePrimitives {
+    /// Closes `messages`, which `crew` cannot confirm: each is recorded as failed, never as received,
+    /// and no launch is typed it again. A person is told first, so that a daemon that stops in
+    /// between has told of them. After an error, closing them all again finishes the rest.
+    pub async fn close_unconfirmed(&self, namespace: &str, crew: &Unconfirmable, messages: &[String]) -> Result<(), String> {
+        let mut closing = Vec::new();
+        for message in messages {
+            let message = self.message(message).await.map_err(|error| error.to_string())?;
+            closing.extend(message.filter(|message| *message.state() == MessageState::Pending));
+        }
+        self.tell_unconfirmed(namespace, crew, closing).await?;
+        for message in messages {
+            self.fail(message, &crew.detail()).await?;
+        }
+        Ok(())
+    }
+
+    /// Tells of `closing`: a person of the messages they sent, and the person who dispatched the
+    /// crew's convoy of the rest. The fleet's own roles' messages are told to nobody.
+    async fn tell_unconfirmed(&self, namespace: &str, crew: &Unconfirmable, closing: Vec<Resource<Message>>) -> Result<(), String> {
+        let roles = self.roles(namespace).await?;
+        let closing: Vec<_> = closing.into_iter().filter(|message| roles.role_of(&message.spec().sender).is_none()).collect();
+        let Some(first) = closing.first() else { return Ok(()) };
+        let (seat, dispatcher) = self.seat_of(namespace, &roles, &crew.session, first).await?;
+        let session = seat.address.child(Kind::Session, &crew.session).map_err(|error| format!("session `{}`: {error}", crew.session))?;
+        let session = Read { address: session, revision: seat.revision };
+        let people = self.person_inboxes(namespace).await?;
+        let mut told = BTreeMap::<Address, Vec<_>>::new();
+        for message in closing {
+            let sender = &message.spec().sender;
+            let person = if people.contains(sender) { sender } else { &dispatcher };
+            told.entry(person.clone()).or_default().push(message);
+        }
+        for (person, messages) in told {
+            self.tell_person(&roles, crew, &session, person, messages).await?;
+        }
+        Ok(())
+    }
+
+    /// The convoy role that session `session` acts for, and the person who dispatched its convoy.
+    /// Where the session or its convoy is not recorded, they are the inbox `message` is in, and the
+    /// fleet's operator.
+    async fn seat_of(
+        &self,
+        namespace: &str,
+        roles: &FleetRoles,
+        session: &str,
+        message: &Resource<Message>,
+    ) -> Result<(Read, Address), String> {
+        let recorded = self.sessions().get(session)?;
+        if let Some((convoy, role)) = recorded.as_ref().and_then(|session| session.spec().convoy.as_ref().zip(session.spec().role.as_ref()))
+        {
+            if let Some((held, convoy)) = self.convoy_read(namespace, &convoy.name).await? {
+                let spec = &held.object.spec;
+                let principal = format!("principal:{}", spec.dispatching_principal_ref.name);
+                let person = self.person_inbox(namespace, roles, &principal, Some(&spec.project_ref)).await?;
+                let address = convoy.address.child(Kind::Role, role).map_err(|error| format!("role `{role}`: {error}"))?;
+                return Ok((Read { address, revision: convoy.revision }, person));
+            }
+        }
+        let operator = roles.person(OPERATOR.name).ok_or("the fleet has no operator role")?;
+        Ok((Read { address: message.spec().inbox.clone(), revision: message.version().0.to_string() }, operator))
+    }
+
+    /// Tells `person` of `messages`, which `session` cannot confirm, in one notice with those an open
+    /// notice names already. One a notice they acknowledged names is not told again.
+    async fn tell_person(
+        &self,
+        roles: &FleetRoles,
+        crew: &Unconfirmable,
+        session: &Read,
+        person: Address,
+        messages: Vec<Resource<Message>>,
+    ) -> Result<(), String> {
+        let sender = roles.address(TURN_RULES.name);
+        let of_session = |(home, notice): (String, Resource<Message>)| {
+            let spec = notice.spec();
+            let about = spec.subject().is_some_and(|subject| subject.address == session.address);
+            (home == self.home() && Some(&spec.sender) == sender.as_ref() && about).then_some(notice)
+        };
+        let open: Vec<_> = self.pending_in(&person)?.into_iter().filter_map(of_session).collect();
+        // A notice names a message only once it is admitted, and is acknowledged after that.
+        let since = messages.iter().map(|message| message.since()).min().ok_or("there is no message to tell of")?;
+        let acknowledged: Vec<_> = self.settled_since(&person, since)?.into_iter().filter_map(of_session).collect();
+        let named: BTreeSet<&str> = open.iter().chain(&acknowledged).flat_map(names).collect();
+        let untold: Vec<_> = messages.into_iter().filter(|message| !named.contains(message.name())).collect();
+        if untold.is_empty() {
+            return Ok(());
+        }
+        let mut told = Vec::new();
+        // One that a newer notice replaced may still be open, its end not yet written.
+        let mut seen = BTreeSet::new();
+        for message in open.iter().flat_map(names).filter(|message| seen.insert(*message)) {
+            told.extend(self.message(message).await.map_err(|error| error.to_string())?.filter(unconfirmed));
+        }
+        told.extend(untold);
+        let messages = told
+            .iter()
+            .map(|message| {
+                let address = message.name().parse().map_err(|error| format!("message `{}`: {error}", message.name()))?;
+                Ok(Read { address, revision: message.version().0.to_string() })
+            })
+            .collect::<Result<_, String>>()?;
+        let reason = notice(&session.address, crew, &person, &told);
+        let spec = Attention { cause: Cause::Unconfirmed { session: session.clone(), messages }, reason }.spec(roles, person)?;
+        self.send_replacing(spec, &open).await
+    }
+}
+
+/// The messages `notice` names.
+fn names(notice: &Resource<Message>) -> impl Iterator<Item = &str> {
+    notice.spec().references.iter().filter(|reference| !reference.subject).map(|reference| reference.address.as_str())
+}
+
+/// Whether `message`, which a notice names, is closed or still to be: it did not end otherwise.
+fn unconfirmed(message: &Resource<Message>) -> bool {
+    matches!(message.state(), MessageState::Pending | MessageState::Dropped { reason: DropReason::Failed { .. }, .. })
+}
+
+/// What `person` reads of `messages`, which `session` cannot confirm.
+fn notice(session: &Address, crew: &Unconfirmable, person: &Address, messages: &[Resource<Message>]) -> String {
+    let seat = session.parent().map(|seat| party(&seat)).unwrap_or_default();
+    let (missed, them) = match messages.len() {
+        1 => ("a message".to_owned(), "it"),
+        many => (format!("{many} messages"), "them"),
+    };
+    let mut text = format!(
+        "{seat} may have missed {missed}.\n\
+         Why: flotilla can't tell whether its session {} got {them}: {}.\n\
+         What to do: look at what the crew did, and send again whatever it missed. Flotilla won't send {them} again.\n",
+        session.name(),
+        crew.why
+    );
+    for message in messages {
+        let spec = message.spec();
+        let from = if spec.sender == *person { "you".to_owned() } else { party(&spec.sender) };
+        text.push_str(&format!("\n- From {from}: {}", flotilla_inbox::beginning(spec)));
+    }
+    text
+}
+
+/// A role as a person names it: with its convoy, where it is a crew's.
+fn party(role: &Address) -> String {
+    match convoy_of(role) {
+        Some(convoy) => format!("{} in convoy {}", role.name(), convoy.name()),
+        None => role.name().to_owned(),
+    }
+}
