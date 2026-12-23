@@ -5306,22 +5306,32 @@ mod tests {
         assert_eq!(costs[0], costs[1], "engine reads for one change at 2 and at 16 convoys");
     }
 
-    /// The crew changes `home`'s engine tells of from now on.
-    fn followed(home: &EngineHome) -> BoxStream<'static, CrewChange> {
+    /// The changes `home`'s engine tells of for what is written from now on. What was written before
+    /// may still be on its way from the store's thread, so it is taken here (#5351).
+    async fn followed(home: &EngineHome) -> BoxStream<'static, CrewChange> {
         let (engine, service) = (&home.engine.engine, || Arc::clone(home.service()));
         engine.terminals.terminals.follow(service()).expect("follow sessions");
         engine.environments.environments.follow(service()).expect("follow environments");
         engine.vessels.vessels.follow(service()).expect("follow vessels");
-        crew_changes::changes(Arc::clone(home.convoys.reads()))
+        let mut changes = crew_changes::changes(Arc::clone(home.convoys.reads()));
+        told(&mut changes).await;
+        changes
     }
 
-    /// Applies the crew changes `changes` tells of until it falls quiet, and returns how many convoys were
-    /// projected and what the engine read for it.
-    async fn follow(aggregator: &mut Aggregator, changes: &mut BoxStream<'static, CrewChange>) -> (usize, ReadCounts) {
+    /// The changes `changes` tells of until nothing more is on its way. Virtual time moves only once
+    /// neither the store's threads nor any task has work left, so the timeout ends no sooner.
+    async fn told(changes: &mut BoxStream<'static, CrewChange>) -> Vec<CrewChange> {
         let mut told = Vec::new();
         while let Ok(change) = timeout(Duration::from_millis(50), changes.next()).await {
             told.push(change.expect("the engine is open"));
         }
+        told
+    }
+
+    /// Applies the crew changes `changes` tells of, and returns how many convoys were
+    /// projected and what the engine read for it.
+    async fn follow(aggregator: &mut Aggregator, changes: &mut BoxStream<'static, CrewChange>) -> (usize, ReadCounts) {
+        let told = told(changes).await;
         assert!(!told.is_empty(), "nothing was told");
         let before = aggregator.summarized_convoys.load(Ordering::Relaxed);
         let ((), reads) = measure(aggregator.crews_changed(told)).await;
@@ -5364,7 +5374,7 @@ mod tests {
                 crewed.push((convoy, vessel, environment, session));
             }
             aggregator.reread_every_crew().await;
-            let mut changes = followed(&home);
+            let mut changes = followed(&home).await;
             let (convoy, vessel, environment, session) = &crewed[0];
             let row = || async {
                 let result = state.result_set().await;
@@ -5428,7 +5438,7 @@ mod tests {
         let state = AggregatorProjectionState::new();
         let (events, _) = broadcast::channel(16);
         let mut aggregator = engine_aggregator(state.clone(), &home, events);
-        let mut changes = followed(&home);
+        let mut changes = followed(&home).await;
         let listed = || async {
             let result = state.independents_result_set(&None).await;
             result.rows.as_independents().expect("independent rows").iter().map(|row| row.name.clone()).collect::<Vec<_>>()
