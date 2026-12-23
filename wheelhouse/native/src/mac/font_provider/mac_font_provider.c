@@ -476,11 +476,8 @@ fp_system_color_emoji_fonts(void)
 ////////////////////////////////
 //~ Glyph-Id Rasterization
 
-#if !defined(STBI_INCLUDE_STB_IMAGE_H)
-# define STB_IMAGE_IMPLEMENTATION
-# define STBI_ONLY_PNG
-# define STBI_ONLY_BMP
-# include "third_party/stb/stb_image.h"
+#if FP_PNG_GLYPHS
+# include "wheelhouse.h"
 #endif
 
 internal FP_Handle
@@ -592,6 +589,7 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
     Temp scratch = scratch_begin(&arena, 1);
     // A colour bitmap is drawn as it is: embolden, skew and the subpixel
     // offset don't apply to emoji, though they still part its cache keys.
+#if FP_PNG_GLYPHS
     mac_fp_read_color_tables(font);
     if(font->cblc != 0)
     {
@@ -602,24 +600,21 @@ fp_raster_glyph(Arena *arena, FP_Handle handle, FP_GlyphRasterParams *params)
       U32 ppem = 0;
       if(cblc.size != 0 && fp_cbdt_png(cblc, cbdt, params->glyph_id, params->size_px, &png, &left, &top, &ppem))
       {
-        int w = 0, h = 0, n = 0;
-        U8 *rgba = stbi_load_from_memory(png.str, (int)png.size, &w, &h, &n, 4);
-        if(rgba != 0 && w > 0 && h > 0)
+        WhImage image = {0};
+        if(wh_image_decode(png.str, png.size, (WhImageAllocator){fp_arena_alloc, scratch.arena}, &image))
         {
-          FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)w, (S16)h), left, top, 0};
-          strike.pixels = push_array(scratch.arena, U8, (U64)w*(U64)h*4);
-          for EachIndex(idx, (U64)w*(U64)h)
+          FP_GlyphRaster strike = {FP_RasterKind_RGBA, v2s16((S16)image.width, (S16)image.height), left, top, image.rgba};
+          for EachIndex(idx, (U64)image.width*(U64)image.height)
           {
-            U32 a = rgba[idx*4+3];
-            for EachIndex(c, 3) { strike.pixels[idx*4+c] = (U8)((rgba[idx*4+c]*a + 127)/255); }
-            strike.pixels[idx*4+3] = (U8)a;
+            U32 a = image.rgba[idx*4+3];
+            for EachIndex(c, 3) { image.rgba[idx*4+c] = (U8)((image.rgba[idx*4+c]*a + 127)/255); }
           }
           result = fp_glyph_raster_scaled(arena, strike, params->size_px/(F32)ppem);
           done = 1;
         }
-        if(rgba != 0) { stbi_image_free(rgba); }
       }
     }
+#endif
     scratch_end(scratch);
   }
 

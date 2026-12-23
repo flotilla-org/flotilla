@@ -25,6 +25,13 @@
 # endif
 #endif
 
+// Colour-bitmap glyphs (PNG in CBDT or sbix) decode through the core
+// library's wh_image_decode (wheelhouse.h). A standalone build that does not
+// link it sets FP_PNG_GLYPHS 0, and those glyphs take the outline path.
+#if !defined(FP_PNG_GLYPHS)
+# define FP_PNG_GLYPHS 1
+#endif
+
 ////////////////////////////////
 //~ rjf: Main Includes
 

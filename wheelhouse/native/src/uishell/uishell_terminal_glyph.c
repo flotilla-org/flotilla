@@ -5691,21 +5691,14 @@ uishell_terminal_image_decode_rgba8(Arena *arena, cleat_image_resource const *me
     }break;
     case CLEAT_IMAGE_FORMAT_PNG:
     {
-      int dw = 0;
-      int dh = 0;
-      int comp = 0;
-      stbi_uc *decoded = stbi_load_from_memory(bytes, (int)byte_count, &dw, &dh, &comp, 4);
-      if(decoded != 0 && dw > 0 && dh > 0)
+      // A program in the terminal, maybe a remote one, chose these bytes:
+      // wh_image_decode refuses an image over its limits before allocating.
+      WhImage image = {0};
+      if(wh_image_decode(bytes, byte_count, (WhImageAllocator){fp_arena_alloc, arena}, &image))
       {
-        U64 size = (U64)dw*(U64)dh*4;
-        result = push_array_no_zero(arena, U8, size);
-        MemoryCopy(result, decoded, size);
-        *out_w = (U32)dw;
-        *out_h = (U32)dh;
-      }
-      if(decoded != 0)
-      {
-        stbi_image_free(decoded);
+        result = image.rgba;
+        *out_w = image.width;
+        *out_h = image.height;
       }
     }break;
     default:
@@ -5786,10 +5779,10 @@ uishell_terminal_image_cache_apply_with_ops(UIShell_TerminalImageCache *cache, c
     {
       cleat_image_resource const *meta = &update->image_resources[i];
       UIShell_TerminalImageResource *res = uishell_terminal_image_cache_resource_from_id(cache, meta->image_id);
-      if(res != 0 && res->valid && res->generation == meta->generation)
+      if(res != 0 && (res->valid || res->refused) && res->generation == meta->generation)
       {
         res->last_referenced_update = cache->update_counter;
-        continue; // already resident
+        continue; // already resident, or already refused
       }
 
       Temp scratch = scratch_begin(0, 0);
@@ -5797,11 +5790,13 @@ uishell_terminal_image_cache_apply_with_ops(UIShell_TerminalImageCache *cache, c
       R_Handle texture = r_handle_zero();
       U32 tex_w = 0;
       U32 tex_h = 0;
+      B32 refused = 0;
       if(ops->lookup(ops->context, meta, &bytes) &&
          bytes.data != 0 && bytes.size != 0)
       {
         U8 *rgba = uishell_terminal_image_decode_rgba8(scratch.arena, meta, bytes.data, bytes.size, &tex_w, &tex_h);
-        if(rgba != 0 && tex_w != 0 && tex_h != 0)
+        refused = (rgba == 0 || tex_w == 0 || tex_h == 0);
+        if(!refused)
         {
           texture = ops->upload(ops->context, tex_w, tex_h, rgba);
         }
@@ -5835,6 +5830,7 @@ uishell_terminal_image_cache_apply_with_ops(UIShell_TerminalImageCache *cache, c
       res->height_px = tex_h;
       res->texture = texture;
       res->valid = uploaded;
+      res->refused = refused;
       res->last_referenced_update = cache->update_counter;
     }
   }

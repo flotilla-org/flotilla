@@ -167,6 +167,7 @@ struct UIShell_TerminalImageResource
   U32 height_px;
   R_Handle texture; // R_Tex2DFormat_RGBA8, straight (non-premultiplied) sRGB alpha
   B32 valid;        // decode + upload succeeded
+  B32 refused;      // this generation's bytes do not decode: draw nothing, and don't fetch them again
   U64 last_referenced_update; // update counter when the live set last named this id; absence from an update evicts (mirror of ghostty's store)
 };
 
