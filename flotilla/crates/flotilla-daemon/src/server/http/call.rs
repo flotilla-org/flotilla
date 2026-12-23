@@ -76,13 +76,29 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
     let span = flotilla_tracing::receive(&carried);
     let events = match call.command.action {
         CommandAction::InvokeVerb { namespace, verb, invocation } => {
-            let Some(verbs) = state.verbs.as_ref() else { return refuse(StatusCode::SERVICE_UNAVAILABLE, "verb service is unavailable") };
-            let result = match verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation).instrument(span).await {
-                Ok(invoked) => CommandValue::VerbInvoked { invoked },
-                Err(refusal) => CommandValue::Error { message: refusal.to_string() },
-            };
+            let Some(verbs) = state.verbs.clone() else { return refuse(StatusCode::SERVICE_UNAVAILABLE, "verb service is unavailable") };
             let (events, receiver) = tokio::sync::mpsc::channel(1);
-            let _ = events.try_send(CallEvent::finished(result));
+            let waits = verbs.waits(&verb);
+            let invoking = async move {
+                let invoked = tokio::select! {
+                    biased;
+                    () = events.closed() => return,
+                    invoked = verbs.invoke(Arrival::Call, &caller, &namespace, &verb, invocation) => invoked,
+                };
+                let result = match invoked {
+                    Ok(invoked) => CommandValue::VerbInvoked { invoked },
+                    Err(refusal) => CommandValue::Error { message: refusal.to_string() },
+                };
+                let _ = events.try_send(CallEvent::finished(result));
+            }
+            .instrument(span);
+            // A verb that waits holds its call open: the answer's head goes at once, so the caller
+            // knows the call arrived, and the caller's hanging up ends the wait.
+            if waits {
+                tokio::spawn(invoking);
+            } else {
+                invoking.await;
+            }
             receiver
         }
         _ => match commands.router().run_called(call.command, caller).instrument(span).await {

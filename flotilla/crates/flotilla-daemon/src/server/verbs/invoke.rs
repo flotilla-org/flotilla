@@ -109,6 +109,12 @@ pub(crate) struct Verbs {
 }
 
 impl Verbs {
+    /// Whether verb `name` holds a call from another host open: one run where its caller connects
+    /// (`here`) reaches a subject's home only to wait there, as `convoy.wait` does (#5089).
+    pub(crate) fn waits(&self, name: &str) -> bool {
+        self.catalog.get(name).is_some_and(|entry| entry.declaration.here)
+    }
+
     /// Runs one invocation inside its `verb.invocation` span, which is the intent record
     /// (#4197): the caller, verb, subjects, params and invocation id, then each subject's
     /// outcome or the request's refusal. The verb's own spans nest under it. A `done` outcome's

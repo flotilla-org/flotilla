@@ -10,6 +10,8 @@
 //! #[verb(name = "convoy.abandon", subject = "convoy", effect = "destructive", invocation)]
 //! #[allow(dead_code)]
 //! struct Abandon {
+//!     /// Why the convoy
+//!     /// is abandoned.
 //!     #[param(text)]
 //!     reason: String,
 //!     #[param(options("soft", "hard"), default = "soft")]
@@ -24,9 +26,11 @@
 //! assert!(declaration.crew.is_empty());
 //! assert_eq!(declaration.params[0].ty, ParamType::Text);
 //! assert!(declaration.params[0].required);
+//! assert_eq!(declaration.params[0].help, Some("Why the convoy is abandoned."));
 //! assert_eq!(declaration.params[1].ty, ParamType::Enum);
 //! assert_eq!(declaration.params[1].options, ["soft", "hard"]);
 //! assert!(!declaration.params[1].required);
+//! assert_eq!(declaration.params[1].help, None);
 //! ```
 
 use flotilla_address::Kind;
@@ -132,6 +136,9 @@ impl ParamType {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ParamDeclaration {
     pub name: &'static str,
+    /// What the parameter is, for whoever fills it: the field's doc comment, as every client that
+    /// lists the verb shows it (#5152).
+    pub help: Option<&'static str>,
     pub ty: ParamType,
     /// Required unless the field is an `Option`.
     pub required: bool,
@@ -165,7 +172,8 @@ pub struct VerbDeclaration {
     /// Whether the verb runs at the daemon the caller reached, wherever its subject is homed,
     /// rather than at the subject's home: it reads what lies where the caller runs, such as an
     /// artifact's file and the calling crew's session (#4967). The route still checks the
-    /// subject against the caller first.
+    /// subject against the caller first. Such a verb may itself call a subject's home to run it
+    /// there, as `convoy.wait` does (#5089); that call is held open until it answers.
     pub here: bool,
     pub params: Vec<ParamDeclaration>,
 }
