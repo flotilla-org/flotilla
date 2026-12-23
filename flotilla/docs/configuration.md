@@ -1082,11 +1082,11 @@ flotilla.work:
 kind = "flotilla-work"
 ```
 
-The entry has no other field. The endpoint, install and consumer token file are
-`[relay]`'s, and the daemon refuses to start with the entry and no `[relay]`. The
-endpoint must be HTTPS, or loopback HTTP. An entry without `kind` is an S3
-store, and a host may have both. A build older than this one refuses the
-entry, so add it once the host has rolled.
+The endpoint, install and consumer token file are `[relay]`'s, not fields here,
+and the daemon refuses to start with the entry and no `[relay]`. The endpoint
+must be HTTPS, or loopback HTTP. An entry without `kind` is an S3 store, and a
+host may have both. A build older than this one refuses the entry, so add it
+once the host has rolled.
 
 The daemon holds no bucket credential. It sends S3 requests to
 `<endpoint>/i/<install_id>/objects`, with the consumer token in place of an S3
@@ -1104,7 +1104,18 @@ The relay being down is what any store being down is. Each request is retried up
 10 times, for at most three minutes. Blobs wait on the host, and blob sync backs off
 and tries again. A running crew's session log ships at its next flush. The log of a
 vessel that ends during the outage is kept only as far as it had shipped, and a launch
-decided during it has no decision document. Artifacts in this store have no `view_url`.
+decided during it has no decision document.
+
+Artifacts have no `view_url` until the entry says where people open them:
+
+```toml
+view_base_url = "https://files.flotilla.work/<install_id>"
+```
+
+That page asks for a Cloudflare sign-in and opens only for the people the install's
+Access application lists. Set it once the application exists (the flotilla.work README,
+"Artifact links"): an install without one is refused there. The daemon refuses a
+`view_base_url` that is not this install's path.
 
 ### Session logs
 
