@@ -17,7 +17,7 @@ use wheelhouse_ingress::{AutomationIdParts, PlacementNode, PlacementProps};
 use super::*;
 use crate::fixture::{example, Row, Walk, Window};
 use crate::records::{
-    node_id, Props, CARD, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, TAB, TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
+    node_id, Props, CARD, MARK, OVERLAY, OWNER_WINDOW, OWNER_WORKSPACE, PANEL, ROW, SECTION, TAB, TAB_STRIP, TILE, VIEW, WINDOW, WORKSPACE,
 };
 
 // The records are the ingress's, read in place: same size, alignment and
@@ -71,7 +71,7 @@ fn ids_are_the_endpoints(tc: TestCase) {
     let row = ["", "5:other1:x"][tc.draw(gs::integers::<usize>().max_value(1))];
     let number = tc.draw(gs::integers::<u64>());
     let previous = tc.draw(gs::booleans());
-    let kind = tc.draw(gs::integers::<u32>().min_value(WINDOW).max_value(TAB));
+    let kind = tc.draw(gs::integers::<u32>().min_value(WINDOW).max_value(MARK));
     let parts = Parts { owner: owner_code, id: id.to_bytes(), key, previous, number, row, other: other.to_bytes() };
     let owner = match owner_code {
         OWNER_WORKSPACE => Some(ViewOwner::Workspace(id)),
@@ -93,6 +93,7 @@ fn ids_are_the_endpoints(tc: TestCase) {
         ROW => keyed(format!("window/{id}/section/{key}/row/{row}")).filter(|_| !row.is_empty()),
         CARD => keyed(format!("window/{id}/card/{key}")),
         OVERLAY => keyed(format!("window/{id}/overlay/{key}")),
+        MARK => keyed(format!("window/{id}/overview/mark/{key}")),
         TILE => Some(format!("window/{id}/overview/tile/{other}")),
         _ => unreachable!(),
     };
@@ -314,4 +315,33 @@ fn a_tool_that_left_before_its_frame_asks_for_none() {
     assert!(!ak.shim().pending());
     unsafe { ak.shim().update(1, &[]) };
     assert!(!ak.shim().pending());
+}
+
+#[test]
+fn retained_overview_mark_updates_are_bounded() {
+    use crate::records::FOCUSED;
+
+    let mut window = example();
+    window.palette = None;
+    let mut walk = Walk::of(&window);
+    let index = walk.records.iter().position(|r| r.kind == TILE).unwrap();
+    let mark = &mut walk.records[index];
+    mark.kind = MARK;
+    mark.id.view.key = Text::borrow("124.57.9");
+    let mut ak = WheelhouseAccessKit::new(Shim::new(Some(no_wake)));
+    ak.shim().open_headless(1, &window.id_string());
+    let mut update = |walk: &Walk| unsafe {
+        wheelhouse_accesskit_update(&mut ak, 1, walk.records.as_ptr(), walk.records.len());
+    };
+    update(&walk);
+    update(&walk);
+    let idle = allocations(|| update(&walk));
+    assert_eq!(idle, 0);
+    let mut counts = [0; 4];
+    for count in &mut counts {
+        walk.records[index].state ^= FOCUSED;
+        *count = allocations(|| update(&walk));
+    }
+    assert_eq!(counts[..2], counts[2..]);
+    eprintln!("mark idle {idle} allocations, focus changes {counts:?}");
 }

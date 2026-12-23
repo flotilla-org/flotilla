@@ -34,6 +34,23 @@ pub(super) fn project(cam: &Camera, aspect: f32, point: Vec3) -> Option<Vec3> {
     (p.cmpge(Vec3::ZERO).all() && p.cmple(Vec3::ONE).all()).then_some(p)
 }
 
+/// Anchor a cropped item to its visible body. Never clamp a hidden
+/// marker onto the screen or transfer its label to a nearer occurrence.
+pub(super) fn item_anchor(cam: &Camera, aspect: f32, boxes: &[HitBox], index: usize, band: std::ops::RangeInclusive<f32>) -> Option<Vec2> {
+    let b = boxes.get(index)?;
+    if b.item == 0 {
+        return None;
+    }
+    let axis = b.rotation * Vec3::Y * (b.max.y - b.min.y);
+    for fraction in [0.75, 0.5, 0.25] {
+        let Some(q) = project(cam, aspect, b.pivot() + axis * fraction) else { continue };
+        if band.contains(&q.y) && pick(cam, aspect, q.truncate(), boxes) == Some(index) {
+            return Some(q.truncate());
+        }
+    }
+    None
+}
+
 pub(super) fn pick(cam: &Camera, aspect: f32, xy: Vec2, boxes: &[HitBox]) -> Option<usize> {
     if !(xy.cmpge(Vec2::ZERO).all() && xy.cmple(Vec2::ONE).all()) {
         return None;
@@ -104,6 +121,19 @@ mod tests {
             cluster: 2,
             item: 3,
         }
+    }
+
+    #[test]
+    fn cropped_item_needs_a_pickable_body_in_the_available_band() {
+        let cam = Camera { eye: Vec3::Z * 4., target: Vec3::ZERO, fov_y: 0.8 };
+        let mut tall = cube(Vec3::ZERO, 0.2);
+        tall.max.y = 3.;
+        assert!(project(&cam, 1., tall.max).is_none());
+        let p = item_anchor(&cam, 1., &[tall], 0, 0.15..=0.9).unwrap();
+        assert_eq!(pick(&cam, 1., p, &[tall]), Some(0));
+        let cover = cube(Vec3::Z * 2., 0.9);
+        assert_eq!(item_anchor(&cam, 1., &[tall, cover], 0, 0.15..=0.9), None);
+        assert_eq!(item_anchor(&cam, 1., &[tall], 0, 0.8..=0.9), None);
     }
 
     #[test]

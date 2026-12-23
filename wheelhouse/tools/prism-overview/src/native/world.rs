@@ -3,6 +3,7 @@ use super::{cast, slab, terrain, view, Branch, Layer, Scene, Tile};
 use glam::{vec3 as v, Vec2, Vec3};
 use prism_world::{Camera, Mesh};
 use std::{ffi::c_void, sync::Arc};
+use wheelhouse_core::overview::navigation::Departure;
 use wheelhouse_core::overview::spatial::SpatialInputs;
 
 pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
@@ -250,13 +251,24 @@ impl Stage {
             self.boxes = boxes.into();
         }
         let was_resident = self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some());
-        let (boxes, moved) =
-            if let Some(m) = &mut self.scratch.motion { m.apply(mesh, &self.boxes, pose, changed) } else { (self.boxes.clone(), false) };
+        let (boxes, moved) = if let Some(m) = &mut self.scratch.motion {
+            m.apply(mesh, &self.boxes, pose, s.departure.as_deref(), changed)
+        } else {
+            (self.boxes.clone(), false)
+        };
         if moved || was_resident || self.scratch.motion.as_ref().is_some_and(|m| m.submission().is_some()) {
             self.patches.clear();
         }
         let target = self.groups.iter().position(|&g| g == pose.target).map(|i| self.anchors[i] + Vec3::Y * 0.45);
-        PosedFrame { generation: s.generation, source_revision: s.source_revision, pose, target, boxes, changed: changed || moved }
+        PosedFrame {
+            generation: s.generation,
+            source_revision: s.source_revision,
+            pose,
+            departure: s.departure.clone(),
+            target,
+            boxes,
+            changed: changed || moved,
+        }
     }
 }
 
@@ -266,6 +278,7 @@ struct PosedFrame {
     generation: u64,
     source_revision: u64,
     pose: LensState,
+    departure: Departure,
     target: Option<Vec3>,
     boxes: Arc<[HitBox]>,
     changed: bool,
@@ -290,6 +303,7 @@ impl SharedPose {
                 && old.branch == p.branch
                 && old.previous == p.previous
                 && old.blend == p.blend
+                && f.departure == s.departure
                 && stage.tiles == s.spatial()
                 && stage.branches == s.branches
         });
@@ -336,7 +350,16 @@ impl PosedFrame {
         };
         let mut camera = shot(pose.branch);
         if pose.blend < 1. && pose.previous != pose.branch {
-            let from = shot(pose.previous);
+            let mut from = shot(pose.previous);
+            if let Some(origin) = &self.departure {
+                from.eye = Vec3::ZERO;
+                from.target = Vec3::ZERO;
+                for c in origin.iter() {
+                    let start = shot(c.branch);
+                    from.eye += start.eye * c.weight;
+                    from.target += start.target * c.weight;
+                }
+            }
             camera.eye = from.eye.lerp(camera.eye, pose.blend);
             camera.target = from.target.lerp(camera.target, pose.blend);
         }
@@ -403,7 +426,7 @@ pub fn submit(
     width: u32,
     height: u32,
     texture: &mut *const c_void,
-    pose: LensState,
+    (pose, departure): (LensState, Departure),
     source_revision: u64,
 ) -> i32 {
     // A rejected request must not change the active branch table or
@@ -414,6 +437,10 @@ pub fn submit(
         || !super::admissible(inputs.tiles().len(), width, height)
     {
         return -1;
+    }
+    if layer.scene.departure != departure {
+        layer.scene.departure = departure;
+        layer.scene.rev += 1;
     }
     if layer.scene.source_revision != source_revision {
         layer.scene.source_revision = source_revision;
@@ -432,6 +459,15 @@ impl Layer {
     // commits require an actual leased image and only consult displayed.
     fn labels(&self) -> Option<&Snapshot> {
         self.displayed.as_ref().or(self.startup_labels.as_ref())
+    }
+}
+
+impl Layer {
+    /// Requested revision, retained revision and branch available for picking.
+    /// Startup labels alone do not establish a displayed image.
+    pub fn spatial_progress(&self) -> (u64, u64, u64) {
+        let (shown, branch) = self.displayed.as_ref().map_or((0, 0), |view| (self.shown, view.branch));
+        (self.scene.rev, shown, branch)
     }
 }
 
@@ -489,14 +525,27 @@ pub extern "C" fn wh_world_hit(layer: &Layer, x: f32, y: f32, out: &mut Target) 
 pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i32 {
     let Some(f) = layer.labels() else { return -1 };
     let Some(b) = f.boxes.get(i) else { return -1 };
+    // Preserve identity on a clipped projection so the host can filter
+    // inactive branches before requesting a more expensive anchor.
+    *out = Target { group: b.group, cluster: b.cluster, item: b.item, ..Default::default() };
     let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + 0.05);
     let Some(q) = view::project(&f.camera, f.aspect, p) else { return 0 };
-    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: q.x, y: q.y };
+    out.x = q.x;
+    out.y = q.y;
     1
 }
 
 // Called only after the shell resolves the inspected branch. Do not
 // trace a ray per hidden label, or rebuild geometry on camera movement.
+#[no_mangle]
+pub extern "C" fn wh_world_item_anchor(layer: &Layer, i: usize, top: f32, bottom: f32, out: &mut Target) -> bool {
+    let Some(f) = layer.labels() else { return false };
+    let Some(p) = view::item_anchor(&f.camera, f.aspect, &f.boxes, i, top..=bottom) else { return false };
+    let b = &f.boxes[i];
+    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: p.x, y: p.y };
+    true
+}
+
 #[no_mangle]
 pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
     let Some(f) = layer.labels() else { return false };
@@ -514,16 +563,73 @@ pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
 mod tests {
     use super::*;
     use crate::native::tests::ALLOCS;
+    fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
+        use crate::{OverviewEntry, Presented, WorkspaceId};
+        use wheelhouse_core::overview::{OverviewWindow, ViewMode};
+        let mut window = OverviewWindow::default();
+        window.set_view_mode(ViewMode::Grid, 0.);
+        window.set_motion(false);
+        let book = wheelhouse_core::overview::document::Book::builtin().unwrap();
+        window.set_document(Some(book.draft().clone()), 0.);
+        let id = WorkspaceId::from_bytes([1; 16]);
+        let entries = vec![OverviewEntry {
+            section: "Cargo".into(),
+            path: vec![crate::step("project", "alpha"), crate::step("convoy", "mesh")],
+            unplaced: false,
+            workspace_id: id,
+            presented: Presented::default(),
+        }];
+        window.update(entries, Some(id), 1.6, 0.);
+        window.open(0.);
+        window.update_unchanged(Some(id), 1.6, 5000.);
+        let mut source = SpatialInputs::default();
+        assert!(source.refresh_with_depth(&window, true));
+        (window, source)
+    }
+
+    #[test]
+    fn reversing_mid_flight_preserves_camera_and_all_lifted_hits() {
+        use wheelhouse_core::overview::{navigation::Navigation, spatial::Destination};
+        let (_, source) = cargo();
+        let t = source.tiles()[0];
+        let revision = source.revision().unwrap();
+        let mut scene = Scene::new();
+        scene.update(source.tiles(), 1200, 900, &mut []);
+        scene.branches = Arc::from(source.branches());
+        let mut nav = Navigation::default();
+        nav.advance(&source, revision, 1, Some(t.group), 0., false);
+        let mut stage = Stage::default();
+        stage.enable_motion();
+        let mut mesh = Mesh::default();
+        let mut shared = SharedPose::default();
+        for i in 0..32 {
+            (scene.pose, scene.departure) = nav.sample();
+            let before = shared.draw(&mut stage, &mut mesh, &scene).0;
+            if i % 2 == 0 {
+                assert!(matches!(nav.activate(&source, t.group, t.cluster, t.item, false), Some(Destination::Branch(_))));
+            } else {
+                assert!(nav.up());
+            }
+            (scene.pose, scene.departure) = nav.sample();
+            assert!(scene.departure.as_ref().is_none_or(|d| d.len() <= 2));
+            let after = shared.draw(&mut stage, &mut mesh, &scene).0;
+            assert!(before.camera.eye.abs_diff_eq(after.camera.eye, 2e-6));
+            assert!(before.camera.target.abs_diff_eq(after.camera.target, 2e-6));
+            assert!(!before.boxes.is_empty());
+            assert_eq!(before.boxes.len(), after.boxes.len());
+            for (a, b) in before.boxes.iter().zip(after.boxes.iter()) {
+                assert!(a.pivot().abs_diff_eq(b.pivot(), 2e-6));
+            }
+            nav.advance(&source, revision, 1, Some(t.group), (i + 1) as f64 * 40., true);
+        }
+    }
+
     #[test]
     #[ignore = "needs two Metal workers and a local GPU"]
     fn one_projection_survives_pressure_resize_and_held_input() {
         use super::super::{LayerOptions, MotionProvider};
-        use crate::{OverviewEntry, Presented, WorkspaceId};
         use std::time::{Duration, Instant};
-        use wheelhouse_core::overview::{
-            navigation::{Navigation, SpatialPick},
-            OverviewWindow, ViewMode,
-        };
+        use wheelhouse_core::overview::navigation::{Navigation, SpatialPick};
 
         fn view() -> Box<Layer> {
             let mut layer = Box::new(Layer::open(LayerOptions { pooled: true, models: false }, None).unwrap());
@@ -534,7 +640,7 @@ mod tests {
             let start = Instant::now();
             let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
             loop {
-                match submit(layer, source, width, 160, &mut std::ptr::null(), pose, source.revision().unwrap()) {
+                match submit(layer, source, width, 160, &mut std::ptr::null(), (pose, None), source.revision().unwrap()) {
                     2 => return,
                     1 if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
                     other => panic!("failed presentation {other}"),
@@ -551,29 +657,8 @@ mod tests {
             SpatialPick { generation, group: t.group, cluster: t.cluster, item: t.item }
         }
 
-        let mut window = OverviewWindow::default();
-        window.set_view_mode(ViewMode::Grid, 0.);
-        window.set_motion(false);
-        let mut book =
-            wheelhouse_core::overview::document::Book::read(include_str!("../../../../crates/wheelhouse-core/examples/fourth.json"))
-                .unwrap();
-        book.jump(0);
-        book.choose_profile(0, "Grid").unwrap();
-        book.choose_profile(1, "Grid").unwrap();
-        window.set_document(Some(book.draft().clone()), 0.);
-        let id = WorkspaceId::from_bytes([1; 16]);
-        let entries = vec![OverviewEntry {
-            section: "Cargo".into(),
-            path: vec![crate::step("project", "alpha"), crate::step("convoy", "mesh")],
-            unplaced: false,
-            workspace_id: id,
-            presented: Presented::default(),
-        }];
-        window.update(entries, Some(id), 1.6, 0.);
-        window.open(0.);
-        window.update_unchanged(Some(id), 1.6, 5000.);
-        let mut source = SpatialInputs::default();
-        assert!(source.refresh_with_depth(&window, true));
+        let (mut window, mut source) = cargo();
+        let id = window.current().unwrap();
         let (mut a, mut b) = (view(), view());
         let mut held = Vec::new();
         for i in 0..6 {
@@ -591,7 +676,7 @@ mod tests {
         let state = (a.scene.rev, a.scene.source_revision, a.requested_motion());
         let revision = source.revision().unwrap();
         for (width, requested) in [(31, revision), (2049, revision), (256, revision + 1)] {
-            assert_eq!(submit(&mut a, &source, width, 160, &mut std::ptr::null(), LensState::default(), requested), -1);
+            assert_eq!(submit(&mut a, &source, width, 160, &mut std::ptr::null(), (LensState::default(), None), requested), -1);
             assert_eq!((a.scene.rev, a.scene.source_revision, a.requested_motion()), state);
             assert_eq!(pick(&a, &source), before);
         }
@@ -601,7 +686,7 @@ mod tests {
         // All six attachments have outstanding readers. Observe a real
         // worker retry without withdrawing the previously shown frame.
         loop {
-            assert_eq!(submit(&mut a, &source, 320, 160, &mut std::ptr::null(), pose, revision), 1);
+            assert_eq!(submit(&mut a, &source, 320, 160, &mut std::ptr::null(), (pose, None), revision), 1);
             if a.sent == previous {
                 break;
             }

@@ -165,8 +165,11 @@ pub struct WheelhouseCore {
     /// The window's overview, and the sidebar revision it last read.
     overview: wheelhouse_core::overview::OverviewWindow,
     navigation: Navigation,
+    trace_picks: bool,
     spatial_inputs: SpatialInputs,
-    overview_revision: Option<u64>,
+    resolved_presentation: overview::ResolvedPresentation,
+    presentation_book: Option<wheelhouse_core::overview::document::Book>,
+    overview_revision: Option<(u64, u64)>,
     /// The subjects' version the overview last read.
     overview_subjects: Option<Version>,
     /// The level menu wheelhouse_level_menu last read, and the key and
@@ -309,7 +312,11 @@ pub unsafe extern "C" fn wheelhouse_create(config_kdl: *const u8, len: usize, er
             effects: vec![],
             overview: Default::default(),
             navigation: Default::default(),
+            // Even an absent environment key can allocate on Windows. Keep it off the first gesture.
+            trace_picks: std::env::var_os("WHEELHOUSE_PRISM_TRACE").is_some(),
             spatial_inputs: Default::default(),
+            resolved_presentation: Default::default(),
+            presentation_book: None,
             overview_revision: None,
             overview_subjects: None,
             level_menu: vec![],

@@ -1842,6 +1842,43 @@ fn summaries_account_for_workspaces_beyond_the_default_budget() {
         assert_eq!(window.scene().tiles.len() + closed, (clusters * members) as usize);
     }
 }
+#[hegel::test(test_cases = 60)]
+fn regrouping_preserves_the_workspace_and_focus(tc: TestCase) {
+    let mut entries = draw_entries(&tc);
+    for (i, row) in entries.iter_mut().enumerate() {
+        row.presented.status = [None, Some("0"), Some("done"), Some("No status")][i % 4].map(String::from);
+        row.presented.attention = i % 3 == 0;
+    }
+    let items = OverviewItems::from_entries(&entries, &[]);
+    let expected: BTreeSet<_> = entries.iter().map(|e| e.workspace_id).collect();
+    let current = entries.first().map(|e| e.workspace_id);
+    use super::document::{Book, Field, Tree};
+    let book = Book::builtin().unwrap();
+    let mut doc = book.draft().clone();
+    for outer in [Field::Project, Field::Kind, Field::Status, Field::Attention] {
+        for inner in [Field::Convoy, Field::Kind, Field::Status, Field::Attention] {
+            doc.levels[0].by = outer;
+            doc.levels[1].by = inner;
+            let (mut layout, _) = Tree::resolve(&doc, &items, current, &BTreeSet::new());
+            for g in 0..layout.groups.len() {
+                for c in 0..layout.groups[g].clusters.len() {
+                    layout.open(&items, g, c, current);
+                }
+            }
+            let actual = shown(&layout);
+            assert_eq!(actual.len(), expected.len(), "{outer:?} {inner:?}");
+            assert_eq!(actual.into_iter().collect::<BTreeSet<_>>(), expected);
+            let mut groups = BTreeSet::new();
+            for g in &layout.groups {
+                assert!(groups.insert(g.id));
+                for c in &g.clusters {
+                    assert_eq!(c.current, c.tiles.iter().any(|t| Some(t.workspace_id) == current));
+                }
+            }
+        }
+    }
+}
+
 #[hegel::test(test_cases = 45)]
 fn documents_preserve_placements_through_nested_layouts(tc: TestCase) {
     use super::document::{Book, Tree};
@@ -2019,6 +2056,7 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
     assert_eq!(headings(&win), ["N/A"]);
     win.set_facts(vec![Facts {
         id: "same".into(),
+        title: "Same".into(),
         kind: "agent".into(),
         status: "working".into(),
         project: None,
@@ -2038,9 +2076,34 @@ fn shared_book_resolves_sidebar_routes_and_refreshes_independent_facts() {
     assert_eq!(win.layout().groups[0].id, ids[0]);
 }
 
+fn workspace_on_two_hosts() -> (OverviewWindow, Facts) {
+    use super::document::Book;
+    let mut window = OverviewWindow::default();
+    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    book.jump(2);
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 0.);
+    window.set_document(Some(book.draft().clone()), 0.);
+    let entries = vec![entry("source", vec![segment("agents", entity("agent", "task"))], 1)];
+    let facts = Facts {
+        id: "task".into(),
+        title: "One task".into(),
+        kind: "agent".into(),
+        status: "working".into(),
+        project: None,
+        convoy: Some("first".into()),
+        hosts: vec!["feta".into(), "local".into()],
+        spend: 20,
+        prs: 2,
+        revenue: None,
+    };
+    window.set_facts(vec![facts.clone()]);
+    window.update(entries, None, 1.6, 1.);
+    (window, facts)
+}
+
 #[test]
 fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_distinct() {
-    use super::document::Book;
     use super::spatial::{Destination, SpatialInputs};
     let mut projection = SpatialInputs::default();
     let fleet = cluster_fleet(65, 2);
@@ -2058,29 +2121,10 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     assert_eq!(projection.destination(fleet.content_version(), summary.cluster, summary.group, summary.cluster, 1), None);
     assert!(!projection.refresh(&fleet));
 
-    let mut window = OverviewWindow::default();
+    let (mut window, mut facts) = workspace_on_two_hosts();
     let mut projection = SpatialInputs::default();
-    let mut book = Book::read(include_str!("../../examples/fourth.json")).unwrap();
-    book.jump(2);
-    window.set_motion(false);
-    window.set_view_mode(ViewMode::Grid, 0.);
-    window.set_document(Some(book.draft().clone()), 0.);
-    let entries = vec![entry("source", vec![segment("agents", entity("agent", "task"))], 1)];
-    let mut facts = Facts {
-        id: "task".into(),
-        kind: "agent".into(),
-        status: "working".into(),
-        project: None,
-        convoy: Some("first".into()),
-        hosts: vec!["feta".into(), "local".into()],
-        spend: 20,
-        prs: 2,
-        revenue: None,
-    };
-    window.set_facts(vec![facts.clone()]);
-    window.update(entries, None, 1.6, 1.);
     let before = window.content_version();
-    assert!(projection.refresh(&window));
+    assert!(projection.refresh_with_depth(&window, true));
     let [left, right] = projection.tiles() else { panic!("expected both copies") };
     let (left, right) = (*left, *right);
     assert_eq!(left.item, right.item);
@@ -2091,7 +2135,7 @@ fn spatial_inputs_account_for_closed_members_and_keep_repeated_occurrences_disti
     facts.hosts.retain(|h| h == "feta");
     window.set_facts(vec![facts]);
     window.update_unchanged(None, 1.6, 2.);
-    assert!(projection.refresh(&window));
+    assert!(projection.refresh_with_depth(&window, true));
     assert_eq!(projection.tiles(), &[right]);
     assert_eq!(projection.destination(before, right.group, right.group, right.cluster, right.item), None);
     assert_eq!(
@@ -2246,6 +2290,117 @@ fn tile_profiles_follow_the_arrangement_of_the_containing_leaf() {
 }
 
 #[test]
+fn bundled_member_detail_applies_only_to_the_selected_occurrence() {
+    let mut book = document::Book::builtin().unwrap();
+    let mut window = long_row();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 5100.);
+    window.set_document(Some(book.draft().clone()), 5200.);
+    let members = |w: &OverviewWindow| {
+        w.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().filter(|t| !t.current).map(move |t| (c.id.0, t.view))).collect::<Vec<_>>()
+    };
+    let original = members(&window);
+    let selected = original.iter().find(|(_, v)| *v > ItemView::Chip).unwrap().0;
+    assert!(original.iter().any(|(id, v)| *id != selected && *v > ItemView::Chip));
+    book.choose_local(selected, "Chips").unwrap();
+    window.set_document(Some(book.draft().clone()), 5300.);
+    let mut expected = original.clone();
+    for (id, view) in &mut expected {
+        if *id == selected {
+            *view = ItemView::Chip;
+        }
+    }
+    assert_eq!(members(&window), expected);
+    book.inherit(selected);
+    window.set_document(Some(book.draft().clone()), 5400.);
+    assert_eq!(members(&window), original);
+}
+
+#[test]
+fn a_workspaces_round_trip_restores_the_profile_and_its_detail() {
+    use super::document::Book;
+    let mut book = Book::builtin().unwrap();
+    let mut window = long_row();
+    window.set_motion(false);
+    window.set_view_mode(ViewMode::Grid, 5100.);
+    let views = |w: &OverviewWindow| {
+        w.layout().clusters().flat_map(|(_, _, c)| c.tiles.iter().filter(|t| !t.current).map(|t| t.view)).collect::<Vec<_>>()
+    };
+    window.set_document(Some(book.draft().clone()), 5200.);
+    assert!(views(&window).iter().any(|v| *v > ItemView::Chip));
+    book.choose_profile(book.draft().levels.len(), "Chips").unwrap();
+    window.set_document(Some(book.draft().clone()), 5300.);
+    let compact = views(&window);
+    assert!(!compact.is_empty() && compact.iter().all(|v| *v == ItemView::Chip));
+    window.set_document(None, 5400.);
+    assert!(views(&window).iter().any(|v| *v > ItemView::Chip));
+    window.set_document(Some(book.draft().clone()), 5500.);
+    assert_eq!(views(&window), compact);
+}
+
+fn caption_fleet(n: u64) -> OverviewWindow {
+    let mut window = cluster_fleet(n, 1);
+    let book = document::Book::read(include_str!("../../examples/fourth.json")).unwrap();
+    window.set_view_mode(ViewMode::Grid, 2.);
+    window.set_document(Some(book.draft().clone()), 3.);
+    assert_eq!(window.captions().len(), n as usize);
+    window
+}
+
+#[test]
+fn caption_lookup_follows_the_current_layout_in_paint_order() {
+    for size in [64, 65, 2048] {
+        let mut window = caption_fleet(size);
+        let order: Vec<_> = window.captions().iter().map(|c| c.id).collect();
+        for c in window.captions().iter().rev() {
+            assert!(std::ptr::eq(window.caption(c.id).unwrap(), c));
+        }
+        assert!(window.caption(0).is_none());
+        assert!(window.caption(u64::MAX).is_none());
+        assert!(window.captions().iter().map(|c| c.id).eq(order.iter().copied()));
+        window.set_document(None, 4.);
+        assert!(order.iter().all(|&id| window.caption(id).is_none()));
+        let book = document::Book::read(include_str!("../../examples/fourth.json")).unwrap();
+        window.set_document(Some(book.draft().clone()), 5.);
+        assert!(order.iter().all(|&id| window.caption(id).is_some()));
+    }
+}
+
+#[test]
+fn focus_finds_every_closed_copy_and_preserves_each_collapse_choice() {
+    let (mut window, mut facts) = workspace_on_two_hosts();
+    let here = Some(tab_workspace_id(1));
+    let check = |w: &OverviewWindow, copies: usize, focused: bool| {
+        let layout = w.layout();
+        assert_eq!(layout.clusters().count(), copies);
+        for (_, _, c) in layout.clusters() {
+            assert_eq!(c.current, focused);
+            assert_eq!(c.collapsed, !focused);
+            assert_eq!(c.is_open(), focused);
+            assert_eq!(c.tiles.len(), usize::from(focused));
+            if focused {
+                assert_eq!(Some(c.tiles[0].workspace_id), here);
+            }
+        }
+    };
+    window.toggle_cluster(0, 0, 2.);
+    window.toggle_cluster(1, 0, 3.);
+    check(&window, 2, false);
+    window.update_unchanged(here, 1.6, 4.);
+    check(&window, 2, true);
+    facts.hosts.remove(0);
+    window.set_facts(vec![facts.clone()]);
+    window.update_unchanged(here, 1.6, 5.);
+    check(&window, 1, true);
+    facts.hosts.push("feta".into());
+    window.set_facts(vec![facts]);
+    window.update_unchanged(here, 1.6, 6.);
+    check(&window, 2, true);
+    window.update_unchanged(None, 1.6, 7.);
+    check(&window, 2, false);
+}
+
+#[test]
 fn spatial_projection_tracks_profile_axes_and_depth_independently_of_membership() {
     use super::{document::Book, spatial::SpatialInputs};
     let mut file: serde_json::Value = serde_json::from_str(include_str!("../../examples/fourth.json")).unwrap();
@@ -2257,6 +2412,7 @@ fn spatial_projection_tracks_profile_axes_and_depth_independently_of_membership(
     window.set_view_mode(ViewMode::Grid, 0.);
     window.set_document(Some(book.draft().clone()), 0.);
     window.set_facts(vec![Facts {
+        title: "Task".into(),
         id: "task".into(),
         kind: "agent".into(),
         status: "working".into(),

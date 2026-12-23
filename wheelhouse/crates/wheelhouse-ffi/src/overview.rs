@@ -12,11 +12,16 @@
 //! (x, y) of the scene is at region.x0 + (x - view.x0) / (view.x1 - view.x0)
 //! * region width across, and likewise down.
 mod navigation;
+mod presentation;
+mod projection;
 use super::*;
 use binnacle_core::Key;
 use binnacle_group::items::ItemSource;
 pub use navigation::*;
-use wheelhouse_core::overview::{entries, Camera, GridPacking, ItemView, OverviewMode, SceneRect, Subject, ViewMode};
+pub use presentation::*;
+pub use projection::*;
+use wheelhouse_core::overview::spatial::child_layout;
+use wheelhouse_core::overview::{entries, Camera, Facts, GridPacking, ItemView, OverviewEntry, OverviewMode, SceneRect, Subject, ViewMode};
 use wheelhouse_core::subject_source::subject_kind;
 
 /// The overview's mode: the current workspace is open.
@@ -209,6 +214,67 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
     motion: u32,
     error_out: *mut *mut c_char,
 ) -> u32 {
+    wheelhouse_overview_update_rows(h, current_workspace, aspect, now_ms, motion, ptr::null(), error_out)
+}
+
+/// An ordered overlay for the current sidebar snapshot. Increment revision
+/// when any row changes. Rows supply display facts, never activation rights.
+#[repr(C)]
+pub struct WheelhouseOverviewRows {
+    pub revision: u64,
+    pub provider: Text,
+    pub section: Text,
+    pub rows: *const Text,
+    pub len: usize,
+}
+
+impl WheelhouseOverviewRows {
+    #[cfg(feature = "json")]
+    unsafe fn apply(&self, entries: &mut [OverviewEntry]) -> Result<Vec<Facts>, String> {
+        if self.len != entries.len() {
+            return Err("One display row required per workspace placement".into());
+        }
+        let provider = self.provider.borrow()?;
+        let section = self.section.borrow()?;
+        let mut facts = Vec::with_capacity(self.len);
+        for (entry, data) in entries.iter_mut().zip(slice(self.rows, self.len)?) {
+            let (attention, f): (bool, Facts) = serde_json::from_str(data.borrow()?).map_err(|e| e.to_string())?;
+            // The provider supplies a new section of peers. A host folder
+            // would silently group them all under the old section on Resume.
+            // Keep only the workspace leaf, including its real activation key.
+            let mut leaf = entry.path.pop().ok_or("Missing placement")?;
+            entry.path.clear();
+            leaf.entity = EntityRef::new(provider, &f.kind, &f.id);
+            leaf.label.clone_from(&f.title);
+            entry.path.push(leaf);
+            section.clone_into(&mut entry.section);
+            entry.unplaced = false;
+            entry.presented.attention = attention;
+            entry.presented.status = Some(f.status.clone());
+            facts.push(f);
+        }
+        Ok(facts)
+    }
+
+    #[cfg(not(feature = "json"))]
+    unsafe fn apply(&self, _: &mut [OverviewEntry]) -> Result<Vec<Facts>, String> {
+        Err("Display rows require the json feature".into())
+    }
+}
+
+/// As wheelhouse_overview_update, with optional host-provided display rows.
+/// Non-null input requires the json feature and a nonzero revision.
+/// Each row is a JSON pair of an attention boolean and a Facts object.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_overview_update_rows(
+    h: *mut WheelhouseCore,
+    current_workspace: WorkspaceIdView,
+    aspect: f64,
+    now_ms: f64,
+    motion: u32,
+    source: *const WheelhouseOverviewRows,
+    error_out: *mut *mut c_char,
+) -> u32 {
     run(h, error_out, |h| {
         h.overview.set_motion(motion != 0);
         let pose = h.navigation.pose();
@@ -226,11 +292,22 @@ pub unsafe extern "C" fn wheelhouse_overview_update(
             h.overview_revision = None;
         }
         let snapshot = h.sidebar.snapshot_shared();
-        if h.overview_revision == Some(snapshot.revision) {
+        let source = source.as_ref();
+        if source.is_some_and(|s| s.revision == 0) {
+            return Err("Expected a nonzero row revision".into());
+        }
+        let revision = (snapshot.revision, source.map_or(0, |s| s.revision));
+        if h.overview_revision == Some(revision) {
             h.overview.update_unchanged(current(current_workspace), aspect, now_ms);
         } else {
-            h.overview_revision = Some(snapshot.revision);
-            h.overview.update(entries(&snapshot.surface), current(current_workspace), aspect, now_ms);
+            let mut input = entries(&snapshot.surface);
+            let facts = match source {
+                Some(source) => source.apply(&mut input)?,
+                None => Vec::new(),
+            };
+            h.overview.set_facts(facts);
+            h.overview_revision = Some(revision);
+            h.overview.update(input, current(current_workspace), aspect, now_ms);
         }
         Ok(())
     })
@@ -524,7 +601,7 @@ pub unsafe extern "C" fn wheelhouse_overview_frame(
                     group: t.group,
                     cluster: t.cluster,
                     rect: t.rect.into(),
-                    label: t.label.into(),
+                    label: if tile.show_label { t.label } else { SceneRect::default() }.into(),
                     title: Text::borrowed(&tile.title),
                     kind: Text::borrowed(&tile.kind),
                     status: text(&tile.presented.status),
