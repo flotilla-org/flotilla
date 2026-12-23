@@ -33,7 +33,8 @@ struct Record {
 enum Exit {
     /// Its child, whose status is not recorded yet: it may have ended, but it
     /// is reported as running until how it ended is known.
-    Awaited,
+    /// The waiter closes the channel once it has recorded the status.
+    Awaited(tokio::sync::watch::Receiver<()>),
     /// Seen, with the status when the process was this one's child.
     Seen(Option<ExitStatus>),
 }
@@ -86,7 +87,7 @@ impl Services {
     fn info(&self, name: &str, record: &Record) -> ServiceInfo {
         let state = match self.exits.lock().unwrap().get(&record.pid) {
             Some(Exit::Seen(status)) => ServiceState::Exited { status: *status },
-            Some(Exit::Awaited) => ServiceState::Running,
+            Some(Exit::Awaited(_)) => ServiceState::Running,
             None if Self::running(record) => ServiceState::Running,
             None => ServiceState::Exited { status: None },
         };
@@ -94,12 +95,14 @@ impl Services {
         ServiceInfo { name: name.to_owned(), pid: record.pid, service: record.service.clone(), state, log }
     }
     /// Wait until an exit that has happened is recorded, so what follows does
-    /// not take the ended service for a running one. The waiter's
-    /// `child.wait()` returns once the process is gone, so this ends.
+    /// not take the ended service for a running one.
     async fn settled(&self, record: &Record) {
-        while matches!(self.exits.lock().unwrap().get(&record.pid), Some(Exit::Awaited)) && !Self::running(record) {
-            tokio::time::sleep(POLL).await;
-        }
+        let mut recorded = match self.exits.lock().unwrap().get(&record.pid) {
+            Some(Exit::Awaited(recorded)) if !Self::running(record) => recorded.clone(),
+            _ => return,
+        };
+        // Nothing is ever sent: this ends when the waiter closes the channel.
+        let _ = recorded.changed().await;
     }
     pub(crate) fn get(&self, name: &str) -> Result<ServiceInfo, AgentError> {
         check_name(name)?;
@@ -197,7 +200,8 @@ impl Services {
         };
         // Awaited before the record can be read, so no reader finds the service
         // ended without a status.
-        self.exits.lock().unwrap().insert(pid, Exit::Awaited);
+        let (recording, recorded) = tokio::sync::watch::channel(());
+        self.exits.lock().unwrap().insert(pid, Exit::Awaited(recorded));
         // A service that has already exited has no start time: recorded as 0,
         // no live process matches it.
         let record = Record { service, pid, started: live(pid).map_or(0, |live| live.started) };
@@ -228,6 +232,7 @@ impl Services {
                 }
             };
             exits.lock().unwrap().insert(pid, Exit::Seen(status));
+            drop(recording);
             events.push(Event::ServiceExited { name: name_owned, pid, status });
         });
         Ok((self.info(name, &record), true))
