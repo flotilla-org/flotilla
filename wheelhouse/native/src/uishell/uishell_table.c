@@ -557,7 +557,7 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_list_draw)
   BinnacleAxisSnapshot *rows = &snap->axes[BINNACLE_ROWS];
   Temp scratch = scratch_begin(0, 0);
   WheelhouseTableWindow window = uishell_table_window(scratch.arena, d->table, snap);
-  F32 x0 = box->rect.x0 + l->space_xs, x1 = box->rect.x1 - l->space_xs, small = l->size*0.9f;
+  F32 x0 = box->rect.x0 + l->space_xs, x1 = box->rect.x1 - l->space_xs, lead_size = l->size*0.9f;
   DR_ClipScope(intersect_2f32(dr_top_clip(), box->rect)) for(size_t r = 0; r < rows->strip_len; r += 1)
   {
     BinnacleStripItem *row = &rows->strip[r];
@@ -573,9 +573,9 @@ internal UI_BOX_CUSTOM_DRAW(uishell_table_list_draw)
     U64 tab = str8_find_needle(first, 0, str8_lit("\t"), 0);
     String8 lead = str8_prefix(first, tab), trail = str8_skip(first, tab + 1);
     F32 text_x = x0 + l->space_s, room = x1 - l->space_s - text_x, y = y0 + floor_f32((row->size - 2*l->line)/2.f);
-    F32 trail_w = trail.size ? fnt_dim_from_tag_size_string(l->font, small, 0, 0, trail).x : 0;
-    uishell_table_list_text(d, l->font, small, v2f32(text_x, y), Max(room - trail_w - l->space_s, 0), l->muted, lead);
-    if(trail.size) { uishell_table_list_text(d, l->font, small, v2f32(text_x + room - trail_w, y), trail_w + 1, l->muted, trail); }
+    F32 trail_w = trail.size ? fnt_dim_from_tag_size_string(l->font, lead_size, 0, 0, trail).x : 0;
+    uishell_table_list_text(d, l->font, lead_size, v2f32(text_x, y), Max(room - trail_w - l->space_s, 0), l->muted, lead);
+    if(trail.size) { uishell_table_list_text(d, l->font, lead_size, v2f32(text_x + room - trail_w, y), trail_w + 1, l->muted, trail); }
     uishell_table_list_text(d, d->semibold, l->size, v2f32(text_x, y + l->line), room, l->text, uishell_table_text(window.cells[r*window.cols_len].text));
   }
   scratch_end(scratch);
