@@ -3,11 +3,11 @@
 //! A convoy is its engine launch, read through its view. This controller turns what its home
 //! observes of a launch into the launch's edges and the home's notes on it: observed promises
 //! become the engine's Observer edges, change requests found on its branches are linked, landing's
-//! settlement delivers it, and a convoy whose work failed ends Failed, a person told when its vessel failed. It writes no status: the
-//! view derives phases from the launch and its joins, and a capacity wait or settlement attention
-//! is a note in the home's memory. Once the launch has ended and its checkouts are released, its
-//! prepared snapshots are collected and its notes dropped. It creates and deletes no vessels; the
-//! vessel requester does, from the convoys' works.
+//! settlement delivers it, and a convoy whose work failed ends Failed, a person told when its
+//! vessel failed. It writes no status: the view derives phases from the launch and its joins, and a
+//! capacity wait or settlement attention is a note in the home's memory. Once the launch has ended
+//! and its checkouts are released, its prepared snapshots are collected and its notes dropped. It
+//! creates and deletes no vessels; the vessel requester does, from the convoys' works.
 //!
 //! This module calls no other crew module.
 use chrono::{DateTime, Utc};
