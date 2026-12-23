@@ -188,7 +188,8 @@ environment Cargo would:
   well);
 - `CARGO_BIN_EXE_<bin>` for the package's binaries, at compile time for integration tests as
   Cargo does, and at run time for every test, standing in for Cargo leaving the binaries
-  beside the test executable;
+  beside the test executable. The compile-time one is a path that does not depend on the
+  binary (`output_path` in `defs.bzl`): only running the test builds it;
 - the `[env]` table of `.cargo/config.toml` (`RUST_MIN_STACK`);
 - `HEGEL_CONFIG`, the project's `hegel.toml`, which hegel otherwise looks for from the
   working directory up;
@@ -254,6 +255,7 @@ variables (a new daemon inherits them), as `cleat/CLAUDE.md` says for Cargo:
 ```sh
 buck2/lint.py fmt                                  # rustfmt, one cached check per crate
 buck2/lint.py clippy //cleat: //flotilla:flotilla-core  # Clippy, -D warnings; Buck patterns or @file
+buck2/lint.py graph                                # what Clippy would build; fails if it links anything
 buck2/affected_tests.py --rust "$(git merge-base origin/main HEAD)" HEAD   # what Clippy checks on a PR
 buck2/platform_tests.py macos --base origin/main   # what the macOS job would run; --run runs it
 buck2/ci_usage.py --pr 5009                         # CI wall time and runner minutes per commit
@@ -265,6 +267,13 @@ buck2/ci_usage.py --pr 5009                         # CI wall time and runner mi
   target carries its crate's `[lints]` (or the workspace's) and Cargo's `--check-cfg`, so
   rustc and Clippy warn as under Cargo, and its project's `clippy.toml`
   (`clippy_configuration`). binnacle's libraries also build `[doc]` with `-D warnings`.
+  Clippy reads its dependencies' metadata, which Buck makes with `rustc check`; only proc
+  macros, build scripts and what those use are built in full, for the host. So a crate's
+  compile-time attributes must not name a built program with `$(location)`: that linked 39
+  programs, with every library below them, to lint the tests that name them (#5257).
+  `lint.py graph` (in the generated files job) fails when one does. A library is linted twice,
+  alone and with its unit tests: only the first reports code that nothing but a test uses
+  (`dead_code`, unused imports) and code under `cfg(not(test))`.
 - **Doctests**: a library with doctests (a code block in its sources) has `doctests = True`;
   `buck2 test` of the library runs them, and `affected_tests.py` selects it.
 - **Feature variants**: a crate built with other features than the tree's resolution is a
@@ -372,6 +381,19 @@ entries forward, so CI's `--max-size 5` is what a saved cache comes to once main
 (4.6 GiB in the Actions cache). bazel-remote evicts least recently used first, and a build's
 lookups and writes make their entries newer than any it does not touch, so a cap above one
 build's 3.7 GiB evicts only entries that build never used.
+
+The Linux Clippy job keeps a smaller cache of its own, in the same way: `buck2-clippy-cache-*`,
+at most 2 GiB, saved by pushes to main and read by pull requests. A full set is under 1 GiB;
+the rest is room, since a push looks up only what it affects and bazel-remote evicts the least
+recently used. It holds the `rustc check`
+metadata Clippy reads, the proc macros and the build scripts' output, and
+`//cleat/ghostty:ghostty-vt-install`, which Cleat's build script needs. It holds no Clippy
+result: the prelude never uploads one. A push writes what its own change affects, so a cache
+begun by a new salt (a new runner image, say) fills over the pushes that follow; a change to
+the toolchain or to `buck2/` lints every target and so fills it at once.
+
+A genrule's output is uploaded only with a label that prefers local execution
+(`labels = ["large_copy"]` is the prelude's one), as `ghostty-vt-install` has.
 
 The salt names the checkout's path because outputs name it: the prelude compiles
 `CARGO_MANIFEST_DIR` and `OUT_DIR` as absolute paths. `CARGO_MANIFEST_DIR` is the crate's

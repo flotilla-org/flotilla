@@ -3,6 +3,7 @@
 
     buck2/lint.py fmt [PATTERN...]      # `cargo fmt --check`
     buck2/lint.py clippy [PATTERN...]   # `cargo clippy --all-targets -- -D warnings`
+    buck2/lint.py graph [PATTERN...]    # what clippy would build; fails if it would link
 
 PATTERN is any Buck target pattern (`//cleat:`, `//jackstay:jackstay-net`)
 or `@FILE`, a file of target labels; the default is `//...`.
@@ -14,9 +15,19 @@ fails with rustfmt's diff when a file would change. clippy builds
 any has a diagnostic, warnings included, printing them; programs that must
 fail to compile (`compile-fail`) are left out. Both are ordinary build
 actions, so Buck runs only what changed.
+
+graph builds nothing: it counts the compilations clippy's action graph holds
+and fails if one of them makes a full library or links a program for the
+target platform. Clippy reads only its dependencies' metadata (`rustc check`),
+so such an action means a crate's compile-time attributes name a built program
+or library: `$(location :a-binary)` in `env`, say, where `$(path_of ...)`
+would do (output_path, buck2/defs.bzl; #5257). Proc macros and build scripts
+run during the build, so what they need is built and linked, for the host.
 """
+import collections
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -95,7 +106,46 @@ def clippy(patterns):
     return 1 if status or dirty else 0
 
 
+# aquery names an action `(target: `<label> (<platform>#<hash>)`, id: `<n>`)`.
+ACTION = re.compile(r"target: `(\S+) \(([^#)]+)")
+HOST = "root//buck2/platforms:host"
+
+
+def built_for_target(actions):
+    """The labels, by kind of compilation, that `actions` (aquery's JSON: each
+    action's name and attributes) compile for the target platform beyond a check."""
+    found = collections.defaultdict(set)
+    for name, attributes in actions.items():
+        kind = attributes.get("identifier", "")
+        if attributes.get("category") != "rustc" or kind.split(" ")[0] in ("check", "diag"):
+            continue
+        label, platform = ACTION.search(name).groups()
+        if platform != HOST:
+            found[kind].add(label)
+    return found
+
+
+def graph(patterns):
+    targets = [t + "[clippy.txt]" for t in configured(RUST_RULES, expand(patterns))]
+    if not targets:
+        print("lint.py graph: no targets selected")
+        return 0
+    with tempfile.NamedTemporaryFile("w", suffix=".txt") as args:
+        args.write("\n".join(targets) + "\n")
+        args.flush()
+        actions = json.loads(buck("aquery", "deps(%Ss)", f"@{args.name}", "--json",
+                                  "--output-attribute", "^category$", "--output-attribute", "^identifier$"))
+    kinds = collections.Counter(a["identifier"] if a["category"] == "rustc" else "clippy"
+                                for a in actions.values() if a.get("category") in ("rustc", "clippy"))
+    print(f"lint.py graph: {len(targets)} targets; " + ", ".join(f"{n} {kind}" for kind, n in kinds.most_common()))
+    found = built_for_target(actions)
+    for kind, labels in sorted(found.items()):
+        print(f"built only to be linted against, as `rustc {kind}`: {' '.join(sorted(labels))}")
+    return 1 if found else 0
+
+
 if __name__ == "__main__":
-    if len(sys.argv) < 2 or sys.argv[1] not in ("fmt", "clippy"):
+    commands = {"fmt": fmt, "clippy": clippy, "graph": graph}
+    if len(sys.argv) < 2 or sys.argv[1] not in commands:
         sys.exit(__doc__)
-    sys.exit({"fmt": fmt, "clippy": clippy}[sys.argv[1]](sys.argv[2:]))
+    sys.exit(commands[sys.argv[1]](sys.argv[2:]))
