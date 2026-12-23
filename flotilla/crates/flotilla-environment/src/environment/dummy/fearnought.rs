@@ -149,6 +149,7 @@ impl Feeders {
         let argv: Vec<String> = serde_json::from_value(body["argv"].clone()).map_err(|error| format!("argv: {error}"))?;
         let thread = argv.iter().skip_while(|arg| *arg != "--thread").nth(1).cloned().ok_or("the feeder names no --thread")?;
         let cwd = body["cwd"].as_str().unwrap_or("/");
+        self.runner.upgrade().ok_or("the backing is gone")?.enter(Path::new(cwd))?;
         let variable = |name: &str| body["env"][name].as_str().map(str::to_owned).or_else(|| self.environment.get(name).cloned());
         let home = flotilla_protocol::agent_choice::harness_home(HARNESS, &variable).ok_or("the feeder's environment names no home")?;
         // Claude Code names a project's directory from its working directory, unless it is told one.

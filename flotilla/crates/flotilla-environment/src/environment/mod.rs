@@ -367,6 +367,13 @@ pub trait VesselAgent: Send + Sync {
     /// directory mode, leaving `path` with exactly `mode`. Existing contents are kept;
     /// anything but a directory at `path`, a symbolic link included, is refused.
     async fn create_dir(&self, path: &Path, mode: u32) -> Result<(), String>;
+    /// Make `path` a directory the vessel's user owns, wherever it is and whatever the vessel's
+    /// image holds: missing parents are made, and an existing directory keeps its contents and
+    /// mode. On a filesystem the vessel shares with its host, as here, what exists is the host's
+    /// and is left as it is.
+    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+        vessel_ops::make_missing_dir(self, path).await
+    }
     /// The regular file at `path`, following links, refused beyond `limit` bytes,
     /// or `None` when there is none.
     async fn read(&self, path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String>;

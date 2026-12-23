@@ -200,6 +200,30 @@ struct AgentLease {
 #[cfg(unix)]
 type AgentCell = Arc<tokio::sync::OnceCell<Arc<AgentLease>>>;
 
+/// A container's root. Its agent runs as the crew's user, who cannot make a directory in the
+/// image's own.
+#[cfg(unix)]
+struct ContainerRoot {
+    runner: Arc<dyn CommandRunner>,
+    container: String,
+}
+
+#[cfg(unix)]
+#[async_trait]
+impl super::agent::DirectoryOwner for ContainerRoot {
+    async fn own_dir(&self, path: &Path) -> Result<(), String> {
+        if !path.is_absolute() {
+            return Err(format!("vessel path {} must be absolute", path.display()));
+        }
+        // A link is left as it is: following one would give away what it names.
+        let script = format!("{ROOT_UTILITY_SELECTION}[ ! -L \"$2\" ] || exit 0; \"$mkdir\" -p -- \"$2\" && \"$chown\" \"$1\" \"$2\"");
+        let positional = ["flotilla-own-directory", &host_user(), &path.to_string_lossy()];
+        DockerEnvironmentProviderInner::run_as_root(self.runner.as_ref(), &self.container, &script, &positional)
+            .await
+            .map_err(|error| format!("make {} the crew's: {error}", path.display()))
+    }
+}
+
 /// A container's commands: through `docker exec` until its agent first answers, and through the
 /// agent from then on.
 #[cfg(unix)]
@@ -1511,33 +1535,17 @@ impl DockerEnvironmentProviderInner {
             ),
             CREW_OWNED_TREES.join(" "),
         );
-        let root_path = format!("PATH={DOCKER_DEFAULT_PATH}");
-        let user = host_user();
-        runner
-            .run(
-                "docker",
-                &[
-                    "exec",
-                    "--user",
-                    "0",
-                    "--env",
-                    &root_path,
-                    "--env",
-                    "LD_LIBRARY_PATH=",
-                    "--env",
-                    "LD_PRELOAD=",
-                    container,
-                    "/bin/sh",
-                    "-c",
-                    &root_script,
-                    "flotilla-agent-owner",
-                    &user,
-                ],
-                Path::new("/"),
-                &ChannelLabel::Default,
-            )
-            .await?;
+        Self::run_as_root(runner, container, &root_script, &["flotilla-agent-owner", &host_user()]).await?;
         Self::supervise_agent(runner, container).await
+    }
+    /// Runs `script` as the container's root, `positional` being `$0` and its arguments. The
+    /// script starts with [`ROOT_UTILITY_SELECTION`] and runs only the programs that chose.
+    async fn run_as_root(runner: &dyn CommandRunner, container: &str, script: &str, positional: &[&str]) -> Result<(), String> {
+        let path = format!("PATH={DOCKER_DEFAULT_PATH}");
+        let mut args = vec!["exec", "--user", "0", "--env", &path, "--env", "LD_LIBRARY_PATH=", "--env", "LD_PRELOAD=", container];
+        args.extend(["/bin/sh", "-c", script]);
+        args.extend(positional);
+        runner.run("docker", &args, Path::new("/"), &ChannelLabel::Default).await.map(drop)
     }
     async fn supervise_agent(runner: &dyn CommandRunner, container: &str) -> Result<(), String> {
         runner
@@ -1590,7 +1598,8 @@ impl DockerEnvironmentProviderInner {
                         .with_executable_cache(self.agent_bytes.clone()),
                     ),
                 };
-                let agent = Arc::new(AgentRunner::new(connector, directory.join("host")));
+                let root = ContainerRoot { runner: Arc::clone(&self.runner), container: container.to_owned() };
+                let agent = Arc::new(AgentRunner::new(connector, directory.join("host")).with_directory_owner(Arc::new(root)));
                 super::VesselAgent::ready(&agent).await?;
                 agent.configure_environment(self.env_vars(container).await?.into_iter().collect()).await?;
                 let (inner, backing, watched, environment) =
@@ -1674,6 +1683,8 @@ mod agent_contract_tests {
         // Mounts the vessel requests ahead of the agent's own /run/drydock.
         requested: Vec<ProvisionedMount>,
         root_script: Mutex<Option<String>>,
+        /// `user path` for each directory given to a user.
+        owned: Mutex<Vec<String>>,
     }
     #[async_trait]
     impl CommandRunner for Engine {
@@ -1719,6 +1730,18 @@ mod agent_contract_tests {
                     assert!(script.contains("/opt/flotilla"));
                     *self.root_script.lock().unwrap() = Some(script.to_string());
                     Ok(String::new())
+                }
+                // The vessel's files are this machine's here, whose owners only root could change:
+                // each change of one is recorded instead.
+                ["exec", "--user", "0", "--env", _, "--env", "LD_LIBRARY_PATH=", "--env", "LD_PRELOAD=", BACKING, "/bin/sh", "-c", script, "flotilla-own-directory", user, path] =>
+                {
+                    let script = script.replace("chown=/bin/chown;", "chown=/bin/echo;");
+                    let shell = std::process::Command::new("/bin/sh").args(["-c", &script, "own", user, path]).output().unwrap();
+                    self.owned.lock().unwrap().extend(String::from_utf8_lossy(&shell.stdout).lines().map(str::to_owned));
+                    match shell.status.success() {
+                        true => Ok(String::new()),
+                        false => Err(String::from_utf8_lossy(&shell.stderr).into_owned()),
+                    }
                 }
                 ["exec", BACKING, "/opt/drydock/drydock-agent", "--supervise", "--socket", "/run/drydock/agent.sock"] => Ok(String::new()),
                 ["inspect", BACKING] => {
@@ -1899,6 +1922,30 @@ mod agent_contract_tests {
         let prepared = provider.prepare(&spec, &Default::default()).await.unwrap();
         let opts = ProvisionOpts { tools, provisioned_mounts: engine.requested.clone(), ..Default::default() };
         provider.provision(EnvironmentId::new("test"), &prepared, opts).await.map_err(|error| error.to_string())
+    }
+
+    // The crew's user can make no directory at the image's root, so the container's root makes
+    // one its own. What a directory already holds stays, and a link is never followed.
+    #[tokio::test]
+    async fn the_containers_root_gives_the_crew_a_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let engine = Arc::new(Engine::default());
+        let agent = provision_with(&engine, root.path(), Vec::new()).await.unwrap().agent();
+        let workspace = root.path().join("with spaces/workspace");
+        agent.own_dir(&workspace).await.expect("a missing directory is made");
+        std::fs::write(workspace.join("kept"), "work").unwrap();
+        agent.own_dir(&workspace).await.expect("an existing directory is kept");
+        assert_eq!(std::fs::read(workspace.join("kept")).unwrap(), b"work");
+        let given = format!("{} {}", host_user(), workspace.display());
+        assert_eq!(*engine.owned.lock().unwrap(), [given.clone(), given], "made or found, it is the crew's");
+
+        let link = root.path().join("link");
+        std::os::unix::fs::symlink(root.path().join("elsewhere"), &link).unwrap();
+        agent.own_dir(&link).await.expect("a link is left");
+        assert!(!root.path().join("elsewhere").exists());
+        assert_eq!(engine.owned.lock().unwrap().len(), 2, "what a link names is not given away");
+        std::fs::write(root.path().join("file"), "").unwrap();
+        assert!(agent.own_dir(&root.path().join("file/under")).await.is_err(), "a failure is told");
     }
 
     // #5116: a daemon restart mid-launch leaves the launch's container behind
