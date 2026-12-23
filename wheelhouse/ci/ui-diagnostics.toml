@@ -8,8 +8,9 @@
 #
 #   flag     runs the app (the runner's --binary, ./build/wheelhouse by
 #            default) as <app> --<flag>_diagnostics, with
-#              --user:"$task_dir/<prefix>-user" --project:"$task_dir/<prefix>-project"
-#            before it; prefix = "" gives bare user and project. pre_args go
+#              --user:"$task_dir/<prefix>/user" --project:"$task_dir/<prefix>/project"
+#            before it. The app saves its Dashboard there too, so entries
+#            share what they leave only when they share a prefix. pre_args go
 #            between the directories and the flag, args after the flag.
 #            On Linux the app runs under `timeout 120s xvfb-run -a`.
 #   command  a shell-quoted command line, run as is (not under xvfb-run);
@@ -91,7 +92,7 @@ os = ["macos"]
 
 [[diagnostic]]
 flag = "sidebar"
-prefix = ""
+prefix = "sidebar"
 os = ["linux", "macos", "windows"]
 
 # The Placement Tree's box annotations and walk (#564).
@@ -259,9 +260,6 @@ os = ["macos", "windows"]
 
 # Menus in popup windows past the window's edge: clicked there (#851), and
 # see-through with clicks on their shadow left to the app below (#875, #876).
-# Keep it last: it narrows the window, and the presentation it saves is the
-# one the diagnostics after it would open with (panel's restore menu fails
-# in a narrow window).
 [[diagnostic]]
 flag = "popup_windows"
 prefix = "popup-windows"

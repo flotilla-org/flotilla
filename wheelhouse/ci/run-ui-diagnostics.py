@@ -9,7 +9,10 @@ Run from the repository root. Makes one temporary directory for the whole run,
 runs each entry for the OS in file order (macOS and Windows kill one that
 outlives 120 s; Linux's `timeout` does), stops at the first failure with its
 exit status, and removes the directory at the end. --dry-run writes the
-directory as the literal $task_dir. --binary names the app, ./build/wheelhouse
+directory as the literal $task_dir. Each prefix has its own directory in it:
+the app saves its Dashboard beside its --user file, so a diagnostic that shared
+one would open with what the last one left, and that depends on how long the
+last one ran. --binary names the app, ./build/wheelhouse
 by default; $binary in a command expands to it. Windows runs its list through
 tools/run-windows-diagnostics.ps1, which takes the names from --names.
 Standard library only (3.11+, for tomllib).
@@ -94,8 +97,9 @@ def load(path):
                 raise ListError(f"{where}: flag must be a lower-case name, as in --<flag>_diagnostics")
             if entry["flag"].endswith("_diagnostics"):
                 raise ListError(f"{where}: write the flag without its _diagnostics suffix")
-            if set(oses) - {"windows"} and not isinstance(entry.get("prefix"), str):
-                raise ListError(f"{where}: needs a prefix for its --user/--project directories")
+            prefix = entry.get("prefix")
+            if set(oses) - {"windows"} and not (isinstance(prefix, str) and prefix):
+                raise ListError(f"{where}: needs a prefix, its --user/--project directory")
             _strings(entry.get("pre_args", []), where, "pre_args")
             _strings(entry.get("args", []), where, "args")
         elif "command" in entry:
@@ -120,12 +124,11 @@ def command_line(entry, os_name, binary=BINARY):
     """The entry's command line as shell text, with $task_dir unexpanded."""
     if "command" in entry:
         return entry["command"].replace(BINARY_WORD, shlex.quote(binary))
-    prefix = entry["prefix"]
-    stem = f"{prefix}-" if prefix else ""
+    state_dir = f"{TASK_DIR}/{entry['prefix']}"
     words = [
         shlex.quote(binary),
-        f'--user:"{TASK_DIR}/{stem}user"',
-        f'--project:"{TASK_DIR}/{stem}project"',
+        f'--user:"{state_dir}/user"',
+        f'--project:"{state_dir}/project"',
         *entry.get("pre_args", []),
         f"--{entry['flag']}_diagnostics",
         *entry.get("args", []),
@@ -175,6 +178,8 @@ def run(entries, os_name, timeout=TIMEOUT_SECONDS, binary=BINARY):
             line = display(entry, os_name, binary)
             print(f"+ {line}", flush=True)
             # mkdtemp paths have no quotes or spaces, so plain substitution keeps the words.
+            if entry.get("prefix"):
+                os.makedirs(os.path.join(task_dir, entry["prefix"]), exist_ok=True)
             argv = shlex.split(command_line(entry, os_name, binary).replace(TASK_DIR, task_dir))
             env = dict(os.environ)
             env.update((key, value.replace(TASK_DIR, task_dir).replace(BINARY_WORD, binary))

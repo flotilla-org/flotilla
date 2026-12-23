@@ -114,7 +114,7 @@ class Runner(unittest.TestCase):
             os = ["macos"]
             [[diagnostic]]
             flag = "three"
-            prefix = ""
+            prefix = "three"
             os = ["linux"]
             [[diagnostic]]
             flag = "four"
@@ -262,7 +262,7 @@ class Runner(unittest.TestCase):
         result = self.run_list(toml, "--os", "linux")
         self.assertEqual(result.returncode, 0, result.stderr)
         calls = self.calls("wheelhouse")
-        task_dir = calls[2]["argv"][0].split(":", 1)[1].rsplit("/", 1)[0]
+        task_dir = calls[2]["argv"][0].split(":", 1)[1].removesuffix("/dir/user")
         self.assertEqual([call["generic"] for call in calls], [None, "1", f"{task_dir}/x"])
         result = self.run_list(toml, "--os", "linux", "--dry-run")
         self.assertTrue(result.stdout.splitlines()[1].startswith("WHEELHOUSE_INPUT_TEST_GENERIC=1 timeout 120s "))
@@ -277,22 +277,28 @@ class Runner(unittest.TestCase):
             os = ["macos"]
             [[diagnostic]]
             flag = "two"
-            prefix = ""
+            prefix = "two"
+            os = ["macos"]
+            [[diagnostic]]
+            flag = "again"
+            prefix = "one"
             os = ["macos"]
         """
         result = self.run_list(toml, "--os", "macos", fail=fail)
         self.assertEqual(result.returncode != 0, fail is not None)
         calls = self.calls("wheelhouse")
-        self.assertEqual(len(calls), 1 if fail else 2)
+        self.assertEqual(len(calls), 1 if fail else 3)
         argv = calls[0]["argv"]
-        task_dir = argv[0].split(":", 1)[1].rsplit("/", 1)[0]
+        task_dir = argv[0].split(":", 1)[1].removesuffix("/one/user")
         self.assertEqual(argv, [
-            f"--user:{task_dir}/one-user", f"--project:{task_dir}/one-project", f"--dashboard:{task_dir}/dash",
+            f"--user:{task_dir}/one/user", f"--project:{task_dir}/one/project", f"--dashboard:{task_dir}/dash",
             "--one_diagnostics", f"--fixture:{task_dir}",
         ])
         self.assertTrue(all(call["task_dir_exists"] == [True] for call in calls))
         if not fail:
-            self.assertEqual(calls[1]["argv"][:2], [f"--user:{task_dir}/user", f"--project:{task_dir}/project"])
+            # Its own directory, where the app also saves its Dashboard; one prefix, one directory.
+            self.assertEqual(calls[1]["argv"][:2], [f"--user:{task_dir}/two/user", f"--project:{task_dir}/two/project"])
+            self.assertEqual(calls[2]["argv"][:2], argv[:2])
         self.assertTrue(task_dir.startswith(str(self.root / "tmp")))
         self.assertFalse(os.path.exists(task_dir))
         self.assertEqual(list((self.root / "tmp").iterdir()), [])
@@ -317,8 +323,8 @@ class Runner(unittest.TestCase):
         result = self.run_list(toml, "--os", "linux", "--dry-run")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout, (
-            'timeout 120s xvfb-run -a ./build/wheelhouse --user:"$task_dir/one-user" '
-            '--project:"$task_dir/one-project" --one_diagnostics --fixture:"$task_dir"\n'
+            'timeout 120s xvfb-run -a ./build/wheelhouse --user:"$task_dir/one/user" '
+            '--project:"$task_dir/one/project" --one_diagnostics --fixture:"$task_dir"\n'
             'python3 check.py "$task_dir/x.ppm"\n'
         ))
         self.assertEqual(self.calls(), [])
