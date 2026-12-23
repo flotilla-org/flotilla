@@ -28,6 +28,24 @@ impl Resource for FleetDesignation {
     }
 }
 
+/// Why a host of fleet `own` (`None` where the daemon is given no fleet) does not take the
+/// FleetDesignation `document` as authored, in a charter or by `resource apply`: it names another
+/// fleet or none (#4980), or no homes, which would leave the fleet's front doors shut (#5372).
+/// The reason follows "the FleetDesignation".
+pub fn designation_refusal(document: &serde_json::Value, own: Option<&str>) -> Option<String> {
+    let host = own.map(|own| format!(", and this host's fleet is `{own}`")).unwrap_or_default();
+    let Some(named) = document.pointer("/spec/fleet").and_then(serde_json::Value::as_str) else {
+        return Some(format!("names no fleet{host}"));
+    };
+    if own.is_some_and(|own| own != named) {
+        return Some(format!("names fleet `{named}`{host}"));
+    }
+    let homes = document.pointer("/spec/homes").and_then(serde_json::Value::as_array);
+    homes.is_none_or(Vec::is_empty).then(|| {
+        format!("for fleet `{named}` names no homes: list each home's Tender instance fingerprint (`tender identity`) under `spec.homes`")
+    })
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FleetDesignationSpec {
     /// Fleet identity, independent of its charter Project.

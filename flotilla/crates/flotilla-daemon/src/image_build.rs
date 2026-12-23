@@ -175,7 +175,7 @@ mod tests {
                         pull_credential: "crew-image-registry-pull".into(),
                         push_credential: "crew-image-registry-push".into(),
                     }),
-                    homes: Vec::new(),
+                    homes: vec!["0".repeat(64)],
                     people: Vec::new(),
                 },
             )

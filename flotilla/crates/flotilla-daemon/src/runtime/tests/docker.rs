@@ -345,7 +345,7 @@ async fn composed_registry_images_pull_with_the_fleet_pull_credential() {
                         pull_credential: "crew-image-registry-pull".into(),
                         push_credential: "crew-image-registry-push".into(),
                     }),
-                    homes: Vec::new(),
+                    homes: vec!["0".repeat(64)],
                     people: Vec::new(),
                 },
             )

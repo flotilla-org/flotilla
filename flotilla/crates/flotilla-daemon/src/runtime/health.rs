@@ -17,7 +17,7 @@ use flotilla_resources::clone_records;
 use flotilla_resources::ResourceError;
 use flotilla_resources::{
     ConditionValue, CredentialExpiry, Forge, FreeSpace, FulfilmentFacts, Host, HostCondition, HostStatus, HostStatusPatch, ResourceObject,
-    AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, HELD_CREDENTIALS_CAPABILITY,
+    AGENT_ADAPTERS_CAPABILITY, CREDENTIAL_EXPIRY_CAPABILITY, FLEET_HOMES_CONDITION_TYPE, HELD_CREDENTIALS_CAPABILITY,
 };
 use flotilla_store::{kind_ports::KindKeyed, Listed};
 use serde_json::json;
@@ -27,7 +27,8 @@ use super::discovery::LocalProvisioningProfile;
 use super::seed::ensure_host_matches;
 use super::tasks::{AGGREGATOR_CONTROLLER, CONVOY_ENSURE_CONDITION_TYPE, RETENTION_CONDITION_TYPE};
 use crate::{
-    resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name, supervisor::RestartBudgetExhausted,
+    fleet_members::NoHomes, resource_limits::file_descriptor_pressure_condition, resource_manifest::manifest_root_name,
+    supervisor::RestartBudgetExhausted,
 };
 
 /// The condition type of a forge credential that could not be read or minted, before its service.
@@ -171,6 +172,32 @@ impl RuntimeHealth {
                 failures.remove(FLEET_DESIGNATION_CONDITION_TYPE);
             }
         }
+    }
+
+    /// Says that the fleet lists no homes, so this host's front door is shut (#5372), or clears it.
+    pub(super) fn report_no_homes(&self, none: Option<&NoHomes>) {
+        let mut failures = self.failures.lock().expect("runtime health lock poisoned");
+        match none.map(NoHomes::to_string) {
+            Some(message) if failures.get(FLEET_HOMES_CONDITION_TYPE).is_some_and(|held| held.message == message) => return,
+            Some(message) => {
+                warn!(%message, "the front door is shut");
+                let condition = HostCondition::builder()
+                    .condition_type(FLEET_HOMES_CONDITION_TYPE)
+                    .value(ConditionValue::False)
+                    .reason("NoHomesListed")
+                    .message(message)
+                    .observed_at(flotilla_resources::clock::now())
+                    // This machine's own callers are served, and its vessels run.
+                    .blocks_readiness(false)
+                    .blocks_forge_observation(false)
+                    .build();
+                failures.insert(FLEET_HOMES_CONDITION_TYPE.to_string(), condition);
+            }
+            None if failures.remove(FLEET_HOMES_CONDITION_TYPE).is_none() => return,
+            None => {}
+        }
+        drop(failures);
+        self.heartbeat_now.notify_one();
     }
 
     /// The archive's `Archive` condition (#3939): present while a bundle is overdue.

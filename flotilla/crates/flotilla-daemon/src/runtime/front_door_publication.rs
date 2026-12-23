@@ -3,6 +3,8 @@
 //! audience is the fleet's homes and every person's instances, as the designation lists them
 //! (#4981): only they get a Binding to it, and a change to them publishes it again to the new
 //! audience. A caller relayed through the Binding is who the designation says its instance is.
+//! While the designation lists no home the door is published to nobody, and the host is degraded
+//! saying so (#5372).
 //!
 //! A pass compares the socket with this instance's publication as Tender lists it, so a Tender
 //! restart (which withdraws every API publication under a new epoch) is answered by publishing
@@ -16,14 +18,17 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc};
 use flotilla_protocol::result_set::{front_door_publication_name, FRONT_DOOR_PUBLICATION_LABEL, FRONT_DOOR_PUBLICATION_NAME};
 use flotilla_store::load_metrics::{attributed, caller};
 use futures::StreamExt;
-use tender_types::{api::PublishEndpoint, Availability, Fingerprint, Label, PublicationId};
+use tender_types::{
+    api::{PublicationEntry, PublishEndpoint},
+    Availability, Fingerprint, Label, PublicationId,
+};
 use tokio::{
     sync::{mpsc, Mutex},
     task::JoinHandle,
 };
 use tracing::{info, warn};
 
-use super::{tender_link::TenderLink, ProcessComponent};
+use super::{health::RuntimeHealth, tender_link::TenderLink, ProcessComponent};
 use crate::fleet_members::FleetMembers;
 
 pub(super) struct FrontDoorPublisher {
@@ -36,6 +41,8 @@ pub(super) struct FrontDoorPublisher {
     home: String,
     /// The fleet's members, whom the door is published to.
     members: FleetMembers,
+    /// Where a designation listing no home is reported.
+    health: RuntimeHealth,
     /// Held across a pass, so passes and the stop take turns.
     state: Mutex<PassState>,
 }
@@ -55,20 +62,32 @@ struct PassState {
 struct Published {
     epoch: String,
     generation: u64,
-    audience: Option<BTreeSet<Fingerprint>>,
+    audience: BTreeSet<Fingerprint>,
 }
 
 impl FrontDoorPublisher {
-    pub(super) fn new(tender: TenderLink, socket: PathBuf, fleet: String, home: String, members: FleetMembers) -> Self {
-        Self { tender, socket, fleet, home, members, state: Mutex::new(PassState::default()) }
+    pub(super) fn new(
+        tender: TenderLink,
+        socket: PathBuf,
+        fleet: String,
+        home: String,
+        members: FleetMembers,
+        health: RuntimeHealth,
+    ) -> Self {
+        Self { tender, socket, fleet, home, members, health, state: Mutex::new(PassState::default()) }
     }
 
     /// Publish the socket to the fleet's members unless this instance already publishes exactly
-    /// that.
+    /// that, or withdraw it while the fleet lists no home.
     pub(super) async fn pass(&self) {
         let mut state = self.state.lock().await;
         if state.stopped {
             return;
+        }
+        // Read before Tender is, so a host without Tender says it too.
+        let designation = self.members.designation().await;
+        if let Ok(designation) = &designation {
+            self.health.report_no_homes(designation.as_ref().err());
         }
         let (control, instance, listing) = match self.tender.listing().await {
             Ok(found) => found,
@@ -95,8 +114,20 @@ impl FrontDoorPublisher {
                 }
             }
         }
-        let audience = match self.members.audience().await {
-            Ok(audience) => audience,
+        let audience: BTreeSet<Fingerprint> = match designation {
+            Ok(Ok(designation)) => designation.instances().map(|instance| Fingerprint(instance.to_owned())).collect(),
+            Ok(Err(none)) => {
+                state.published = None;
+                let held =
+                    |entry: &PublicationEntry| entry.publication.id == id && entry.publication.availability != Availability::Withdrawn;
+                if listing.publications.iter().any(held) {
+                    match control.withdraw(&id).await {
+                        Ok(()) => info!(publication = %id, reason = %none, "withdrew the HTTP front door"),
+                        Err(error) => warn!(publication = %id, %error, "withdrawing the HTTP front door failed; retrying next pass"),
+                    }
+                }
+                return;
+            }
             Err(reason) => return warn!(publication = %id, %reason, "the HTTP front door's audience is unknown; retrying when it changes"),
         };
         // The door is current when it is this publisher's own publication, in this run of Tender,
@@ -137,7 +168,7 @@ impl FrontDoorPublisher {
             label: Label(FRONT_DOOR_PUBLICATION_LABEL.to_owned()),
             display: "flotillad HTTP front door".to_owned(),
             endpoint: self.socket.clone(),
-            audience: audience.clone(),
+            audience: Some(audience.clone()),
         };
         match control.publish(&request).await {
             Ok(publication) => {

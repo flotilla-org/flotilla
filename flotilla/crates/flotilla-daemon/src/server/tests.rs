@@ -742,7 +742,7 @@ async fn managed_hook_turns_update_attention_through_terminal_session() {
                     fleet: Some("fleet".into()),
                     project: "fleet".into(),
                     image_cache: None,
-                    homes: Vec::new(),
+                    homes: vec!["0".repeat(64)],
                     people: Vec::new(),
                 },
             )

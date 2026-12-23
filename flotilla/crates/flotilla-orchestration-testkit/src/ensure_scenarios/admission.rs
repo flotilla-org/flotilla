@@ -564,7 +564,13 @@ pub async fn standing_presence_inherits_role_shape_and_delivers_charter_artifact
         .apply(
             "flotilla",
             ApplyMeta::of(&test_meta("fleet")),
-            FleetDesignationSpec { fleet: None, project: "fleet".into(), image_cache: None, homes: Vec::new(), people: Vec::new() },
+            FleetDesignationSpec {
+                fleet: None,
+                project: "fleet".into(),
+                image_cache: None,
+                homes: vec!["0".repeat(64)],
+                people: Vec::new(),
+            },
         )
         .await
         .expect("fleet designation");

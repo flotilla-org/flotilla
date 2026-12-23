@@ -226,7 +226,7 @@ async fn a_retry_due_while_delivery_waits_on_the_fleet_designation_does_not_spin
         fleet: Some("lab".into()),
         project: "fleet".into(),
         image_cache: None,
-        homes: Vec::new(),
+        homes: vec!["0".repeat(64)],
         people: Vec::new(),
     };
     fleet.apply::<flotilla_resources::FleetDesignation>(flotilla_resources::FLEET_DESIGNATION_NAME, designation).await;
