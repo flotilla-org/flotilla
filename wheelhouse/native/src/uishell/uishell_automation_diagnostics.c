@@ -242,7 +242,12 @@ uishell_automation_diagnostics(RD_WindowState *ws)
       if(!uishell_automation_diagnostic_settled(d, 1)) { break; }
       AutomationCheck(d->events >= 1, "the stream's snapshot came");
       d->step = UIShell_AutomationStep_Idle;
-    } break;
+      // On into the idle frames now, not in the next frame. This one ran its
+      // UI and left the stamp where the last frame_end found it, so no tree
+      // is owed; the next could apply something that only now finished
+      // starting, and rightly build one for it (#5350).
+    }
+    // fallthrough
     case UIShell_AutomationStep_Idle:
     {
       U64 builds = uishell_automation_semantic_builds, events = d->events, stamp = uishell_automation_stamp(0);
