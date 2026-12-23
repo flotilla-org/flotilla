@@ -127,6 +127,8 @@ struct InFlight {
     consumer: Receiver,
     members: Vec<String>,
     submitted_at: chrono::DateTime<Utc>,
+    /// The prompts this daemon had seen submitted to the launch before it.
+    prompts_before: u64,
     /// Confirmed, but a receipt was refused: the next pass retries only the receipts.
     confirmed: bool,
     /// Seen typed, but behind a turn under way or into a launch being torn down: held with no
@@ -1355,7 +1357,7 @@ impl MessageDelivery {
             return Ok(true);
         }
         let agent = self.state.daemon.lifecycle_reads().agent_sessions()?.read(&turn.consumer.id, None)?;
-        Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at)))
+        Ok(agent.is_some_and(|agent| agent.took_up_after(turn.submitted_at, turn.prompts_before)))
     }
 
     /// Settles the turns typed into `launch` and held, once it has ended and while its AgentSession
@@ -1660,6 +1662,7 @@ impl MessageDelivery {
         }
         let typed = text.clone();
         let submitted_at = self.state.daemon.clock().now();
+        let prompts_before = self.state.daemon.crew_progress().get(&holder.consumer.id).prompts;
         let typed_members = members.clone();
         let stop = tokio_util::sync::CancellationToken::new();
         let teardown = stop.clone();
@@ -1706,7 +1709,8 @@ impl MessageDelivery {
         deliveries.insert(key.clone(), PendingTerminalDelivery { task, engine_turn: EngineTurn::new(stop) });
         let consumer = holder.consumer.clone();
         drop(deliveries);
-        self.inflight.insert(key, InFlight { consumer, members, submitted_at, confirmed: false, waiting: false, prompt, taken });
+        self.inflight
+            .insert(key, InFlight { consumer, members, submitted_at, prompts_before, confirmed: false, waiting: false, prompt, taken });
         Ok(true)
     }
 }

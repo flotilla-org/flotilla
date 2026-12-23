@@ -15,10 +15,12 @@ const CONFIRMED_WITHIN: Duration = Duration::from_millis(1200);
 
 // Behaviour: a message admitted to a crew's inbox is typed into its session, the agent's taking
 // it up confirms the turn, and its receipt settles it, each step woken by the one before it: no
-// resync and no deadline passes between the admission and the receipt.
+// resync and no deadline passes between the admission and the receipt. The turn calls no tool, so
+// only its prompt says it was taken up, in the instant it was typed (#5356).
 #[tokio::test(start_paused = true)]
 async fn a_message_to_a_crew_is_typed_confirmed_and_received_without_a_timer() {
-    let fleet = TestDaemon::builder().agent("stall_rate = 1.0").resync(RESYNC).start().await;
+    let agent = "stall_rate = 1.0\nhooks_per_turn = 2.0\nhooks_per_turn_median = 2.0";
+    let fleet = TestDaemon::builder().agent(agent).resync(RESYNC).start().await;
     let name = fleet.dispatch(CrewMix::Coder, DUMMY_FULFILMENT_KIND).await;
     fleet
         .wait("a stalled crew", |convoy: &ResourceObject<Convoy>| {
