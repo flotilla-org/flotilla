@@ -183,6 +183,17 @@ impl Connection {
     }
 }
 
+/// What a client did with an endpoint, from [`Listener::accept_arrival`].
+#[cfg(windows)]
+#[derive(Debug)]
+pub enum Arrival {
+    Connected(Connection),
+    /// The client closed its end before it could be identified. The stream
+    /// yields the bytes it sent, then EOF, and [`PipeStream::peer_pid`] still
+    /// names it. Nothing else about it was checked.
+    Left(PipeStream),
+}
+
 /// A bound endpoint. It holds the address for its whole life: on Windows at
 /// least one pipe instance always exists, created first with
 /// `FILE_FLAG_FIRST_PIPE_INSTANCE`; on Unix the socket file.
@@ -212,6 +223,15 @@ impl Listener {
     /// [`Self::cancel`]. Accepts on one listener are serialized.
     pub fn accept(&self) -> Result<Connection, Error> {
         self.inner.accept()
+    }
+
+    /// Wait for one client as [`Self::accept`] does, but hand out one that has
+    /// already left instead of skipping it, for a host that expects a single
+    /// client and must learn that it came and went. A client that arrived
+    /// before [`Self::cancel`] is still handed out after it.
+    #[cfg(windows)]
+    pub fn accept_arrival(&self) -> Result<Arrival, Error> {
+        self.inner.accept_arrival()
     }
 
     /// Permanently wake and fail current and future accepts. Thread-safe.

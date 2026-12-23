@@ -336,13 +336,15 @@ unchanged.
 - **Admission.** Rust assigns the helper to a job object and accepts only a
   client that is the started process or a member of its job, so a launcher
   such as `cmd.exe` may start the real helper. Any other process of the user
-  that finds the pipe is disconnected. Rust waits up to 10 s for the helper. If
-  the helper exits without connecting, the stream is closed, as at EOF before
-  any record. If it is still running and unconnected after 10 s, Rust
-  terminates it and the spawn fails. `std::process::Command` cannot start a
-  process suspended, so Rust assigns the job just after the spawn. A launcher
-  that starts the real helper within that window would leave it outside the
-  job, and Rust would refuse its connection, so the failure is visible.
+  that finds the pipe is disconnected. Rust waits until the helper connects or
+  exits, however long a loaded machine takes to start it. If it exits without
+  connecting, the stream is closed, as at EOF before any record. If it opened
+  the pipe and closed it again before Rust looked, Rust reads the records it
+  wrote, then EOF, whether or not it is still running. `std::process::Command`
+  cannot start a process suspended, so Rust assigns the job just after the
+  spawn. A launcher that starts the real helper within that window would leave
+  it outside the job, and Rust would refuse its connection, so the failure is
+  visible.
 - **Payload handle.** For `arena`, Rust duplicates the payload section into the
   connected helper process with `DuplicateHandle` (same access, not
   inheritable) and sends its value in the command as `"handle"`, an unsigned
