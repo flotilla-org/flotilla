@@ -19,7 +19,7 @@ use futures::StreamExt;
 use tokio::task::JoinHandle;
 use tracing::{debug, Instrument};
 
-use super::session_logs::{stream_key, transcript_source, CrewLaunch, Source, Waiting};
+use super::session_logs::{stream_key, transcript_source, CrewLaunch, Source, Waiting, NO_LOG};
 use super::state::ControllerRuntimeState;
 
 const READ_BYTES: usize = 1 << 20;
@@ -166,12 +166,14 @@ pub(super) async fn unconfirmable(state: &Arc<ControllerRuntimeState>, launch: &
     })
 }
 
-const CANNOT_FOLLOW: Waiting = "its vessel's agent cannot follow a file";
+const CANNOT_FOLLOW: Waiting = "flotilla cannot follow the files it writes where it runs";
+const NOT_RECORDED: Waiting = "flotilla does not know how that version records what it is sent";
 
 /// Why `launch`'s transcript cannot be relied on, as its record says.
 fn unrecorded(launch: &TerminalRecord) -> Option<String> {
     flotilla_protocol::agent_choice::session_logs(&launch.agent()?.adapter).filter(|logs| logs.records_prompts())?;
-    cannot_confirm(launch, CrewLaunch::terminal(launch).err()?)
+    let why = CrewLaunch::terminal(launch).err()?;
+    cannot_confirm(launch, if why == NO_LOG { NOT_RECORDED } else { why })
 }
 
 fn cannot_confirm(launch: &TerminalRecord, why: Waiting) -> Option<String> {

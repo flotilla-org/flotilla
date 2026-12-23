@@ -176,6 +176,14 @@ impl Playback {
         assert_eq!(self.typed().await[before..], [format!("[from the operator (supervisor)]\n\n{body}")], "{name} is typed once");
     }
 
+    /// Flotilla nudges the crew with message `name`, and types it.
+    async fn nudge(&self, name: &str) {
+        let before = self.typed().await.len();
+        self.crew.send(name, "system:nudge", MessageRelation::System, name).await;
+        self.settle().await;
+        assert_eq!(self.typed().await.len(), before + 1, "{name} is typed once");
+    }
+
     async fn stop_daemon(&mut self) {
         assert!(self.crew.state.delivery_stop.settle(Duration::from_secs(10)).await, "delivery answers the stop");
         (&mut self.delivery).await.expect("delivery ends at the stop");
@@ -252,18 +260,36 @@ impl Playback {
         next
     }
 
-    /// What the operator is told of message `name`, which they sent, once it is closed unconfirmed.
-    async fn told_unconfirmed(&self, name: &str) -> Option<String> {
-        let message = self.crew.primitives.view_to(NAMESPACE, &self.crew.receiver(), name).await.expect("message view")?;
-        assert_eq!(message.object.status?.phase, MessagePhase::DeadLettered, "{name}");
-        let mut notices = Vec::new();
-        for inbox in self.crew.primitives.person_inboxes(NAMESPACE).await.expect("the persons' inboxes") {
-            notices.extend(self.crew.primitives.pending_in(&inbox).expect("a person's messages"));
-        }
-        let about = |message: &flotilla_state_machines::machines::message::MessageSpec| {
-            message.subject().is_some_and(|subject| subject.address.name() == name)
+    /// What waits for a person of messages a crew session could not confirm: the session, the messages
+    /// named, and the text.
+    async fn notices(&self) -> Vec<(String, Vec<String>, String)> {
+        let notices = flotilla_engine_messages_testkit::person_messages(&self.crew.primitives, NAMESPACE).await;
+        let read = |notice: &flotilla_state_machines::Resource<flotilla_state_machines::machines::message::Message>| {
+            let spec = notice.spec();
+            let named = spec.references.iter().filter(|reference| !reference.subject);
+            let session = spec.subject().expect("the session").address.name().to_owned();
+            (session, named.map(|reference| reference.address.name().to_owned()).collect(), format!("{:?}", spec.body.value()))
         };
-        notices.into_iter().find(|(_, notice)| about(notice.spec())).map(|(_, notice)| format!("{:?}", notice.spec().body.value()))
+        notices.iter().map(read).collect()
+    }
+
+    /// The launch `session` could not confirm messages `names`: each is closed, and one notice names
+    /// them, saying `why`.
+    async fn assert_told(&self, session: &str, names: &[&str], why: &str, case: &str) {
+        for name in names {
+            assert_eq!(self.crew.phase(name).await, Some(MessagePhase::DeadLettered), "{case}: {name}");
+        }
+        let notices = self.notices().await;
+        let about: Vec<_> = notices.iter().filter(|(about, _, _)| about == session).collect();
+        let [(_, named, text)] = about.as_slice() else { panic!("{case}: one notice of {session}: {notices:?}") };
+        assert_eq!(named, names, "{case}");
+        assert!(text.contains(why), "{case}: {text}");
+    }
+
+    /// Launch `launch` ends, as delivery sees.
+    async fn end(&self, launch: &str) {
+        engine(&self.crew.daemon).terminals.exited(launch, "killed");
+        self.settle().await;
     }
 
     async fn received_by(&self, name: &str) -> Option<String> {
@@ -524,8 +550,7 @@ async fn an_unrecorded_version_whose_transcript_reads_as_the_latest_confirms_wha
     crew.settle().await;
     assert_eq!(crew.received_by("first").await, Some(crew.crew.launch.clone()));
     assert!(!crew.crew.delivered("second").await, "it was last seen queued");
-    let told = crew.told_unconfirmed("second").await.expect("the operator is told");
-    assert!(told.contains(UNRECORDED), "{told}");
+    crew.assert_told(&crew.crew.launch, &["second"], UNRECORDED, "what was last seen queued").await;
     assert_eq!(crew.typed().await.len(), 2, "the next launch is typed neither");
 }
 
@@ -542,8 +567,9 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
         crew.play_through("enqueue").await;
         crew.send("second", "Waiting message 2.").await;
         crew.play_through("Stop").await;
+        crew.nudge("nudge").await;
         tokio::time::sleep(2 * HOLD).await;
-        assert_eq!(crew.typed().await.len(), 2, "{case}: not typed again while it runs");
+        assert_eq!(crew.typed().await.len(), 3, "{case}: not typed again while it runs");
         let status = crew.crew.session_status();
         assert!(status.delivery_unconfirmed_since.is_some(), "{case}");
         assert!(status.message.is_some_and(|message| message.contains(UNRECORDED)), "{case}: the hold names the version");
@@ -564,13 +590,43 @@ async fn an_unrecorded_version_whose_transcript_does_not_read_is_never_typed_a_m
         crew.relaunch();
         crew.settle().await;
         crew.send("new", "A message sent since.").await;
-        assert_eq!(crew.typed().await.len(), 3, "{case}: the next launch is typed only what it was never typed");
-        for name in ["first", "second"] {
-            assert!(!crew.crew.delivered(name).await, "{case}: {name} is not known received");
-            let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("{case}: the operator is told of {name}"));
-            assert!(told.contains(UNRECORDED), "{case}: {told}");
-        }
+        assert_eq!(crew.typed().await.len(), 4, "{case}: the next launch is typed only what it was never typed");
+        assert_eq!(crew.crew.phase("nudge").await, Some(MessagePhase::DeadLettered), "{case}: flotilla's own is closed too");
+        crew.assert_told(&crew.crew.launch, &["first", "second"], UNRECORDED, &case).await;
     }
+}
+
+// One is closed as a daemon that forgot typing it starts, the other as the launch ends. A launch
+// typed only flotilla's own nudge is told of to nobody.
+#[tokio::test(start_paused = true)]
+async fn each_launch_has_one_notice_of_the_messages_it_did_not_confirm() {
+    let mut crew = Playback::of_version("idle", Some(UNRECORDED)).await;
+    crew.reshaped = true;
+    crew.play_through("SessionStart").await;
+    let first = crew.crew.launch.clone();
+    crew.send("one", "one").await;
+    crew.stop_daemon().await;
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    crew.start_daemon().await;
+    crew.assert_told(&first, &["one"], UNRECORDED, "a restart").await;
+    crew.send("two", "two").await;
+    crew.end(&first).await;
+    crew.assert_told(&first, &["one", "two"], UNRECORDED, "the launch ended").await;
+
+    let nudged = crew.relaunch();
+    crew.settle().await;
+    crew.nudge("nudge").await;
+    crew.end(&nudged).await;
+    assert_eq!(crew.crew.phase("nudge").await, Some(MessagePhase::DeadLettered));
+    assert_eq!(crew.notices().await.len(), 1, "nobody is told of a nudge");
+
+    let last = crew.relaunch();
+    crew.settle().await;
+    crew.send("three", "three").await;
+    crew.end(&last).await;
+    crew.assert_told(&last, &["three"], UNRECORDED, "another launch").await;
+    crew.assert_told(&first, &["one", "two"], UNRECORDED, "the first launch's notice stays").await;
+    assert_eq!(crew.typed().await.len(), 4, "each is typed once");
 }
 
 // The agent takes each up at once; its launch then ends, with its daemon running or after a restart.
@@ -594,11 +650,7 @@ async fn a_vessel_whose_files_cannot_be_followed_is_never_typed_a_message_again(
         crew.relaunch();
         crew.settle().await;
         assert_eq!(crew.typed().await.len(), 2, "restart {restart}: neither is typed again");
-        for name in ["first", "second"] {
-            assert!(!crew.crew.delivered(name).await, "restart {restart}: {name} is not known received");
-            let told = crew.told_unconfirmed(name).await.unwrap_or_else(|| panic!("restart {restart}: the operator is told of {name}"));
-            assert!(told.contains("cannot follow a file"), "{told}");
-        }
+        crew.assert_told(&crew.crew.launch, &["first", "second"], "cannot follow the files", &format!("restart {restart}")).await;
     }
 }
 

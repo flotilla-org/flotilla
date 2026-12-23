@@ -41,6 +41,7 @@ use flotilla_engine_messages::{
     held_roles::{touched, HeldRoles, RoutingChange, RoutingChanges},
     ports::HeldLaunch,
     sweep::{held_turns_superseded, OpenMessages, TurnHolds},
+    unconfirmed::Unconfirmable,
     view::turn_header,
     MessagePrimitives, Unregistered,
 };
@@ -1322,6 +1323,7 @@ impl MessageDelivery {
         self.held_turns = others;
         let unclosed = self.logs.end_of(launch) == LogEnd::Unclosed;
         let mut freed = false;
+        let mut unconfirmed = Vec::new();
         for mut turn in typed {
             turn.members.retain(|message| self.held.is_held(message));
             if turn.prompt.as_ref().is_some_and(|prompt| !turn.confirmed && !prompt.read_to_end()) {
@@ -1333,12 +1335,8 @@ impl MessageDelivery {
             // A log that is never shipped never closes.
             let unclosed = unclosed && unconfirmable.is_none();
             let took_up = if turn.confirmed { Ok(true) } else { self.took_up(&turn).map(|took_up| took_up && !unclosed) };
-            if let (Ok(false), Some(why)) = (&took_up, &unconfirmable) {
-                turn.members = self.close_unconfirmed(launch, why, std::mem::take(&mut turn.members)).await;
-                if !turn.members.is_empty() {
-                    self.held.hold_open(turn.members.iter().cloned());
-                    self.held_turns.push(turn);
-                }
+            if let (Ok(false), Some(why)) = (&took_up, unconfirmable) {
+                unconfirmed.push((why, turn));
                 continue;
             }
             match took_up {
@@ -1354,51 +1352,53 @@ impl MessageDelivery {
                 }
             }
         }
+        self.close_unconfirmed(launch, unconfirmed).await;
         self.watch_evidence();
         freed
     }
 
-    /// Closes `messages`, typed into `launch` and not known to be taken up, as unconfirmed for `why`:
-    /// no launch is typed them again, and a person is told, who can look and send them again. Those
-    /// that could not be closed.
-    async fn close_unconfirmed(&mut self, launch: &str, why: &str, messages: Vec<String>) -> Vec<String> {
-        let mut open = Vec::new();
-        for message in messages {
-            match self.primitives.close_unconfirmed(&self.namespace, &message, &format!("it was typed into {launch}; {why}")).await {
-                Ok(()) => self.held.release(&message),
-                Err(error) => {
-                    warn!(message_id = %message, %launch, %error, "a message whose receipt cannot be confirmed was not closed; that is tried again");
-                    open.push(message);
-                }
+    /// Closes the messages of `turns`, typed into `launch` and not known to be taken up, each turn
+    /// with why the launch cannot confirm it: no launch is typed them again, and a person is told,
+    /// who can look and send them again. Those that could not be closed stay held.
+    async fn close_unconfirmed(&mut self, launch: &str, turns: Vec<(String, InFlight)>) {
+        // Why is the launch's, the same for each of its turns.
+        let Some((why, _)) = turns.first() else { return };
+        let crew = Unconfirmable { session: launch.to_owned(), why: why.clone(), typed: true };
+        let messages: Vec<String> = turns.iter().flat_map(|(_, turn)| turn.members.iter().cloned()).collect();
+        match self.primitives.close_unconfirmed(&self.namespace, &crew, &messages).await {
+            Ok(()) => messages.iter().for_each(|message| self.held.release(message)),
+            Err(error) => {
+                warn!(?messages, %launch, %error, "messages whose receipt cannot be confirmed were not all closed; that is tried again");
+                self.held.hold_open(messages);
+                self.held_turns.extend(turns.into_iter().map(|(_, turn)| turn));
             }
         }
-        open
     }
 
     /// The launch an earlier daemon may have typed a message to `holder` admitted at `admitted` into,
-    /// and why that launch cannot confirm it: `holder`'s own, or an earlier one of its crew.
-    async fn doubted(
-        &self,
-        holder: &TerminalRecord,
-        admitted: chrono::DateTime<Utc>,
-        own: bool,
-    ) -> Result<Option<(String, String)>, String> {
+    /// where that launch cannot confirm it: `holder`'s own, or the earliest before it of its crew.
+    async fn doubted(&self, holder: &TerminalRecord, admitted: chrono::DateTime<Utc>, own: bool) -> Result<Option<Unconfirmable>, String> {
         if admitted >= self.started_at {
             return Ok(None);
         }
-        if own {
-            return Ok(unconfirmable(&self.state, holder).await?.map(|why| (holder.name.clone(), why)));
-        }
         let Some(session) = &holder.agent_session else { return Ok(None) };
+        let may_be_typed = |session: &str, why| Unconfirmable { session: session.to_owned(), why, typed: false };
+        if own {
+            return Ok(unconfirmable(&self.state, holder).await?.map(|why| may_be_typed(session, why)));
+        }
         let reads = self.state.daemon.lifecycle_reads();
+        let mut ran = Vec::new();
         for earlier in self.primitives.crewmates(session)? {
-            let Some(launch) = reads.terminals()?.get(&earlier, None)? else { continue };
-            let ran = launch.requested_at < holder.requested_at && launch.ended_at().is_some_and(|ended| admitted < ended);
-            if !ran {
-                continue;
-            }
+            let launch = reads.terminals()?.get(&earlier, None)?;
+            ran.extend(
+                launch
+                    .filter(|launch| launch.requested_at < holder.requested_at && launch.ended_at().is_some_and(|ended| admitted < ended)),
+            );
+        }
+        ran.sort_by_key(|launch| launch.requested_at);
+        for launch in ran {
             match unconfirmable(&self.state, &launch).await {
-                Ok(Some(why)) => return Ok(Some((launch.name, why))),
+                Ok(Some(why)) => return Ok(Some(may_be_typed(&launch.name, why))),
                 Ok(None) => {}
                 Err(error) => debug!(launch = %launch.name, %error, "whether an earlier launch could confirm a message is not known"),
             }
@@ -1414,15 +1414,16 @@ impl MessageDelivery {
         own: bool,
         messages: &[(String, chrono::DateTime<Utc>)],
     ) -> Result<BTreeSet<String>, String> {
-        let mut closed = BTreeSet::new();
+        let mut doubted = BTreeMap::<Unconfirmable, Vec<String>>::new();
         for (message, admitted) in messages {
-            if let Some((launch, why)) = self.doubted(holder, *admitted, own).await? {
-                let detail = format!("it may have been typed into {launch} before the daemon restarted; {why}");
-                self.primitives.close_unconfirmed(&self.namespace, message, &detail).await?;
-                closed.insert(message.clone());
+            if let Some(crew) = self.doubted(holder, *admitted, own).await? {
+                doubted.entry(crew).or_default().push(message.clone());
             }
         }
-        Ok(closed)
+        for (crew, messages) in &doubted {
+            self.primitives.close_unconfirmed(&self.namespace, crew, messages).await?;
+        }
+        Ok(doubted.into_values().flatten().collect())
     }
 
     /// A due operator or supervisor turn supersedes this session's held

@@ -24,6 +24,7 @@ mod principal_roles;
 pub mod records;
 pub mod roles;
 pub mod sweep;
+pub mod unconfirmed;
 pub mod view;
 
 use flotilla_resources::launch_name::LaunchName;
@@ -129,14 +130,6 @@ impl Supervision for DeadLetters {
         match sender.get(AddressKind::Project) {
             Some(project) => Address::project(project).and_then(|project| project.child(AddressKind::Role, OPERATOR.name)).ok(),
             None => roles.person(OPERATOR.name),
-        }
-    }
-    fn told_unconfirmed(&self, sender: &Address) -> Option<Address> {
-        let person = self.roles.read().expect("dead letter roles").as_ref().is_some_and(|roles| roles.person_role_of(sender).is_some());
-        if person {
-            Some(sender.clone())
-        } else {
-            self.supervisor(sender)
         }
     }
     fn system_sender(&self) -> Address {
@@ -1482,18 +1475,6 @@ impl MessagePrimitives {
     /// what is not there. A request that ended meanwhile is left as it ended.
     pub async fn fail_request(&self, message: &str, reason: &str) -> Result<(), String> {
         self.fail(message, reason).await
-    }
-
-    /// Closes `message`, typed to a crew that cannot confirm it, for `why`: it is recorded as failed,
-    /// never as received, no launch is typed it again, and its sender's supervisor, or the person who
-    /// sent it, is told so.
-    pub async fn close_unconfirmed(&self, namespace: &str, message: &str, why: &str) -> Result<(), String> {
-        // No sweep may have run yet.
-        self.dead_letters.learn(&self.roles(namespace).await?);
-        let detail = format!(
-            "{why}. The crew may have taken it up, so it is not typed again: look at what the crew did, and send it again if it did not"
-        );
-        self.fail(message, &detail).await
     }
 
     async fn fail(&self, message: &str, reason: &str) -> Result<(), String> {
