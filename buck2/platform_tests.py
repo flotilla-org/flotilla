@@ -90,10 +90,8 @@ PLATFORMS = {
             "porthole", "porthole-adapter-windows", "porthole-transport", "portholed",
         ],
         "build": [
-            # The binaries Windows users run, and rigging's Windows code that
-            # no test below builds.
+            # The binaries Windows users run.
             "//flotilla:flotilla-bin-flotilla", "//flotilla:flotilla-tui-bin-flotilla-tui",
-            "rigging-http-client", "rigging-process", "rigging-ssh",
         ],
         "test": [
             "cleat",
