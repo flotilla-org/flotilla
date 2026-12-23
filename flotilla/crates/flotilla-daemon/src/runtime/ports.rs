@@ -441,10 +441,42 @@ impl RoutingCheckoutRuntime {
             _ => self.runtime_for(env_ref, removal_source_path(removal)).await?,
         };
         // An environment's reference clone is mounted read-only; its host clone keeps the work.
-        let keeping = self.reference_keeper(env_ref);
+        // Without one, a clone's work goes to this host's own clone of its repository (#5106).
+        let keeping = match (self.reference_keeper(env_ref), removal) {
+            (None, CheckoutRemoval::FreshClone { target_path }) => self.managed_keeper(owner, env_ref, target_path).await?,
+            (keeping, _) => keeping,
+        };
         let keeper =
             keeping.as_ref().map(|(runner, clone)| flotilla_vcs::vcs::SavedWorkKeeper { runner: runner.as_ref(), clone: clone.as_path() });
         runtime.remove_checkout_keeping(removal, owner, keeper).await
+    }
+
+    /// This host's managed clone of the repository `owner`'s checkout is of, with the runner that
+    /// reaches it; none where the host holds none but the checkout itself.
+    async fn managed_keeper(
+        &self,
+        owner: &RemovalOwner,
+        env_ref: &str,
+        checkout: &str,
+    ) -> Result<Option<(Arc<dyn CommandRunner>, std::path::PathBuf)>, String> {
+        let Some(repository) = owner.repository_url.as_deref().and_then(|url| canonicalize_repo_url(url).ok()) else {
+            return Ok(None);
+        };
+        let Some(runner) = self.state.daemon.local_command_runner() else { return Ok(None) };
+        let reads = self.state.daemon.lifecycle_reads();
+        let mut clones = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || reads.clones()?.here()))
+            .await
+            .map_err(|error| format!("read this host's clones: {error}"))??;
+        let host = &self.state.host_direct_environment_name;
+        clones.retain(|clone| {
+            clone.reading.is_ready()
+                && clone.spec.env_ref == *host
+                && !(env_ref == host && clone.spec.path == checkout)
+                && canonicalize_repo_url(&clone.spec.url).is_ok_and(|url| url == repository)
+        });
+        // One flotilla cloned before one it found, then by name: every removal picks the same.
+        clones.sort_by(|a, b| (a.discovered, &a.name).cmp(&(b.discovered, &b.name)));
+        Ok(clones.into_iter().next().map(|clone| (runner, std::path::PathBuf::from(clone.spec.path))))
     }
 
     /// This host's clone behind environment `env_ref`'s reference mount, with the runner that

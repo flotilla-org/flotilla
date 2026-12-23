@@ -26,11 +26,12 @@ pub struct HostFacts {
 
 impl HostFacts {
     /// The cap a lease of `realisation` here counts against: every live lease on an SSH host, and
-    /// a daemon's host's Docker per-vessel leases. None is unbounded.
+    /// a daemon's host's leases with an environment of their own ([`LeaseRealisation::PER_VESSEL`]).
+    /// None is unbounded.
     pub fn lease_cap(&self, realisation: Option<LeaseRealisation>) -> Option<HostCap> {
         let of = match (&self.connection, realisation) {
             (HostConnection::SshHost { .. }, _) => None,
-            (_, Some(LeaseRealisation::DockerPerVessel)) => Some(LeaseRealisation::DockerPerVessel),
+            (_, Some(realisation)) if LeaseRealisation::PER_VESSEL.contains(&realisation) => Some(LeaseRealisation::PER_VESSEL),
             _ => return None,
         };
         self.max_vessels.map(|limit| HostCap { limit, of })

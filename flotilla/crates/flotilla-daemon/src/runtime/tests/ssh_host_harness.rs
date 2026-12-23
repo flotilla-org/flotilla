@@ -466,7 +466,7 @@ async fn ssh_host_runtime(host: SshHost, adapter: &str) -> SshHostRuntime {
 }
 
 /// The owning daemon's central Codex login under `home`, as its refresher leaves it.
-fn write_central_login(home: &Path, access_token: &str) {
+pub(super) fn write_central_login(home: &Path, access_token: &str) {
     let path = flotilla_credentials::codex_central_auth_path(&TestEnvVars::new([("HOME", home.display().to_string())]));
     fs::create_dir_all(path.parent().expect("central login directory")).expect("central login directory");
     let login = serde_json::json!({"tokens": {"access_token": access_token, "refresh_token": "central-refresh"}});

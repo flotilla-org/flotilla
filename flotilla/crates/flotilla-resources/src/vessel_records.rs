@@ -197,14 +197,18 @@ impl LeaseRealisation {
             crate::FulfilmentRealisation::RetiredCloudSandbox => None,
         }
     }
+
+    /// The realisations that make a vessel's own environment, flotilla's Docker provider's and a
+    /// drydockd's: a daemon's host caps them together, whichever made a vessel.
+    pub const PER_VESSEL: &'static [LeaseRealisation] = &[LeaseRealisation::DockerPerVessel, LeaseRealisation::Drydock];
 }
 
-/// A host's cap: at most `limit` live leases on it, of realisation `of` alone, or of every
-/// realisation when `of` is none.
+/// A host's cap: at most `limit` live leases on it, of the realisations in `of` together, or of
+/// every realisation when `of` is none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HostCap {
     pub limit: u32,
-    pub of: Option<LeaseRealisation>,
+    pub of: Option<&'static [LeaseRealisation]>,
 }
 
 impl VesselLaunchRequest {

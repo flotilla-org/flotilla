@@ -278,7 +278,16 @@ impl Vcs for DummyVcs {
         })
     }
 
+    /// As Git removes one: its unsaved work goes with it unless a clone that outlives it keeps
+    /// that work, so without a keeper it stays.
     async fn remove_clone(&self, target: &str, context: &RemovalContext<'_>) -> Result<CheckoutRemoval, String> {
+        let path = Path::new(target);
+        let unsaved = self.recorded(path) && (self.dirty(path) || self.unpushed(path));
+        if unsaved && context.keeper.is_none() && self.runner.path_exists(path).await? {
+            return Err(format!(
+                "clone {target} holds work that exists nowhere else, and no clone outlives it to hold that work; it stays"
+            ));
+        }
         self.remove_materialised_checkout("", target, context).await
     }
 

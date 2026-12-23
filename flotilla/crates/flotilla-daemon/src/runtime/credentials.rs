@@ -80,11 +80,10 @@ impl SessionCapabilitySource for RuntimeSessionCapabilities {
             }
         } else {
             let record = state.environment(environment).await?.ok_or_else(|| format!("environment {environment} not found"))?;
-            if let Some(docker) = record.spec.docker {
-                for (key, value) in &docker.env {
-                    if let Some((destination, address)) = flotilla_capability_contract::endpoint_for_env(key, value) {
-                        endpoints.insert(destination, address);
-                    }
+            let env = record.spec.docker.map(|docker| docker.env).or_else(|| record.spec.cloud_sandbox.map(|sandbox| sandbox.env));
+            for (key, value) in env.iter().flatten() {
+                if let Some((destination, address)) = flotilla_capability_contract::endpoint_for_env(key, value) {
+                    endpoints.insert(destination, address);
                 }
             }
         }
