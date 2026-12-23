@@ -7,22 +7,50 @@ use std::{collections::BTreeMap, path::PathBuf};
 use async_trait::async_trait;
 use flotilla_address::{Address, Kind};
 use flotilla_client::crew_verbs::{self, Ask, Seat};
-use flotilla_protocol::verbs::{Invocation, Invoked};
+use flotilla_protocol::{
+    verbs::{Invocation, Invoked},
+    SessionCall, SessionOpen,
+};
 use serde_json::Value;
+use tokio::{sync::Mutex, task::JoinHandle};
 
-use crate::server::{Caller, Verbs};
+use crate::server::{Caller, Conversation, Verbs};
 use crate::tools::Context;
 
 /// A daemon's verbs and tables over its socket, as the caller its claims name.
 pub struct SocketVerbs {
     socket: PathBuf,
     claims: BTreeMap<String, String>,
+    /// The name of the person the agent says it works for (`--for`).
+    works_for: Option<String>,
+    /// The session the daemon knows the agent by, while its stream is open.
+    session: Mutex<Option<OpenSession>>,
+}
+
+/// A session's stream, open until this is dropped or the daemon closes it.
+struct OpenSession {
+    /// None for a crew, which the daemon knows by its own session.
+    address: Option<String>,
+    /// Ends when the daemon closes the stream; holds it open until then.
+    open: JoinHandle<()>,
+}
+
+impl Drop for OpenSession {
+    fn drop(&mut self) {
+        self.open.abort();
+    }
 }
 
 impl SocketVerbs {
     /// The verbs at `socket`, called stating `claims` (empty for the user).
     pub fn new(socket: PathBuf, claims: BTreeMap<String, String>) -> Self {
-        Self { socket, claims }
+        Self { socket, claims, works_for: None, session: Mutex::default() }
+    }
+
+    /// These verbs, called by an agent that says it works for person `name`.
+    pub fn working_for(mut self, name: Option<String>) -> Self {
+        self.works_for = name;
+        self
     }
 
     #[cfg(unix)]
@@ -35,6 +63,35 @@ impl SocketVerbs {
 
 #[async_trait]
 impl Verbs for SocketVerbs {
+    async fn connect(&self, conversation: &Conversation) -> Result<(), String> {
+        #[cfg(unix)]
+        {
+            let mut session = self.session.lock().await;
+            if session.as_ref().is_some_and(|session| !session.open.is_finished()) {
+                return Ok(());
+            }
+            // Dropped first: a daemon that restarted closed the last one's stream.
+            *session = None;
+            let open = SessionOpen {
+                harness: conversation.harness.to_owned(),
+                conversation: conversation.id.clone(),
+                on_behalf_of: self.works_for.clone(),
+            };
+            let (opened, mut stream) = crew_verbs::open_session(self.stream().await?, &open, &self.claims).await?;
+            let open = tokio::spawn(async move {
+                // Nothing more arrives: a read ends when the daemon closes the stream.
+                let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+            });
+            *session = Some(OpenSession { address: opened.session, open });
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = conversation;
+            Err(NO_UNIX_SOCKET.into())
+        }
+    }
+
     async fn listing(&self) -> Result<Value, String> {
         #[cfg(unix)]
         {
@@ -46,10 +103,12 @@ impl Verbs for SocketVerbs {
         }
     }
 
-    async fn invoke(&self, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
+    async fn invoke(&self, verb: &str, invocation: &Invocation, thread: Option<&str>) -> Result<Invoked, String> {
         #[cfg(unix)]
         {
-            crew_verbs::post(self.stream().await?, verb, invocation, &self.claims).await
+            let session = self.session.lock().await.as_ref().and_then(|session| session.address.clone());
+            let session = session.zip(thread).map(|(session, thread)| SessionCall { session, thread: thread.to_owned() });
+            crew_verbs::post_as(self.stream().await?, verb, invocation, &self.claims, session.as_ref()).await
         }
         #[cfg(not(unix))]
         {
@@ -84,6 +143,14 @@ pub fn caller_from(lookup: impl Fn(&str) -> Option<String>) -> Caller {
     }
 }
 
+/// The conversation an environment names: Claude Code gives its stdio MCP servers its session id,
+/// `CLAUDE_CODE_SESSION_ID`, which names the conversation across a `--resume`. Codex names its
+/// conversation in each call instead ([`Conversation::of_call`]).
+pub fn conversation_from(lookup: impl Fn(&str) -> Option<String>) -> Option<Conversation> {
+    let id = lookup("CLAUDE_CODE_SESSION_ID").filter(|id| !id.trim().is_empty())?;
+    Some(Conversation { harness: "claude-code", id })
+}
+
 /// The caller's context, resolved once: `explicit` when given; for a crew, its role in its
 /// convoy within its convoy's project, which its own crew list names (without it, the convoy at
 /// the root); for the user, none.
@@ -115,5 +182,5 @@ pub fn crew_context(project: Option<&str>, convoy: &str, role: &str) -> Result<A
 async fn crew_project(verbs: &SocketVerbs, convoy: &str) -> Result<Option<String>, String> {
     let ask = Ask::crew(&Default::default());
     let call = ask.from(&Seat { convoy: convoy.to_owned(), project: None })?;
-    crew_verbs::crew_project(ask.value(verbs.invoke(call.verb, &call.invocation()).await?))
+    crew_verbs::crew_project(ask.value(verbs.invoke(call.verb, &call.invocation(), None).await?))
 }

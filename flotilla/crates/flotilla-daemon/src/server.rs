@@ -797,7 +797,8 @@ async fn handle_client_with_caller(
     let identity = match tender_caller {
         MainSocketCaller::Host(host) => {
             let principal_ref = flotilla_protocol::PrincipalRef::implicit_for_namespace(daemon.provisioning_namespace().await);
-            let caller = flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None };
+            let caller =
+                flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: Some(host), via: None, session: None };
             CallerIdentity::Supplied(Some(Box::new(caller)))
         }
         MainSocketCaller::Person(person) => {
@@ -978,7 +979,7 @@ pub async fn handle_client_session_with_caller(
 /// The command caller a person of the fleet is: that person of `namespace`, through their instance.
 pub fn person_caller(namespace: String, person: CallerPerson) -> flotilla_protocol::CommandCaller {
     let principal_ref = flotilla_protocol::PrincipalRef { namespace, name: person.person };
-    flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None, via: Some(person.via) }
+    flotilla_protocol::CommandCaller { principal_ref, process: None, crew: None, host: None, via: Some(person.via), session: None }
 }
 
 fn bind_surface_principal(
@@ -1141,6 +1142,7 @@ async fn handle_client_session_with_identity(
                         crew: None,
                         host: None,
                         via: None,
+                        session: None,
                     });
                 ClientConnection::new(
                     daemon,

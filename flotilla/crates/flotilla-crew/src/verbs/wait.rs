@@ -386,6 +386,7 @@ mod tests {
             crew: None,
             host: None,
             via: None,
+            session: None,
         };
         let call = Call { caller: &caller, subjects: &[flotilla_verbs::Subject { address, row }], invocation: "wait" };
         let wait = WaitConvoys { commands: Arc::new(Read(home)) };

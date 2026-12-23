@@ -513,6 +513,7 @@ async fn a_feature_row_added_through_the_verbs_changes_the_draw_for_a_task_carry
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let call = flotilla_verbs::Call { caller: &caller, subjects: &subjects, invocation: "i-1" };
     const NEW: &str = "touches-the-wire-format";

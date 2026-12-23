@@ -58,13 +58,13 @@ async fn a_read_at_a_writes_token_sees_that_write() {
     let dir = tempfile::tempdir().expect("tempdir");
     let service = service(&dir, "alpha");
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
-    sessions.create("before", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    sessions.create("before", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     let views = views(&service);
     let partition = views.partition("alpha").expect("alpha's partition");
     assert_eq!(partition.get::<Resource<AgentSession>>("before").as_deref(), stored::<AgentSession>(&service, "alpha", "before").as_ref());
 
     let created = sessions
-        .create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2))
+        .create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2))
         .expect("session")
         .resource
         .version();
@@ -110,7 +110,7 @@ async fn another_homes_records_are_held_in_its_own_partition() {
     let views = views(&alpha);
     let sessions = Home::<AgentSession, StoreLog>::with_log("beta", StoreLog::new(beta.store())).expect("session home");
     let version = sessions
-        .create("remote", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1))
+        .create("remote", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1))
         .expect("session")
         .resource
         .version();
@@ -135,7 +135,7 @@ async fn a_woken_subscriber_reads_the_change_that_woke_it() {
     messages.create(&name, spec, &MemoryMessageWorld::default(), Timestamp(1)).expect("message");
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
     let version = sessions
-        .create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(2))
+        .create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(2))
         .expect("session")
         .resource
         .version();
@@ -206,7 +206,8 @@ async fn a_commit_reaches_the_views_while_the_runtime_is_busy() {
         let _ = taken.lock().expect("observer").send(home.to_owned());
     }));
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
-    let created = sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+    let created =
+        sessions.create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
     // Blocks the only worker: a materialiser that waited for it would never run.
     assert_eq!(take.recv_timeout(std::time::Duration::from_secs(10)).as_deref(), Ok("alpha"), "the views took the write");
     assert!(views.partition("alpha").expect("partition").watermark() >= created.resource.version().0);
@@ -228,7 +229,7 @@ async fn a_count_read_once_the_views_hold_a_write_counts_it() {
     for n in 0..200 {
         let before = counted.current();
         let version = sessions
-            .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
+            .create(format!("session-{n}"), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
             .expect("session")
             .resource
             .version();
@@ -252,7 +253,7 @@ async fn a_subscriber_that_waited_for_a_write_takes_it() {
     let sessions = Home::<AgentSession, StoreLog>::with_log("alpha", StoreLog::new(service.store())).expect("session home");
     for n in 0..1000 {
         let version = sessions
-            .create(format!("session-{n}"), agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
+            .create(format!("session-{n}"), agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(n + 1))
             .expect("session")
             .resource
             .version();

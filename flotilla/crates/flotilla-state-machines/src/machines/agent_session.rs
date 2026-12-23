@@ -427,8 +427,8 @@ pub struct StartedBy {
     pub session: Address,
 }
 
-/// The session's name is its identity (kind code `as`). It acts for a role of its convoy, maybe
-/// on a vessel. Identity removal checks every reference column, so each has an index.
+/// The session's name is its identity (kind code `as`). A crew's acts for a role of its convoy,
+/// maybe on a vessel; one flotilla did not start ([`is_outside`]) sits directly under its home. Identity removal checks every reference column, so each has an index.
 #[derive(Clone, Debug, PartialEq, Eq, Default, Stored)]
 #[store(
     kind = "AgentSession",
@@ -438,19 +438,56 @@ pub struct StartedBy {
     index(name = "by_vessel", eq(vessel), when(vessel is_some))
 )]
 pub struct AgentSessionSpec {
-    /// None only on a session an older build created.
+    /// None on a session flotilla did not start ([`is_outside`]), and on one an older build
+    /// created.
     pub convoy: Option<ConvoyId>,
     pub vessel: Option<VesselRef>,
-    /// None only on a session an older build created.
+    /// None where `convoy` is.
     #[store(intern = "rl")]
     pub role: Option<Text>,
     /// The session and thread that asked for this session's seat (#4959): absent when a person or
     /// an ensure did, and on a session an older build created.
     #[store(flatten)]
     pub started_by: Option<StartedBy>,
+    /// Whom the session said it works for, such as `person:robert`: a claim, not proof, that
+    /// grants nothing (#5323). Absent when it said none, on a crew's session, and on a session an
+    /// older build created. Set at creation and never changed.
+    pub on_behalf_of: Option<Address>,
 }
 
-/// What a session is created with: every new session has its convoy and role.
+/// How the name of a session flotilla did not start begins. A crew's session is named as its
+/// launch, `<launch>#<n>`, and no launch is named so.
+const OUTSIDE: &str = "outside-";
+
+/// The name of a new session flotilla did not start, made unique by `id`.
+pub fn outside_name(id: &str) -> String {
+    format!("{OUTSIDE}{id}")
+}
+
+/// Whether session `name` is one flotilla did not start, such as a conversation in Claude desktop
+/// that calls through `flotilla mcp` (#5323). It has no convoy or role, as a session an older
+/// build created has none; its name tells the two apart.
+pub fn is_outside(name: &str) -> bool {
+    name.starts_with(OUTSIDE) && !name.contains('#')
+}
+
+/// What a session is created with.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SessionRequest {
+    Crew(AgentSessionRequest),
+    /// One flotilla did not start, named by [`outside_name`], and whom it says it works for.
+    Outside {
+        on_behalf_of: Option<Address>,
+    },
+}
+
+impl From<AgentSessionRequest> for SessionRequest {
+    fn from(request: AgentSessionRequest) -> Self {
+        Self::Crew(request)
+    }
+}
+
+/// What a crew's session is created with: each has its convoy and role.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AgentSessionRequest {
     pub convoy: ConvoyId,
@@ -495,7 +532,7 @@ impl Machine for AgentSession {
         },
         Described::Retired { column: "state", state: "Retired" },
     ];
-    type Request = AgentSessionRequest;
+    type Request = SessionRequest;
     type Spec = AgentSessionSpec;
     type State = AgentSessionState;
     type Edge = AgentSessionEdge;
@@ -634,12 +671,15 @@ impl Machine for AgentSession {
 
     fn admit(
         _: &mut Admission<'_, AgentSession>,
-        AgentSessionRequest { convoy, role, vessel, started_by }: AgentSessionRequest,
+        request: SessionRequest,
     ) -> Result<(AgentSessionSpec, AgentSessionState), AgentSessionRefusal> {
-        Ok((
-            AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by },
-            AgentSessionState::live(Channel::Detached),
-        ))
+        let spec = match request {
+            SessionRequest::Crew(AgentSessionRequest { convoy, role, vessel, started_by }) => {
+                AgentSessionSpec { convoy: Some(convoy), vessel, role: Some(role.into()), started_by, on_behalf_of: None }
+            }
+            SessionRequest::Outside { on_behalf_of } => AgentSessionSpec { on_behalf_of, ..AgentSessionSpec::default() },
+        };
+        Ok((spec, AgentSessionState::live(Channel::Detached)))
     }
 }
 

@@ -27,10 +27,12 @@ pub enum Kind {
     Role,
     /// An artifact slot under its producing role; always followed by `of:`.
     Artifact,
-    /// A message, under the inbox (role) that receives it.
+    /// A message, under the inbox that receives it: a role, or a session
+    /// directly under its host.
     Message,
     /// An agent session, under the role it acts for; attaching is how a
-    /// terminal client opens it.
+    /// terminal client opens it. One flotilla did not start acts for no role
+    /// and sits directly under its host (#5323).
     Session,
     /// A forge, named by its `forge_id`.
     Forge,
@@ -56,10 +58,13 @@ pub enum Kind {
     /// A terminal session on its host, by the session's record name: the facet a viewer opens
     /// when no agent session holds the terminal.
     Terminal,
+    /// A person of the fleet, by the name its designation lists: whom an agent session says it
+    /// works for (#5323).
+    Person,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 21] = [
+    pub const ALL: [Kind; 22] = [
         Kind::Host,
         Kind::Provider,
         Kind::Project,
@@ -81,6 +86,7 @@ impl Kind {
         Kind::Account,
         Kind::Checkout,
         Kind::Terminal,
+        Kind::Person,
     ];
 
     /// The segment token, as printed before `:`.
@@ -107,6 +113,7 @@ impl Kind {
             Kind::Account => "account",
             Kind::Checkout => "checkout",
             Kind::Terminal => "terminal",
+            Kind::Person => "person",
         }
     }
 
@@ -114,7 +121,7 @@ impl Kind {
     /// an address when `parent` is `None`. This is the whole shape grammar.
     pub fn may_follow(self, parent: Option<Kind>) -> bool {
         match self {
-            Kind::Fleet | Kind::Project | Kind::Forge | Kind::Usage | Kind::Host => parent.is_none(),
+            Kind::Fleet | Kind::Project | Kind::Forge | Kind::Usage | Kind::Host | Kind::Person => parent.is_none(),
             // A convoy without a Project is valid today (`ConvoySpec.project_ref`
             // is optional); a convoy with one sits under it. Under a host it is the
             // convoy homed there, as a checkout's holder names it (#3108).
@@ -122,10 +129,12 @@ impl Kind {
             Kind::Vessel => parent == Some(Kind::Convoy),
             Kind::Role => matches!(parent, Some(Kind::Fleet | Kind::Project | Kind::Convoy | Kind::Host)),
             Kind::Artifact => parent == Some(Kind::Role),
-            // A message sits under its inbox, which is always a role.
-            Kind::Message => parent == Some(Kind::Role),
-            // A session acts for a role: `…/convoy:fix-3774/role:coder/session:<id>`.
-            Kind::Session => parent == Some(Kind::Role),
+            // A message sits under its inbox: a role, or a session no role has. `Address` refuses
+            // one under a role's session, whose inbox is the role.
+            Kind::Message => matches!(parent, Some(Kind::Role | Kind::Session)),
+            // A session acts for a role: `…/convoy:fix-3774/role:coder/session:<id>`. One flotilla
+            // did not start acts for none: `host:<home>/session:<id>` (#5323).
+            Kind::Session => matches!(parent, Some(Kind::Role | Kind::Host)),
             Kind::Repo => parent == Some(Kind::Forge),
             Kind::ChangeRequest | Kind::Issue | Kind::Comment | Kind::Commit | Kind::Ref => parent == Some(Kind::Repo),
             Kind::Account => matches!(parent, None | Some(Kind::Usage)),

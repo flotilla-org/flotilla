@@ -12,7 +12,7 @@
 use std::{collections::BTreeSet, sync::Arc};
 
 use flotilla_core::in_process::InProcessDaemon;
-use flotilla_resources::{FleetDesignation, FleetDesignationSpec, ResourceError, FLEET_DESIGNATION_NAME};
+use flotilla_resources::{FleetDesignation, FleetDesignationSpec, FleetPerson, ResourceError, FLEET_DESIGNATION_NAME};
 use futures::{stream::BoxStream, StreamExt};
 use tender_types::Fingerprint;
 
@@ -29,9 +29,18 @@ impl FleetMembers {
 
     /// The designation as it lists the fleet's members now, or `None` while it lists no home.
     pub async fn designation(&self) -> Result<Option<FleetDesignationSpec>, String> {
+        Ok(self.held().await?.filter(|spec| !spec.homes.is_empty()))
+    }
+
+    /// The people it lists, or `None` where this host holds no designation.
+    pub async fn people(&self) -> Result<Option<Vec<FleetPerson>>, String> {
+        Ok(self.held().await?.map(|spec| spec.people))
+    }
+
+    async fn held(&self) -> Result<Option<FleetDesignationSpec>, String> {
         let namespace = self.daemon.provisioning_namespace().await;
         match self.daemon.resource_reads().keyed::<FleetDesignation>().get(&namespace, FLEET_DESIGNATION_NAME).await {
-            Ok(designation) => Ok(Some(designation.spec).filter(|spec| !spec.homes.is_empty())),
+            Ok(designation) => Ok(Some(designation.spec)),
             Err(ResourceError::NotFound { .. }) => Ok(None),
             Err(error) => Err(format!("this host's FleetDesignation is unreadable: {error}")),
         }

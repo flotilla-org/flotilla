@@ -18,6 +18,7 @@ pub mod held_roles;
 pub mod inbox_view;
 pub mod keyed_reads;
 mod moot;
+pub mod outside;
 mod phase_changes;
 pub mod ports;
 mod principal_roles;
@@ -62,7 +63,8 @@ use flotilla_schema_sqlite::{stream::Service, StoreError};
 use flotilla_state_machines::{
     machines::{
         agent_session::{
-            AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld, Receive, StartedBy,
+            is_outside, AgentSession, AgentSessionLabel, AgentSessionRequest, AgentSessionSpec, MemoryAgentSessionWorld, Receive,
+            SessionRequest, StartedBy,
         },
         consumer::{ConsumerKind, Receiver},
         convoy::ConvoyId,
@@ -153,6 +155,10 @@ pub struct Sessions {
     /// when the home opens, then by each create and end. Who ends sessions reads this, not the
     /// whole kind.
     live: Mutex<LiveSessions>,
+    /// How many connections each session flotilla did not start has open now (#5323), by name: it
+    /// is attached while it has one. Held across each lookup, attach, detach and end of such a
+    /// session, so a conversation coming back finds its session or makes one, never two.
+    connections: Mutex<BTreeMap<String, usize>>,
     observed: tokio::sync::broadcast::Sender<SessionObserved>,
 }
 
@@ -200,6 +206,7 @@ impl Sessions {
         Ok(Self {
             home,
             live: Mutex::new(LiveSessions { names: names.collect(), created: 0 }),
+            connections: Mutex::default(),
             observed: tokio::sync::broadcast::channel(256).0,
         })
     }
@@ -222,8 +229,8 @@ impl Sessions {
     }
 
     /// Creates the session's record from `request`, Live and detached, unless it exists.
-    pub fn ensure(&self, name: &str, request: AgentSessionRequest, now: Timestamp) -> Result<bool, String> {
-        match self.home.create(name, request, &MemoryAgentSessionWorld::default(), now) {
+    pub fn ensure(&self, name: &str, request: impl Into<SessionRequest>, now: Timestamp) -> Result<bool, String> {
+        match self.home.create(name, request.into(), &MemoryAgentSessionWorld::default(), now) {
             Ok(_) => {}
             // It exists: created before this create read it, or by another writer after.
             Err(flotilla_state_machines::WriteError::Exists(_)) => return Ok(false),
@@ -494,12 +501,15 @@ impl Sessions {
 
     /// What session `name` records when it starts something (#4959): its harness thread and its
     /// address. None until the session is identified (no thread to name), and for a session an
-    /// older build created (no convoy or role to address it by).
+    /// older build created (nothing to address it by).
     pub fn as_starter(&self, name: &str) -> Result<Option<StartedBy>, String> {
         let Some(session) = self.get(name)? else { return Ok(None) };
-        let (Some(convoy), Some(role)) = (&session.spec().convoy, &session.spec().role) else { return Ok(None) };
         let Some((harness, thread)) = session.state().identity() else { return Ok(None) };
-        let Some(address) = session_address(&convoy.home, &convoy.name, role, name) else { return Ok(None) };
+        let address = match (&session.spec().convoy, &session.spec().role) {
+            (Some(convoy), Some(role)) => session_address(&convoy.home, &convoy.name, role, name),
+            _ => outside_address(self.home.log().home(), name),
+        };
+        let Some(address) = address else { return Ok(None) };
         Ok(Some(StartedBy { harness: harness.into(), thread: thread.into(), call: None, session: address }))
     }
 
@@ -566,8 +576,9 @@ pub fn session_request(vessels: &dyn VesselRecords, vessel: Option<&str>, role: 
 
 /// Registers the session and message subject tables. An `agent_session` row (#4438) is addressed
 /// as its role's session in its convoy,
-/// `host:<convoy home>/convoy:<convoy>/role:<role>/session:<name>`; a session an earlier build
-/// created names no convoy and has no address. A `message` row (#5002) is addressed by its own
+/// `host:<convoy home>/convoy:<convoy>/role:<role>/session:<name>`, or, one flotilla did not start,
+/// `host:<its home>/session:<name>` ([`outside_address`]); a session an earlier build created names
+/// no convoy and has no address. A `message` row (#5002) is addressed by its own
 /// name, the message's address under the inbox that receives it, so the message verbs take a
 /// message as their subject.
 pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
@@ -576,7 +587,11 @@ pub fn register_subjects(registry: &mut VerbRegistry) -> Result<(), Duplicate> {
         table: "agent_session",
         address: |row| {
             let text = |field: &str| row[field].as_str().filter(|text| !text.is_empty());
-            session_address(text("convoy.home")?, text("convoy")?, text("role")?, text("resource.name")?)
+            let name = text("resource.name")?;
+            match text("convoy") {
+                Some(convoy) => session_address(text("convoy.home")?, convoy, text("role")?, name),
+                None => outside_address(text("resource.home")?, name),
+            }
         },
         described: &[],
         parent: None,
@@ -597,6 +612,14 @@ pub fn session_address(home: &str, convoy: &str, role: &str, name: &str) -> Opti
         .and_then(|convoy| convoy.child(AddressKind::Role, role))
         .and_then(|role| role.child(AddressKind::Session, name))
         .ok()
+}
+
+/// The address of session `name` at `home` when it is one flotilla did not start (#5323), which
+/// acts for no role: `host:<home>/session:<name>`. It is that session's inbox too. None for a
+/// session an earlier build created with no convoy.
+pub fn outside_address(home: &str, name: &str) -> Option<Address> {
+    let host = Address::root(AddressKind::Host, home).ok().filter(|_| is_outside(name))?;
+    host.child(AddressKind::Session, name).ok()
 }
 
 /// The inbox's consumer port for one session: `Receive` on its own record.
@@ -809,12 +832,14 @@ impl ConsumerPort for ServiceReceipts {
     }
 }
 
-/// Who acknowledges or answers a message (#5002): the person consumer, or a crew session by its
-/// launch's name, which takes it with the AgentSession that launch declares.
+/// Who acknowledges or answers a message (#5002): the person consumer, a crew session by its
+/// launch's name, which takes it with the AgentSession that launch declares, or a session flotilla
+/// did not start by its address, which is its inbox (#5323).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Taker {
     Person,
     Crew { session: String },
+    Outside { session: Address },
 }
 
 /// Why a held launch's AgentSession is not registered as a consumer
@@ -851,6 +876,9 @@ pub struct MessagePrimitives {
     /// Where the inbox sends its dead letters, from the fleet roles each sweep learns.
     dead_letters: Arc<DeadLetters>,
     consumers: Mutex<BTreeSet<Receiver>>,
+    /// Taken to open or close a connection of a session flotilla did not start, so its inbox is
+    /// bound exactly while it has one ([`outside`]).
+    connecting: tokio::sync::Mutex<()>,
     receipts: StoreLog,
     charter_pass: Arc<tokio::sync::Mutex<()>>,
     bindings: Arc<dyn ports::RoleBindings>,
@@ -942,6 +970,7 @@ impl MessagePrimitives {
             world,
             dead_letters,
             consumers: Mutex::new(BTreeSet::new()),
+            connecting: tokio::sync::Mutex::default(),
             receipts,
             charter_pass: Arc::default(),
             bindings: Arc::new(ports::RoleRouting { keyed: Arc::clone(&keyed) }),
@@ -1232,15 +1261,21 @@ impl MessagePrimitives {
         let name = session.to_owned();
         // A SQLite write: off the async workers.
         tokio::task::spawn_blocking(carry(move || sessions.ensure(&name, request, now))).await.map_err(|error| error.to_string())??;
+        self.register_receipts(session, &consumer).await?;
+        Ok(consumer)
+    }
+
+    /// Has the inbox write the receipts of `consumer`, session `session`, on that session's record.
+    async fn register_receipts(&self, session: &str, consumer: &Receiver) -> Result<(), String> {
         if self.consumers.lock().expect("consumers").insert(consumer.clone()) {
             let port =
                 SessionReceipts { sessions: Arc::clone(&self.sessions), name: session.to_owned(), scope: self.receipts.receipt_scope() };
             if let Err(error) = self.inbox.register_async(consumer.clone(), port).await {
-                self.consumers.lock().expect("consumers").remove(&consumer);
+                self.consumers.lock().expect("consumers").remove(consumer);
                 return Err(error.to_string());
             }
         }
-        Ok(consumer)
+        Ok(())
     }
 
     /// The person consumer's identity at this home (#3938).
@@ -1594,6 +1629,14 @@ impl MessagePrimitives {
                         || (receiver.kind == ConsumerKind::AgentSession && own.is_some() && seat(receiver.id.as_str()) == own)
                 };
                 self.take(&id, &home, message.as_str(), &consumer, of_seat).await
+            }
+            Taker::Outside { session } => {
+                if *session != inbox || !self.sessions.connected(session.name()) {
+                    return Err(format!("message `{message}` is not addressed to a session connected here"));
+                }
+                let (id, home) = located?;
+                let consumer = self.consumer(session.name());
+                self.take(&id, &home, message.as_str(), &consumer, |receiver| receiver == &consumer).await
             }
         }
     }
