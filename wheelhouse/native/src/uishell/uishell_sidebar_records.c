@@ -151,12 +151,11 @@ uishell_sidebar_record_note(UIShell_SidebarState *state, String8 name, U64 gener
 
 // The poll that saves runs again when the records are due, without a frame:
 // nothing drawn changes as they are written, so a window waiting for them
-// stays idle (#5104). A poll already due sooner stands, and asks again.
+// stays idle (#5104).
 internal void
 uishell_sidebar_records_poll_when_due(UIShell_SidebarState *state, U64 now)
 {
-  U64 due_us = now_time_us() + (state->records_due-now)*1000;
-  if(rd_state->idle_poll_due_us == 0 || due_us < rd_state->idle_poll_due_us) { rd_request_idle_poll_at(due_us); }
+  rd_request_idle_poll_at(now_time_us() + (state->records_due-now)*1000);
 }
 
 // Writes the records whose generation moved since they were written, and

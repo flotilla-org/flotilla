@@ -11316,7 +11316,8 @@ rd_request_frame_at(U64 at_us)
 internal void
 rd_request_idle_poll_at(U64 at_us)
 {
-  rd_state->idle_poll_due_us = Max(at_us, 1);
+  at_us = Max(at_us, 1);
+  if(rd_state->idle_poll_due_us == 0 || at_us < rd_state->idle_poll_due_us) { rd_state->idle_poll_due_us = at_us; }
 }
 
 ////////////////////////////////
