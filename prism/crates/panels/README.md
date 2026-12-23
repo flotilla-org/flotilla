@@ -9,7 +9,7 @@ Can an author supply a new arrangement of controls without shipping another rend
 | World | Mesh storage, contact footprints, material encoding, light and camera | Change GPU packing without updating a document |
 | Host | Clock, observations, permissions, meaning of an input, camera policy | Bind the same strip to a group or a physical level |
 
-The default crate reads and serializes a layout with Serde. It needs no GPU. Feature `render` adds the geometry builder. Feature `study` embeds [one layout](src/study.json) and a convenience binding for six levels and fifteen pads. Neither host needs the other's app, drivers, assets or domain vocabulary. Wheelhouse opts in with `wheelhouse-ffi/control-study` and `WH_CONTROL_STUDY=1` in 3D Scatter. Orbit uses its own trial adapter.
+The default crate reads and serializes layouts with Serde. The study module maps six levels and fifteen pads. Feature `render` adds the geometry builder. Feature `study` adds the helper that embeds [one layout](src/study.json) and appends it to a mesh.
 
 ## What can be replaced now?
 
@@ -17,7 +17,7 @@ Parse with `Layout::parse` outside the draw loop. Share the immutable layout wit
 
 On the producer tick, `Binding::sample` reads independent optional position and light values. The resulting `Frame` retains its layout without borrowing the device. Missing and non-finite observations stay unknown until extraction. The renderer parks them at zero. A frame can serve more than one view via `Frame::append`. The origin is the centre of the top face and positive Z increases the strip value.
 
-The study deliberately couples movement and light with `Reading::linked` for compatibility. It still samples and appends in one call. The host adapters currently collapse some missing input to zero upstream. No physical key press can be inferred from a lit key.
+Use `Reading::linked` when a source intentionally couples movement and light. A lit key alone cannot establish a physical press.
 
 ## Another appearance from the same observation
 
@@ -44,12 +44,6 @@ cargo test --locked -p prism-panels change_appearance_and_source
 cargo test --locked -p prism-panels --features render change_appearance_and_source
 ```
 
-## Architectural review after replacement
-
-The Overview test `replace_one_panel_while_an_observer_holds_the_old_layout` uses Prism Core's existing `Instances::replace`. The host name survives replacement. The old local handle expires. Another occurrence keeps its bindings. A held CPU frame reproduces the original geometry after replacement. Rejecting an incompatible binding leaves the old occurrence usable. A light-only update changes the appearance with identical vertex positions and indices.
-
-The test covers CPU extraction. It does not exercise GPU resource retirement, file watching, remote replacement or input capture during replacement. Production picking must use the displayed generation. Keep the instance store and source clock with the host. Do not add a panel-specific instance registry.
-
 ## Retained material updates
 
 A producer can publish one captured frame to several observers. For a
@@ -63,42 +57,11 @@ For a static or short-lived object, use `Frame::append`. For repeated observatio
 
 After submitting the preceding frame, call `Renderer::update`. Report `SceneUpdate::Fixed(&ranges)` only when topology, placement, bounds, lights and pass inputs stay fixed. Supply every changed vertex range, or an empty slice for a material-only edit. The renderer checks the batch before writing, falls back to full preparation on incompatibility and uploads the changed span of material rows. Two separated changes can include intermediate rows. Use `SceneUpdate::Rebuild` for any structural change. Counts alone cannot detect a reordered index buffer.
 
-Wheelhouse `WH_CONTROL_STUDY=1` keeps the linked pose and light reference. `WH_CONTROL_STUDY=lights` keeps keys raised and conveys workspace status through illumination. The strips still move. A status change that changes beacon bounds or key position may require full preparation. Orbit still uses direct extraction. Neither host watches files.
-
 `study::Prepared::parse` accepts a host-supplied document without the rendering feature. `Prepared::bind` supports renamed controls via an explicit mapping. Removed ports are allowed. Reject unknown names, duplicates and incompatible types before replacing the previous binding. The host is responsible for revision identity and timing.
-
-The ignored Metal test `panel_lamp_upload` checks one key, one alternate camera, an unchanged held output and a repeated update. The initial dynamic mesh upload was 227,448 bytes. The lamp edit queued one 192-byte material row and zero dynamic geometry bytes. The 512×256 sRGB image matched a full direct rebuild exactly on the trial Mac. A malformed second range costs the same dynamic mesh traffic as one rebuild. The test also submits a single key followed by the full deck on one renderer, drops the renderer and compares both images with sequential references. There is no CPU readback or poll between submissions. This checks resource lifetime without assuming concurrent GPU execution. It does not measure app throughput or exercise a runtime loader.
-
-## Changing one component at a time
-
-Wheelhouse's offscreen Metal test now queues six outputs without reading
-back between changes. It starts with a strip and a key, recolours both,
-inverts the key light, moves the strip, switches camera and advances the
-input under the new rule. After dropping the retained meshes it compares
-each output with a fresh direct draw. All six matched exactly on the M4.
-The tint edit uploaded 384 material bytes, the feedback edit 192. Neither
-uploaded geometry. Both edits and an idle refresh allocated zero times on
-the measured thread once the projections were prepared. Moving the strip
-required rebuilding the panel. The separate full Scatter test recorded
-zero allocations idle and 15 when a status changed.
-
-This checks submitted image lifetime. It does not guarantee concurrent GPU
-execution or independent residency of two versions of a mesh.
-
-## Next boundary
-
-Move the remaining patch-versus-rebuild decision from Overview to the retained scene. Exercise a topology swap while a previous GPU submission is still in flight and verify picking with a delayed observer. Keep the simple path for transient scenes.
 
 ## Document limits
 
 Version 1 accepts one 360×216 plate, an optional divider and 1–64 strips or keys. Documents are bounded to 16 KiB. Unknown fields, unsupported parts, invalid positions and duplicate IDs fail before drawing. The parser doesn't check part collisions. A local editor can round-trip a document. The study loads a built-in instance once. It has no remote loader or persistent editing UI.
-
-## A delivery boundary to test next
-
-1. Give an occurrence a stable ID independent of the revision of its layout. Address parts within that occurrence. Identify content by revision, with optional references to shared geometry, materials and fonts. Cache shared dependencies once. A document must declare the vocabulary it needs.
-2. Separate observed facts, a proposed device description, a behaviour definition and a host binding. An agent can propose new documents from observations with source, confidence and examples. Preserve uncertainty. Replaying examples should identify contradictions before adoption. A proposal carries no authority to read a device or send actions.
-3. Resolve a candidate outside the frame loop. Validate IDs, units, bounds, byte and geometry budgets and capabilities. Bind by name once. Stage resources and switch at a frame boundary. Retain the last good revision on failure and release old resources after the last observer. Preserve state only across explicitly compatible ports. Record the revision and adoption tick for replay.
-4. Prove a local file swap first. Try replacing a layout while two instances share its parts, removing a control during a gesture, reordering IDs, delaying a resource, and rejecting an unsupported behaviour. Check old frames, picking, state and memory. Then consider transport and execution placement. A script, WASM module or service can implement a behaviour later. Geometry does not require executable code.
 
 ## Limits to keep visible
 
@@ -111,16 +74,11 @@ cargo tree --locked -p prism-panels -e normal
 cargo test --locked -p prism-panels
 cargo test --locked -p prism-panels --features study
 cargo test --locked -p prism-world --features performance --lib dense_reference_matches_resident_table_after_edits -- --ignored
-cargo test --locked -p prism-overview --features control-study,world-pages --lib replace_one_panel
-cargo test --locked -p prism-overview --features control-study,world-pages --lib panel_lamp_upload -- --ignored --nocapture
-WH_CONTROL_STUDY=lights cargo test --locked -p prism-overview --features control-study,world-pages --lib control_study_refresh_matches_a_fresh_scatter -- --ignored --nocapture
 ```
 
 ## One extraction, multiple observers
 
 An owner can keep `Instances<Binding<K>>` and project its readings into a spare `Instances<Frame>` with `project_from`. Publish that buffer only when complete. Lend it to every observer of the tick. Keep the displayed buffer alive until its observers finish. A pick resolves to an ID in the displayed buffer. Check that ID against the current owner before dispatch. Looking up a name again can quietly redirect an old press to a new device.
-
-The replacement test above covers this handoff with two slots. Projecting a prepared substitution into the warmed buffer and then projecting a steady update each allocated zero times. Parsing, binding, different cardinality and growing names can allocate. The Metal fixture submits two revisions through two lenses each. Four images matched separate sequential renders. Total dynamic geometry was 55,104 bytes and material writes were 576 bytes. The second lens added zero to both counters. Each revision still rebuilt the combined mesh. Per-occurrence GPU residency and live input transfer are separate work.
 
 ## Following a control
 
