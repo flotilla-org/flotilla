@@ -302,7 +302,10 @@ async fn a_crew_with_no_repository_starts_on_an_image_with_no_workspace() {
         standing.declare(Vec::new(), choice).await;
         let convoy = standing.active_convoy().await;
         let session = standing.crew_started(&convoy).await;
-        assert_ne!(text(&session, "cwd"), "/", "{kind} {choice}: the vessel's root is not the crew's");
+        // Only a terminal's session is read with the directory it started in.
+        if choice == TERMINAL {
+            assert!(!["", "/"].contains(&text(&session, "cwd")), "{kind}: the crew started in a directory of its own");
+        }
         let role = standing.role(|row| row.convoy_ref.as_deref() == Some(convoy.as_str())).await;
         assert_eq!((role.strikes, role.last_failure), (0, None), "{kind} {choice}: it started at the first launch");
     }
