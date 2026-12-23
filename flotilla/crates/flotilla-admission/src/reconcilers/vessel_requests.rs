@@ -15,7 +15,8 @@
 //! home ([`WorkLaunches`]). A launch serving an earlier crew launch than the convoy's relaunches
 //! call for is released here, live or not wanted, and the work's next launch requested once it
 //! has ended; a failed launch serving the current crew launch waits for the standing role to
-//! relaunch it.
+//! relaunch it. A standing work whose crew has finished needs a vessel as any other of its
+//! convoy's does: the role keeps running, and a roll launches its crew again (#5283).
 //!
 //! A pass reads only the convoys it is given, each by its key. The daemon runs passes on the
 //! engine's controller runner: for the convoys a change of a convoy, of a launch at any home, or
@@ -95,7 +96,7 @@ pub struct ConvoyWorksRead {
     /// The name of each work its admission froze, needing a vessel now or not.
     pub works: Vec<String>,
     /// The works that run on a vessel now: none once it has ended. A standing convoy's failed work
-    /// is among them: it waits on its relaunch.
+    /// is among them, waiting on its relaunch, and so is its finished work.
     pub needing: Vec<WorkNeedingVessel>,
     /// A standing convoy's relaunches by work; `None` for a finite convoy.
     pub relaunches: Relaunches,

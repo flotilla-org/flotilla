@@ -23,14 +23,13 @@ use crate::{
     lines, logged,
     message_delivery::operator_message,
     session_logs::shipped_log,
-    standing_rolls::{Standing, FEEDER},
+    standing_rolls::{Standing, FEEDER, TERMINAL},
 };
 
 /// Longer than any wait here.
 const RESYNC: Duration = Duration::from_secs(24 * 3600);
 /// The kind `new` declares for its own host.
 const ON_NEW: &str = "on-new";
-const TERMINAL: &str = "coding=dummy";
 
 /// How the fleet's object store serves one host.
 #[derive(Clone, Copy, Debug)]
@@ -195,6 +194,12 @@ impl Move {
         (text(&session, "resource.name").to_owned(), text(&session, "thread_id").to_owned())
     }
 
+    /// The environment crew launch `launch` runs in at `daemon`.
+    async fn environment(&self, daemon: &TestDaemon, launch: &str) -> String {
+        let crew = daemon.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == launch);
+        format!("env-{}", text(&crew.expect("the crew's session"), "vessel").replace([':', '/', '#'], "-"))
+    }
+
     /// Sends the crew message `name`, as its operator at `old`.
     async fn send(&self, name: &str) {
         self.send_to(&self.convoy, name).await;
@@ -244,6 +249,24 @@ async fn a_crew_moved_to_another_host_launches_there_by_itself() {
         assert!(rolled.elapsed() < Duration::from_secs(60), "no wait ran out: {:?}", rolled.elapsed());
         shipped_log(to, "dummy", &thread, |generation| generation.launch == next).await;
     }
+}
+
+// Behaviour (#5283): a standing role whose crew has finished launches on the host it is rolled onto,
+// and that launch receives its messages. Its role keeps running: a launch lost with its
+// environment is replaced, though its crew owes nothing.
+#[tokio::test(start_paused = true)]
+async fn a_finished_crew_moved_to_another_host_launches_there_and_is_kept_running() {
+    let mut role = Move::ready(TERMINAL, "").await;
+    role.old.finished(&role.convoy).await;
+    role.roll().await;
+    let (second, _) = role.launched(&role.new).await;
+    role.send("after-the-move").await;
+    assert_eq!(role.received("after-the-move").await, second);
+    role.old.finished(&role.convoy).await;
+
+    let environment = role.environment(&role.new, &second).await;
+    assert!(role.new.vendor().vanish(&environment), "{environment} was there");
+    role.launched_after(&role.new, &second).await;
 }
 
 // Behaviour: the new host starts the crew only from a log its last launch has closed, however long
@@ -341,8 +364,7 @@ async fn a_session_whose_environment_is_gone_holds_up_no_other_sessions_messages
     let stopped = |row: &Row| text(row, "convoy") == healthy && text(row, "activity_cause") == "Stop";
     let reachable = old.wait_row("the healthy crew's turn stopped", "agent_session", "", stopped).await;
     let (dead, _) = role.launched(old).await;
-    let crew = old.rows("agent_session", "").await.into_iter().find(|row| text(row, "resource.name") == dead);
-    let environment = format!("env-{}", text(&crew.expect("the crew's session"), "vessel").replace([':', '/', '#'], "-"));
+    let environment = role.environment(old, &dead).await;
     assert!(old.vendor().vanish(&environment), "{environment} was there");
     role.send("to-the-dead").await;
     role.send_to(&healthy, "to-the-healthy").await;
