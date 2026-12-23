@@ -67,7 +67,9 @@ threat model. No process-global umask is changed. Socket permissions are applied
 before requests are served, protected during bind/chmod by the private parent.
 `UnixServer::bind` holds an exclusive `flock` on `<path>.lock` (0600, beside the
 socket) until the server is dropped or its process exits; a second bind of the
-same path fails with `AddrInUse` while it is held. Under that lock, only
+same path fails with `AddrInUse` while it is held. Dropping the server releases
+the lock even while a child process being started still has a copy of its
+descriptor. Under that lock, only
 connection-refused socket files are reclaimed; live sockets, ordinary files,
 symlinks and other connection errors are preserved. The lock file is never
 removed, so an empty `<path>.lock` remains after shutdown. The name is reserved

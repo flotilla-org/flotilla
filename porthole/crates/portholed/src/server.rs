@@ -123,13 +123,6 @@ impl IntoControlEndpoint for Endpoint {
     }
 }
 
-pub async fn serve(adapter: Arc<dyn Adapter>, endpoint: impl IntoControlEndpoint) -> std::io::Result<()> {
-    let agent_store = AgentPolicyStore::open_default()
-        .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
-    serve_with_agent_policy(adapter, endpoint, agent_store, EventBus::new()).await
-}
-
 pub async fn serve_with_agent_policy(
     adapter: Arc<dyn Adapter>,
     endpoint: impl IntoControlEndpoint,

@@ -8,7 +8,7 @@ use porthole_core::agent_policy::{
     ActionClass, AgentId, Constraint, Denial, DenialId, DurationSpec, Grant, GrantId, PermissionRequestId, PolicySnapshot, TargetSelector,
 };
 use porthole_protocol::agent_permissions::{AgentIdentityMetadata, PermissionRequestContext};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
@@ -189,7 +189,10 @@ impl AgentPolicyStore {
             fs::create_dir_all(parent)?;
             set_owner_only_dir_permissions(parent)?;
         }
-        let conn = Connection::open(path)?;
+        let mut conn = Connection::open(path)?;
+        // Another process may be writing. SQLite waits for it at the start of a transaction, but
+        // refuses at once when one that has already read asks to write.
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
         set_owner_only_file_permissions(path)?;
         init_schema(&conn)?;
         Ok(Self {
@@ -1379,6 +1382,57 @@ mod tests {
             )
             .await
             .unwrap()
+    }
+
+    /// Another process's write to the policy database, open until the store under test waits for it.
+    static OTHER_WRITE: Mutex<Option<Connection>> = Mutex::new(None);
+
+    /// Stands in for the other process finishing its write while SQLite waits.
+    fn finish_other_write(_waits: i32) -> bool {
+        let other = OTHER_WRITE.lock().unwrap().take();
+        other.is_some_and(|other| other.execute_batch("COMMIT").is_ok())
+    }
+
+    // A decision that meets another process's write waits for its turn (flotilla-org/flotilla#5236).
+    // The other process finishes only once SQLite waits for it.
+    #[tokio::test]
+    async fn decisions_wait_for_another_process_to_finish_writing() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("policy.sqlite");
+        let store = AgentPolicyStore::open_at_path(&path).await.unwrap();
+        store
+            .with_conn(|conn| Ok(conn.busy_handler(Some(finish_other_write))?))
+            .await
+            .unwrap();
+        let other_process_writes = || {
+            let other = Connection::open(&path).unwrap();
+            other
+                .execute_batch("BEGIN IMMEDIATE; UPDATE agent_identities SET display_name = 'other'")
+                .unwrap();
+            *OTHER_WRITE.lock().unwrap() = Some(other);
+        };
+
+        let request = pending_request(&store).await;
+        other_process_writes();
+        let grant = store
+            .approve_request(&request.request_id, DurationSpec::Once, Vec::new(), NOW + 2)
+            .await
+            .expect("approve");
+
+        other_process_writes();
+        assert!(store.try_consume_once_grant(&grant.grant_id, NOW + 3).await.expect("consume"));
+
+        let request = pending_request(&store).await;
+        other_process_writes();
+        store.deny_request(&request.request_id, false, None, NOW + 4).await.expect("deny");
+
+        let request = pending_request(&store).await;
+        other_process_writes();
+        let (_, changed) = store
+            .invalidate_request(&request.request_id, "gone", NOW + 5)
+            .await
+            .expect("invalidate");
+        assert!(changed);
     }
 
     #[tokio::test]

@@ -4732,12 +4732,23 @@ fn create_with_record_flag_activates_recording() {
     service.kill("gamma").expect("kill session");
 }
 
+// A session that is gone is reported the same way whoever notices: here, once its directory is
+// gone, or its daemon, while the directory is still there because the session ended after we
+// looked or left a recording (flotilla-org/flotilla#5134).
 #[test]
-fn inspect_missing_session_is_an_error() {
+fn a_session_its_daemon_no_longer_hosts_is_missing() {
+    let _lock = env_lock().lock().unwrap_or_else(|e| e.into_inner());
     let temp = tempfile::tempdir().expect("tempdir");
     let service = service_for(temp.path());
-    let err = service.inspect("missing").expect_err("missing session should error");
-    assert!(err.contains("missing"));
+    assert_eq!(service.inspect("ended").unwrap_err(), "missing session ended");
+
+    service.create(Some("other".into()), Some(VtEngineKind::Passthrough), None, Some("sleep 30".into()), false).expect("start the daemon");
+    let layout = RuntimeLayout::new(temp.path().to_path_buf()).resolved().expect("the daemon's layout");
+    std::fs::create_dir(layout.session_dir("ended")).expect("the ended session's directory");
+    assert_eq!(service.inspect("ended").unwrap_err(), "missing session ended");
+    assert_eq!(service.capture("ended").unwrap_err(), "missing session ended");
+    assert_eq!(service.detach("ended").unwrap_err(), "missing session ended");
+    service.kill("other").expect("kill session");
 }
 
 #[test]
