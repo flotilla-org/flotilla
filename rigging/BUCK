@@ -2230,11 +2230,73 @@ rust_test(
     visibility = ["PUBLIC"],
 )
 
+rust_test(
+    name = "rigging-process-test-running",
+    srcs = glob(["crates/rigging-process/**"], exclude = ["crates/rigging-process/target/**", "crates/rigging-process/**/node_modules/**"]),
+    crate = "running",
+    crate_root = "crates/rigging-process/tests/running.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "running",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-process.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-process",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//third-party:async-trait",
+        "//third-party:hegeltest",
+        "//third-party:tempfile",
+        "//third-party:tokio",
+        "//third-party:tracing",
+        "//third-party:uuid",
+        ":rigging-process",
+    ] + select({
+        "prelude//os:macos": [
+            "//third-party:libc",
+        ],
+        "prelude//os:windows": [
+            "//third-party:sysinfo",
+            "//third-party:windows-sys",
+        ],
+        "DEFAULT": [
+            "//third-party:libc",
+        ],
+    }),
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-process",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
 rustfmt_check(
     name = "rigging-process-rustfmt",
     srcs = glob(["crates/rigging-process/**"], exclude = ["crates/rigging-process/target/**", "crates/rigging-process/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/rigging-process/src/lib.rs"],
+        "2024": ["crates/rigging-process/src/lib.rs", "crates/rigging-process/tests/running.rs"],
     },
     config = "rustfmt.toml",
 )
