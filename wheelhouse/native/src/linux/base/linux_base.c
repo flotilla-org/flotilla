@@ -1472,6 +1472,14 @@ lnx_signal_handler(int sig, siginfo_t *info, void *arg)
   _exit(1);
 }
 
+// Does nothing: installing it makes writing to a closed connection fail with
+// EPIPE rather than end the process. SIG_IGN would too, but children inherit
+// that, while exec gives them back the default in place of a handler.
+internal void
+lnx_sigpipe_handler(int sig)
+{
+}
+
 int
 main(int argc, char **argv)
 {
@@ -1486,6 +1494,11 @@ main(int argc, char **argv)
     sigaction(SIGBUS, &handler, NULL);
     sigaction(SIGSEGV, &handler, NULL);
     sigaction(SIGQUIT, &handler, NULL);
+  }
+  {
+    struct sigaction handler = { .sa_handler = lnx_sigpipe_handler, .sa_flags = SA_RESTART, };
+    sigemptyset(&handler.sa_mask);
+    sigaction(SIGPIPE, &handler, NULL);
   }
   
   //- rjf: set up OS layer
