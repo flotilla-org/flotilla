@@ -248,7 +248,8 @@ struct Home<'a> {
     stores: &'a Stores,
     /// The crew's newest earlier launch ran in this environment, and left its home here.
     in_place: bool,
-    /// The crew's last launch was seen to end; one that was not is already warned of.
+    /// The crew's last launch was seen to end; one that was not is already warned of, and waited
+    /// for no longer.
     ended: bool,
 }
 
@@ -273,8 +274,10 @@ impl Home<'_> {
                 Err(error) => info!(%launch, %error, "the home the crew last ran in cannot be looked at; it is taken as it is"),
             }
         }
-        if let (false, false, Some(logs)) = (self.in_place, self.stores.is_empty(), state.session_logs.get()) {
-            // What the crew's last launch here still ships is the end of what this one restores.
+        let restores = self.ended && !self.in_place && !self.stores.is_empty();
+        if let Some(logs) = state.session_logs.get().filter(|_| restores) {
+            // An earlier launch aboard this same vessel is not one [`predecessor_ended`] waits for:
+            // what it still ships is the end of what this one restores.
             if timeout(CLOSE_BOUND, logs.settle(&earlier.last_run_by)).await.is_err() {
                 warn!(%launch, "the crew's earlier session log did not close in time; what the store holds of it is restored");
             }
