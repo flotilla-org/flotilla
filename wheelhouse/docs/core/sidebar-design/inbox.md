@@ -1,10 +1,10 @@
 # The inbox
 
 What is waiting on someone is flotilla's `inbox` table
-(`flotilla/docs/tables.md`). Wheelhouse shows it and works nothing out about
-it: which rows wait, how many there are, what each is about and what can be
-done with it all come from the table and the verbs catalogue. No message kind
-and no verb's name is in Wheelhouse.
+(`flotilla/docs/tables.md`). Wheelhouse shows it in two places and works
+nothing out about it: which rows wait, how many there are, what each is about
+and what can be done with it all come from the table and the verbs
+catalogue. No message kind and no verb's name is in Wheelhouse.
 
 ## The workspace
 
@@ -41,3 +41,17 @@ The buttons and forms are built from the catalogue
 
 Whether a verb can be run on what a row is about is for the server to say;
 its refusal is shown beside the buttons, and what was typed is kept.
+
+## The summary
+
+At the head of the sidebar: **Inbox**, how many wait, and the first of them,
+each as its `brief` field: a stopped crew by its name. There is no number
+when nothing waits. Choosing one opens the workspace at that item.
+
+Its lower edge drags to list more or fewer, down to the one line, and
+**Resize Inbox Summary** steps through none, a few and more from the
+keyboard. The size is the window's (`inbox_lines`). In a short sidebar it
+lists fewer, so that the sections keep the greater part.
+
+The lines and the count are read again only when the table changed
+(`wheelhouse-tables/src/summary.rs`).

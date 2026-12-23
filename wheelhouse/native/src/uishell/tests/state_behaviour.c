@@ -1073,7 +1073,7 @@ state_follow_phase(CmdLine *cmdline, UI_Theme *theme)
 }
 
 // --state_phase:inbox has a subscription whose daemon says what waits on the
-// person reading: the workspace over it.
+// person reading: the sidebar's summary of it, and the workspace it opens.
 
 internal U64
 state_workspace_count(CFG_Node *window)
@@ -1100,10 +1100,28 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   StateCheck(s != 0 && s->tables != 0);
   rd_state->headless_views = 0;
 
+  // The summary counts what waits on the person, newest first, and no one
+  // else's or what is over.
+  WheelhouseTableLine lines[UISHELL_INBOX_SUMMARY_MAX] = {0};
+  U64 total = 0, count = 0;
   // A table that isn't drawn takes in what came once a frame passes it by.
 #define InboxWaitFor(cond) FollowWaitFor((rd_state->frame_index += 1, (cond)))
+#define StateSummary(most) (total = 0, count = wheelhouse_table_lines(uishell_inbox_summary_table(s), lines, (most), &total))
+  InboxWaitFor((StateSummary(2), count == 2));
+  StateCheck(total == 3);
+  StateCheck(str8_match(uishell_sidebar_string(lines[0].text), str8_lit("Which rope?"), 0));
+  StateCheck(str8_match(uishell_sidebar_string(lines[1].address), str8_lit("message:crew"), 0));
 
-  // It opens at the item asked for, what that says beside the list.
+  // It is as many lines as it was made, one at least, and the command steps
+  // through the sizes.
+  U64 sizes[] = {UISHELL_INBOX_SUMMARY_FEW, UISHELL_INBOX_SUMMARY_MORE, 0, UISHELL_INBOX_SUMMARY_FEW};
+  for EachElement(i, sizes)
+  {
+    StateCheck(uishell_inbox_summary_lines(window) == sizes[i]);
+    if(i + 1 < ArrayCount(sizes)) { uishell_cmd("resize_inbox_summary", .window = window->id); state_pump(); }
+  }
+
+  // Choosing one opens the inbox at it, what it says beside the list.
   U64 workspaces = state_workspace_count(window);
   uishell_inbox_open(window, str8_zero(), str8_zero(), str8_lit("message:crew"));
   state_window_frame(ws);
@@ -1119,7 +1137,7 @@ state_inbox_phase(CmdLine *cmdline, UI_Theme *theme)
   String8 key = push_str8_copy(scratch.arena, uishell_store_setting(rd_cfg_from_view(follower), str8_lit("slot")));
   InboxWaitFor(state_shows(workspace, key, "The rest of crew"));
 
-  // Another is shown in the same workspace.
+  // Another from the summary is shown in the same workspace.
   uishell_inbox_open(window, str8_zero(), str8_zero(), str8_lit("message:paint"));
   InboxWaitFor(state_shows(workspace, key, "The rest of paint"));
   StateCheck(state_workspace_count(window) == workspaces + 1 && state_tab_count(workspace) == 2);

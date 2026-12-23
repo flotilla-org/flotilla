@@ -271,6 +271,46 @@ pub unsafe extern "C" fn wheelhouse_table_act_run(
     ran.is_some() as u32
 }
 
+/// A row as one line, for a summary.
+#[repr(C)]
+pub struct WheelhouseTableLine {
+    /// Its subject's address.
+    pub address: Text,
+    pub text: Text,
+}
+
+/// The table's first most rows into lines, one each, and how many rows it has in
+/// all. Returns how many lines it wrote, valid until the next call on table. Read each
+/// frame it is shown: an idle one allocates nothing.
+#[no_mangle]
+pub unsafe extern "C" fn wheelhouse_table_lines(
+    table: *mut WheelhouseTable,
+    lines: *mut WheelhouseTableLine,
+    most: usize,
+    total: *mut u64,
+) -> usize {
+    // SAFETY: the caller's contract.
+    let (Some((t, _)), false) = (unsafe { table_and_grid(table) }, total.is_null()) else {
+        return 0;
+    };
+    // SAFETY: the caller's contract.
+    unsafe { total.write(t.table.total()) };
+    let read = if lines.is_null() { &[] } else { t.table.lines(most) };
+    for (at, line) in read.iter().enumerate() {
+        let line = WheelhouseTableLine { address: Text::borrowed(&line.address), text: Text::borrowed(&line.text) };
+        // SAFETY: lines has room for most.
+        unsafe { lines.add(at).write(line) };
+    }
+    read.len()
+}
+
+/// The table link of what waits on whoever is reading. Free it with
+/// wheelhouse_string_free.
+#[no_mangle]
+pub extern "C" fn wheelhouse_inbox_waiting_link() -> *mut c_char {
+    string(inbox::waiting())
+}
+
 /// 1 when an entity has an inbox: messages can be sent to it.
 #[no_mangle]
 pub unsafe extern "C" fn wheelhouse_has_inbox(kind: Text, id: Text) -> u32 {

@@ -116,13 +116,14 @@ fn a_busy_frames_cost_does_not_grow() {
     assert!(last.iter().max() <= first.iter().max(), "a busy frame's cost grew: {busy:?}");
 }
 
-/// What a list's page and the buttons under its item read each frame.
+/// What a list's page, the buttons under its item and a summary of it read
+/// each frame.
 fn list_frame(host: &mut Host) {
     frame(host);
     host.table.settling();
     host.table.poll_selection(&mut host.grid);
     host.table.tab(&host.grid);
-    let _ = host.table.acts().buttons.len();
+    let _ = (host.table.acts().buttons.len(), host.table.lines(3).len(), host.table.total());
 }
 
 #[test]

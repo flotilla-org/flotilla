@@ -220,7 +220,7 @@ shutil.rmtree(follow_dir, ignore_errors=True)
 follow_dir.mkdir()
 run_scenario(follow_dir, '--state_phase:follow')
 
-# The inbox's workspace.
+# The inbox: its summary in the sidebar, and its workspace.
 inbox_dir = BUILD / 'state_behaviour_inbox'
 shutil.rmtree(inbox_dir, ignore_errors=True)
 inbox_dir.mkdir()

@@ -16,6 +16,7 @@ mod provider;
 mod readiness;
 mod selecting;
 mod subjects;
+mod summary;
 mod watcher;
 
 pub use acts::{Act, Acting, Acts, Button, Field, FieldKind};
@@ -29,6 +30,7 @@ pub use selecting::Item;
 /// server names it.
 pub type ItemAction = wheelhouse_core::item_actions::ItemAction<String>;
 pub use subjects::{Subject, Subjects, TableId, KEY_BADGES, KEY_INBOX, KEY_PARENT, KEY_STATE, SOURCE};
+pub use summary::Line;
 
 use std::borrow::Cow;
 use std::fmt::Write;
@@ -290,6 +292,7 @@ pub struct Table {
     due: Option<Duration>,
     selecting: selecting::Selecting,
     acts: acts::Read,
+    summary: summary::Lines,
 }
 
 /// How long the status line says a copy failed.
@@ -467,6 +470,7 @@ impl Table {
             due: None,
             selecting: Default::default(),
             acts: Default::default(),
+            summary: Default::default(),
         }
     }
 

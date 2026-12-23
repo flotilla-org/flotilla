@@ -95,6 +95,7 @@ read_only global UIShell_CmdInfo uishell_app_viewer_cmd_info_table[] =
   UISHELL_CMD_IN("view", "open_conversation_thread", "Open Conversation Thread", Thread, "Opens a conversation's subagent thread as a View of its own.", "conversation,thread,subagent,rich text", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "remove_queued_prompt", "Remove Queued Prompt", Trash, "Withdraws a prompt queued behind a running agent turn before it starts: the focused one, or the newest when nothing in the View has focus.", "remove,withdraw,queue,prompt,agent,composer", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("workspace", "open_inbox", "Open Inbox", Thread, "Shows what is waiting on you, with what each is about beside it.", "inbox,messages,waiting,stopped", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
+  UISHELL_CMD_IN("workspace", "resize_inbox_summary", "Resize Inbox Summary", Thread, "Lists none, a few or more of what is waiting on you in the sidebar.", "inbox,sidebar,summary,size", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "follow_selection", "Show Selection Beside", Grid, "Opens a panel beside a table that shows whichever of its rows is selected.", "follow,selection,table,panel,beside", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   UISHELL_CMD_IN("view", "toggle_markdown_source", "Toggle Markdown Source", FileOutline, "Shows a markdown file's source, or its Rich Text again.", "markdown,source,rich text", UISHELL_CMD_FLAG_UI, UISHELL_Q_NONE),
   

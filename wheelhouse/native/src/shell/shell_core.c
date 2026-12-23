@@ -5741,6 +5741,7 @@ internal UI_BOX_CUSTOM_DRAW(rd_panel_corners_draw)
 #include "uishell/uishell_picker.c"
 #include "uishell/uishell_follow.c"
 #include "uishell/uishell_inbox.c"
+#include "uishell/uishell_inbox_summary.c"
 
 internal void
 rd_panel_area_ui(Temp scratch, Rng2F32 content_rect, Rng2F32 window_rect, RD_WindowState *ws, UIShell_WorkspaceMount *mount, B32 window_is_focused, B32 query_is_open, F32 tab_strip_inset_left, F32 tab_strip_inset_right, B32 tabs_in_title_bar)
@@ -7345,6 +7346,7 @@ uishell_control_surface_ui(Rng2F32 rect, UIShell_ControlledSplit *split)
   F32 footer_height = Min(dim_2f32(rect).y, uishell_sidebar_footer_height(ws));
   Rng2F32 panels_rect = rect;
   panels_rect.y1 -= footer_height;
+  panels_rect.y0 += uishell_inbox_summary_ui(panels_rect, split->owner_cfg);
   ws->sidebar->pin_before = 0;
   if(mount.arrangement->root != &rd_nil_arrangement_panel)
   {

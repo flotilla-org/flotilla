@@ -30,3 +30,8 @@ pub fn link(address: &str) -> String {
 pub fn has_one(kind: &str, address: &str) -> bool {
     kind == "session" && address_kind(seat(address)) == Some("role")
 }
+
+/// The link of what waits on the person reading it, for a summary of it.
+pub fn waiting() -> String {
+    format!("flotilla:/tables/inbox?namespace={NAMESPACE}&rows=list&sort=-at&reader=to&where={}", encode("state == \"waiting\""))
+}

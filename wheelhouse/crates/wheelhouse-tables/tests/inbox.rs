@@ -296,6 +296,18 @@ fn a_tab_without_the_item_shows_none() {
 }
 
 #[test]
+fn a_summary_is_a_live_count_and_the_first_lines() {
+    let fake = serve(vec![letter("a", "open", 1), letter("b", "open", 3), letter("c", "open", 2)]);
+    let mut host = open(&fake);
+    host.until("the rows", |h| h.table.total() == 3 && h.table.lines(2).len() == 2);
+    let lines: Vec<_> = host.table.lines(2).iter().map(|line| (line.address.clone(), line.text.clone())).collect();
+    assert_eq!(lines, [("letter:b".to_owned(), "b in brief".to_owned()), ("letter:c".to_owned(), "c in brief".to_owned())]);
+    fake.push(Step::Delete { table: "letters".into(), key: vec![text("b")] });
+    host.until("one fewer", |h| h.table.total() == 2);
+    assert_eq!(host.table.lines(5).len(), 2);
+}
+
+#[test]
 fn an_item_can_be_selected_by_its_address_one_after_another() {
     let fake = serve(vec![letter("a", "open", 1), letter("b", "open", 3), letter("c", "open", 2)]);
     let mut host = open(&fake);
