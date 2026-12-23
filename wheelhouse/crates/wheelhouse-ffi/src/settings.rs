@@ -66,6 +66,33 @@ pub unsafe extern "C" fn wheelhouse_settings_free(h: *mut WheelhouseSettings) {
     }
 }
 
+/// What `query` asks, read as text.
+pub(crate) unsafe fn query_from<'a>(query: &WheelhouseSettingQuery) -> Query<'a> {
+    // Bytes that aren't text are still a value, though no number.
+    let text = |text: Text| text.borrow().unwrap_or("\u{fffd}");
+    let mut levels = [None; LEVELS.len()];
+    for (n, saved) in query.saved.iter().enumerate() {
+        levels[n] = (query.levels & (1 << n) != 0).then(|| text(*saved));
+    }
+    Query {
+        name: text(query.name),
+        want: Want::Text,
+        kind: text(query.kind),
+        look: text(query.look),
+        levels,
+        own: query.own != 0,
+        declared: query.declared.as_ref().copied(),
+    }
+}
+
+impl WheelhouseSettingQuery {
+    pub(crate) fn named(name: Text) -> Self {
+        let none = Text::borrowed("");
+        let saved = [none; WHEELHOUSE_SETTING_LEVELS];
+        Self { name, kind: none, look: none, saved, levels: 0, own: 0, declared: std::ptr::null() }
+    }
+}
+
 /// Reads a setting as `want`, a WHEELHOUSE_SETTING_SWITCH to _TEXT. Returns
 /// 0, with `out` zeroed, when the setting isn't of that type; a count may be
 /// read as an amount, and any as text.
@@ -79,27 +106,14 @@ pub unsafe extern "C" fn wheelhouse_setting_read(
     let nothing = Text::borrowed("");
     *out = WheelhouseSettingValue { on: 0, count: 0, amount: 0.0, text: nothing, message: nothing };
     let query = &*query;
-    // Bytes that aren't text are still a value, though no number.
-    let text = |text: Text| text.borrow().unwrap_or("\u{fffd}");
-    let mut levels = [None; LEVELS.len()];
-    for (n, saved) in query.saved.iter().enumerate() {
-        levels[n] = (query.levels & (1 << n) != 0).then(|| text(*saved));
-    }
-    let asked = Query {
-        name: text(query.name),
-        want: match want {
-            WHEELHOUSE_SETTING_SWITCH => Want::Switch,
-            WHEELHOUSE_SETTING_COUNT => Want::Count,
-            WHEELHOUSE_SETTING_AMOUNT => Want::Amount,
-            WHEELHOUSE_SETTING_TEXT => Want::Text,
-            _ => return 0,
-        },
-        kind: text(query.kind),
-        look: text(query.look),
-        levels,
-        own: query.own != 0,
-        declared: query.declared.as_ref().copied(),
+    let want = match want {
+        WHEELHOUSE_SETTING_SWITCH => Want::Switch,
+        WHEELHOUSE_SETTING_COUNT => Want::Count,
+        WHEELHOUSE_SETTING_AMOUNT => Want::Amount,
+        WHEELHOUSE_SETTING_TEXT => Want::Text,
+        _ => return 0,
     };
+    let asked = Query { want, ..query_from(query) };
     let Ok(reading) = (*h).0.read(&asked) else { return 0 };
     let out = &mut *out;
     match reading.value {

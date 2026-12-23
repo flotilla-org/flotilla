@@ -3,6 +3,26 @@
 // Licensed under the MIT license (https://opensource.org/license/mit/)
 
 ////////////////////////////////
+//~ Search Marks
+
+internal FuzzyMatchRangeList
+rd_match_ranges_from_string(Arena *arena, String8 query, String8 text)
+{
+  FuzzyMatchRangeList result = {0};
+  Rng1U64 places[16];
+  U64 count = wheelhouse_list_find(rd_setting_text(query), rd_setting_text(text), &places[0].min, ArrayCount(places));
+  for EachIndex(i, count)
+  {
+    FuzzyMatchRangeNode *n = push_array(arena, FuzzyMatchRangeNode, 1);
+    n->range = places[i];
+    SLLQueuePush(result.first, result.last, n);
+    result.total_dim += dim_1u64(n->range);
+  }
+  result.count = result.needle_part_count = count;
+  return result;
+}
+
+////////////////////////////////
 //~ rjf: UI Widgets: Fancy Title Strings
 
 // The icon a cfg's title starts with: by its kind, or by what its
@@ -463,47 +483,6 @@ rd_title_fstrs_from_code_name(Arena *arena, String8 code_name)
   return result;
 }
 
-internal DR_FStrList
-rd_title_fstrs_from_file_path(Arena *arena, String8 file_path, B32 include_folder)
-{
-  DR_FStrList fstrs = {0};
-  String8 file_name = str8_skip_last_slash(file_path);
-  FileProperties props = properties_from_file_path(file_path);
-  RD_IconKind icon_kind = RD_IconKind_FileOutline;
-  if(props.flags & FilePropertyFlag_IsFolder)
-  {
-    icon_kind = RD_IconKind_FolderClosedFilled;
-  }
-  if(file_path.size == 0 || str8_match(file_path, str8_lit("/"), StringMatchFlag_SlashInsensitive))
-  {
-    icon_kind = RD_IconKind_Machine;
-    file_name = str8_lit("File System");
-  }
-  DR_FStrParams params = {rd_font_from_slot(RD_FontSlot_Main), rd_raster_flags_from_slot(RD_FontSlot_Main), ui_color_from_name(str8_lit("text")), ui_top_font_size()};
-  UI_TagF("weak")
-  {
-    dr_fstrs_push_new(arena, &fstrs, &params,
-                      rd_icon_kind_text_table[icon_kind],
-                      .font = rd_font_from_slot(RD_FontSlot_Icons),
-                      .raster_flags = rd_raster_flags_from_slot(RD_FontSlot_Icons),
-                      .color = ui_color_from_name(str8_lit("text")));
-  }
-  dr_fstrs_push_new(arena, &fstrs, &params, str8_lit("  "));
-  dr_fstrs_push_new(arena, &fstrs, &params, file_name);
-  if(include_folder)
-  {
-    dr_fstrs_push_new(arena, &fstrs, &params, str8_lit("  "));
-    UI_TagF("weak")
-    {
-      dr_fstrs_push_new(arena, &fstrs, &params,
-                        str8_chop_last_slash(file_path),
-                        .size = params.size*0.9f,
-                        .color = ui_color_from_name(str8_lit("text")));
-    }
-  }
-  return fstrs;
-}
-
 ////////////////////////////////
 //~ rjf: UI Widgets: Loading Overlay
 
@@ -622,7 +601,7 @@ rd_cmd_binding_buttons(String8 name, String8 filter, B32 add_new)
     FuzzyMatchRangeList matches = {0};
     if(filter.size != 0)
     {
-      matches = fuzzy_match_find(scratch.arena, filter, keybinding_str);
+      matches = rd_match_ranges_from_string(scratch.arena, filter, keybinding_str);
     }
     
     //- rjf: build box
@@ -1374,17 +1353,6 @@ rd_fstrs_from_code_string(Arena *arena, F32 alpha, B32 indirection_size_change, 
   return fstrs;
 }
 
-internal UI_Box *
-rd_code_label(F32 alpha, B32 indirection_size_change, Vec4F32 base_color, String8 string)
-{
-  Temp scratch = scratch_begin(0, 0);
-  DR_FStrList fstrs = rd_fstrs_from_code_string(scratch.arena, alpha, indirection_size_change, base_color, string);
-  UI_Box *box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-  ui_box_equip_display_fstrs(box, &fstrs);
-  scratch_end(scratch);
-  return box;
-}
-
 ////////////////////////////////
 //~ rjf: UI Widgets: Line Edit
 
@@ -1394,11 +1362,6 @@ rd_cell(RD_CellParams *params, String8 string)
   ProfBeginFunction();
   Temp scratch = scratch_begin(0, 0);
   B32 do_cursor_trail = rd_setting_b32_from_name(str8_lit("cursor_trail"));
-  
-  //////////////////////////////
-  //- rjf: unpack visual metrics
-  //
-  F32 expander_size_px = floor_f32(ui_top_font_size()*2.f);
   
   //////////////////////////////
   //- rjf: make key
@@ -1418,22 +1381,6 @@ rd_cell(RD_CellParams *params, String8 string)
   B32 is_focus_active_disabled = (!is_focus_active && ui_top_focus_active() == UI_FocusKind_On);
   
   //////////////////////////////
-  //- rjf: determine which sub-cell components we'll build
-  //
-  // (the base line edit textual label / editor is always built, but this can be enriched
-  // with extra widgets & metadata)
-  //
-  B32 build_toggle_switch = !!(params->flags & RD_CellFlag_ToggleSwitch) && !is_focus_active;
-  B32 build_slider        = !!(params->flags & RD_CellFlag_Slider) && !is_focus_active;
-  B32 build_bindings      = !!(params->flags & RD_CellFlag_Bindings) && !is_focus_active;
-  B32 build_lhs_name_desc = (params->meta_fstrs.node_count != 0 || params->description.size != 0);
-  B32 build_line_edit     = (params->pre_edit_value.size != 0 || params->value_fstrs.node_count != 0);
-  B32 build_note          = (params->note_fstrs.node_count != 0 && !is_focus_active);
-  DR_FStrList lhs_name_fstrs = params->meta_fstrs;
-  DR_FStrList value_name_fstrs = params->value_fstrs;
-  DR_FStrList note_fstrs = params->note_fstrs;
-  
-  //////////////////////////////
   //- rjf: determine autocompletion string
   //
   String8 autocomplete_hint_string = {0};
@@ -1449,205 +1396,18 @@ rd_cell(RD_CellParams *params, String8 string)
   {
     ui_set_next_hover_cursor(WM_Cursor_IBar);
   }
-  // In a floating view, a button cell draws a background only to show hover;
-  // it paints none of its own, so it adds no layer over the view's blur
-  // (#275). Elsewhere, and when the caller chose a colour, it keeps its fill.
-  if(params->flags & RD_CellFlag_Button && !(params->flags & RD_CellFlag_NoBackground) &&
-     ui_state->background_color_stack.top == &ui_state->background_color_nil_stack_top)
-  {
-    B32 floating = 0;
-    for(UI_TagNode *n = ui_state->tag_stack.top; n != &ui_state->tag_nil_stack_top && !floating; n = n->next)
-    {
-      if(str8_match(n->v, str8_lit("."), 0)) { break; }
-      floating = str8_match(n->v, str8_lit("floating"), 0);
-    }
-    if(floating) { ui_set_next_background_color(v4f32(0, 0, 0, 0)); }
-  }
   UI_Box *box = ui_build_box_from_key(UI_BoxFlag_MouseClickable|
-                                      (!!build_lhs_name_desc*UI_BoxFlag_DisableFocusBorder)|
-                                      (!!(params->flags & RD_CellFlag_KeyboardClickable)*UI_BoxFlag_KeyboardClickable)|
                                       UI_BoxFlag_ClickToFocus|
-                                      (!!(params->flags & RD_CellFlag_Button)*UI_BoxFlag_DrawHotEffects)|
-                                      (!!(params->flags & RD_CellFlag_SingleClickActivate)*UI_BoxFlag_DrawActiveEffects)|
-                                      (!(params->flags & RD_CellFlag_NoBackground)*UI_BoxFlag_DrawBackground)|
+                                      (params->flags & RD_CellFlag_InRow ? UI_BoxFlag_DisableFocusOverlay : UI_BoxFlag_DrawBackground)|
                                       (!!(params->flags & RD_CellFlag_Border)*UI_BoxFlag_DrawBorder)|
                                       ((is_auto_focus_hot || is_auto_focus_active)*UI_BoxFlag_KeyboardClickable)|
                                       (is_focus_active || is_focus_active_disabled)*(UI_BoxFlag_Clip),
                                       key);
-  
-  //////////////////////////////
-  //- rjf: build indent
-  //
-  UI_Parent(box) for(S32 idx = 0; idx < params->depth; idx += 1)
-  {
-    ui_set_next_flags(UI_BoxFlag_DrawSideLeft);
-    ui_spacer(ui_em(1.f, 1.f));
-  }
-  
-  //////////////////////////////
-  //- rjf: build expander (or placeholder, or space)
-  //
-  {
-    //- rjf: build expander
-    if(params->flags & RD_CellFlag_Expander) UI_PrefWidth(ui_px(expander_size_px, 1.f)) UI_Parent(box)
-      UI_Flags(UI_BoxFlag_DrawSideLeft)
-      UI_Focus(UI_FocusKind_Off)
-    {
-      UI_Signal expander_sig = ui_expanderf(params->expanded_out[0], "expander");
-      if(ui_pressed(expander_sig))
-      {
-        params->expanded_out[0] ^= 1;
-      }
-    }
-    
-    //- rjf: build expander placeholder
-    else if(params->flags & RD_CellFlag_ExpanderPlaceholder) UI_Parent(box) UI_PrefWidth(ui_px(expander_size_px, 1.f)) UI_Focus(UI_FocusKind_Off)
-    {
-      UI_TagF("weak")
-        UI_Flags(UI_BoxFlag_DrawSideLeft)
-        RD_Font(RD_FontSlot_Icons)
-        UI_TextAlignment(UI_TextAlign_Center)
-        ui_label(rd_icon_kind_text_table[RD_IconKind_Dot]);
-    }
-    
-    //- rjf: build expander space
-    else if(params->flags & RD_CellFlag_ExpanderSpace) UI_Parent(box) UI_Focus(UI_FocusKind_Off)
-    {
-      UI_Flags(UI_BoxFlag_DrawSideLeft) ui_spacer(ui_px(expander_size_px, 1.f));
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build left-hand-side container box
-  //
-  UI_Box *lhs_box = &ui_nil_box;
-  if(build_lhs_name_desc)
-  {
-    UI_Parent(box) UI_WidthFill UI_ChildLayoutAxis(Axis2_Y)
-    {
-      if(ui_top_text_alignment() == UI_TextAlign_Left && (params->flags & (RD_CellFlag_Expander|RD_CellFlag_ExpanderSpace|RD_CellFlag_ExpanderPlaceholder)) == 0)
-      {
-        ui_spacer(ui_em(1.f, 1.f));
-      }
-      lhs_box = ui_build_box_from_stringf(0, "lhs_box");
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build left-hand-side name/desc box
-  //
-  if(build_lhs_name_desc) UI_Parent(lhs_box) UI_Padding(ui_em(3.f, 0.f)) UI_WidthFill UI_HeightFill
-  {
-    FuzzyMatchRangeList fuzzy_matches = {0};
-    if(params->search_needle.size != 0)
-    {
-      fuzzy_matches = dr_fuzzy_match_find_from_fstrs(scratch.arena, &lhs_name_fstrs, params->search_needle);
-    }
-    UI_Row
-    {
-      UI_Box *name_box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-      ui_box_equip_display_fstrs(name_box, &lhs_name_fstrs);
-      ui_box_equip_fuzzy_match_ranges(name_box, &fuzzy_matches);
-    }
-    if(params->description.size != 0) RD_Font(RD_FontSlot_Main) UI_FontSize(ui_top_font_size()*0.85f)
-    {
-      UI_Row
-      {
-        UI_Box *desc_box = ui_label(params->description).box;
-        FuzzyMatchRangeList desc_fuzzy_matches = fuzzy_match_find(scratch.arena, params->search_needle, params->description);
-        ui_box_equip_fuzzy_match_ranges(desc_box, &desc_fuzzy_matches);
-      }
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build line edit container box
-  //
   UI_Box *edit_box = &ui_nil_box;
-  if((is_focus_active || is_focus_active_disabled) || build_line_edit)
-    UI_Parent(box)
+  if(is_focus_active || is_focus_active_disabled || params->pre_edit_value.size != 0 || params->value_fstrs.node_count != 0)
+    UI_Parent(box) UI_PrefWidth(ui_pct(1, 0))
   {
-    B32 is_editing = (is_focus_active || is_focus_active_disabled);
-    UI_Size edit_box_size = ui_pct(1, 0);
-    if(build_lhs_name_desc)
-    {
-      if(is_editing)
-      {
-        edit_box_size = ui_px(floor_f32(dim_2f32(box->rect).x*0.5f), 1.f);
-      }
-      else
-      {
-        edit_box_size = ui_children_sum(1);
-      }
-    }
-    UI_PrefWidth(edit_box_size)
-    {
-      if(ui_top_px_height() > ui_top_font_size()*3.f)
-      {
-        ui_set_next_pref_width(ui_children_sum(1));
-        UI_Column UI_Padding(ui_em(1, 0)) UI_Focus(UI_FocusKind_On)
-        {
-          UI_PrefHeight(ui_em(3.f, 1.f)) UI_CornerRadius(ui_top_font_size()*0.5f)
-            edit_box = ui_build_box_from_stringf((!!is_editing*UI_BoxFlag_DrawBorder)|
-                                                 UI_BoxFlag_Clickable|
-                                                 UI_BoxFlag_DisableFocusOverlay,
-                                                 "edit_box");
-          if(params->line_edit_key_out)
-          {
-            params->line_edit_key_out[0] = edit_box->key;
-          }
-        }
-        if(ui_top_text_alignment() == UI_TextAlign_Left)
-        {
-          ui_spacer(ui_em(1.f, 1.f));
-        }
-      }
-      else
-      {
-        edit_box = ui_build_box_from_stringf(0, "edit_box");
-        if(params->line_edit_key_out)
-        {
-          params->line_edit_key_out[0] = edit_box->key;
-        }
-      }
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build edit-button, if line edit is embedded, and has no string
-  //
-  B32 edit_started = 0;
-  if(params->flags & RD_CellFlag_EmptyEditButton && !is_focus_active && !is_focus_active_disabled && build_lhs_name_desc && build_line_edit && value_name_fstrs.total_size == 0)
-  {
-    UI_TagF(".")
-      UI_TagF("weak")
-      UI_TagF("implicit")
-      UI_Parent(box)
-      UI_PrefWidth(ui_em(2.f, 1.f))
-    {
-      UI_Column
-        UI_Padding(ui_pct(1, 0))
-        UI_PrefHeight(ui_em(2.f, 1.f))
-        UI_CornerRadius(ui_top_font_size()*0.5f)
-        RD_Font(RD_FontSlot_Icons)
-        UI_TextAlignment(UI_TextAlign_Center)
-      {
-        UI_Box *edit_start_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|
-                                                           UI_BoxFlag_DrawHotEffects|
-                                                           UI_BoxFlag_DrawBorder|
-                                                           UI_BoxFlag_DrawBackground|
-                                                           UI_BoxFlag_DisableFocusOverlay|
-                                                           UI_BoxFlag_DisableFocusBorder|
-                                                           UI_BoxFlag_Clickable,
-                                                           "%S##edit", rd_icon_kind_text_table[RD_IconKind_Pencil]);
-        UI_Signal sig = ui_signal_from_box(edit_start_box);
-        if(ui_pressed(sig))
-        {
-          edit_started = 1;
-        }
-      }
-      ui_spacer(ui_em(1.f, 1.f));
-    }
+    edit_box = ui_build_box_from_stringf(0, "edit_box");
   }
   
   //////////////////////////////
@@ -1660,277 +1420,6 @@ rd_cell(RD_CellParams *params, String8 string)
     {
       scrollable_box = ui_build_box_from_stringf(is_focus_active*(UI_BoxFlag_AllowOverflowX), "scroll_box_%p", params->edit_buffer);
     }
-  }
-  
-  //////////////////////////////
-  //- rjf: build revert-button
-  //
-  if(params->flags & RD_CellFlag_RevertButton && !is_focus_active && !is_focus_active_disabled)
-  {
-    UI_Parent(edit_box)
-      UI_PrefWidth(ui_em(2.f, 1.f))
-    {
-      UI_TagF(".")
-        UI_TagF("weak")
-        UI_TagF("implicit")
-        UI_Column
-        UI_Padding(ui_pct(1, 0))
-        UI_PrefHeight(ui_em(2.f, 1.f))
-        UI_CornerRadius(ui_top_font_size()*0.5f)
-        RD_Font(RD_FontSlot_Icons)
-        UI_TextAlignment(UI_TextAlign_Center)
-      {
-        UI_Box *revert_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|
-                                                       UI_BoxFlag_DrawHotEffects|
-                                                       UI_BoxFlag_DrawBorder|
-                                                       UI_BoxFlag_DrawBackground|
-                                                       UI_BoxFlag_DisableFocusOverlay|
-                                                       UI_BoxFlag_DisableFocusBorder|
-                                                       UI_BoxFlag_Clickable,
-                                                       "%S##revert", rd_icon_kind_text_table[RD_IconKind_Undo]);
-        UI_Signal sig = ui_signal_from_box(revert_box);
-        if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
-        {
-          ui_state->tooltip_anchor_key = revert_box->key;
-          ui_label(str8_lit("Revert To Default"));
-        }
-        if(ui_pressed(sig) && params->revert_out)
-        {
-          params->revert_out[0] = 1;
-        }
-      }
-      // TODO(rjf): @hack
-      if(build_toggle_switch || build_slider)
-      {
-        ui_spacer(ui_em(1.f, 1.f));
-      }
-    }
-  }
-
-  //////////////////////////////
-  //- rjf: build write-as-code-default button (settings whose default is a C
-  // call-site literal; writes the current value back as the new compiled default)
-  //
-  if(params->flags & RD_CellFlag_WriteCodeDefaultButton && !is_focus_active && !is_focus_active_disabled)
-  {
-    UI_Parent(edit_box)
-      UI_PrefWidth(ui_em(2.f, 1.f))
-    {
-      UI_TagF(".")
-        UI_TagF("weak")
-        UI_TagF("implicit")
-        UI_Column
-        UI_Padding(ui_pct(1, 0))
-        UI_PrefHeight(ui_em(2.f, 1.f))
-        UI_CornerRadius(ui_top_font_size()*0.5f)
-        RD_Font(RD_FontSlot_Icons)
-        UI_TextAlignment(UI_TextAlign_Center)
-      {
-        UI_Box *write_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText|
-                                                      UI_BoxFlag_DrawHotEffects|
-                                                      UI_BoxFlag_DrawBorder|
-                                                      UI_BoxFlag_DrawBackground|
-                                                      UI_BoxFlag_DisableFocusOverlay|
-                                                      UI_BoxFlag_DisableFocusBorder|
-                                                      UI_BoxFlag_Clickable,
-                                                      "%S##write_code_default", rd_icon_kind_text_table[RD_IconKind_Save]);
-        UI_Signal sig = ui_signal_from_box(write_box);
-        if(ui_hovering(sig)) UI_Tooltip RD_Font(RD_FontSlot_Main)
-        {
-          ui_state->tooltip_anchor_key = write_box->key;
-          ui_label(str8_lit("Write To Source As New Default"));
-        }
-        if(ui_pressed(sig) && params->write_code_default_out)
-        {
-          params->write_code_default_out[0] = 1;
-        }
-      }
-      // TODO(rjf): @hack
-      if(build_toggle_switch || build_slider)
-      {
-        ui_spacer(ui_em(1.f, 1.f));
-      }
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build toggle-switch
-  //
-  if(build_toggle_switch) UI_Parent(box)
-  {
-    B32 is_toggled = !!params->toggled_out[0];
-    F32 toggle_t = ui_anim(ui_key_from_stringf(key, "toggled"), (F32)is_toggled, .initial = (F32)is_toggled, .rate = rd_state->menu_animation_rate);
-    F32 height_px = ceil_f32(ui_top_font_size() * 1.75f);
-    F32 padding_px = ceil_f32((ui_top_px_height() - height_px) / 2.f);
-    UI_PrefWidth(ui_children_sum(1.f))
-      UI_HeightFill
-      UI_Column UI_Padding(ui_px(padding_px, 1.f))
-      UI_Row
-    {
-      if(ui_top_text_alignment() == UI_TextAlign_Center)
-      {
-        ui_spacer(ui_em(1.f, 0.f));
-      }
-      UI_PrefWidth(ui_em(3.5f, 1.f))
-        UI_PrefHeight(ui_px(height_px, 1.f))
-        UI_CornerRadius(floor_f32(height_px/2.f - 1.f))
-        UI_TagF(is_toggled ? "good_pop" : "")
-        UI_GroupKey(ui_key_from_stringf(ui_key_zero(), "toggle_switch_group_key"))
-      {
-        UI_Box *switch_box = ui_build_box_from_stringf(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable, "toggle_switch");
-        UI_Parent(switch_box)
-        {
-          RD_Font(RD_FontSlot_Icons) UI_PrefWidth(ui_pct(toggle_t, 0)) UI_Transparency(1.f - toggle_t)
-          {
-            ui_build_box_from_stringf(UI_BoxFlag_DisableTextTrunc | (toggle_t > 0.001f ? UI_BoxFlag_DrawText : 0),
-                                      "%S", rd_icon_kind_text_table[RD_IconKind_Check]); 
-          }
-          UI_BackgroundColor(ui_color_from_name(str8_lit("text")))
-            UI_PrefWidth(ui_px(height_px, 1.f))
-          {
-            F32 extratoggler_padding_px = floor_f32(ui_top_font_size()*0.35f);
-            F32 toggler_size_px = ceil_f32(height_px - extratoggler_padding_px*2.f) - 1.f;
-            UI_Column UI_Padding(ui_px(extratoggler_padding_px, 1.f))
-              UI_Row UI_Padding(ui_px(extratoggler_padding_px, 1.f))
-              UI_PrefWidth(ui_px(toggler_size_px, 1.f))
-              UI_PrefHeight(ui_px(toggler_size_px, 1.f))
-              UI_CornerRadius(floor_f32(toggler_size_px/2.f - 1.f))
-            {
-              ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow, ui_key_zero());
-            }
-          }
-          ui_spacer(ui_pct(1.f-toggle_t, 0));
-        }
-        UI_Signal switch_sig = ui_signal_from_box(switch_box);
-        
-        // rjf: press -> toggle, & gather this key
-        if(ui_pressed(switch_sig))
-        {
-          if(ui_dragging(switch_sig))
-          {
-            ui_store_drag_struct(&switch_box->key);
-          }
-          params->toggled_out[0] ^= 1;
-        }
-        
-        // rjf: dragging -> check if key is in batch of touched keys. if so, do nothing, otherwise, toggle.
-        // always store this new key if not in batch
-        if(ui_dragging(switch_sig))
-        {
-          String8 all_keys_data = ui_get_drag_data(sizeof(UI_Key));
-          UI_Key *keys = (UI_Key *)all_keys_data.str;
-          U64 keys_count = all_keys_data.size / sizeof(UI_Key);
-          B32 key_is_touched = 0;
-          for EachIndex(idx, keys_count)
-          {
-            if(ui_key_match(keys[idx], switch_box->key))
-            {
-              key_is_touched = 1;
-              break;
-            }
-          }
-          if(!key_is_touched)
-          {
-            params->toggled_out[0] ^= 1;
-            UI_Key *new_keys = push_array(scratch.arena, UI_Key, keys_count+1);
-            MemoryCopy(new_keys, keys, sizeof(UI_Key)*keys_count);
-            new_keys[keys_count] = switch_box->key;
-            ui_store_drag_data(str8((U8 *)new_keys, sizeof(UI_Key) * (keys_count+1)));
-          }
-        }
-      }
-      if(ui_top_text_alignment() == UI_TextAlign_Center)
-      {
-        ui_spacer(ui_em(1.f, 0.f));
-      }
-    }
-    if(ui_top_text_alignment() == UI_TextAlign_Left)
-    {
-      ui_spacer(ui_em(1.f, 1.f));
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build slider
-  //
-  if(build_slider) UI_Parent(box)
-  {
-    F32 height_px = ceil_f32(ui_top_font_size() * 1.75f);
-    F32 padding_px = ceil_f32((ui_top_px_height() - height_px) / 2.f);
-    UI_PrefWidth(ui_children_sum(1.f))
-      UI_HeightFill
-      UI_Column UI_Padding(ui_px(padding_px, 1.f))
-      UI_Row
-      UI_PrefWidth(ui_pct(0.5f - 0.2f*(!!build_lhs_name_desc), 0.f))
-      UI_PrefHeight(ui_px(height_px, 1.f))
-      UI_CornerRadius(floor_f32(height_px/2.f - 1.f))
-    {
-      F32 extratoggler_padding_px = floor_f32(ui_top_font_size()*0.35f);
-      F32 toggler_size_px = ceil_f32(height_px - extratoggler_padding_px*2.f) - 1.f;
-      ui_set_next_hover_cursor(WM_Cursor_LeftRight);
-      UI_Box *slider_box = ui_build_box_from_stringf(UI_BoxFlag_DrawHotEffects|UI_BoxFlag_DrawBorder|UI_BoxFlag_DrawBackground|UI_BoxFlag_Clickable, "slider");
-      UI_Parent(slider_box) UI_TagF("pop")
-      {
-        UI_Signal sig = ui_signal_from_box(slider_box);
-        if(ui_dragging(sig))
-        {
-          if(ui_pressed(sig))
-          {
-            ui_store_drag_struct(params->slider_value_out);
-          }
-          F32 draggable_region_size_px = dim_2f32(slider_box->rect).x - (extratoggler_padding_px*2 + toggler_size_px);
-          F32 initial_pct = *ui_get_drag_struct(F32);
-          F32 current_pct = initial_pct + (ui_drag_delta().x / draggable_region_size_px);
-          params->slider_value_out[0] = current_pct;
-        }
-        
-        UI_Box *fill_box = &ui_nil_box;
-        UI_PrefWidth(ui_children_sum(0))
-          UI_MinWidth(toggler_size_px + extratoggler_padding_px*2)
-          fill_box = ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawBorder, ui_key_zero());
-        UI_Parent(fill_box)
-        {
-          ui_spacer(ui_pct(Clamp(0, params->slider_value_out[0], 1), 0.f));
-          UI_BackgroundColor(ui_color_from_name(str8_lit("text")))
-            UI_PrefWidth(ui_px(height_px, 1.f))
-          {
-            UI_Column UI_Padding(ui_px(extratoggler_padding_px, 1.f))
-              UI_Row UI_Padding(ui_px(extratoggler_padding_px, 1.f))
-              UI_PrefWidth(ui_px(toggler_size_px, 1.f))
-              UI_PrefHeight(ui_px(toggler_size_px, 1.f))
-              UI_CornerRadius(floor_f32(toggler_size_px/2.f - 1.f))
-            {
-              ui_build_box_from_key(UI_BoxFlag_DrawBackground|UI_BoxFlag_DrawDropShadow, ui_key_zero());
-            }
-          }
-        }
-        ui_spacer(ui_pct(1-Clamp(0, params->slider_value_out[0], 1), 0.f));
-      }
-    }
-    ui_spacer(ui_em(1.f, 1.f));
-  }
-  
-  //////////////////////////////
-  //- rjf: build bindings
-  //
-  if(build_bindings) UI_Parent(box) RD_Font(RD_FontSlot_Main) UI_PermissionFlags(UI_PermissionFlag_Clicks)
-  {
-    UI_PrefWidth(ui_children_sum(1)) UI_Column UI_Padding(ui_px(ui_top_px_height()*0.2f, 1.f)) UI_HeightFill
-    {
-      UI_PrefWidth(ui_children_sum(1)) UI_Row UI_Padding(ui_em(1.f, 1.f))
-      {
-        rd_cmd_binding_buttons(params->bindings_name, params->search_needle, 1);
-      }
-    }
-  }
-  
-  //////////////////////////////
-  //- rjf: build notes
-  //
-  if(build_note) UI_Parent(box) UI_PrefWidth(params->note_width)
-  {
-    UI_Box *note_box = ui_build_box_from_key(UI_BoxFlag_DrawText, ui_key_zero());
-    ui_box_equip_display_fstrs(note_box, &note_fstrs);
   }
   
   //////////////////////////////
@@ -1992,10 +1481,7 @@ rd_cell(RD_CellParams *params, String8 string)
       MemoryCopy(params->edit_buffer, edit_string.str, edit_string.size);
       params->edit_string_size_out[0] = edit_string.size;
       ui_set_auto_focus_active_key(key);
-      if(!(params->flags & RD_CellFlag_Button))
-      {
-        ui_kill_action();
-      }
+      ui_kill_action();
       params->cursor[0] = txt_pt(1, edit_string.size+1);
       params->mark[0] = txt_pt(1, 1);
       focus_started = 1;
@@ -2010,9 +1496,8 @@ rd_cell(RD_CellParams *params, String8 string)
   //////////////////////////////
   //- rjf: take navigation actions for editing
   //
-  B32 changes_made = 0;
-  if(!(params->flags & RD_CellFlag_DisableEdit) && (is_focus_active || focus_started ||
-     (ui_state->edit_menu_focus && ui_key_match(key, ui_state->edit_owner_key) && ui_top_focus_active() == UI_FocusKind_On)))
+  if(is_focus_active || focus_started ||
+     (ui_state->edit_menu_focus && ui_key_match(key, ui_state->edit_owner_key) && ui_top_focus_active() == UI_FocusKind_On))
   {
     Temp scratch = scratch_begin(0, 0);
     rd_state->text_edit_mode = 1;
@@ -2023,14 +1508,10 @@ rd_cell(RD_CellParams *params, String8 string)
       String8 edit_string = str8(params->edit_buffer, params->edit_string_size_out[0]);
       
       // rjf: do not consume anything that doesn't fit a single-line's operations
-      B32 is_autocompletion_completion = (autocomplete_hint_string.size != 0 &&
-                                          evt->kind == UI_EventKind_Press &&
-                                          evt->slot == UI_EventActionSlot_Accept);
-      if(!is_autocompletion_completion &&
-         ((evt->kind != UI_EventKind_Edit &&
-           evt->kind != UI_EventKind_Navigate &&
-           evt->kind != UI_EventKind_Text) ||
-          evt->delta_2s32.y != 0))
+      if((evt->kind != UI_EventKind_Edit &&
+          evt->kind != UI_EventKind_Navigate &&
+          evt->kind != UI_EventKind_Text) ||
+         evt->delta_2s32.y != 0)
       {
         continue;
       }
@@ -2038,44 +1519,14 @@ rd_cell(RD_CellParams *params, String8 string)
       // rjf: map this action to an op
       UI_TxtOp op = ui_single_line_txt_op_from_event(scratch.arena, evt, edit_string, params->cursor[0], params->mark[0]);
       
-      // rjf: any valid *additive* op & autocomplete hint? -> perform autocomplete first, then re-compute op
-      if(!(evt->flags & UI_EventFlag_Delete) && autocomplete_hint_string.size != 0)
-      {
-        CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
-        RD_WindowState *ws = rd_window_state_from_cfg(window);
-        RD_AutocompCursorInfo *autocomp_cursor_info = &ws->autocomp_cursor_info;
-        String8 new_string = ui_push_string_replace_range(scratch.arena, edit_string, r1s64(autocomp_cursor_info->replaced_range.min+1, autocomp_cursor_info->replaced_range.max+1), autocomplete_hint_string);
-        new_string.size = Min(params->edit_buffer_size, new_string.size);
-        MemoryCopy(params->edit_buffer, new_string.str, new_string.size);
-        params->edit_string_size_out[0] = new_string.size;
-        params->cursor[0] = params->mark[0] = txt_pt(1, 1+autocomp_cursor_info->replaced_range.min+autocomplete_hint_string.size);
-        edit_string = str8(params->edit_buffer, params->edit_string_size_out[0]);
-        op = ui_single_line_txt_op_from_event(scratch.arena, evt, edit_string, params->cursor[0], params->mark[0]);
-        MemoryZeroStruct(&autocomplete_hint_string);
-      }
-      
       ui_apply_text_edit_op(scratch.arena, op, params->edit_buffer, params->edit_buffer_size, params->edit_string_size_out, params->cursor, params->mark);
       
       // rjf: consume event
-      {
-        if(!is_autocompletion_completion)
-        {
-          ui_eat_event(evt);
-        }
-        changes_made = 1;
-      }
+      ui_eat_event(evt);
     }
     scratch_end(scratch);
     ui_state->edit_consumer_key = ui_key_zero();
     ui_register_text_edit_owner(key, params->cursor[0], params->mark[0]);
-  }
-  
-  //////////////////////////////
-  //- rjf: click-driven "start editing"
-  //
-  if(edit_started)
-  {
-    sig.f |= UI_SignalFlag_DoubleClicked;
   }
   
   //////////////////////////////
@@ -2084,9 +1535,9 @@ rd_cell(RD_CellParams *params, String8 string)
   DR_FStrList fstrs = {0};
   {
     //- rjf: (not editing)
-    if(!is_focus_active && !is_focus_active_disabled && value_name_fstrs.total_size != 0)
+    if(!is_focus_active && !is_focus_active_disabled && params->value_fstrs.total_size != 0)
     {
-      fstrs = value_name_fstrs;
+      fstrs = params->value_fstrs;
     }
     else if(!is_focus_active && !is_focus_active_disabled && params->flags & RD_CellFlag_CodeContents && params->pre_edit_value.size != 0)
     {
@@ -2124,10 +1575,7 @@ rd_cell(RD_CellParams *params, String8 string)
       }
       if(autocomplete_hint_string.size != 0)
       {
-        CFG_Node *window = cfg_node_from_id(uishell_regs()->window);
-        RD_WindowState *ws = rd_window_state_from_cfg(window);
-        RD_AutocompCursorInfo *autocomp_cursor_info = &ws->autocomp_cursor_info;
-        String8 autocomplete_append_string = str8_skip(autocomplete_hint_string, params->cursor->column-1 - autocomp_cursor_info->replaced_range.min);
+        String8 autocomplete_append_string = str8_skip(autocomplete_hint_string, params->cursor->column-1);
         U64 off = 0;
         U64 cursor_off = params->cursor->column-1;
         DR_FStrNode *prev_n = 0;
@@ -2200,12 +1648,7 @@ rd_cell(RD_CellParams *params, String8 string)
   F32 cursor_off = 0;
   if(scrollable_box != &ui_nil_box) UI_Parent(scrollable_box)
   {
-    FuzzyMatchRangeList fuzzy_matches = {0};
-    if(params->search_needle.size != 0)
-    {
-      fuzzy_matches = dr_fuzzy_match_find_from_fstrs(scratch.arena, &fstrs, params->search_needle);
-    }
-    if(ui_top_text_alignment() == UI_TextAlign_Left && (params->flags & (RD_CellFlag_Expander|RD_CellFlag_ExpanderSpace|RD_CellFlag_ExpanderPlaceholder)) == 0)
+    if(ui_top_text_alignment() == UI_TextAlign_Left)
     {
       ui_spacer(ui_em(0.5f, 1.f));
     }
@@ -2216,7 +1659,6 @@ rd_cell(RD_CellParams *params, String8 string)
     ui_set_next_pref_width(ui_text_dim(ui_top_font_size()*0.5f, 0));
     UI_Box *text_box = ui_build_box_from_stringf(UI_BoxFlag_DrawText, "###text_box");
     ui_box_equip_display_fstrs(text_box, &fstrs);
-    ui_box_equip_fuzzy_match_ranges(text_box, &fuzzy_matches);
     if(is_focus_active || is_focus_active_disabled)
     {
       String8 edit_string = str8(params->edit_buffer, params->edit_string_size_out[0]);
@@ -2260,7 +1702,7 @@ rd_cell(RD_CellParams *params, String8 string)
   //
   if(scrollable_box != &ui_nil_box)
   {
-    F32 visible_dim_px = dim_2f32(box->rect).x - expander_size_px - ui_top_font_size()*params->depth;
+    F32 visible_dim_px = dim_2f32(box->rect).x - floor_f32(ui_top_font_size()*2.f);
     if(visible_dim_px > 0)
     {
       Rng1F32 cursor_range_px  = r1f32(cursor_off-ui_top_font_size()*2.f, cursor_off+ui_top_font_size()*1.f);

@@ -128,27 +128,48 @@ uishell_query_ui_diagnostics(RD_WindowState *ws)
 internal B32
 uishell_setting_typing_diagnostics(void)
 {
-  E_Eval theme = {0}, other = {0};
-  theme.space.kind = other.space.kind = RD_EvalSpaceKind_MetaCfg;
-  theme.space.u64s[1] = e_id_from_string(str8_lit("theme"));
-  other.space.u64s[1] = e_id_from_string(str8_lit("font_size"));
-  String8 preset = rd_theme_preset_display_string_table[RD_ThemePreset_DefaultDark];
-  B32 ok = !uishell_setting_applies_while_typing(theme, str8_prefix(preset, 3)) &&
-    uishell_setting_applies_while_typing(theme, preset) &&
-    uishell_setting_applies_while_typing(other, str8_lit("1"));
-  fprintf(stderr, "%s a theme applies while typed only once it names one\n", ok ? "PASS" : "FAIL");
-  // A finished edit saves a theme the picker lists, never a partial name, and
-  // a name that isn't a theme still draws with the fallback's colours.
   Temp scratch = scratch_begin(0, 0);
-  String8 completed = uishell_theme_name_from_typed(scratch.arena, str8_prefix(preset, 3));
-  String8 exact = uishell_theme_name_from_typed(scratch.arena, preset);
-  String8 none = uishell_theme_name_from_typed(scratch.arena, str8_lit("zzqqxx"));
+  String8 preset = rd_theme_preset_display_string_table[RD_ThemePreset_DefaultDark];
+  CFG_Node *user = cfg_node_child_from_string(cfg_node_root(), str8_lit("user"));
+  UIShell_List list = {.core = wheelhouse_list_new(), .arena = arena_alloc(), .edit_arena = arena_alloc()};
+  String8Array names = uishell_theme_names(scratch.arena);
+  WheelhouseText *themes = push_array(scratch.arena, WheelhouseText, names.count);
+  for EachIndex(i, names.count) { themes[i] = rd_setting_text(names.v[i]); }
+  struct { String8 setting; String8 typed; B32 finished; B32 saves; B32 whole; } typing[] =
+  {
+    {str8_lit("theme"), str8_prefix(preset, 3), 0, 0, 0},
+    {str8_lit("theme"), preset, 0, 1, 1},
+    {str8_lit("theme"), str8_prefix(preset, 3), 1, 1, 0},
+    {str8_lit("theme"), preset, 1, 1, 1},
+    {str8_lit("theme"), str8_lit("zzqqxx"), 1, 0, 0},
+    {str8_lit("tab_width"), str8_lit("1"), 0, 1, 1},
+  };
+  B32 ok = 1;
+  uishell_list_fill(&list, push_str8f(scratch.arena, "query:config.$%I64x", user->id), str8_zero());
+  for EachElement(i, typing)
+  {
+    B32 found = 0;
+    WheelhouseListRow row = {0};
+    for(U64 at = 0; !found && wheelhouse_list_row(list.core, at, &row); at += 1)
+    {
+      if(!str8_match(uishell_list_string(row.id), typing[i].setting, 0)) { continue; }
+      found = 1;
+      WheelhouseText saves = {0};
+      B32 saved = wheelhouse_list_typed(list.core, at, rd_setting_text(typing[i].typed), typing[i].finished, themes, names.count, &saves);
+      String8 text = uishell_list_string(saves);
+      ok = ok && saved == typing[i].saves && (!saved || (str8_match(str8_prefix(text, typing[i].typed.size), typing[i].typed, 0) &&
+                                                         (text.size == typing[i].typed.size) == typing[i].whole));
+    }
+    ok = ok && found;
+  }
+  uishell_list_release(&list);
+  fprintf(stderr, "%s a theme applies while typed only once it names one, and a finished edit saves a listed one\n", ok ? "PASS" : "FAIL");
+  // A name that isn't a theme still draws with the fallback's colours.
   Access *access = access_open();
   UI_Theme *unknown = rd_theme_from_name_and_colors(scratch.arena, access, str8_prefix(preset, 3), (CFG_NodePtrList){0}, 1);
   access_close(access);
-  B32 saved = str8_match(str8_prefix(completed, 3), str8_prefix(preset, 3), 0) && completed.size > 3 &&
-    str8_match(exact, preset, 0) && none.size == 0 && unknown != 0 && unknown->patterns_count > 0;
-  fprintf(stderr, "%s a finished theme edit saves a listed theme; an unknown name falls back\n", saved ? "PASS" : "FAIL");
+  B32 drawn = unknown != 0 && unknown->patterns_count > 0;
+  fprintf(stderr, "%s an unknown theme name falls back\n", drawn ? "PASS" : "FAIL");
   scratch_end(scratch);
-  return ok && saved;
+  return ok && drawn;
 }

@@ -220,15 +220,10 @@ entry_point(CmdLine *cmdline)
   U32 failures = 0;
   wm_init(cmdline); fp_init(); r_init(cmdline); fnt_init(); rd_init(cmdline);
   rd_state->headless_views = 1;
+  // A file View's expression is read by the evaluator.
   e_select_cache(rd_state->eval_cache);
-  E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT, .space_gen = rd_eval_space_gen,
-                       .space_read = rd_eval_space_read, .space_write = rd_eval_space_write}; e_select_base_ctx(&base_ctx);
-  // Settings evaluate through the production raw lens, as in the frame setup.
-  E_String2ExprMap macros = e_string2expr_map_make(rd_state->arena, 16);
-  E_Expr *raw = e_push_expr(rd_state->arena, E_ExprKind_LeafOffset, r1u64(0, 0));
-  raw->type_key = e_type_key_cons(.kind = E_TypeKind_LensSpec, .name = str8_lit("raw"));
-  e_string2expr_map_insert(rd_state->arena, &macros, str8_lit("raw"), raw);
-  E_IRCtx ir_ctx = {.macro_map = &macros}; e_select_ir_ctx(&ir_ctx);
+  E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT}; e_select_base_ctx(&base_ctx);
+  E_IRCtx ir_ctx = {0}; e_select_ir_ctx(&ir_ctx);
   E_InterpretCtx interpret_ctx = {0}; e_select_interpret_ctx(&interpret_ctx);
   Temp scratch = scratch_begin(0, 0);
   // Proposals copy the arrangement; native/src/shell/tests/arrangement.c checks that

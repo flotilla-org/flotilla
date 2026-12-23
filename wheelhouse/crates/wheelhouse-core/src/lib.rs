@@ -26,6 +26,7 @@ mod facts;
 pub mod host;
 pub mod item_actions;
 pub mod lifecycle;
+pub mod lists;
 pub mod local_workspaces;
 pub mod locals;
 pub mod managed;

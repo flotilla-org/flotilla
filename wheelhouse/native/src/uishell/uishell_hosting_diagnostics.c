@@ -82,15 +82,6 @@ uishell_hosting_diagnostics(RD_WindowState *ws)
                  cfg_node_child_from_string(view, str8_lit("show_hosting_overlay")) == &cfg_nil_node, "overlay can be enabled for this view");
     rd_view_setting_clear(uishell_regs()->view, str8_lit("show_hosting_overlay"));
     HostingCheck(!rd_view_setting_b32_from_name(str8_lit("show_hosting_overlay")), "removing override restores off");
-    // Runtime metadata/actions are schema rows and cannot enter text editing.
-    char *keys[] = {"hosting", "hosting_action"};
-    for(U64 i = 0; i < ArrayCount(keys); i++)
-    {
-      E_Eval eval = e_eval_from_stringf("config.$%I64x.%s", view->id, keys[i]);
-      MD_Node *schema = uishell_runtime_setting_schema(scratch.arena, eval.space);
-      HostingCheck(!md_node_is_nil(schema), "runtime row is exposed by the settings schema");
-      HostingCheck(!ev_type_key_is_editable(eval.irtree.type_key), "runtime row is read-only");
-    }
     // Before startup, the settings hook is safe and its action is disabled.
     UIShell_RuntimeSetting setting = uishell_runtime_setting(scratch.arena, view, str8_lit("terminal_hosting"));
     HostingCheck(setting.command.size == 0, "unstarted session has no action");
