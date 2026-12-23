@@ -1777,11 +1777,66 @@ rust_test(
     visibility = ["PUBLIC"],
 )
 
+rust_test(
+    name = "rigging-http-serve-test-restart",
+    srcs = glob(["crates/rigging-http-serve/**"], exclude = ["crates/rigging-http-serve/target/**", "crates/rigging-http-serve/**/node_modules/**"]),
+    crate = "restart",
+    crate_root = "crates/rigging-http-serve/tests/restart.rs",
+    edition = "2024",
+    features = [],
+    env = {
+        "CARGO_CRATE_NAME": "restart",
+        "CARGO_MANIFEST_DIR": "$(location :rigging-http-serve.Cargo.toml)/..",
+        "CARGO_PKG_AUTHORS": "",
+        "CARGO_PKG_DESCRIPTION": "",
+        "CARGO_PKG_HOMEPAGE": "",
+        "CARGO_PKG_LICENSE": "Apache-2.0 OR MIT",
+        "CARGO_PKG_NAME": "rigging-http-serve",
+        "CARGO_PKG_REPOSITORY": "https://github.com/flotilla-org/rigging",
+        "CARGO_PKG_RUST_VERSION": "",
+        "CARGO_PKG_VERSION": "0.1.0",
+        "CARGO_PKG_VERSION_MAJOR": "0",
+        "CARGO_PKG_VERSION_MINOR": "1",
+        "CARGO_PKG_VERSION_PATCH": "0",
+        "CARGO_PKG_VERSION_PRE": "",
+        "CARGO_TARGET_TMPDIR": "/tmp",
+    },
+    rustc_flags = [
+        "-Wclippy::absolute_paths",
+        "--check-cfg=cfg(docsrs,test)",
+        "--check-cfg=cfg(feature,values())",
+    ],
+    deps = [
+        "//rigging:rigging-stream",
+        "//third-party:axum",
+        "//third-party:getrandom-0_3",
+        "//third-party:hyper",
+        "//third-party:hyper-util",
+        "//third-party:libc",
+        "//third-party:sha2",
+        "//third-party:subtle",
+        "//third-party:tempfile",
+        "//third-party:tokio",
+        ":rigging-http-serve",
+    ],
+    named_deps = {},
+    clippy_configuration = ":clippy-toml",
+    incremental_enabled = incremental(),
+    run_env = {
+        "CARGO_MANIFEST_DIR": "rigging/crates/rigging-http-serve",
+        "INSTA_WORKSPACE_ROOT": ".",
+        "RUST_MIN_STACK": "8388608",
+        "SHELL": "/bin/bash",
+    },
+    runtime_dependency_handling = "symlink",
+    visibility = ["PUBLIC"],
+)
+
 rustfmt_check(
     name = "rigging-http-serve-rustfmt",
     srcs = glob(["crates/rigging-http-serve/**"], exclude = ["crates/rigging-http-serve/target/**", "crates/rigging-http-serve/**/node_modules/**"]),
     roots = {
-        "2024": ["crates/rigging-http-serve/src/lib.rs", "crates/rigging-http-serve/tests/listeners.rs", "crates/rigging-http-serve/tests/pipes.rs", "crates/rigging-http-serve/tests/policies.rs"],
+        "2024": ["crates/rigging-http-serve/src/lib.rs", "crates/rigging-http-serve/tests/listeners.rs", "crates/rigging-http-serve/tests/pipes.rs", "crates/rigging-http-serve/tests/policies.rs", "crates/rigging-http-serve/tests/restart.rs"],
     },
     config = "rustfmt.toml",
 )
