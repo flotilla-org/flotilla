@@ -284,6 +284,11 @@ uishell_arrange_diagnostics(void)
     uishell_arrange_diag_key(d, WM_EventKind_Release, WM_Key_Alt, accel|WM_Modifier_Alt);
     uishell_arrange_diag_frames(d, 3);
     B32 stayed = ws->arrange_state.arranging;
+    // A held drag that does not move asks for no more frames; its end does.
+    for(U32 i = 0; i < 60 && rd_state->num_frames_requested != 0; i += 1) { update(); }
+    B32 idle = rd_state->num_frames_requested == 0;
+    uishell_arrange_diag_key(d, WM_EventKind_Release, WM_Key_LeftMouseButton, 0);
+    ArrangeCheck(idle && rd_state->num_frames_requested > 1, "a drag held still while looking asks for no frames, and its release asks for the ones that end it");
     uishell_arrange_diag_drop(d);
     ArrangeCheck(dragging && stayed && !ws->arrange_state.arranging, "letting go of the look keys leaves once the drag under way ends (dragging %u, stayed %u)", dragging, stayed);
     uishell_arrange_diag_command(d, "toggle_arrange", d->left, d->terminal);

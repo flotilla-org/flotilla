@@ -45,8 +45,6 @@ uishell_arrange_frame(RD_WindowState *ws, UIShell_WorkspaceMount *mount, U64 now
   };
   ws->arrange_state = wheelhouse_arrange_frame(ws->arrange, shown);
   if(ws->arrange_state.due_us) { rd_request_frame_at(ws->arrange_state.due_us); }
-  // The drag that keeps the bars ends as the frame that sees it builds.
-  if(ws->arrange_state.looking && shown.dragging) { rd_request_frame(); }
 }
 
 // `command`'s first key, less the look keys, which are held.
@@ -212,7 +210,10 @@ uishell_arrange_look_event(RD_WindowState *ws, WM_Event *event, U64 now_us)
   if(event->kind == WM_EventKind_Press && !own && !is_mouse) { wheelhouse_arrange_key_pressed(ws->arrange, now_us); }
   WheelhouseArrangeState state = wheelhouse_arrange_state(ws->arrange);
   if(down) { ws->menu_bar_focus_press_started = 0; }
-  if(state.due_us || was_arranging != state.arranging) { rd_request_frame(); }
+  // A release ends the drag that keeps the bars only as its frame builds, so
+  // they go in a later one.
+  B32 drag_ends = is_mouse && event->kind == WM_EventKind_Release && state.looking;
+  if(state.due_us || was_arranging != state.arranging || drag_ends) { rd_request_frame(); }
 }
 
 // While panels are arranged their content gets no keys: Esc leaves, bound
