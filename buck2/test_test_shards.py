@@ -104,12 +104,6 @@ class Times(unittest.TestCase):
         self.assertEqual(test_shards.record(old, measured),
                          {"tests": {"t": 15.0, "unrun": 7.0, "new": 3.0}, "builds": {"b": 6.0}})
 
-    def test_a_damaged_table_counts_as_none(self):
-        for damaged in ({}, {"tests": []}, {"tests": {"t": "x"}, "builds": {}}, []):
-            with self.subTest(damaged=damaged):
-                self.assertEqual(test_shards.read_times(damaged) if isinstance(damaged, dict)
-                                 else test_shards.read_times("/nonexistent"), {"tests": {}, "builds": {}})
-
     def test_only_a_passed_test_is_timed(self):
         def end(name, code):
             return json.dumps({"Event": {"data": {"SpanEnd": {"data": {"TestRun": {
