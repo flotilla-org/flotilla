@@ -23,6 +23,7 @@ mod gone_homes;
 mod host_cap;
 mod message_delivery;
 mod message_framing;
+mod moved_crews;
 mod operator_commands;
 mod overlay_replication;
 mod owner_routing;
