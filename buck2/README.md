@@ -415,8 +415,8 @@ Without the secret, or when the server doesn't answer the first question put to 
 GitHub's Actions cache as above, and the job summary says so. No run saves that cache while the
 shared one is in use, so GitHub's copy ages, and goes after a week unread. After the first
 question `buck2/cache_guard.py` watches: Buck2 fails a build whose found output it cannot fetch,
-and waits without end for a server that stops answering. The guard runs the command again, and if
-need be from the start without a cache.
+and nothing in it ends the wait for a server that hangs. The guard then runs the command from the
+start without a cache.
 
 There is no upload limit, and builds do not fetch what nothing here reads
 (`materializations = deferred_skip_final_artifacts`): a test's binary is fetched when the test

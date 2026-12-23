@@ -67,15 +67,22 @@ runs:
         ADDRESS: grpcs://b0.boxes.lab.flotilla.work:443
         SALT: ${{ steps.key.outputs.salt }}
       run: |
+        export PATH="$PWD/.tools/bin:$PATH"
         used=false
         if [ "$SHARED" != true ]; then
           echo "Action cache: GitHub's, as the job has no shared one (the secret is absent)." | tee -a "$GITHUB_STEP_SUMMARY"
-        elif said=$(buck2/cache.sh remote --address "$ADDRESS" --authorization-env BUCK2_CACHE_AUTHORIZATION $SALT 2>&1) \
-          && PATH="$PWD/.tools/bin:$PATH" timeout 60 buck2 server > /dev/null; then
+        elif ! said=$(buck2/cache.sh remote --address "$ADDRESS" --authorization-env BUCK2_CACHE_AUTHORIZATION $SALT 2>&1); then
+          :
+        elif timeout 60 buck2 server > /dev/null; then
           used=true
           echo "$said" | tee -a "$GITHUB_STEP_SUMMARY"
         else
+          # A daemon that did start has the shared cache's config and password.
           buck2/cache.sh stop
+          timeout 60 buck2 kill || pkill -KILL buck2 || true
+          said="Buck2's daemon did not start with the shared action cache"
+        fi
+        if [ "$SHARED" = true ] && [ "$used" = false ]; then
           echo "::warning::$said"
           echo "$said. Action cache: GitHub's instead." >> "$GITHUB_STEP_SUMMARY"
         fi
