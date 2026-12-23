@@ -300,14 +300,20 @@ class ReadyLayersTest(Lane):
         def taken(states):
             _, included, left_out = drive.make_batch(self.work, self.config, Forge(states), {"suspects": {}})
             self.assertEqual(sorted(p["number"] for p in included + left_out), numbers, states)
+            reasons.update({p["number"]: p["reason"] for p in left_out})
             return [p["number"] for p in included]
 
+        reasons = {}
         for states in itertools.product(("ready", "skipped", "red", "draft"), repeat=3):
             with self.subTest(states=states):
                 ready = list(itertools.takewhile(lambda s: s in ("ready", "skipped"), states))
                 while ready and ready[-1] == "skipped":
                     ready.pop()
                 self.assertEqual(taken(states), numbers[:len(ready)])
+
+        # At the top of its stack nothing makes up for the check: the reason is the check's own.
+        taken(["ready", "ready", "skipped"])
+        self.assertEqual(reasons[numbers[2]], "checks not green: Test")
 
         # Layer one gets a commit that layer two lacks: GitHub would refuse the stack.
         self.git("checkout", "-q", "layer-1")
