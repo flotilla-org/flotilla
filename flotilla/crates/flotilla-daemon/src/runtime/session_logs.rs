@@ -174,10 +174,31 @@ impl CrewLaunch {
 
     /// An agent's terminal launch, when it is a crew's.
     pub(super) fn terminal(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let (home, log) = ran(agent)?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+    }
+
+    /// [`Self::terminal`], its log read as the newest recorded version writes it where its own
+    /// version's is not recorded: for a reader that knows what it looks for, never to ship.
+    pub(super) fn terminal_as_latest(record: &TerminalRecord) -> Result<Self, Waiting> {
+        let (vessel, agent_session, agent) = Self::crew(record)?;
+        let home = agent.and_then(|agent| agent.home.as_ref()).ok_or(NO_HOME)?.into();
+        let log = ran(agent).map(|(_, log)| log).or_else(|why| {
+            let logs = agent.and_then(|agent| flotilla_protocol::agent_choice::session_logs(&agent.adapter));
+            logs.map(|logs| logs.latest()).ok_or(why)
+        })?;
+        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+    }
+
+    fn crew(record: &TerminalRecord) -> Result<(String, String, Option<&AgentLaunch>), Waiting> {
         let vessel = record.vessel.clone().ok_or(NO_VESSEL)?;
         let agent_session = record.agent_session.clone().ok_or(NO_SESSION)?;
-        let (home, log) = ran(record.facts.as_ref().and_then(|facts| facts.agent.as_ref()))?;
-        Ok(Self { name: record.name.clone(), environment: record.environment.clone(), vessel, agent_session, home, log })
+        Ok((vessel, agent_session, record.facts.as_ref().and_then(|facts| facts.agent.as_ref())))
+    }
+
+    pub(super) fn log(&self) -> &'static dyn SessionLog {
+        self.log
     }
 }
 
@@ -442,10 +463,10 @@ struct Crew {
 
 /// Where a crew's transcript and memory files are read from.
 #[derive(Clone)]
-struct Source {
-    files: Arc<dyn VesselFiles>,
-    home: PathBuf,
-    log: &'static dyn SessionLog,
+pub(super) struct Source {
+    pub(super) files: Arc<dyn VesselFiles>,
+    pub(super) home: PathBuf,
+    pub(super) log: &'static dyn SessionLog,
 }
 
 /// The running crews' logs this daemon ships, and the table they are read in.
@@ -696,19 +717,36 @@ impl Shippers {
     }
 }
 
-/// Where `launch`'s transcript is read, or none where it is not shipped: a vessel whose agent
-/// cannot follow a file.
+/// Where `launch`'s transcript is shipped from, or none while its vessel's agent does not follow
+/// files: shipping looks again as environments register.
 async fn crew_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+    let agent = crew_agent(state, launch).await?;
+    if agent.follows_files() != Ok(true) {
+        debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
+        return Ok(None);
+    }
+    Ok(Some(Source::of(launch, agent)))
+}
+
+/// Where `launch`'s transcript is read, or none where its vessel's agent can never follow a file. An
+/// agent not available yet is an error: what it can do is not known.
+pub(super) async fn transcript_source(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Option<Source>, String> {
+    let agent = crew_agent(state, launch).await?;
+    Ok(agent.follows_files()?.then(|| Source::of(launch, agent)))
+}
+
+async fn crew_agent(state: &Arc<ControllerRuntimeState>, launch: &CrewLaunch) -> Result<Arc<dyn VesselAgent>, String> {
     let access = match state.ssh_host.get(&launch.environment) {
         Some(profile) => Some(state.vessel_access(profile, &launch.vessel).await?),
         None => None,
     };
-    let agent = state.vessel_agent(&launch.environment, access.as_deref()).await?;
-    if !agent.follows_files() {
-        debug!(launch = %launch.name, "session log: the vessel's agent cannot follow a file");
-        return Ok(None);
+    state.vessel_agent(&launch.environment, access.as_deref()).await
+}
+
+impl Source {
+    fn of(launch: &CrewLaunch, agent: Arc<dyn VesselAgent>) -> Self {
+        Self { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }
     }
-    Ok(Some(Source { files: Arc::new(AgentFiles(agent)), home: launch.home.clone(), log: launch.log }))
 }
 
 /// A `session_logs` row: one stream this host ships, an agent session's log in one store.
@@ -916,7 +954,7 @@ impl SessionLogReader {
     }
 }
 
-fn stream_key(harness: &str, thread: &str) -> Result<StreamKey, String> {
+pub(super) fn stream_key(harness: &str, thread: &str) -> Result<StreamKey, String> {
     StreamKey::new(harness, ThreadId::new(thread)?)
 }
 

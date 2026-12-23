@@ -172,6 +172,9 @@ impl VesselAgent for UnavailableAgent {
     async fn symlink(&self, _: &Path, _: &Path) -> Result<(), String> {
         self.refused()
     }
+    fn follows_files(&self) -> Result<bool, String> {
+        self.refused()
+    }
 }
 
 struct UnavailableRunner(String);
@@ -220,6 +223,7 @@ mod tests {
             agent.read(path, 1).await.err(),
             agent.write(path, Vec::new(), 0o644).await.err(),
             agent.symlink(path, path).await.err(),
+            agent.follows_files().err(),
             commands.run("true", &[], path, &ChannelLabel::Default).await.err(),
             commands.run_output("true", &[], path, &ChannelLabel::Default).await.err(),
             commands.same_filesystem(path, path).await.err(),

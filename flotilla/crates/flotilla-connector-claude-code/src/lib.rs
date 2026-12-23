@@ -4,8 +4,8 @@
 use std::collections::BTreeMap;
 
 use flotilla_agent_connector::{
-    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, SessionLog, SessionLogs,
-    SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
+    push_turn, Fork, FormatTraits, LaunchPlan, LaunchRequest, Launcher, LogFilePattern, LogRole, MemoryTree, PromptFate, PromptRecord,
+    SessionLog, SessionLogs, SessionShape, ShapeId, Speaker, ThreadId, Turn, TUI_SHAPE,
 };
 use serde_json::Value;
 
@@ -117,6 +117,12 @@ impl SessionLogs for ClaudeCode {
     fn latest(&self) -> &'static dyn SessionLog {
         &Transcripts
     }
+
+    /// `UserPromptSubmit` fires as a prompt is queued, naming the turn under way, and no hook fires
+    /// as it is taken up.
+    fn records_prompts(&self) -> bool {
+        true
+    }
 }
 
 /// Claude Code 2.1.354, recorded in `tests/fixtures/claude-code-2.1.354.json`, and 2.1.337 before
@@ -156,20 +162,38 @@ impl SessionLog for Transcripts {
             if line["isSidechain"] == true || line["isMeta"] == true {
                 continue;
             }
-            let content = &line["message"]["content"];
-            let text = match content {
-                Value::String(text) => text.clone(),
-                Value::Array(blocks) => blocks
-                    .iter()
-                    .filter(|block| block["type"] == "text")
-                    .filter_map(|block| block["text"].as_str())
-                    .collect::<Vec<_>>()
-                    .join("\n\n"),
-                _ => continue,
-            };
+            let Some(text) = text_of(&line["message"]["content"]) else { continue };
             push_turn(&mut turns, speaker, &text, line["timestamp"].as_str());
         }
         turns
+    }
+
+    /// A prompt typed to an idle session is a `user` line. One typed behind a turn is queued
+    /// (`enqueue`), then either put into that turn as its tools finish (a `queued_command`
+    /// attachment) or given a turn of its own once it ends (a `user` line). The `remove` before an
+    /// attachment and the `dequeue` before a `user` line, which names no prompt, say no more than
+    /// those lines do; `popAll` returns the prompt to the composer.
+    fn prompt(&self, line: &[u8]) -> Option<PromptRecord> {
+        let line = serde_json::from_slice::<Value>(line).ok()?;
+        if line["isSidechain"] == true || line["isMeta"] == true || line["isCompactSummary"] == true {
+            return None;
+        }
+        let (fate, content) = match line["type"].as_str()? {
+            "queue-operation" => match line["operation"].as_str()? {
+                "enqueue" => (PromptFate::Queued, &line["content"]),
+                "popAll" => (PromptFate::Withdrawn, &line["content"]),
+                "remove" if line["reason"] != "absorbed_mid_turn" => (PromptFate::Withdrawn, &line["content"]),
+                _ => return None,
+            },
+            "attachment" if line["attachment"]["type"] == "queued_command" => {
+                (PromptFate::TakenUp { queued: true }, &line["attachment"]["prompt"])
+            }
+            "user" => (PromptFate::TakenUp { queued: line["promptSource"] == "queued" }, &line["message"]["content"]),
+            _ => return None,
+        };
+        let text = unpasted(&text_of(content)?);
+        let at = line["timestamp"].as_str().and_then(|at| at.parse().ok());
+        Some(PromptRecord { fate, text, at })
     }
 
     /// Auto memory is a project's (`projects/<project>/memory/`: `MEMORY.md`, loaded at a session's
@@ -183,6 +207,32 @@ impl SessionLog for Transcripts {
     fn project<'a>(&self, path: &'a str) -> Option<&'a str> {
         path.strip_prefix("projects/")?.split_once('/').map(|(project, _)| project)
     }
+}
+
+/// A message's text: its content when that is a string, else its `text` blocks.
+fn text_of(content: &Value) -> Option<String> {
+    match content {
+        Value::String(text) => Some(text.clone()),
+        Value::Array(blocks) => Some(
+            blocks
+                .iter()
+                .filter(|block| block["type"] == "text")
+                .filter_map(|block| block["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n\n"),
+        ),
+        _ => None,
+    }
+}
+
+/// `text` without the `pasted_content` tags put around a long paste, whose closing tag repeats the
+/// opening one's id.
+fn unpasted(text: &str) -> String {
+    let inner = || {
+        let (id, rest) = text.trim().strip_prefix("<pasted_content id=\"")?.split_once("\">")?;
+        rest.strip_suffix(&format!("</pasted_content id=\"{id}\">"))
+    };
+    inner().unwrap_or(text).to_owned()
 }
 
 #[cfg(test)]

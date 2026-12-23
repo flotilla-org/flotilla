@@ -243,9 +243,8 @@ impl super::VesselAgent for HostVesselAgent {
     async fn symlink(&self, path: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
         self.0.symlink(path, target).await
     }
-    #[cfg(unix)]
-    fn follows_files(&self) -> bool {
-        true
+    fn follows_files(&self) -> Result<bool, String> {
+        Ok(cfg!(unix))
     }
     #[cfg(unix)]
     async fn list_dir(&self, path: &std::path::Path) -> Result<Option<Vec<super::DirEntry>>, String> {

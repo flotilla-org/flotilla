@@ -1089,7 +1089,7 @@ async fn a_file_is_listed_and_followed_through_the_agent(agent: Arc<dyn TestAgen
     assert!(listed[0].modified_ns > 0);
     assert_eq!(VesselAgent::list_dir(&runner, &guest.path().join("absent")).await.unwrap(), None);
 
-    assert!(VesselAgent::follows_files(&runner));
+    assert_eq!(VesselAgent::follows_files(&runner), Ok(true));
     let mut follow = VesselAgent::follow_file(&runner, &log, 6).await.unwrap();
     let mut received = Vec::new();
     receive(&mut follow, &mut received, 7).await;
