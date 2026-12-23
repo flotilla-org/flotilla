@@ -73,6 +73,10 @@ uishell_connect_diag_state(UIShell_ConnectDiag *d, UIShell_ConnectShot shot)
   MemoryZeroStruct(&d->view);
   MemoryZeroStruct(&d->asked);
   d->mouse = v2f32(-100, -100);
+  UI_State *fresh = ui_state_alloc();
+  ui_state_release(d->ws->ui);
+  d->ws->ui = fresh;
+  ui_select_state(fresh);
   d->shown = (UIShell_ConnectShown){.suite = 1, .tender = {.tender = WHEELHOUSE_TENDER_READY, .answering = 1}};
   if(shot >= UIShell_ConnectShot_Ready)
   {
@@ -136,7 +140,7 @@ uishell_connect_diag_says(String8 text)
 internal void
 uishell_connect_diag_type(UIShell_ConnectDiag *d, String8 text)
 {
-  uishell_connect_diag_click(d, str8_lit("###connect_publication_text"));
+  uishell_connect_diag_click(d, str8_lit("###connect_publication_text_line_0"));
   uishell_connect_diag_event(d, &(UI_Event){.kind = UI_EventKind_Text, .string = text});
   uishell_connect_diag_frames(d, 2);
 }
@@ -166,7 +170,7 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
   ConnectCheck(d->asked.act == UIShell_ConnectAct_TryAgain, "Try again tries again");
 
   uishell_connect_diag_state(d, UIShell_ConnectShot_Ready);
-  ConnectCheck(uishell_connect_diag_says(str8_lit(ConnectDiagPrint)) && uishell_connect_diag_says(str8_lit(ConnectDiagKey)), "this Mac's identity is shown");
+  ConnectCheck(uishell_connect_diag_says(str8_lit(ConnectDiagPrint)) && uishell_connect_diag_says(str8_lit(ConnectDiagKey)), "this machine's identity is shown");
   {
     UIShell_EditClipboard clip = {0};
     WM_ClipboardIO saved_clip = wm_clipboard_io;
@@ -201,7 +205,7 @@ uishell_connect_page_diagnostics(RD_WindowState *ws)
                uishell_connect_diag_says(str8_lit(ConnectDiagPrint)), "without permission it says that instead");
   uishell_connect_diag_type(d, str8_lit(ConnectDiagFleet));
   uishell_connect_diag_click(d, go);
-  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing && d->view.refusal.size, "a fleet it has is not connected to twice");
+  ConnectCheck(d->asked.act == UIShell_ConnectAct_Nothing && uishell_connect_diag_says(str8_lit("connects to that fleet already")), "a fleet it has is not connected to twice");
   uishell_connect_diag_state(d, UIShell_ConnectShot_Connected);
   ConnectCheck(uishell_connect_diag_says(str8_lit("Connected.")), "a connected fleet says so");
   uishell_connect_diag_click(d, str8_lit("###connect_fleet_0_remove_button"));

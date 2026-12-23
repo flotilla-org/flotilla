@@ -52,11 +52,8 @@ measurements, build with optimizations enabled in both C and the Rust dependenci
 bash native/build.sh wheelhouse release
 ```
 
-On macOS, build an app bundle with:
-
-```sh
-bash native/build.sh bundle release
-```
+[Wheelhouse.app](docs/mac-app.md), for a Mac without a checkout, is built, signed
+and zipped by `native/package-mac.sh`.
 
 On Windows:
 
@@ -90,7 +87,7 @@ that `OpenConsole.exe`. Pass `-Expect inbox` to run it with `CLEAT_CONPTY=inbox`
 forces the inbox fallback. Daemon-backed panes use the files beside `cleat.exe`, and
 `cleat inspect` reports the ConPTY each session uses.
 
-The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows); the macOS bundle is `build/Wheelhouse.app`. Build and diagnostic overrides use the `WHEELHOUSE_` environment-variable prefix.
+The executable is `build/wheelhouse` (`build/wheelhouse.exe` on Windows). Build and diagnostic overrides use the `WHEELHOUSE_` environment-variable prefix.
 
 Internal source names and existing configuration storage still use `uishell`.
 
@@ -456,7 +453,7 @@ it, so two subscriptions reporting the same project show two projects. The
 host's own `wheelhouse` provider (`local` is the core's, for the sections, groups and
 pins it keeps).
 
-With `--andamento_socket`, a subscription to Flotilla's own daemon (`default`) reads
+With `--andamento_socket`, or in Wheelhouse.app, a subscription to Flotilla's own daemon (`default`) reads
 its described tables, which hold the whole fleet, over one connection to its socket
 (`FLOTILLA_DAEMON_SOCKET`, else `run/flotilla.sock` in Flotilla's config directory;
 `crates/wheelhouse-tables/src/provider.rs`). A subscription to another host's

@@ -116,6 +116,7 @@ uishell_subscription_set_status(UIShell_Subscription *s, String8 status)
   if(str8_match(s->status, status, 0)) { return; }
   arena_clear(s->status_arena);
   s->status = push_str8_copy(s->status_arena, status);
+  s->standing = wheelhouse_tables_provider_standing(s->tables);
   if(status.size) { fprintf(stderr, "Subscription %.*s: %.*s\n", str8_varg(s->id), str8_varg(s->status)); }
   rd_request_frame();
 }
@@ -316,7 +317,6 @@ uishell_subscriptions_poll(void)
     char *status = wheelhouse_tables_provider_status(s->tables);
     uishell_subscription_set_status(s, status ? str8_cstring(status) : str8_zero());
     wheelhouse_string_free(status);
-    s->standing = wheelhouse_tables_provider_standing(s->tables);
     B32 stale = !wheelhouse_tables_provider_connected(s->tables);
     if(stale != s->stale) { uishell_subscription_set_stale(s, stale); }
   }

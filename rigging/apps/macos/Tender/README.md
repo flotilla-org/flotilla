@@ -57,11 +57,11 @@ Usage errors exit 64.
 ## Build
 
 ```sh
-rigging/apps/macos/Tender/build.sh [--out DIR] [--bundle-version N] [--identity NAME | --adhoc]
+rigging/apps/macos/Tender/build.sh [--out DIR] [--bundle-version N] [--daemon FILE] [--identity NAME | --adhoc]
 ```
 
 The script builds `tender` with Cargo (`--release --locked`) and `tenderctl` with
-SwiftPM, assembles `Tender.app` (by default under the tree's `target/release/`),
+SwiftPM (`--daemon` gives it a `tender` built already), assembles `Tender.app` (by default under the tree's `target/release/`),
 and signs it inside out with hardened runtime and a timestamp. Without a signing
 option the bundle is left unsigned, for central signing. `--adhoc` exists only
 for CI's structural check. `CFBundleVersion` is `--bundle-version` (default 1);
