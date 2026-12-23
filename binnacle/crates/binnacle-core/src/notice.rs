@@ -420,7 +420,7 @@ impl Grid {
         // An item on screen may since have left both the pins and the Window.
         // The Strips' Positions are those of the last Snapshot: a notice that
         // has moved items since has reported `positions` already.
-        let on_screen = (st.drawn()).filter(|i| i.key.is_some()).map(|i| i.position);
+        let on_screen = st.drawn().map(|i| i.position);
         let pinned = (Edge::ALL.into_iter()).flat_map(|e| st.drawn_pins(e).map(|(_, p)| p));
         if on_screen.chain(pinned).any(|p| range.contains(&p)) {
             self.pending_damage.positions = true;
