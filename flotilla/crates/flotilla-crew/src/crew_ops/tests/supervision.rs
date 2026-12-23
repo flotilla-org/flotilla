@@ -637,7 +637,13 @@ async fn settled_crew_on_a_lost_vessel_keeps_its_outcome() {
             crew_phase;
         let view = crew.crew_state(&context, &convoy).await.expect("view");
         assert_eq!(view.members[0].state, expected, "{session_ending:?}, {crew_phase:?}");
-        assert_eq!(view.members[0].reason.is_some(), expected == "lost");
+        // A failed session says why it failed (#5169), a lost one why it is lost, any other nothing.
+        let reason = view.members[0].reason.as_deref();
+        match expected {
+            "lost" => assert!(reason.is_some_and(|reason| reason.contains("host reboot")), "{reason:?}"),
+            "failed" => assert_eq!(reason, Some("agent launch rejected")),
+            _ => assert_eq!(reason, None),
+        }
     }
 }
 

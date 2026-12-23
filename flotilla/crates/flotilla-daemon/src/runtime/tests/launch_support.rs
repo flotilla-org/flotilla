@@ -113,7 +113,7 @@ pub(super) async fn freeze_crew(
 }
 
 /// A frozen selection of `name` from the generation's `mattpocock-skills` source.
-/// The token prefix a bound Claude launch starts with.
+/// The token assignment a bound Claude launch runs with.
 pub(super) fn claude_token_prefix(dir: &str) -> String {
     format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- '{dir}/.flotilla-oauth-token')\" ")
 }

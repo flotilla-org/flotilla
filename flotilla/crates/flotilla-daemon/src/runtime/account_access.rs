@@ -19,6 +19,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::Path,
     sync::Arc,
     time::Duration,
 };
@@ -27,21 +28,24 @@ use flotilla_agent::account_access::{AccountProvisioner, AccountProvisioners, En
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_credentials::capture::{CapturedCredential, CapturedEgress, HeaderForm, InjectedHeader, PLACEHOLDER};
 use flotilla_protocol::LifecycleReading;
-use flotilla_provider_runtime::CommandRunner;
+use flotilla_provider_runtime::{ChannelLabel, CommandRunner};
 use flotilla_provisioning::engine::controller::{homed_here, Policy, Runner, Trigger};
+use flotilla_provisioning::engine::launched;
 use flotilla_provisioning::engine::terminal_actuator::TerminalProvider;
 use flotilla_resources::{
     account_access::{
-        binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, BindingRecord, Delivered,
-        ProvisionPlan, ProvisionRecord,
+        binding_name, material_generation, AccessName, AccountBindingSpec, AccountChange, AccountProvisionSpec, AccountRecords,
+        BindingRecord, Delivered, ProvisionPlan, ProvisionRecord,
     },
     ResourceError, ResourceObject, TerminalSession, TerminalSessionSource,
 };
-use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange};
+use flotilla_resources::{convoy_records::OpenLaunches, credential_records::CredentialChange, lifecycle_reads::RecordChange};
 use flotilla_schema::Identity;
 use flotilla_schema::{Ref, Timestamp};
+use flotilla_vessel_delivery::DELIVERY_RECORD;
 use futures::{stream::BoxStream, StreamExt};
 use std::ops::ControlFlow;
+use tokio::sync::broadcast::error::RecvError;
 use tokio_util::task::AbortOnDropHandle;
 
 use super::state::ControllerRuntimeState;
@@ -107,16 +111,21 @@ impl BoundAccount {
     }
 
     /// Content identity of what a delivery writes: the authorization epoch and material
-    /// generation. Marked pending unless this place's provision records it delivered, so a
-    /// copy the provision controller withdrew is never taken as landed.
-    pub(super) async fn digest(&self, state: &ControllerRuntimeState, launch: &AccountLaunch<'_>) -> Result<String, String> {
-        let generation = material_generation(&self.material);
+    /// generation.
+    pub(super) fn digest(&self) -> String {
+        format!("{}/{}", self.epoch, material_generation(&self.material))
+    }
+
+    /// Whether this place records this binding's content delivered into the material directory
+    /// `dir`. The vessel's own record cannot say so: it may be of another binding's delivery of
+    /// the same account, whose withdrawal, still to come, spares only a recorded successor (#5169).
+    pub(super) async fn recorded(&self, state: &ControllerRuntimeState, launch: &AccountLaunch<'_>, dir: &str) -> Result<bool, String> {
         let record = provision_name(&self.binding.name, launch.env_ref);
-        let delivered = state.daemon.account_records().provision(launch.namespace, &record).await?.is_some_and(|provision| {
-            provision.spec.delivered.is_some_and(|delivered| delivered.epoch == self.epoch && delivered.generation == generation)
-        });
-        let digest = format!("{}/{generation}", self.epoch);
-        Ok(if delivered { digest } else { format!("{digest}/pending") })
+        let generation = material_generation(&self.material);
+        Ok(state.daemon.account_records().provision(launch.namespace, &record).await?.is_some_and(|provision| {
+            let spec = provision.spec;
+            spec.home == dir && spec.delivered.is_some_and(|delivered| delivered.epoch == self.epoch && delivered.generation == generation)
+        }))
     }
 
     /// The session variables that point the harness at its durable `home` and at the material
@@ -136,8 +145,8 @@ impl BoundAccount {
     ) -> Result<(), String> {
         let accounts = state.daemon.account_records();
         let name = &self.binding.name;
-        // The provision controller cannot withdraw this binding's copy here while it is delivered.
-        let lock = state.account_delivery_lock(name);
+        // The provision controller cannot withdraw a copy here while one is delivered.
+        let lock = state.account_delivery_lock(launch.env_ref, dir);
         let _delivering = lock.lock().await;
         let record = provision_name(name, launch.env_ref);
         // A copy recorded elsewhere, such as inside the home before #4012, is removed before the
@@ -212,7 +221,7 @@ pub(super) async fn recapture_accounts(state: &ControllerRuntimeState, place: &s
         if provision.spec.place != place || provision.spec.delivered.is_none() {
             continue;
         }
-        let lock = state.account_delivery_lock(&provision.spec.binding.name);
+        let lock = state.account_delivery_lock(place, &provision.spec.home);
         let _delivering = lock.lock().await;
         let Some(binding) = accounts.binding(&state.namespace, &provision.spec.binding.name).await? else { continue };
         if !binding.spec.state.value.is_open() {
@@ -232,62 +241,70 @@ fn provision_name(binding: &str, place: &str) -> String {
 /// Reconciles one convoy's account bindings on the convoy's home.
 /// Reconciles one provision at its place against its binding.
 /// - A binding revoked, closed or archived: the delivered copy is deleted, the requester's harness
-///   session's process is stopped, and the record removed.
+///   session's process is stopped, and the record removed. A copy another open binding of the
+///   requester has since put in its place stays, with the session started on it.
 /// - A binding not read here, and not archived, is not known to have ended: the provision is left
 ///   as it is, until the binding is read.
 ///   No launch can record a delivery meanwhile: launch refuses a binding that is not open.
 /// - A binding reopened by a rebind since the delivery: the copy is deleted, the session
 ///   stopped so a fresh one starts, and the record's delivery cleared only at the version
 ///   withdrawn; a relaunch that recorded a new delivery first wins.
+/// - A withdrawal while the requester's session is still launching changes nothing yet, and answers
+///   the sessions it waits on.
 /// - A place whose environment is gone: the record is removed; its copies went with it.
 /// - Otherwise a new material generation or epoch is pushed into the home (update mode push).
-async fn reconcile_provision(state: &Arc<ControllerRuntimeState>, namespace: &str, name: &str) -> Result<(), String> {
+async fn reconcile_provision(state: &Arc<ControllerRuntimeState>, namespace: &str, name: &str) -> Result<StillLaunching, String> {
+    let done = StillLaunching::new();
     let accounts = state.daemon.account_records();
-    // Read under the binding's lock: a launch may record a new delivery meanwhile.
-    let Some(unlocked) = accounts.provision(namespace, name).await? else { return Ok(()) };
-    let lock = state.account_delivery_lock(&unlocked.spec.binding.name);
+    // Read under the material directory's lock: a launch may record a new delivery meanwhile.
+    let Some(unlocked) = accounts.provision(namespace, name).await? else { return Ok(done) };
+    let lock = state.account_delivery_lock(&unlocked.spec.place, &unlocked.spec.home);
     let _withdrawing = lock.lock().await;
-    let Some(provision) = accounts.provision(namespace, name).await? else { return Ok(()) };
+    let Some(provision) = accounts.provision(namespace, name).await? else { return Ok(done) };
     let spec = &provision.spec;
     // A place that ended is gone: its environment is not launched again.
     if spec.place != state.host_direct_environment_name
         && state.environment(&spec.place).await?.is_none_or(|environment| environment.reading.ended())
     {
-        return accounts.delete_provision(namespace, name).await;
+        return accounts.delete_provision(namespace, name).await.map(|()| done);
     }
     let binding = accounts.binding(namespace, &spec.binding.name).await?;
     let provisioners = AccountProvisioners::seeded();
-    match binding {
+    let superseded = match binding {
         Some(binding) if binding.spec.state.value.is_open() => {
             let superseded = spec.delivered.as_ref().is_some_and(|delivered| delivered.at < binding.spec.opened_at);
             if !superseded {
-                return push_generation(state, namespace, &provision, &binding, &provisioners).await;
+                return push_generation(state, namespace, &provision, &binding, &provisioners).await.map(|()| done);
             }
-            withdraw(state, namespace, spec, &provisioners).await?;
-            let mut cleared = spec.clone();
-            cleared.delivered = None;
-            accounts.update_provision(namespace, &provision, &cleared).await.map(drop)
+            true
         }
-        Some(_) => {
-            withdraw(state, namespace, spec, &provisioners).await?;
-            accounts.delete_provision(namespace, name).await
-        }
-        None if accounts.binding_archived(namespace, &spec.binding).await? => {
-            withdraw(state, namespace, spec, &provisioners).await?;
-            accounts.delete_provision(namespace, name).await
-        }
-        None => Ok(()),
+        Some(_) => false,
+        None if accounts.binding_archived(namespace, &spec.binding).await? => false,
+        None => return Ok(done),
+    };
+    let launching = withdraw(state, namespace, &provision, &provisioners).await?;
+    if !launching.is_empty() {
+        return Ok(launching);
     }
+    if superseded {
+        let mut cleared = spec.clone();
+        cleared.delivered = None;
+        accounts.update_provision(namespace, &provision, &cleared).await.map(drop)?;
+    } else {
+        accounts.delete_provision(namespace, name).await?;
+    }
+    Ok(done)
 }
 
-/// The requester's crew sessions at a place: those whose convoy, role and access name this
-/// binding. Matching by the derived name, not by parsing it, holds whatever the names contain.
+/// The requester's crew sessions here, at `place` where one is named: those whose convoy, role and
+/// access name this binding. Matching by the derived name, not by parsing it, holds whatever the
+/// names contain.
 async fn requester_sessions(
     state: &ControllerRuntimeState,
     namespace: &str,
     binding: &BindingRecord,
     access: &AccessName,
-    place: &str,
+    place: Option<&str>,
 ) -> Result<Vec<ResourceObject<TerminalSession>>, String> {
     let Some((convoy, role)) = flotilla_resources::account_access::requester_parts(&binding.spec.requester) else { return Ok(Vec::new()) };
     let sessions = state
@@ -301,7 +318,7 @@ async fn requester_sessions(
     Ok(sessions
         .into_iter()
         .filter(|session| {
-            session.spec.env_ref == place
+            place.is_none_or(|place| session.spec.env_ref == place)
                 && matches!(
                     &session.spec.source,
                     TerminalSessionSource::Agent { context, .. }
@@ -324,24 +341,82 @@ async fn place_runner(
     }
 }
 
-/// Delete the delivered copy and stop the requester's harness session at a place.
+/// Whether another binding, still open, has delivered into the place and material directory `ended`
+/// names: a rebound requester's next launch came first, so what stands there is that launch's.
+async fn replaced(state: &ControllerRuntimeState, namespace: &str, ended: &ProvisionRecord) -> Result<bool, String> {
+    let accounts = state.daemon.account_records();
+    for other in accounts.local_provisions(namespace).await? {
+        let same_copy = other.spec.place == ended.spec.place && other.spec.home == ended.spec.home;
+        if !same_copy || other.spec.binding == ended.spec.binding || other.spec.delivered.is_none() {
+            continue;
+        }
+        if accounts.binding(namespace, &other.spec.binding.name).await?.is_some_and(|binding| binding.spec.state.value.is_open()) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Delete a provision's delivered copy, with the vessel's record that it landed, and stop the
+/// requester's harness session at its place. While that session is still launching nothing is done:
+/// the sessions waited on.
 async fn withdraw(
     state: &Arc<ControllerRuntimeState>,
     namespace: &str,
-    spec: &AccountProvisionSpec,
+    provision: &ProvisionRecord,
     provisioners: &AccountProvisioners,
-) -> Result<(), String> {
+) -> Result<StillLaunching, String> {
+    let spec = &provision.spec;
+    if replaced(state, namespace, provision).await? {
+        return Ok(StillLaunching::new());
+    }
     let implementation = provisioners
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to remove its copy", spec.plan.implementation))?;
     let access = AccessName(implementation.access().to_string().into());
     let sessions = match state.daemon.account_records().binding(namespace, &spec.binding.name).await? {
-        Some(binding) => requester_sessions(state, namespace, &binding, &access, &spec.place).await?,
+        Some(binding) => requester_sessions(state, namespace, &binding, &access, Some(&spec.place)).await?,
         None => Vec::new(),
     };
+    let launching = still_launching(state, &sessions)?;
+    if !launching.is_empty() {
+        return Ok(launching);
+    }
     let runner = place_runner(state, &sessions, &spec.place).await?;
+    // The record goes first: a copy it no longer names is delivered again, while a record that
+    // outlived its copy would have the next launch skip the delivery (#5169).
+    forget_landed(&spec.home, &*runner).await?;
     implementation.remove(&spec.home, &*runner).await?;
-    // Stopping a launch held here ends its process; the engine reads it ended at the next probe.
+    stop_sessions(state, &sessions).await?;
+    Ok(launching)
+}
+
+/// Remove the vessel's record of what landed in the material directory `dir`, so the next launch
+/// delivers all of it again.
+pub(super) async fn forget_landed(dir: &str, runner: &dyn CommandRunner) -> Result<(), String> {
+    let record = Path::new(dir).join(DELIVERY_RECORD).display().to_string();
+    runner.run("rm", &["-f", "--", &record], Path::new("/"), &ChannelLabel::Default).await.map(drop)
+}
+
+/// The crew sessions a withdrawal waits on: launching while their binding ended, so perhaps started
+/// on the old copy, and only stopped once they run. None once it is done.
+type StillLaunching = BTreeSet<String>;
+
+fn still_launching(state: &ControllerRuntimeState, sessions: &[ResourceObject<TerminalSession>]) -> Result<StillLaunching, String> {
+    let reads = state.daemon.lifecycle_reads();
+    let terminals = reads.terminals()?;
+    let mut launching = StillLaunching::new();
+    for session in sessions {
+        if terminals.get(&session.metadata.name, None)?.is_some_and(|record| matches!(record.reading, LifecycleReading::InProgress)) {
+            launching.insert(session.metadata.name.clone());
+        }
+    }
+    Ok(launching)
+}
+
+/// Stop the running launches of `sessions`. Stopping a launch held here ends its process; the
+/// engine reads it ended at the next probe.
+async fn stop_sessions(state: &Arc<ControllerRuntimeState>, sessions: &[ResourceObject<TerminalSession>]) -> Result<(), String> {
     let reads = state.daemon.lifecycle_reads();
     let terminals = reads.terminals()?;
     let runtime = super::terminal::TerminalControllerRuntime { state: Arc::clone(state) };
@@ -356,6 +431,38 @@ async fn withdraw(
             .map_err(|error| format!("stop harness session `{}`: {error}", record.name))?;
     }
     Ok(())
+}
+
+/// Stops the requester's sessions here that run on ended binding `name`, which has no provision
+/// here to withdraw: a rebind restarts the harness whether or not a delivery was recorded (#5169).
+/// A session at a place the requester's open binding has delivered to was started on that one.
+async fn stop_unrecorded(state: &Arc<ControllerRuntimeState>, namespace: &str, name: &str) -> Result<StillLaunching, String> {
+    let done = StillLaunching::new();
+    let accounts = state.daemon.account_records();
+    let Some(ended) = accounts.binding(namespace, name).await?.filter(|binding| !binding.spec.state.value.is_open()) else {
+        return Ok(done);
+    };
+    let Some((convoy, role)) = flotilla_resources::account_access::requester_parts(&ended.spec.requester) else { return Ok(done) };
+    let access = &ended.spec.requirement;
+    let current = accounts.requester_binding(namespace, &convoy, &role, access).await?.filter(|binding| binding.spec.state.value.is_open());
+    let mut running_on_it = Vec::new();
+    for session in requester_sessions(state, namespace, &ended, access, None).await? {
+        let moved = match &current {
+            Some(current) => accounts
+                .provision(namespace, &provision_name(&current.name, &session.spec.env_ref))
+                .await?
+                .is_some_and(|provision| provision.spec.delivered.is_some()),
+            None => false,
+        };
+        if !moved {
+            running_on_it.push(session);
+        }
+    }
+    let launching = still_launching(state, &running_on_it)?;
+    if launching.is_empty() {
+        stop_sessions(state, &running_on_it).await?;
+    }
+    Ok(launching)
 }
 
 /// Push a new material generation or epoch into the home (#3881 update mode push).
@@ -379,7 +486,7 @@ async fn push_generation(
         .for_implementation(&spec.plan.implementation)
         .ok_or_else(|| format!("no registered implementation `{}` to push its generation", spec.plan.implementation))?;
     let access = AccessName(implementation.access().to_string().into());
-    let sessions = requester_sessions(state, namespace, binding, &access, &spec.place).await?;
+    let sessions = requester_sessions(state, namespace, binding, &access, Some(&spec.place)).await?;
     let runner = place_runner(state, &sessions, &spec.place).await?;
     let placed = placed_material(state, &spec.place, &binding.spec.credential.0, &material).await?;
     implementation.deliver(&spec.home, placed, &*runner).await?;
@@ -605,39 +712,70 @@ const RETRY_CAP: Duration = Duration::from_secs(60);
 /// Failed reconciles of one provision before it is left until it or its binding changes.
 const RETRY_LIMIT: u32 = 10;
 
+/// What the provision controller has to look at.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Due {
+    Provision(String),
+    /// A changed binding with no provision here.
+    Binding(String),
+}
+
+impl Due {
+    async fn reconcile(&self, state: &Arc<ControllerRuntimeState>, namespace: &str) -> Result<StillLaunching, String> {
+        match self {
+            Due::Provision(name) => reconcile_provision(state, namespace, name).await,
+            Due::Binding(name) => stop_unrecorded(state, namespace, name).await,
+        }
+    }
+}
+
 /// The provision controller: reconciles every provision at this place at start, each one again
-/// when it or its binding changes, and a failed one again with backoff, up to [`RETRY_LIMIT`]
-/// tries; a change starts its count again. A failure to read the changes ends the run, for the
-/// supervisor to restart it.
+/// when it or its binding changes, a changed binding that has none here, and a failed one again
+/// with backoff, up to [`RETRY_LIMIT`] tries; a change starts its count again. One that waits on a
+/// session still launching is reconciled when that session changes. A failure to read the changes
+/// ends the run, for the supervisor to restart it.
 pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>, namespace: String) -> Result<(), ResourceError> {
     let accounts = state.daemon.account_records();
     let mut changes = accounts.changes(&namespace).await.map_err(ResourceError::other)?;
-    let mut retries: BTreeMap<String, (u32, tokio::time::Instant)> = BTreeMap::new();
-    let mut failures: BTreeMap<String, u32> = BTreeMap::new();
+    // Followed before anything is reconciled, so no launch ends its wait unseen.
+    let mut sessions = state.daemon.lifecycle_reads().terminals().map_err(ResourceError::other)?.changes();
+    let mut waiting: BTreeMap<Due, StillLaunching> = BTreeMap::new();
+    let mut retries: BTreeMap<Due, (u32, tokio::time::Instant)> = BTreeMap::new();
+    let mut failures: BTreeMap<Due, u32> = BTreeMap::new();
     // The changes stream opened first, so nothing changed since is missed by this list.
-    let mut due: BTreeSet<String> =
-        accounts.local_provisions(&namespace).await.map_err(ResourceError::other)?.into_iter().map(|provision| provision.name).collect();
+    let mut due: BTreeSet<Due> = accounts
+        .local_provisions(&namespace)
+        .await
+        .map_err(ResourceError::other)?
+        .into_iter()
+        .map(|provision| Due::Provision(provision.name))
+        .collect();
     loop {
         let now = tokio::time::Instant::now();
-        let ready: Vec<String> = retries.iter().filter(|(_, (_, at))| *at <= now).map(|(name, _)| name.clone()).collect();
+        let ready: Vec<Due> = retries.iter().filter(|(_, (_, at))| *at <= now).map(|(name, _)| name.clone()).collect();
         for name in ready {
             retries.remove(&name);
             due.insert(name);
         }
         for name in std::mem::take(&mut due) {
-            match reconcile_provision(&state, &namespace, &name).await {
-                Ok(()) => {
+            waiting.remove(&name);
+            match name.reconcile(&state, &namespace).await {
+                Ok(launching) => {
                     failures.remove(&name);
+                    if !launching.is_empty() {
+                        tracing::info!(due = ?name, ?launching, "an account withdrawal waits for a launching session, and stops it once it runs");
+                        waiting.insert(name, launching);
+                    }
                 }
                 Err(error) => {
                     let failed = failures.entry(name.clone()).or_insert(0);
                     *failed += 1;
                     if *failed >= RETRY_LIMIT {
-                        tracing::error!(provision = %name, %error, failures = *failed, "account provision reconcile failed; left until it changes");
+                        tracing::error!(due = ?name, %error, failures = *failed, "account provision reconcile failed; left until it changes");
                         continue;
                     }
                     let delay = RETRY_BASE.saturating_mul(1 << (*failed).min(6)).min(RETRY_CAP);
-                    tracing::warn!(provision = %name, %error, failures = *failed, "account provision reconcile failed; retrying");
+                    tracing::warn!(due = ?name, %error, failures = *failed, "account provision reconcile failed; retrying");
                     retries.insert(name, (*failed, tokio::time::Instant::now() + delay));
                 }
             }
@@ -646,13 +784,14 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
         tokio::select! {
             change = changes.next() => match change {
                 Some(Ok(AccountChange::Provision { name, .. })) => {
+                    let name = Due::Provision(name);
                     failures.remove(&name);
                     due.insert(name);
                 }
                 Some(Ok(AccountChange::Binding { name, .. })) => {
-                    for provision in accounts.binding_provisions(&namespace, &[name], true).await.map_err(ResourceError::other)? {
-                        failures.remove(&provision.name);
-                        due.insert(provision.name);
+                    for name in binding_due(&*accounts, &namespace, name).await.map_err(ResourceError::other)? {
+                        failures.remove(&name);
+                        due.insert(name);
                     }
                 }
                 // A reported limit changes no provision.
@@ -660,9 +799,36 @@ pub(super) async fn run_provision_controller(state: Arc<ControllerRuntimeState>,
                 Some(Err(error)) => return Err(ResourceError::other(error)),
                 None => return Err(ResourceError::other("account changes closed")),
             },
+            change = sessions.recv() => {
+                let changed = match change {
+                    Ok(RecordChange::Changed { name, .. }) => Some(name),
+                    Ok(RecordChange::Rescanned) | Err(RecvError::Lagged(_)) => None,
+                    Err(RecvError::Closed) => return Err(ResourceError::other("terminal session changes closed")),
+                };
+                let changed = changed.as_deref().map(launched);
+                due.extend(waiting.iter().filter(|(_, on)| changed.is_none_or(|name| on.contains(name))).map(|(due, _)| due.clone()));
+            }
             () = async { match wake { Some(at) => tokio::time::sleep_until(at).await, None => std::future::pending().await } } => {}
         }
     }
+}
+
+/// What a change of binding `name` gives to look at: its provisions here, else the binding itself.
+async fn binding_due(accounts: &dyn AccountRecords, namespace: &str, name: String) -> Result<Vec<Due>, String> {
+    let provisions = accounts.binding_provisions(namespace, std::slice::from_ref(&name), true).await?;
+    Ok(match provisions.is_empty() {
+        true => vec![Due::Binding(name)],
+        false => provisions.into_iter().map(|provision| Due::Provision(provision.name)).collect(),
+    })
+}
+
+/// Look at what a change of binding `name` reaches, as the provision controller would.
+#[cfg(test)]
+pub(super) async fn reconcile_changed_binding(state: &Arc<ControllerRuntimeState>, namespace: &str, name: &str) -> Result<(), String> {
+    for due in binding_due(&*state.daemon.account_records(), namespace, name.to_owned()).await? {
+        due.reconcile(state, namespace).await?;
+    }
+    Ok(())
 }
 
 /// Reconcile every provision here, as the provision controller would; tests drive it directly.

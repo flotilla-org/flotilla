@@ -244,9 +244,14 @@ impl AccountProvisioner for ClaudeDirect {
     }
 }
 
-/// The shell prefix that hands the delivered token to the Claude process as it starts.
-pub(crate) fn claude_token_prefix(token_file: &str) -> String {
-    format!("CLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- {})\"", flatten(&[Arg::Quoted(token_file.to_string())], 0))
+/// What a launch prints, and all it prints, when its login file is missing or empty.
+pub(crate) const CLAUDE_LOGIN_MISSING: &str = "flotilla: the login file is missing or empty";
+
+/// `command`, handed the delivered token as it starts. A login file that is missing or empty ends
+/// the launch with [`CLAUDE_LOGIN_MISSING`]: `$(cat …)` alone would start Claude logged out.
+pub(crate) fn claude_with_token(token_file: &str, command: &str) -> String {
+    let file = flatten(&[Arg::Quoted(token_file.to_string())], 0);
+    format!("[ -s {file} ] || {{ echo '{CLAUDE_LOGIN_MISSING}'; exit 1; }}\nCLAUDE_CODE_OAUTH_TOKEN=\"$(cat -- {file})\" {command}")
 }
 
 #[cfg(test)]
@@ -288,5 +293,25 @@ mod tests {
         let homes = [home("a.b", "coder"), home("a-b", "coder"), home("a/b", "coder"), home("a-b", "x.y"), home("a-b", "x-y")];
         assert_eq!(homes.iter().collect::<std::collections::BTreeSet<_>>().len(), homes.len(), "{homes:?}");
         assert!(homes.iter().all(|home| !home.contains("..") && home.matches('/').count() == 6), "{homes:?}");
+    }
+
+    // Behaviour (#5169): the launch command hands Claude the login its file holds; with the file
+    // missing or empty it never starts Claude, and says why in words the exit is classified by.
+    // The shell is the process boundary the command is written for.
+    #[test]
+    fn a_launch_command_without_its_login_never_starts_claude() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let file = dir.path().join("a crew's token");
+        let run = || {
+            let command = claude_with_token(&file.display().to_string(), "printenv CLAUDE_CODE_OAUTH_TOKEN");
+            let ran = std::process::Command::new("sh").args(["-c", &command]).output().expect("sh");
+            (ran.status.code(), String::from_utf8(ran.stdout).expect("UTF-8"))
+        };
+        let refused = (Some(1), format!("{CLAUDE_LOGIN_MISSING}\n"));
+        assert_eq!(run(), refused, "missing");
+        std::fs::write(&file, "").expect("empty");
+        assert_eq!(run(), refused, "empty");
+        std::fs::write(&file, "a-login").expect("login");
+        assert_eq!(run(), (Some(0), "a-login\n".into()));
     }
 }
