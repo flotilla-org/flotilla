@@ -5,11 +5,15 @@
 //! is read for it. A dependent deleted outright names nothing any more, so its deletion tries every
 //! held session. A rescan of the log, which passes over the entries written since the last pass,
 //! tries every ended session at this home, as the start does.
+//!
+//! A session flotilla did not start (#5323) ends here too: nothing else observes its end. Once
+//! disconnected it is tried as an ended one is, and ends, then retires, when no convoy it started
+//! is open and no message to it waits.
 
 use std::{collections::BTreeMap, sync::Arc};
 
 use flotilla_address::{Address, Kind as AddressKind};
-use flotilla_engine_messages::{SessionRetirement, Sessions};
+use flotilla_engine_messages::{outside_address, SessionRetirement, Sessions};
 use flotilla_engine_store::{
     follow::Followed,
     views::{ViewRead, Views},
@@ -30,7 +34,7 @@ use flotilla_state_machines::{
     Resource,
 };
 
-use super::session_holds::holds;
+use super::session_holds::{holds, holds_disconnected, started_by};
 
 /// The kinds whose writes can retire a session: its own, which ends it, and each hold's.
 fn followed_kinds() -> [KindCode; 6] {
@@ -44,23 +48,32 @@ fn followed_kinds() -> [KindCode; 6] {
     ]
 }
 
-/// A held session's seat, as its record names it: its convoy and role, absent on a session an
-/// earlier build created.
+/// A held session's seat, as its record names it: absent on a session an earlier build created.
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Seat {
-    convoy: ConvoyId,
-    role: Text,
+enum Seat {
+    /// A crew's: its convoy and role.
+    Crew { convoy: ConvoyId, role: Text },
+    /// A session flotilla did not start holds no seat: its own address.
+    Outside(Address),
 }
 
 impl Seat {
-    fn of(session: &Resource<AgentSession>) -> Option<Self> {
+    fn of(session: &Resource<AgentSession>, home: &str) -> Option<Self> {
         let spec = session.spec();
-        Some(Seat { convoy: spec.convoy.clone()?, role: spec.role.clone()? })
+        match (&spec.convoy, &spec.role) {
+            (Some(convoy), Some(role)) => Some(Seat::Crew { convoy: convoy.clone(), role: role.clone() }),
+            _ => outside_address(home, session.name()).map(Seat::Outside),
+        }
     }
 
-    /// Whether `address` is this seat or names it: a seat's address carries its convoy and role.
+    /// Whether `address` is this seat or names it: a crew's address carries its convoy and role.
     fn named_by(&self, address: &Address) -> bool {
-        address.get(AddressKind::Role) == Some(self.role.as_str()) && convoy_records(address).iter().any(|name| *name == self.convoy.name)
+        match self {
+            Seat::Crew { convoy, role } => {
+                address.get(AddressKind::Role) == Some(role.as_str()) && convoy_records(address).iter().any(|name| *name == convoy.name)
+            }
+            Seat::Outside(own) => own == address,
+        }
     }
 }
 
@@ -71,7 +84,8 @@ pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clo
     let mut watch = EngineWatch::start(Arc::clone(&service), followed_kinds()).map_err(|error| error.to_string())?;
     let home = service.home().to_owned();
     let mut held = Held::new();
-    let ended = sessions.ended()?.iter().map(|session| session.name().to_owned()).collect();
+    sessions.detach_unconnected(Timestamp::from_datetime(&clock.now()))?;
+    let ended = to_try(&sessions)?;
     // Tried before the follower starts, so what is held at the start is known when it does.
     held.keep(reads::within(&caller, || retire_each(&sessions, &service, Timestamp::from_datetime(&clock.now()), ended)));
     let views = Views::of(&service.store()).map_err(|error| error.to_string())?;
@@ -92,10 +106,17 @@ pub fn follow(sessions: Arc<Sessions>, service: Arc<Service>, clock: Arc<dyn Clo
     })))
 }
 
+/// Every session at this home there may be nothing left to hold: the ended ones, and those flotilla
+/// did not start that are disconnected.
+fn to_try(sessions: &Sessions) -> Result<Vec<String>, String> {
+    let (ended, disconnected) = (sessions.ended()?, sessions.disconnected()?);
+    Ok(ended.iter().chain(&disconnected).map(|session| session.name().to_owned()).collect())
+}
+
 /// The caller the follower's reads count for.
 const FOLLOWER: &str = "AgentSession retirement";
 
-/// The ended sessions still held, by name, with their seats.
+/// The ended and disconnected sessions still held, by name, with their seats.
 struct Held {
     seats: BTreeMap<String, Option<Seat>>,
 }
@@ -139,7 +160,7 @@ struct Found {
     sessions: Vec<String>,
     /// Every held session is to be tried.
     every_held: bool,
-    /// Every ended session is to be tried.
+    /// Every ended or disconnected session is to be tried.
     every_ended: bool,
 }
 
@@ -150,8 +171,8 @@ impl Found {
             names.extend(held.keys().cloned());
         }
         if self.every_ended {
-            match sessions.ended() {
-                Ok(ended) => names.extend(ended.iter().map(|session| session.name().to_owned())),
+            match to_try(sessions) {
+                Ok(ended) => names.extend(ended),
                 // Read again at the next pass that finds every ended session to try.
                 Err(error) => tracing::warn!(%error, "the ended sessions were not read"),
             }
@@ -173,11 +194,28 @@ async fn try_retire(sessions: &Arc<Sessions>, service: &Arc<Service>, clock: &Ar
     }
 }
 
-/// Reads each ended session's holds and retires it when none remain.
+/// Ends each disconnected session flotilla did not start that nothing holds, then reads each ended
+/// session's holds and retires it when none remain.
 fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Vec<String>) -> Vec<Tried> {
     let home = service.home().to_owned();
     let mut tried = Vec::new();
     for name in names {
+        if let Some(address) = outside_address(&home, &name) {
+            let held = sessions.end_disconnected(
+                &name,
+                |_| Views::of(&service.store()).and_then(|views| holds_disconnected(&views.read()?, &address)),
+                now,
+            );
+            let outcome = match held {
+                Ok(held) if held.is_empty() => None,
+                Ok(held) => Some(Ok(Some(SessionRetirement::Held(held)))),
+                Err(error) => Some(Err(error)),
+            };
+            if let Some(outcome) = outcome {
+                tried.push(Tried { name, seat: Some(Seat::Outside(address)), outcome });
+                continue;
+            }
+        }
         let session = match sessions.ended_one(&name) {
             Ok(Some(session)) => session,
             Ok(None) => {
@@ -189,7 +227,7 @@ fn retire_each(sessions: &Sessions, service: &Service, now: Timestamp, names: Ve
                 continue;
             }
         };
-        let seat = Seat::of(&session);
+        let seat = Seat::of(&session, &home);
         let outcome = Views::of(&service.store())
             .and_then(|views| holds(&views.read()?, &session, &home))
             .map_err(|error| format!("session `{name}`'s holds: {error}"))
@@ -234,7 +272,12 @@ fn candidates(read: &ViewRead, followed: Vec<Followed>, home: &str, held: &BTree
 fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<String, Option<Seat>>) -> Option<Vec<String>> {
     let (kind, name, at) = (identity.kind, identity.name.as_str(), identity.home.as_str());
     if kind == <Resource<Convoy> as Kind>::CODE {
-        let seated = |seat: &Seat| seat.convoy.name == identity.name && seat.convoy.home == identity.home;
+        let written = held.values().flatten().any(|seat| matches!(seat, Seat::Outside(_))).then(|| read.get::<Resource<Convoy>>(name, at));
+        let written = written.flatten();
+        let seated = |seat: &Seat| match seat {
+            Seat::Crew { convoy, .. } => convoy.name == identity.name && convoy.home == identity.home,
+            Seat::Outside(address) => written.as_ref().is_some_and(|convoy| started_by(convoy, address)),
+        };
         return Some(held.iter().filter(|(_, seat)| seat.as_ref().is_some_and(seated)).map(|(name, _)| name.clone()).collect());
     }
     let by_seat = |addresses: Vec<&Address>| -> Vec<String> {
@@ -246,13 +289,15 @@ fn named(read: &ViewRead, identity: &Identity, home: &str, held: &BTreeMap<Strin
     if kind == <Resource<Message> as Kind>::CODE {
         read.get::<Resource<Message>>(name, at).map(|message| {
             let receiver = message.state().receiver();
-            receiver
+            let receiver = receiver
                 .filter(|receiver| {
                     receiver.kind == ConsumerKind::AgentSession && receiver.host == home && held.contains_key(receiver.id.as_str())
                 })
-                .map(|receiver| receiver.id.to_string())
-                .into_iter()
-                .collect()
+                .map(|receiver| receiver.id.to_string());
+            // A message to a session flotilla did not start holds it before anyone takes it.
+            let inbox = &message.spec().inbox;
+            let addressed = held.iter().filter(|(_, seat)| matches!(seat, Some(Seat::Outside(own)) if own == inbox));
+            receiver.into_iter().chain(addressed.map(|(name, _)| name.clone())).collect()
         })
     } else if kind == <Resource<AwaitingReply> as Kind>::CODE {
         read.get::<Resource<AwaitingReply>>(name, at).map(|record| {

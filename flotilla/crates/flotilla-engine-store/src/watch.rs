@@ -193,7 +193,7 @@ mod tests {
         let sender = tokio::sync::watch::channel(0u64).0;
 
         let sessions = Home::<AgentSession, StoreLog>::with_log(HOME, StoreLog::new(service.store())).expect("session home");
-        sessions.create("session", agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
+        sessions.create("session", agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(1)).expect("session");
         // The views take the session's entries first, so the pass below is over them.
         crate::views::Views::of(&service.store()).expect("views").caught_up().await;
         tick(&mut watch, &sender);

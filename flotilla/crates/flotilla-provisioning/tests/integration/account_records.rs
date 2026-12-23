@@ -255,7 +255,7 @@ async fn a_reported_usage_limit_is_recorded_on_the_binding_its_harness_ran_on() 
     let reported = |binding| async move { records.reported_limit(NS, &binding).await.expect("reported") };
     let session = |name: &str, now: i64| {
         let request = AgentSessionRequest { started_by: None, convoy: Ref::new("convoy-a", "alpha"), role: "coder".into(), vessel: None };
-        sessions.create(name, request, &world, at(now)).expect("session");
+        sessions.create(name, request.into(), &world, at(now)).expect("session");
     };
 
     accounts.open(NS, vec![pending("convoy-a", "coder", "cred-1", 10)]).await.expect("open");

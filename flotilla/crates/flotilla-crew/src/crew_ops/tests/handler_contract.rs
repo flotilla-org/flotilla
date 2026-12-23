@@ -35,6 +35,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         crew: None,
         host: None,
         via: None,
+        session: None,
     };
     let crew_caller = CommandCaller {
         principal_ref: operator.principal_ref.clone(),
@@ -50,6 +51,7 @@ async fn direct_crew_contract_caller_refusal_and_lifecycle_result() {
         ),
         host: None,
         via: None,
+        session: None,
     };
     let fail = |caller: Option<&CommandCaller>| {
         let (crew, context, caller) = (crew.clone(), context(&held), caller.cloned());
@@ -130,8 +132,14 @@ async fn an_escalation_with_no_receiver_is_refused() {
         .operation(flotilla_protocol::CrewSupervisionAction::Escalate)
         .message("raise this".into())
         .build();
-    let operator =
-        CommandCaller { principal_ref: PrincipalRef::implicit_for_namespace("flotilla"), process: None, crew: None, host: None, via: None };
+    let operator = CommandCaller {
+        principal_ref: PrincipalRef::implicit_for_namespace("flotilla"),
+        process: None,
+        crew: None,
+        host: None,
+        via: None,
+        session: None,
+    };
     let refused = crew.supervise(&ruling, Some(&operator)).await.expect("an answer");
     assert!(matches!(refused, CommandValue::CrewEscalationRefused { rung: flotilla_protocol::StallRung::Operator, .. }), "{refused:?}");
     assert_eq!(held.convoy().await.status, status);

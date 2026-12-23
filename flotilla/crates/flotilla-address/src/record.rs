@@ -59,7 +59,8 @@ pub fn record_name(address: &Address) -> Option<String> {
         | Kind::Comment
         | Kind::Commit
         | Kind::Ref
-        | Kind::Usage => None,
+        | Kind::Usage
+        | Kind::Person => None,
     }
 }
 

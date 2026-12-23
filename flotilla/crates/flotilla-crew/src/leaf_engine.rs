@@ -78,9 +78,34 @@ pub enum Party {
     Fleet(String),
     /// An inbox already named.
     Inbox(flotilla_address::Address),
+    /// An agent session flotilla did not start, by its address (#5323): it does what a person at
+    /// its machine may, and is recorded as itself.
+    Session(flotilla_address::Address),
 }
 
 impl Party {
+    /// The operator recorded as `name` ([`flotilla_protocol::CommandCaller::recorded`]): the session
+    /// of that address, else the person of that name.
+    pub fn operator(name: &str) -> Self {
+        match name.parse::<flotilla_address::Address>() {
+            Ok(address) if address.kind() == flotilla_address::Kind::Session => Self::Session(address),
+            _ => Self::Person(name.to_owned()),
+        }
+    }
+
+    /// How record names and logs spell the operator `name` this party was read from.
+    pub(crate) fn operator_name(&self, name: &str) -> String {
+        match self {
+            Self::Session(address) => address.to_string(),
+            _ => format!("principal:{name}"),
+        }
+    }
+
+    /// Whether what it sends is an operator's: a person's, or a session's acting as one may.
+    pub fn is_operator(&self) -> bool {
+        matches!(self, Self::Person(_) | Self::Session(_))
+    }
+
     /// A fleet role, by name.
     pub fn fleet(role: &str) -> Self {
         Self::Fleet(role.to_owned())
@@ -110,7 +135,7 @@ impl Party {
             Self::Seat { project, convoy, role } => flotilla_address::Address::project(project)
                 .map_err(|error| error.to_string())
                 .and_then(|project| flotilla_resources::convoy::engine::seat_address(&project, convoy, role)),
-            Self::Inbox(inbox) => Ok(inbox.clone()),
+            Self::Inbox(inbox) | Self::Session(inbox) => Ok(inbox.clone()),
         }
     }
 

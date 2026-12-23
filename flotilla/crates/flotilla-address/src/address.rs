@@ -139,6 +139,10 @@ impl Address {
         if kind == Kind::Artifact && self.segments.len() >= 2 && self.segments[self.segments.len() - 2].kind == Kind::Host {
             return Err(Error::ArtifactUnderHostRole);
         }
+        // A role's session is reached by the role's inbox; only one with no role has its own.
+        if kind == Kind::Message && parent == Some(Kind::Session) && self.segments[self.segments.len() - 2].kind == Kind::Role {
+            return Err(Error::Shape { kind, parent });
+        }
         if kind == Kind::Account && parent == Some(Kind::Usage) && normalise_usage(&value) != value {
             return Err(Error::InvalidValue { kind, value, reason: "usage accounts are trimmed and lowercase" });
         }

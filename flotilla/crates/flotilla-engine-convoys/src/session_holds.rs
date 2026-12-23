@@ -12,10 +12,12 @@
 //! | its teardown not done | its agent session | TerminalSession and Process `by_agent_session` |
 //!
 //! A session an earlier build created with no convoy or role has no seat, so only its teardown
-//! is read; the seat's holds are not evaluable for it.
+//! is read; the seat's holds are not evaluable for it. One flotilla did not start (#5323) has none
+//! either, and no launch: what holds it holds it live, before it ends ([`holds_disconnected`]).
 
 use std::collections::BTreeSet;
 
+use flotilla_address::Address;
 use flotilla_engine_store::views::ViewRead;
 use flotilla_provisioning::stored::{
     process::{Process, ProcessRequest},
@@ -28,7 +30,7 @@ use flotilla_state_machines::{
         agent_session::AgentSession,
         awaiting_reply::{AwaitingReply, AwaitingReplySpec},
         consumer::{ConsumerKind, Receiver},
-        convoy::{Convoy, Progress},
+        convoy::{Convoy, ConvoyLabel, ConvoySpec, Progress},
         message::{Message, MessageLabel, MessageSpec},
     },
     Resource,
@@ -78,4 +80,25 @@ pub fn holds(read: &ViewRead, session: &Resource<AgentSession>, home: &str) -> R
         }
     }
     Ok(Some(holds))
+}
+
+/// What keeps `address`, a disconnected session flotilla did not start, live: a convoy it started
+/// that is open, at whichever home, and a message in its inbox that is not over. No index names a
+/// convoy's starter, so every convoy not yet retired is read, only while such a session waits.
+pub fn holds_disconnected(read: &ViewRead, address: &Address) -> Result<BTreeSet<String>, StoreError> {
+    let mut holds = BTreeSet::new();
+    for convoy in read.query::<_, Resource<Convoy>>(&ConvoySpec::unretired())? {
+        if convoy.value.label() == ConvoyLabel::Open && started_by(&convoy.value, address) {
+            holds.insert(format!("convoy:{}", convoy.name));
+        }
+    }
+    for label in [MessageLabel::Pending, MessageLabel::Awaiting] {
+        first::<_, Resource<Message>>(read, &MessageSpec::by_inbox(address, &label), &mut holds, "message")?;
+    }
+    Ok(holds)
+}
+
+/// Whether the session at `address` started `convoy`.
+pub fn started_by(convoy: &Resource<Convoy>, address: &Address) -> bool {
+    convoy.spec().started_by.as_ref().is_some_and(|starter| starter.session == *address)
 }

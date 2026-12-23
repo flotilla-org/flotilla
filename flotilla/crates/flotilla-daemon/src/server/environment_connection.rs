@@ -151,6 +151,7 @@ pub(super) async fn serve(
             crew: Some(crew),
             host: None,
             via: None,
+            session: None,
         };
         let dispatcher = RequestDispatcher::new_with_caller(
             &daemon,

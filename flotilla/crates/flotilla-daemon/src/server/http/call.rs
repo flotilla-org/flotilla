@@ -58,6 +58,7 @@ pub(super) async fn handle(state: &HttpRouter, authenticated: CallerAuth, reques
             crew: on_behalf_of.crew,
             host: Some(host.clone()),
             via: on_behalf_of.via,
+            session: on_behalf_of.session,
         },
         (_, Some(_)) => return refuse(StatusCode::FORBIDDEN, "only another host's flotillad names whom a call acts for"),
         (_, None) => {

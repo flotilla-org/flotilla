@@ -170,7 +170,7 @@ async fn a_hosts_call_runs_as_the_person_it_acts_for() {
     let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
     let call = CommandCall {
         command: Command::builder().action(catalog::dispatch("for-alice", CrewMix::Coder.workflow_name(), DUMMY_FULFILMENT_KIND)).build(),
-        on_behalf_of: Some(CommandCaller { principal_ref: alice.clone(), process: None, crew: None, host: None, via: None }),
+        on_behalf_of: Some(CommandCaller { principal_ref: alice.clone(), process: None, crew: None, host: None, via: None, session: None }),
     };
     let (called, _) = here.call_home(&there.home(), call).await;
     assert!(matches!(&called, Called::Answered(answer, _) if matches!(**answer, CommandValue::ConvoyStarted { .. })), "{called:?}");
@@ -347,7 +347,7 @@ async fn a_call_acting_for_someone_is_refused_from_anyone_but_a_host() {
     let alice = PrincipalRef { namespace: NAMESPACE.into(), name: "alice".into() };
     let call = CommandCall {
         command: Command::builder().action(CommandAction::QueryHostList {}).build(),
-        on_behalf_of: Some(CommandCaller { principal_ref: alice, process: None, crew: None, host: None, via: None }),
+        on_behalf_of: Some(CommandCaller { principal_ref: alice, process: None, crew: None, host: None, via: None, session: None }),
     };
     let (status, body) = post_call(&socket, &Interface::Hosts.range().to_string(), &call).await;
     assert_eq!(status, hyper::StatusCode::FORBIDDEN, "{}", String::from_utf8_lossy(&body));

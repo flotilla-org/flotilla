@@ -588,7 +588,9 @@ reviving it resumes the same conversation on a new process. It fills roles
 through **Role Bindings** (ADR 0059). Today each launch of a crew is an
 AgentSession of its own, named as the launch; a relaunch continues the harness
 thread of its crew's newest earlier launch, and its own AgentSession is
-identified with that thread (#4742).
+identified with that thread (#4742). An agent flotilla did not start has one too, made by its first
+call through `flotilla mcp` and found again by its harness's conversation id. It fills no role, so
+its address is directly under its host, and it may name the person it works for (#5323).
 _Avoid_: Holder (retired), session (bare: cloud agents, cleat and zellij all
 claim it), TerminalSession, agent (the abstract notion).
 

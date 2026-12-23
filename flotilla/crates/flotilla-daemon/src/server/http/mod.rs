@@ -17,6 +17,7 @@ pub(in crate::server) mod metrics;
 mod process_memory;
 mod resource_api;
 mod root;
+mod session_api;
 mod surface;
 #[cfg(test)]
 mod surface_tests;
@@ -258,6 +259,7 @@ impl HttpRouter {
             .route(surface::PATH, get(surface::upgrade))
             .route("/verbs", get(verb_api::list).layer(Extension(Arc::clone(&verbs))))
             .route("/verbs/{name}", post(verb_api::invoke).layer(Extension(verbs)))
+            .route(flotilla_protocol::SESSION_STREAM_PATH, post(session_api::open))
             .route(answer::PATH, get(answer::show).post(answer::answer))
             .route(LOGIN_CODES_PATH, post(mint_login_code))
             .route(LOGIN_PATH, get(login))

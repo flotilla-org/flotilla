@@ -103,6 +103,10 @@ pub fn old_address(address: &Address, roles: &FleetRoles, lookups: &dyn ViewLook
     if let Some(role) = roles.role_of(address) {
         return Ok(format!("system:{role}"));
     }
+    // A session no role has is spelled by its address: it had no old spelling.
+    if address.kind() == Kind::Session {
+        return Ok(address.to_string());
+    }
     if address.kind() != Kind::Role {
         return Err(format!("`{address}` is not a role"));
     }

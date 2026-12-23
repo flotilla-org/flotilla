@@ -60,7 +60,7 @@ impl Conformance for SessionConformance {
 
     fn create(_: &Value) -> Home<AgentSession> {
         let home = Home::<AgentSession>::new("home").expect("valid declaration");
-        home.create(NAME, agent_session_request(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
+        home.create(NAME, agent_session_request().into(), &MemoryAgentSessionWorld::default(), Timestamp(0)).expect("created");
         home
     }
 
