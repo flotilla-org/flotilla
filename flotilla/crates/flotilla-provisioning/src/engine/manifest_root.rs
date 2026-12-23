@@ -42,6 +42,11 @@ use crate::stored::manifest_root::{
 
 const ROOT: KindCode = <Resource<ManifestRoot> as Kind>::CODE;
 
+/// The code ManifestRoots are stored under.
+pub fn code() -> KindCode {
+    ROOT
+}
+
 /// The engine's name of a document key: the status's map-key encoding, under which the reconciler
 /// looks its records up. A key with no such encoding is refused, never renamed.
 pub fn document_name(key: &DocumentKey) -> Result<DocumentName, String> {

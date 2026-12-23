@@ -83,7 +83,7 @@ use self::ports::{
     ChainedForgeDefaultBranchResolver, GhForgeDefaultBranchResolver, GitForgeDefaultBranchResolver, RoutingCheckoutRuntime,
     RoutingCloneRuntime, RuntimeOperatorReconciler,
 };
-use self::seed::{own_unreadable, past_unreadable, register_startup_resources};
+use self::seed::{own_kinds, own_unreadable, past_unreadable, register_startup_resources};
 use self::state::ControllerRuntimeState;
 use self::tasks::{
     run_artifact_gc, run_checkout_archive_gc, spawn_aggregator_task, spawn_charter_head_observer_task, spawn_charter_reconciliation_task,
@@ -421,7 +421,9 @@ impl DaemonRuntime {
             )
             .await
         });
-        past_unreadable(daemon.lifecycle_reads().as_ref(), "prune_unregistered_image_caches", pruned.await)?;
+        let lifecycles = daemon.lifecycle_reads();
+        let own = own_kinds(lifecycles.as_ref());
+        past_unreadable(lifecycles.as_ref(), &own, "prune_unregistered_image_caches", pruned.await)?;
         // #3792: SSH hosts run each vessel through its own drydock agent,
         // whose guest forward carries crews to a per-vessel environment socket.
         let ssh_host_vessels = options.environment_sockets.as_ref().map(|sockets| {
@@ -464,7 +466,7 @@ impl DaemonRuntime {
             "publish_local_host_heartbeat",
             apply_host_heartbeat_with_credentials(&daemon, &options.namespace, &profile, Some(&credential_store), &health, &runtime_health),
         );
-        past_unreadable(daemon.lifecycle_reads().as_ref(), "publish_local_host_heartbeat", published.await)?;
+        past_unreadable(lifecycles.as_ref(), &own, "publish_local_host_heartbeat", published.await)?;
 
         let mut tasks = lifecycle_followers;
         tasks.extend([
@@ -597,9 +599,9 @@ impl DaemonRuntime {
                 && root.spec.host == profile.host_id
                 && desired_manifest_root.as_deref() != Some(root.name.as_str())
             {
-                if let Err(error) = result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await {
-                    warn!(root = %root.name, %error, "failed to retire a stale manifest root; the next start retries");
-                }
+                let retired = result_phase("retire_stale_manifest_root", roots.retire(&options.namespace, &root.name)).await;
+                let kinds = [flotilla_provisioning::engine::manifest_root::code()];
+                past_unreadable(daemon.lifecycle_reads().as_ref(), &kinds, "retire_stale_manifest_root", retired)?;
             }
         }
         tasks.push(spawn_charter_reconciliation_task(Arc::clone(&daemon), options.namespace.clone()));

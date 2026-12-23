@@ -21,7 +21,7 @@ use flotilla_resources::{
     HostDirectEnvironmentSpec, HostSpec, InputMeta, PlacementImageSource, Platform, Repository, ResourceError, ResourceObject,
     MANAGED_BY_LABEL,
 };
-use flotilla_schema::Kind;
+use flotilla_schema::{Kind, KindCode};
 use flotilla_store::kind_ports::KindKeyed;
 use tracing::warn;
 
@@ -30,18 +30,23 @@ use super::discovery::{LocalProvisioningProfile, DEFAULT_DOCKER_IMAGE};
 /// Whether `error` is a refusal for one of this host's own records that does not read. The store
 /// says so once, as it finds one; the tasks that publish on a tick do not say it again at each.
 pub(super) fn own_unreadable(reads: &dyn LifecycleReads, error: &str) -> bool {
-    let mut kinds = record_codes(reads, &[RecordSet::Environments]);
-    kinds.extend([HostRecord::CODE, HostObservation::CODE, FulfilmentKindDefinition::CODE]);
-    refused_by(reads, &kinds, error).is_some()
+    refused_by(reads, &own_kinds(reads), error).is_some()
 }
 
-/// Start `step`'s result, past one of this host's own records that is held here but does not read:
-/// it is left as it is and does not stop the start. This host runs without what it says, and each
-/// reader that needs it is refused by name.
-pub(super) fn past_unreadable(reads: &dyn LifecycleReads, step: &str, done: Result<(), String>) -> Result<(), String> {
+/// The kinds of this host's own records, which the start seeds.
+pub(super) fn own_kinds(reads: &dyn LifecycleReads) -> Vec<KindCode> {
+    let mut kinds = record_codes(reads, &[RecordSet::Environments]);
+    kinds.extend([HostRecord::CODE, HostObservation::CODE, FulfilmentKindDefinition::CODE]);
+    kinds
+}
+
+/// Start `step`'s result, past a record of `kinds` that is held here but does not read: it is left
+/// as it is and does not stop the start. This host runs without what it says, and each reader that
+/// needs it is refused by name. Any other error stops the start.
+pub(super) fn past_unreadable(reads: &dyn LifecycleReads, kinds: &[KindCode], step: &str, done: Result<(), String>) -> Result<(), String> {
     match done {
-        Err(error) if own_unreadable(reads, &error) => {
-            warn!(%error, step, "one of this host's own records does not read; it is left as it is");
+        Err(error) if refused_by(reads, kinds, &error).is_some() => {
+            warn!(%error, step, "a record this step needs does not read; it is left as it is");
             Ok(())
         }
         done => done,
@@ -55,7 +60,8 @@ pub(super) async fn register_startup_resources(
 ) -> Result<(), String> {
     let reads = daemon.resource_reads();
     let lifecycles = daemon.lifecycle_reads();
-    let held = |step: &str, seeded| past_unreadable(lifecycles.as_ref(), step, seeded).map_err(|error| format!("{step}: {error}"));
+    let own = own_kinds(lifecycles.as_ref());
+    let held = |step: &str, seeded| past_unreadable(lifecycles.as_ref(), &own, step, seeded).map_err(|error| format!("{step}: {error}"));
     let host = ensure_host_exists(&*reads.keyed::<Host>(), namespace, &profile.host_id, &profile.display_name, profile.max_vessels).await;
     held("ensure_host_exists", host)?;
     held("ensure_host_direct_environment_exists", ensure_host_direct_environment_exists(daemon.lifecycle_reads(), profile).await)?;
