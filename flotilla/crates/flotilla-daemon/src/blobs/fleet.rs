@@ -42,8 +42,22 @@ impl FleetStore {
     pub fn connect_all(config: &DaemonConfig) -> Result<Vec<Arc<Self>>, String> {
         let connect = |store: &BlobStoreConfig| match (store, &config.relay) {
             (BlobStoreConfig::S3(store), _) => Self::connect_s3(store),
-            (BlobStoreConfig::FlotillaWork, Some(relay)) => Ok(Self::on_relay(flotilla_relay_store::connect(relay)?, relay)),
-            (BlobStoreConfig::FlotillaWork, None) => Err("a flotilla-work blob store needs [relay], which this host does not have".into()),
+            (BlobStoreConfig::FlotillaWork(store), Some(relay)) => {
+                if let Some(base) = &store.view_base_url {
+                    let url = view_base("flotilla-work", base)?;
+                    // Another install's path would give links its readers are refused.
+                    if url.path().trim_matches('/') != relay.install_id {
+                        return Err(format!(
+                            "view_base_url for store flotilla-work must be install {}'s path, not {base}",
+                            relay.install_id
+                        ));
+                    }
+                }
+                Ok(Self::on_relay(flotilla_relay_store::connect(relay)?, relay))
+            }
+            (BlobStoreConfig::FlotillaWork(_), None) => {
+                Err("a flotilla-work blob store needs [relay], which this host does not have".into())
+            }
         };
         config.blob_stores.iter().map(|store| connect(store).map(Arc::new)).collect()
     }
@@ -178,14 +192,20 @@ pub(crate) fn s3_builder(config: &S3StoreConfig, credentials: &S3Credentials) ->
     Ok(builder)
 }
 
+/// The root of `store`'s links.
+fn view_base(store: &str, base: &str) -> Result<Url, String> {
+    let url = Url::parse(base).map_err(|error| format!("invalid view_base_url for store {store}: {error}"))?;
+    if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
+        return Err(format!("view_base_url for store {store} must be an HTTP URL without query or fragment"));
+    }
+    Ok(url)
+}
+
 /// Refuses a plain-HTTP endpoint off this host unless the entry opts in, and returns whether the
 /// endpoint is plain HTTP.
 fn validate_config_transport(config: &S3StoreConfig) -> Result<bool, String> {
     if let Some(base) = &config.view_base_url {
-        let url = Url::parse(base).map_err(|error| format!("invalid view_base_url for store {}: {error}", config.bucket))?;
-        if !matches!(url.scheme(), "http" | "https") || url.query().is_some() || url.fragment().is_some() {
-            return Err(format!("view_base_url for store {} must be an HTTP URL without query or fragment", config.bucket));
-        }
+        view_base(&config.bucket, base)?;
     }
     let endpoint = Url::parse(&config.endpoint).map_err(|error| format!("invalid S3 endpoint for store {}: {error}", config.bucket))?;
     if !matches!(endpoint.scheme(), "http" | "https") || endpoint.query().is_some() || endpoint.fragment().is_some() {

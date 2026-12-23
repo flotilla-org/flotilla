@@ -1027,6 +1027,16 @@ mod tests {
         assert!(refused(&relay("http://relay.example.test")).contains("HTTPS"));
         let stores = FleetStore::connect_all(&config(&relay("https://relay.example.test/"))).expect("connects");
         assert_eq!(stores[0].location(), "https://relay.example.test/i/rehearsal/objects");
+        // Its links are this install's path, and no other's.
+        let linked = |base: &str| {
+            let text =
+                format!("{}\n[[blob_stores]]\nkind = \"flotilla-work\"\nview_base_url = \"{base}\"", relay("https://relay.example.test"));
+            FleetStore::connect_all(&toml::from_str(&text).expect("daemon.toml")).err()
+        };
+        assert_eq!(linked("https://files.example.test/rehearsal/"), None);
+        for base in ["https://files.example.test/other", "https://files.example.test", "https://files.example.test/rehearsal?x", "files"] {
+            assert!(linked(base).expect("refused").contains("view_base_url"), "{base}");
+        }
     }
 
     // An artifact's media type reaches its fleet copy, so the store serves it as that type.
