@@ -404,6 +404,25 @@ mod tests {
         }
     }
 
+    // Another home drives vessels through the same drydockd (#5159): however long this home sweeps,
+    // it never reclaims one it has no record of, and it still reclaims its own beside it. Named
+    // because the property below runs few cases, and a miss here destroys a live crew's vessel.
+    #[tokio::test(start_paused = true)]
+    async fn a_shared_inventorys_other_backings_are_left_alone() {
+        let authority = Authority::default();
+        authority.create("ours");
+        authority.end("ours");
+        let boundary = DockerBoundary { shared: Mutex::new(true), ..Default::default() };
+        let held = ["ours", "theirs"].map(|name| EnvironmentBacking { environment_id: EnvironmentId::new(name), ..backing(name) });
+        *boundary.backings.lock().expect("backings") = held.to_vec();
+        let mut sweep = EnvironmentOrphanSweep::default();
+        sweep.mark_ready();
+        for passes in 0..4 {
+            sweep.sweep(&authority, &boundary, &boundary, Instant::now() + ORPHAN_GRACE * passes).await.expect("sweep");
+        }
+        assert_eq!(*boundary.destroyed.lock().expect("destroyed"), ["ours"]);
+    }
+
     // Generate create/delete, restore, Docker failures, container replacement,
     // and time advances crossing the grace boundary. No unsafe observation may
     // count toward uninterrupted absence; invariants are checked after each step.
