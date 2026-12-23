@@ -50,7 +50,8 @@ async fn fleet_merging(accounts: &str, weights: DispatchWeightsSpec, change_requ
     fleet
 }
 
-/// Declares the accounts on `fleet`'s host, granted to its project, drawn by `weights`.
+/// Declares the accounts on `fleet`'s host, granted to its project, drawn by `weights`, and waits
+/// until the host reports that it holds them: a start is refused an account its host does not.
 async fn declare(fleet: &TestDaemon, weights: DispatchWeightsSpec) {
     for account in ACCOUNTS {
         // The placeholder token's text is the credential's name, which the crew knows it by.
@@ -65,6 +66,11 @@ async fn declare(fleet: &TestDaemon, weights: DispatchWeightsSpec) {
     }
     grant(fleet, &ACCOUNTS).await;
     fleet.apply::<DispatchWeights>(FLEET_WEIGHTS, weights).await;
+    let holds = |host: &ResourceObject<Host>| {
+        let held = host.status.as_ref().and_then(|status| status.held_credentials().ok()).unwrap_or_default();
+        ACCOUNTS.iter().all(|account| held.contains(*account))
+    };
+    fleet.wait("the host holds the accounts", holds).await;
 }
 
 /// Grants the project `accounts`, and no other.
