@@ -5,7 +5,7 @@
 #![cfg(all(unix, feature = "vp9"))]
 
 use std::{
-    io::Write,
+    io::{ErrorKind, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,7 +21,7 @@ use jackstay_net::{
     link::{self, Socket},
     receiver::{self, ReceiverConfig, ReceiverReport},
     vp9::{self, Encoder, EncoderConfig},
-    wire::{self, CodecConfig, FrameBody, Hello, Kind, Message, Op, Rect, Role, flags},
+    wire::{self, CodecConfig, FrameBody, Hello, Kind, Message, Op, Rect, Role, WireError, flags},
 };
 use support::pattern;
 
@@ -80,6 +80,9 @@ fn config() -> Message {
     )
     .unwrap()
 }
+
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(60);
 
 /// A receiver on socket pairs, with the far ends played by the test.
 struct Harness {
@@ -142,12 +145,15 @@ impl Harness {
         message.write_to(&mut self.far_media).unwrap();
     }
 
+    /// Exactly `n` requests come: each is waited for, however long it takes, then no other is seen.
     fn expect_requests(&self, n: usize) {
-        let mut got = 0;
-        while self.requests.recv_timeout(Duration::from_millis(300)).is_ok() {
-            got += 1;
+        for got in 0..n {
+            assert!(self.requests.recv_timeout(HANG).is_ok(), "{got} of {n} keyframe requests");
         }
-        assert_eq!(got, n, "keyframe requests");
+        assert!(
+            self.requests.recv_timeout(Duration::from_millis(300)).is_err(),
+            "more than {n} keyframe requests"
+        );
     }
 
     /// Closes the media link and returns the run's result.
@@ -156,6 +162,7 @@ impl Harness {
         let result = self.receiver.join().unwrap();
         self.stop.store(true, Ordering::Relaxed);
         let _ = self.control_reader.join();
+        assert!(self.requests.try_recv().is_err(), "a keyframe request nobody expected");
         assert!(jackstay::local::connect(&self.published).is_err(), "the source is withdrawn");
         result
     }
@@ -307,8 +314,13 @@ fn a_stop_ends_the_wait_for_a_silent_peer() {
         std::thread::spawn(move || receiver::run(media, control, config, stop, Box::new(|_| {})))
     };
     std::thread::sleep(Duration::from_millis(100));
-    let started = std::time::Instant::now();
     stop.store(true, Ordering::Relaxed);
-    assert!(receiver.join().unwrap().is_err(), "no hello, no decision");
-    assert!(started.elapsed() < Duration::from_secs(2), "took {:?}", started.elapsed());
+    let error = receiver.join().unwrap().expect_err("no hello, no decision");
+    // Waiting the hello out would end in its timeout instead.
+    let timed_out = |error: &std::io::Error| matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut);
+    match &error {
+        link::Error::NoHello => {}
+        link::Error::Io(error) | link::Error::Wire(WireError::Io(error)) if !timed_out(error) => {}
+        _ => panic!("the stop did not end the wait: {error}"),
+    }
 }

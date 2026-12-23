@@ -311,7 +311,7 @@ fn local_client_preserves_metadata_and_rejects_invalid_stationary() {
     #[cfg(windows)]
     let (a, b) = jackstay::local::pipe_pair().unwrap();
     fn wait<T>(mut f: impl FnMut() -> Option<T>) -> T {
-        let deadline = Instant::now() + Duration::from_secs(3);
+        let deadline = Instant::now() + Duration::from_secs(60);
         loop {
             if let Some(v) = f() {
                 return v;

@@ -6,6 +6,9 @@ use luchs::{
 };
 use std::time::Duration;
 
+/// Only ends a test that hangs.
+const TIMEOUT: Duration = Duration::from_secs(60);
+
 fn fake(script: &str) -> Helper {
     Helper::spawn(&mut common::python(script)).unwrap()
 }
@@ -35,7 +38,7 @@ fn position() -> Position {
     }
 }
 fn executor(helper: &Helper) -> Executor {
-    let mut executor = Executor::new(600.0).with_timeout(Duration::from_secs(3));
+    let mut executor = Executor::new(600.0).with_timeout(TIMEOUT);
     executor.attach(helper.command_sender());
     executor
 }
@@ -69,10 +72,7 @@ ack(cmd); ack(release)
         Outcome::Uncertain
     );
     let release = helper
-        .send_json_command(
-            serde_json::json!({"type": "release"}),
-            Duration::from_secs(3),
-        )
+        .send_json_command(serde_json::json!({"type": "release"}), TIMEOUT)
         .unwrap();
     assert_eq!(release.wait(), CommandOutcome::Executed);
     helper.finish().unwrap();
@@ -232,10 +232,7 @@ ack(cmd); ack(release)
     assert!(!handle.is_finished());
     assert_eq!(target.admit(Mode::Cooperative).err(), Some(Error::Busy));
     let release = helper
-        .send_json_command(
-            serde_json::json!({"type": "release"}),
-            Duration::from_secs(3),
-        )
+        .send_json_command(serde_json::json!({"type": "release"}), TIMEOUT)
         .unwrap();
     assert_eq!(handle.join().unwrap(), Outcome::Executed);
     assert_eq!(release.wait(), CommandOutcome::Executed);
@@ -287,25 +284,39 @@ fn scroll(x: f64, y: f64, unit: ScrollUnit) -> Work {
 
 #[test]
 fn scroll_carry_commits_only_after_executed_ack() {
+    // Only the command that is to time out has a short deadline, and the helper acks it only after
+    // the test has seen it time out.
     let mut helper = fake(
         r#"
 cmd=command(); assert cmd['point_dx']==0 and cmd['point_dy']==0; ack(cmd)
 for outcome in ['unsupported', 'failed', 'timeout']:
     cmd=command(); assert cmd['point_dx']==1 and cmd['point_dy']==-1
-    if outcome=='timeout': time.sleep(0.4); ack(cmd)
+    if outcome=='timeout':
+        release=command(); assert release['type']=='release'
+        ack(cmd); ack(release)
     else: ack(cmd,outcome)
 cmd=command(); assert cmd['point_dx']==0 and cmd['point_dy']==0; ack(cmd)
 cmd=command(); assert cmd['point_dx']==1 and cmd['point_dy']==-1; ack(cmd)
 "#,
     );
-    let mut e = executor(&helper).with_timeout(Duration::from_millis(300));
+    let mut e = executor(&helper);
     assert_eq!(
         e.execute(scroll(0.25, -0.25, ScrollUnit::Pixel)),
         Outcome::Executed
     );
-    for outcome in [Outcome::Unsupported, Outcome::Uncertain, Outcome::Uncertain] {
+    for outcome in [Outcome::Unsupported, Outcome::Uncertain] {
         assert_eq!(e.execute(scroll(0.75, -0.75, ScrollUnit::Pixel)), outcome);
     }
+    let mut e = e.with_timeout(Duration::from_millis(300));
+    assert_eq!(
+        e.execute(scroll(0.75, -0.75, ScrollUnit::Pixel)),
+        Outcome::Uncertain
+    );
+    let release = helper
+        .send_json_command(serde_json::json!({"type": "release"}), TIMEOUT)
+        .unwrap();
+    assert_eq!(release.wait(), CommandOutcome::Executed);
+    let mut e = e.with_timeout(TIMEOUT);
     assert_eq!(
         e.execute(scroll(0.5, -0.5, ScrollUnit::Pixel)),
         Outcome::Executed

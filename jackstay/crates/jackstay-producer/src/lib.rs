@@ -15,7 +15,7 @@ use jackstay::{
         socket::serve_cpu,
     },
     affordances::{Event, Snapshot},
-    handshake::{self, Direction, Kind, Offer, Track},
+    handshake::{self, Direction, InputHost, Kind, Offer, Track},
     input::{Config, Geometry, Outcome, Target, Work},
     local::{Endpoint, Listener, ShutdownHandle},
     model::ClockDomain,
@@ -67,6 +67,7 @@ pub struct Builder<P> {
     input: Config,
     producer: P,
     max_connections: usize,
+    handshake_timeout: Duration,
     input_track: InputTrack,
 }
 /// Takes the raw channel of each admitted input track, for a source that
@@ -87,6 +88,7 @@ impl<P: Producer> Builder<P> {
             input,
             producer,
             max_connections: 8,
+            handshake_timeout: handshake::TIMEOUT,
             input_track: InputTrack::Execute,
         }
     }
@@ -109,6 +111,12 @@ impl<P: Producer> Builder<P> {
         self.max_connections = n;
         self
     }
+    /// How long one peer's handshake may take, [`handshake::TIMEOUT`] unless set here. A stop does
+    /// not wait for it.
+    pub fn handshake_timeout(mut self, timeout: Duration) -> Self {
+        self.handshake_timeout = timeout;
+        self
+    }
     pub fn start(self) -> io::Result<Source> {
         if self.max_connections == 0 {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "zero connection limit"));
@@ -125,6 +133,7 @@ impl<P: Producer> Builder<P> {
         let a = arena.clone();
         let t = target.clone();
         let limit = self.max_connections;
+        let timeout = self.handshake_timeout;
         let input_track = self.input_track.clone();
         let track = |id, kind, direction, label: &str| Track {
             id,
@@ -178,12 +187,12 @@ impl<P: Producer> Builder<P> {
                 let shared = channels.clone();
                 let input_track = input_track.clone();
                 if let Ok(worker) = thread::Builder::new().name("jackstay-source-peer".into()).spawn(move || {
-                    let accepted = match &input_track {
-                        InputTrack::Execute => handshake::accept(stream, &offer, Some(t), &[]),
-                        InputTrack::Relay(_) => handshake::accept_relaying_input(stream, &offer, &[]),
-                        InputTrack::Off => handshake::accept(stream, &offer, None, &[]),
+                    let input_host = match &input_track {
+                        InputTrack::Execute => InputHost::Target(t),
+                        InputTrack::Relay(_) => InputHost::Relay,
+                        InputTrack::Off => InputHost::Refuse,
                     };
-                    if let Ok(mut accepted) = accepted {
+                    if let Ok(mut accepted) = handshake::accept_with(stream, &offer, input_host, &[], timeout) {
                         if let (InputTrack::Relay(relay), Some(channel)) = (&input_track, accepted.input_channel.take()) {
                             relay(channel);
                         }

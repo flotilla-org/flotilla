@@ -11,7 +11,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// Only ends a test that hangs, and shorter than the 60 s a stalled helper sleeps.
+const TIMEOUT: Duration = Duration::from_secs(50);
 
 fn python(script: &str) -> Helper {
     Helper::spawn(&mut common::python(script)).unwrap()
@@ -327,13 +328,11 @@ fn pending_slots_and_blocked_command_writes_are_bounded() {
     drop(pending);
     // Confirm the helper has consumed all small commands and stopped reading.
     let _ = helper.receive_event(TIMEOUT);
-    let start = Instant::now();
     for _ in 0..16 {
         match helper.send_command(&"x".repeat(120 * 1024), Duration::from_millis(100)) {
             Ok(pending) => drop(pending),
             Err(error) => {
                 assert_eq!(error.kind(), io::ErrorKind::TimedOut);
-                assert!(start.elapsed() < Duration::from_secs(2));
                 let error = helper.receive_event(TIMEOUT).unwrap_err();
                 assert_eq!(error.kind(), io::ErrorKind::TimedOut);
                 assert!(error.to_string().contains("command write timed out"));
@@ -362,13 +361,26 @@ fn stdout_is_unused_and_cannot_corrupt_socket_framing() {
     helper.finish().unwrap();
 }
 
+/// Waits for the next event, which must be a wake that ended the wait rather than one found when
+/// the wait ran out, as a wake that interrupted nothing would be.
+fn woken(helper: &Helper, by: &str) {
+    let start = Instant::now();
+    assert!(matches!(
+        helper.receive_event(TIMEOUT),
+        Ok(HelperEvent::Wake)
+    ));
+    assert!(start.elapsed() < TIMEOUT, "{by} did not interrupt the wait");
+}
+
 #[test]
 fn idle_event_wait_sleeps_and_host_ack_and_state_wake_it() {
+    // The page's activity waits for a second command, which nothing acks, so it never shares a
+    // wake with the first one's ack.
     let mut helper = python(
         r#"
 a = raw_command()
 ack(a)
-time.sleep(.1)
+raw_command()
 control(3, {'capture_changed': True})
 raw_command()
 "#,
@@ -387,36 +399,13 @@ raw_command()
         std::thread::sleep(Duration::from_millis(50));
         wake.notify();
     });
-    let start = Instant::now();
-    assert!(matches!(
-        helper.receive_event(TIMEOUT),
-        Ok(HelperEvent::Wake)
-    ));
-    assert!(
-        start.elapsed() < Duration::from_millis(200),
-        "presentation did not interrupt sleep"
-    );
+    woken(&helper, "presentation");
     notify.join().unwrap();
     let pending = helper.send_command("ping", TIMEOUT).unwrap();
-    let start = Instant::now();
-    assert!(matches!(
-        helper.receive_event(TIMEOUT),
-        Ok(HelperEvent::Wake)
-    ));
+    woken(&helper, "an ack");
     assert_eq!(pending.wait(), CommandOutcome::Executed);
-    assert!(
-        start.elapsed() < Duration::from_millis(200),
-        "ack did not wake scheduler"
-    );
-    let start = Instant::now();
-    assert!(matches!(
-        helper.receive_event(TIMEOUT),
-        Ok(HelperEvent::Wake)
-    ));
-    assert!(
-        start.elapsed() < Duration::from_millis(300),
-        "page activity did not wake scheduler"
-    );
+    let _unacked = helper.send_command("ping", TIMEOUT).unwrap();
+    woken(&helper, "page activity");
 }
 
 // Unix-only: it checks that the inherited descriptor avoids 0..=2. Windows

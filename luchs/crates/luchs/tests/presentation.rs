@@ -20,7 +20,7 @@ impl Drop for Process {
     }
 }
 fn wait(mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(8);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !check() {
         assert!(Instant::now() < deadline, "presentation timed out");
         std::thread::sleep(Duration::from_millis(5));

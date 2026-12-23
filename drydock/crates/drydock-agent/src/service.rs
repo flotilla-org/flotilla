@@ -29,6 +29,15 @@ struct Record {
     /// The process's start time, which a reused PID does not share.
     started: u64,
 }
+/// What this agent process knows of a service process's exit.
+enum Exit {
+    /// Its child, whose status is not recorded yet: it may have ended, but it
+    /// is reported as running until how it ended is known.
+    /// The waiter closes the channel once it has recorded the status.
+    Awaited(tokio::sync::watch::Receiver<()>),
+    /// Seen, with the status when the process was this one's child.
+    Seen(Option<ExitStatus>),
+}
 /// A running process as the kernel reports it.
 struct Live {
     started: u64,
@@ -40,16 +49,13 @@ pub(crate) struct Services {
     events: Arc<crate::events::Events>,
     /// Starts, stops and rotations of one name never interleave.
     locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
-    /// Exits this agent process saw, by PID. The status is known only for
-    /// services this process started.
-    exits: Arc<Mutex<HashMap<u32, Option<ExitStatus>>>>,
-    /// Children of this process whose exit is not recorded in `exits` yet.
-    waiting: Arc<Mutex<std::collections::HashSet<u32>>>,
+    /// Exits this agent process awaits or saw, by PID.
+    exits: Arc<Mutex<HashMap<u32, Exit>>>,
     pub(crate) inherited: crate::caller::Inherited,
 }
 impl Services {
     pub(crate) fn new(dir: PathBuf, events: Arc<crate::events::Events>) -> Self {
-        Self { dir, events, locks: Mutex::default(), exits: Arc::default(), waiting: Arc::default(), inherited: None }
+        Self { dir, events, locks: Mutex::default(), exits: Arc::default(), inherited: None }
     }
     fn lock(&self, name: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks.lock().unwrap().entry(name.to_owned()).or_default().clone()
@@ -80,12 +86,23 @@ impl Services {
     }
     fn info(&self, name: &str, record: &Record) -> ServiceInfo {
         let state = match self.exits.lock().unwrap().get(&record.pid) {
-            Some(status) => ServiceState::Exited { status: *status },
-            _ if Self::running(record) => ServiceState::Running,
-            _ => ServiceState::Exited { status: None },
+            Some(Exit::Seen(status)) => ServiceState::Exited { status: *status },
+            Some(Exit::Awaited(_)) => ServiceState::Running,
+            None if Self::running(record) => ServiceState::Running,
+            None => ServiceState::Exited { status: None },
         };
         let log = (record.service.output == ServiceOutput::File).then(|| self.log_path(name));
         ServiceInfo { name: name.to_owned(), pid: record.pid, service: record.service.clone(), state, log }
+    }
+    /// Wait until an exit that has happened is recorded, so what follows does
+    /// not take the ended service for a running one.
+    async fn settled(&self, record: &Record) {
+        let mut recorded = match self.exits.lock().unwrap().get(&record.pid) {
+            Some(Exit::Awaited(recorded)) if !Self::running(record) => recorded.clone(),
+            _ => return,
+        };
+        // Nothing is ever sent: this ends when the waiter closes the channel.
+        let _ = recorded.changed().await;
     }
     pub(crate) fn get(&self, name: &str) -> Result<ServiceInfo, AgentError> {
         check_name(name)?;
@@ -119,6 +136,9 @@ impl Services {
         let lock = self.lock(name);
         let _held = lock.lock().await;
         let previous = self.record(name)?;
+        if let Some(record) = &previous {
+            self.settled(record).await;
+        }
         if let Some(record) = &previous
             && self.info(name, record).state == ServiceState::Running
         {
@@ -178,8 +198,12 @@ impl Services {
         let Some(pid) = child.id() else {
             return Err(AgentError::io(OP, name, io::Error::other("the started service was reaped before its PID was read")));
         };
+        // Awaited before the record can be read, so no reader finds the service
+        // ended without a status.
+        let (recording, recorded) = tokio::sync::watch::channel(());
+        self.exits.lock().unwrap().insert(pid, Exit::Awaited(recorded));
         // A service that has already exited has no start time: recorded as 0,
-        // it never reads as running.
+        // no live process matches it.
         let record = Record { service, pid, started: live(pid).map_or(0, |live| live.started) };
         let written = serde_json::to_vec(&record)
             .map_err(io::Error::other)
@@ -188,17 +212,14 @@ impl Services {
             // Unrecorded, it could never be found or stopped again.
             let _ = rustix::process::Pid::from_raw(pid as i32)
                 .map(|group| rustix::process::kill_process_group(group, rustix::process::Signal::KILL));
+            self.exits.lock().unwrap().remove(&pid);
             tokio::spawn(async move { child.wait().await });
             return Err(AgentError::io(OP, name, error));
         }
-        let mut exits = self.exits.lock().unwrap();
-        exits.remove(&pid);
-        if let Some(previous) = previous {
-            exits.remove(&previous.pid);
+        if let Some(previous) = previous.filter(|previous| previous.pid != pid) {
+            self.exits.lock().unwrap().remove(&previous.pid);
         }
-        drop(exits);
-        self.waiting.lock().unwrap().insert(pid);
-        let (exits, waiting, events, name_owned) = (self.exits.clone(), self.waiting.clone(), self.events.clone(), name.to_owned());
+        let (exits, events, name_owned) = (self.exits.clone(), self.events.clone(), name.to_owned());
         tokio::spawn(async move {
             let status = match child.wait().await {
                 Ok(status) => {
@@ -210,8 +231,8 @@ impl Services {
                     None
                 }
             };
-            exits.lock().unwrap().insert(pid, status);
-            waiting.lock().unwrap().remove(&pid);
+            exits.lock().unwrap().insert(pid, Exit::Seen(status));
+            drop(recording);
             events.push(Event::ServiceExited { name: name_owned, pid, status });
         });
         Ok((self.info(name, &record), true))
@@ -236,11 +257,7 @@ impl Services {
                 tokio::time::sleep(POLL).await;
             }
         }
-        // A child of this process is gone before its waiter records the status.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-        while self.waiting.lock().unwrap().contains(&record.pid) && !Self::running(&record) && tokio::time::Instant::now() < deadline {
-            tokio::time::sleep(POLL).await;
-        }
+        self.settled(&record).await;
         let info = self.info(name, &record);
         if info.state == ServiceState::Running {
             return Err(AgentError::new("service.stop", name, ErrorKind::TimedOut, "the service outlived SIGKILL"));
@@ -288,7 +305,7 @@ impl Services {
                     // leaves nothing to record.
                     let current = std::fs::read(&record).ok().and_then(|bytes| serde_json::from_slice::<Record>(&bytes).ok());
                     if current.is_some_and(|current| current.pid == info.pid) {
-                        exits.lock().unwrap().insert(info.pid, None);
+                        exits.lock().unwrap().insert(info.pid, Exit::Seen(None));
                     }
                     events.push(Event::ServiceExited { name: info.name, pid: info.pid, status: None });
                 });
@@ -378,4 +395,32 @@ fn live(pid: u32) -> Option<Live> {
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn live(_: u32) -> Option<Live> {
     None
+}
+
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod tests {
+    use super::*;
+    // A service that has ended is reported as exited only once its status is
+    // known, and a start or stop that finds it ended waits for that status
+    // instead of taking it for running. The test's one thread runs the waiter
+    // too, so between awaits an ended service stays unrecorded.
+    #[tokio::test]
+    async fn an_ended_service_is_never_reported_without_its_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let services = Services::new(dir.path().join("services"), Arc::new(crate::events::Events::new("test".into())));
+        let service = Service { program: "/bin/sh".into(), args: vec!["-c".into(), "exit 3".into()], ..Service::default() };
+        let ended = |pid: u32| {
+            while live(pid).is_some() {
+                std::thread::sleep(Duration::from_millis(1));
+            }
+        };
+        let (first, _) = services.put("once", service.clone(), BTreeMap::new()).await.unwrap();
+        ended(first.pid);
+        assert_eq!(services.get("once").unwrap().state, ServiceState::Running);
+        let (second, started) = services.put("once", service, BTreeMap::new()).await.unwrap();
+        assert!(started, "an ended service is started again");
+        ended(second.pid);
+        let stopped = services.remove("once", DEFAULT_GRACE).await.unwrap();
+        assert_eq!(stopped.state, ServiceState::Exited { status: Some(ExitStatus { code: Some(3), signal: None, timed_out: false }) });
+    }
 }

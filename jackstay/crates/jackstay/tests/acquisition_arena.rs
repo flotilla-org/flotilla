@@ -294,7 +294,7 @@ fn mapped_arena_child() {
     stream.write_byte(3);
     let cancel = Cancellation::new().unwrap();
     let WaitOutcome::Changed(events) = consumer
-        .wait(observed, WaitInterest::DATA, &cancel, Some(Duration::from_secs(2)))
+        .wait(observed, WaitInterest::DATA, &cancel, Some(Duration::from_secs(60)))
         .unwrap()
     else {
         panic!("cross-process publication wake was lost")

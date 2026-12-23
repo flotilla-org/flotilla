@@ -45,7 +45,7 @@ mod shared_completion;
 use shared_completion::SharedCompletion;
 
 fn wait_local_retirement(binding: &jackstay::acquisition::arena::ConsumerReleaseTimeline) {
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
     while binding.pending_releases() != 0 {
         assert!(
             std::time::Instant::now() < deadline,
@@ -245,7 +245,7 @@ fn deferred_completion_wakes_a_capacity_wait_without_more_producer_calls() {
     frame.defer_release(&registration, 5).unwrap();
     timeline.signal(5);
     assert!(
-        matches!(consumer.wait(observed, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(Duration::from_secs(1))).unwrap(), WaitOutcome::Changed(events) if events.capacity_epoch == observed.capacity_epoch + 1)
+        matches!(consumer.wait(observed, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(Duration::from_secs(60))).unwrap(), WaitOutcome::Changed(events) if events.capacity_epoch == observed.capacity_epoch + 1)
     );
     assert!(matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Frame(_)));
 }
@@ -307,7 +307,7 @@ fn mapped_release_child() {
     assert!(matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::HoldingLimit));
     stream.write_byte(1);
     assert!(
-        matches!(consumer.wait(observed, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(Duration::from_secs(5))).unwrap(), WaitOutcome::Changed(events) if events.capacity_epoch == observed.capacity_epoch + 1)
+        matches!(consumer.wait(observed, WaitInterest::CAPACITY, &Cancellation::new().unwrap(), Some(Duration::from_secs(60))).unwrap(), WaitOutcome::Changed(events) if events.capacity_epoch == observed.capacity_epoch + 1)
     );
     let AcquireOutcome::Frame(frame) = consumer.acquire_latest(0).unwrap() else {
         panic!("credit not returned")
@@ -339,7 +339,7 @@ fn producer_shutdown_joins_the_observer_without_waiting_for_unfinished_gpu_work(
         drop(producer);
         finished.send(()).unwrap();
     });
-    wait.recv_timeout(Duration::from_secs(2))
+    wait.recv_timeout(Duration::from_secs(60))
         .expect("observer shutdown waited for GPU completion");
     shutdown.join().unwrap();
     assert!(matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Closed));

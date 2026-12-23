@@ -87,23 +87,66 @@ impl Drop for Process {
         let _ = self.0.wait();
     }
 }
+/// Only ends a test that hangs.
+const HANG: Duration = Duration::from_secs(60);
+
+/// An interval that never passes in a test.
+const NEVER: &str = "86400000";
+
+/// Does `trigger` once capture has gone quiet, and returns the first `count` draws after its
+/// `event`. They come only if the event wakes capture: the page's next idle draw never does.
+fn woken(
+    log: &std::path::Path,
+    event: impl Fn(&serde_json::Value) -> bool,
+    count: usize,
+    trigger: impl FnOnce(),
+) -> Vec<serde_json::Value> {
+    let mut last = (events(log).len(), Instant::now());
+    wait(|| {
+        let len = events(log).len();
+        if len != last.0 {
+            last = (len, Instant::now());
+        }
+        len > 0 && last.1.elapsed() >= Duration::from_millis(500)
+    });
+    trigger();
+    let mut drawn = Vec::new();
+    wait(|| {
+        let events = events(log).split_off(last.0);
+        let after = events.into_iter().skip_while(|v| !event(v));
+        drawn = after.filter(|v| v["type"] == "draw").take(count).collect();
+        drawn.len() == count
+    });
+    drawn
+}
+
 fn wait(mut check: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(6);
+    let deadline = Instant::now() + HANG;
     while !check() {
         assert!(Instant::now() < deadline, "capture policy timed out");
         std::thread::sleep(Duration::from_millis(5));
     }
 }
 fn events(path: &std::path::Path) -> Vec<serde_json::Value> {
+    // The helper may be part way through a line.
     std::fs::read_to_string(path)
         .unwrap_or_default()
-        .lines()
+        .split_inclusive('\n')
+        .filter(|line| line.ends_with('\n'))
         .map(|line| serde_json::from_str(line).unwrap())
         .collect()
 }
 
-#[test]
-fn socketpair_fake_checks_idle_wakes_scale_visibility_and_unchanged_publications() {
+/// luchs over a scripted renderer that logs the commands it gets.
+struct Fixture {
+    process: Process,
+    path: String,
+    dir: tempfile::TempDir,
+    log: std::path::PathBuf,
+    page: std::path::PathBuf,
+}
+
+fn start(options: &[&str]) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("commands");
     let page = dir.path().join("page.html");
@@ -125,6 +168,7 @@ while True:
     try: cmd = raw_command()
     except EOFError: break
     if cmd['type'] == 'draw' and retries: cmd['retry_discard'] = True
+    if cmd['type'] == 'draw': cmd['published'] = fresh and not retries
     with open(os.environ['CAPTURE_LOG'], 'a') as log:
         log.write(json.dumps({'type':cmd['type'], 'time':time.monotonic(), **cmd}) + '\n')
     if cmd['type'] == 'draw':
@@ -152,6 +196,7 @@ while True:
     elif cmd['type'] == 'ping':
         ack(cmd)
         control(3, {'capture_changed': True})
+    elif cmd['type'] == 'cleanup': ack(cmd)
     else: ack(cmd, 'unsupported')
 "#,
     );
@@ -160,6 +205,7 @@ while True:
             .args(["--size=1x1", "--watch", "--stats"])
             .arg("--helper")
             .arg(&script)
+            .args(options)
             .arg(&page)
             .env("CAPTURE_LOG", &log)
             .env("CAPTURE_WAKE", dir.path().join("wake"))
@@ -172,6 +218,76 @@ while True:
     BufReader::new(process.0.stdout.take().unwrap())
         .read_line(&mut path)
         .unwrap();
+    Fixture {
+        process,
+        path,
+        dir,
+        log,
+        page,
+    }
+}
+
+// Every kind of event reaches an idle page at once. The intervals that would come round to a
+// draw anyway never pass here, so each draw is its event's.
+#[test]
+fn a_saved_page_wakes_idle_capture() {
+    let source = start(&["--idle-interval", NEVER]);
+    woken(
+        &source.log,
+        |v| v["type"] == "reload",
+        1,
+        || {
+            let page = std::fs::File::options()
+                .write(true)
+                .open(&source.page)
+                .unwrap();
+            page.set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
+                .unwrap();
+        },
+    );
+}
+
+#[test]
+fn page_activity_acks_and_showing_wake_idle_capture() {
+    let source = start(&["--idle-interval", NEVER, "--poll-interval", NEVER]);
+    // A page signal wakes the scheduler without a host command, and each discarded capture's ack
+    // does, rather than leaving the next to the idle interval.
+    let captures = woken(
+        &source.log,
+        |v| v["type"] == "page-change",
+        3,
+        || std::fs::write(source.dir.path().join("wake"), "changed").unwrap(),
+    );
+    assert_eq!(captures[0]["retry_discard"], true);
+    assert_eq!(captures[1]["retry_discard"], true);
+    assert!(captures[2]["retry_discard"].is_null());
+    let connected = connect_tracks(
+        common::connect(source.path.trim()),
+        Want::No,
+        Mode::Cooperative,
+        Want::Required,
+    );
+    let hints = connected.affordances.unwrap();
+    let show = |visible| {
+        let hint = Presentation {
+            visible,
+            scale: 1.,
+            ..Default::default()
+        };
+        hints.publish(hint).unwrap();
+    };
+    let shown = |visible| {
+        move |v: &serde_json::Value| v["type"] == "presentation" && v["visible"] == visible
+    };
+    show(false);
+    wait(|| events(&source.log).iter().any(shown(false)));
+    woken(&source.log, shown(true), 1, || show(true));
+}
+
+#[test]
+fn socketpair_fake_checks_idle_cadence_scale_visibility_and_unchanged_publications() {
+    let source = start(&[]);
+    let (mut process, path, log) = (source.process, source.path, source.log);
     let connected = connect_tracks(
         common::connect(path.trim()),
         Want::Optional,
@@ -211,65 +327,6 @@ while True:
             "unchanged frames were republished"
         );
     }
-    std::fs::File::options()
-        .write(true)
-        .open(&page)
-        .unwrap()
-        .set_modified(std::time::SystemTime::now() + Duration::from_secs(2))
-        .unwrap();
-    wait(|| events(&log).iter().any(|v| v["type"] == "reload"));
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "reload") else {
-            return false;
-        };
-        let Some(next) = log[index + 1..].iter().find(|v| v["type"] == "draw") else {
-            return false;
-        };
-        assert!(
-            next["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2,
-            "command did not wake capture"
-        );
-        true
-    });
-    // A page signal also wakes the same scheduler without a host command.
-    std::thread::sleep(Duration::from_millis(1300));
-    std::fs::write(dir.path().join("wake"), "changed").unwrap();
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "page-change") else {
-            return false;
-        };
-        let Some(next) = log[index + 1..].iter().find(|v| v["type"] == "draw") else {
-            return false;
-        };
-        assert!(next["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2);
-        true
-    });
-    wait(|| {
-        let log = events(&log);
-        let Some(index) = log.iter().position(|v| v["type"] == "page-change") else {
-            return false;
-        };
-        let captures: Vec<_> = log[index + 1..]
-            .iter()
-            .filter(|v| v["type"] == "draw")
-            .take(3)
-            .collect();
-        if captures.len() < 3 {
-            return false;
-        }
-        assert_eq!(captures[0]["retry_discard"], true);
-        assert_eq!(captures[1]["retry_discard"], true);
-        assert!(captures[2]["retry_discard"].is_null());
-        for pair in captures.windows(2) {
-            assert!(
-                pair[1]["time"].as_f64().unwrap() - pair[0]["time"].as_f64().unwrap() < 0.25,
-                "discarded capture ack fell back to the 500 ms idle interval: {captures:?}"
-            );
-        }
-        true
-    });
     // This traverses the toolkit's real affordance callback, not a helper-only command.
     hints
         .publish(Presentation {
@@ -291,7 +348,7 @@ while True:
         hint["scale"], 1.,
         "invalid scale must preserve previous scale while hiding"
     );
-    std::thread::sleep(Duration::from_millis(100));
+    // The helper logs commands in the order they are sent, so every one before the hiding is here.
     let count = events(&log).len();
     std::thread::sleep(Duration::from_millis(600));
     assert_eq!(events(&log).len(), count, "hidden page kept snapshotting");
@@ -312,16 +369,6 @@ while True:
     wait(
         || matches!(consumer.acquire_latest(0).unwrap(), AcquireOutcome::Frame(f) if f.descriptor().width == 2 && f.descriptor().height == 2),
     );
-    let log = events(&log);
-    let index = log
-        .iter()
-        .rposition(|v| v["type"] == "presentation" && v["visible"] == true)
-        .unwrap();
-    let capture = log[index + 1..]
-        .iter()
-        .find(|v| v["type"] == "draw")
-        .unwrap();
-    assert!(capture["time"].as_f64().unwrap() - log[index]["time"].as_f64().unwrap() < 0.2);
     assert_eq!(input.welcome().config.geometry.width, 1.);
     assert_eq!(input.welcome().config.geometry.height, 1.);
     // Release media before shutdown, but keep presentation attached: its closure
@@ -343,5 +390,16 @@ while True:
         .read_to_string(&mut stderr)
         .unwrap();
     assert!(stderr.contains("stats snapshots="), "{stderr}");
-    assert!(stderr.contains("published=4 "), "{stderr}");
+    let changed = events(&log)
+        .iter()
+        .filter(|v| v["type"] == "draw" && v["published"] == true)
+        .count();
+    assert!(
+        changed >= 2,
+        "the first frame and the one shown at a new scale"
+    );
+    assert!(
+        stderr.contains(&format!("published={changed} ")),
+        "{changed} changed: {stderr}"
+    );
 }
