@@ -226,7 +226,12 @@ struct Resident {
     indices: Buffer,
 }
 impl Resident {
-    fn upload(device: &Device, mesh: &std::sync::Arc<Mesh>, trace: bool) -> Self {
+    fn upload(
+        device: &Device,
+        mesh: &std::sync::Arc<Mesh>,
+        trace: bool,
+        single_device_models: bool,
+    ) -> Self {
         use wgpu::util::DeviceExt;
         let create = |label, usage, contents| {
             device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -252,7 +257,7 @@ impl Resident {
             controls: mesh
                 .articulation
                 .as_deref()
-                .map(|a| pose::Controls::upload(device, a, trace)),
+                .map(|a| pose::Controls::upload(device, a, trace, single_device_models)),
             source: mesh.clone(),
             vertices: create(
                 "Prism static vertices",
@@ -452,6 +457,7 @@ struct Sampling {
 pub struct Renderer {
     geometry: crate::GeometryPolicy,
     trace_geometry: bool,
+    single_device_models: bool,
     meter_only: Option<crate::MeterScope>,
     trace_budget: bool,
     raw_splats: bool,
@@ -1106,6 +1112,7 @@ impl Renderer {
             partial_indices: options.partial_indices,
             geometry: options.geometry,
             trace_geometry: options.trace_geometry,
+            single_device_models: options.single_device_models,
             meter_only: options.meter_only,
             trace_budget: options.trace_budget,
             raw_splats: options.raw_splats,
@@ -1582,7 +1589,12 @@ impl Renderer {
                 .as_ref()
                 .is_none_or(|r| !std::sync::Arc::ptr_eq(source, &r.source))
             {
-                self.resident = Some(Resident::upload(d, source, self.trace_geometry));
+                self.resident = Some(Resident::upload(
+                    d,
+                    source,
+                    self.trace_geometry,
+                    self.single_device_models,
+                ));
                 self.visibility = visibility::Visibility::upload(d, source, self.geometry);
             }
             self.placements
