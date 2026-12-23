@@ -5,12 +5,16 @@
 #define WHEELHOUSE_JACKSTAY_H
 #include <jackstay_handshake.h>
 #include <stdbool.h>
-/* Thread-safe session owner. No shell configuration lives here, and the only
-   GPU objects are the ones a D3D11 source needs (Windows).
-   Returned pixels are caller-owned. CPU leases stay on the worker; a D3D11
+/* Thread-safe session owner: Jackstay's consumer session (Rust, in the
+   jackstay crate) behind wheelhouse-ffi's facade (crates/wheelhouse-ffi/src/
+   jackstay.rs), which mirrors the structs below. Design:
+   jackstay/docs/design/consumer-session.md. No shell configuration lives
+   here, and the only GPU objects are the ones a native source needs.
+   Returned pixels are caller-owned; free them with wh_js_pixels_free, since
+   the session's C runtime may not be the viewer's. CPU leases stay on the worker; a GPU
    frame for import moves to the caller, who hands it back with
-   wh_js_frame_release. Built on RAD's base layer: include base_inc.h before
-   this header. */
+   wh_js_frame_release. The native media loops in wheelhouse_jackstay.c use
+   RAD's base layer: include base_inc.h before it. */
 typedef struct WH_Jackstay WH_Jackstay;
 /* What an address publishes. */
 typedef enum {
@@ -61,6 +65,7 @@ typedef struct {
   uint64_t producer_adapter;
   uint64_t frame_version, input_epoch, pointer_epoch;
   uint32_t width, height;
+  bool frame_pending; /* A frame remains in the mailbox after this snapshot. */
   /* What the producer reports through its affordances track, when it offers
      one (combined endpoints only). Text is copied, cut at a UTF-8 boundary to
      fit. affordance_version changes whenever any of it does. */
@@ -117,4 +122,62 @@ void wh_js_refuse_import(WH_Jackstay *session, const char *reason);
 void wh_js_stop(WH_Jackstay *session);
 /* Only succeeds after both workers finish; never blocks a GUI thread. */
 bool wh_js_destroy(WH_Jackstay **session);
+void wh_js_pixels_free(uint8_t *pixels);
+
+/* Internal to wheelhouse_jackstay.c and the session: wh_js_create starts the
+   session with this platform's native media loop and the C struct sizes,
+   which the session checks against its own. */
+typedef struct {
+  size_t endpoint, gpu, state, frame;
+} WH_JS_Layout;
+/* One incarnation of a native publication, as its media loop sees it. */
+typedef struct WH_JS_Run WH_JS_Run;
+/* The platform's native media loop. It owns *link when non-null (a media
+   link, already past any host preface and track handshake) and must leave it
+   null once a setup call consumes it. service and token name a native
+   service without a link. */
+typedef ft_status (*WH_JS_NativeRun)(WH_JS_Run *run, ft_local_connection **link,
+                                     WH_JS_Gpu gpu, const char *service,
+                                     const char *token);
+WH_Jackstay *wh_js_open(WH_JS_Endpoint endpoint, WH_JS_Gpu gpu,
+                        WH_JS_NativeRun native, void (*wake)(void *),
+                        void *context, WH_JS_Layout layout);
+/* For a native media loop, during its call. stopping: end now (import: also
+   once the viewer refused imports). setup: report setup, with path_status
+   0 to leave it. post_frame and timeline take ownership and null *frame and
+   *timeline. cancel installs how the viewer interrupts the loop's blocking
+   calls; remove it (cancel 0) before destroying what context names.
+   wait_ready waits for read(context) to reach value: OK, TIMEOUT, or CLOSED
+   when the loop should end first. tick exchanges affordances. */
+bool wh_js_run_stopping(WH_JS_Run *run, bool import);
+bool wh_js_run_import_refused(WH_JS_Run *run);
+void wh_js_run_setup(WH_JS_Run *run, ft_status result, WH_JS_Path path,
+                     uint64_t producer_adapter, const char *path_status);
+void wh_js_run_path_status(WH_JS_Run *run, const char *status);
+void wh_js_run_refuse_import(WH_JS_Run *run, const char *status);
+void wh_js_run_cancel(WH_JS_Run *run, void (*cancel)(void *), void *context);
+bool wh_js_run_post_pixels(WH_JS_Run *run, uint32_t width, uint32_t height,
+                           const uint8_t *bytes, size_t stride,
+                           uint32_t pixel_format, uint64_t timestamp_ns,
+                           uint64_t cursor);
+void wh_js_run_post_frame(WH_JS_Run *run, ft_acquired_frame **frame,
+                          const ft_acquired_frame_descriptor *descriptor,
+                          void *texture, void *readiness);
+void wh_js_run_timeline(WH_JS_Run *run,
+                        ft_acquisition_release_timeline **timeline);
+ft_status wh_js_run_wait_ready(WH_JS_Run *run, uint64_t (*read)(void *),
+                               void *context, uint64_t value,
+                               uint64_t timeout_us);
+void wh_js_run_tick(WH_JS_Run *run);
+
+/* For the viewer's diagnostics: a session with no producer, frames posted as
+   a producer would, a producer's navigation report, and the navigation
+   waiting to be sent (verb 0: none). */
+WH_Jackstay *wh_js_test_session(void);
+bool wh_js_test_post(WH_Jackstay *session, uint32_t width, uint32_t height,
+                     const uint8_t *bytes, size_t stride, uint32_t pixel_format,
+                     uint64_t timestamp_ns, uint64_t cursor);
+void wh_js_test_report(WH_Jackstay *session, uint32_t navigation_capabilities,
+                       const char *url);
+uint32_t wh_js_test_pending(WH_Jackstay *session, char *url, size_t size);
 #endif

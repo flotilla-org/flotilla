@@ -209,8 +209,8 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     rd_panel_focus_mark(panel);
     mounts[i]=uishell_workspace_mount_from_owner_cfg(scratch.arena,window,owners[i]);
   }
-  WH_Jackstay session={.mutex=mutex_alloc()};
-  UIShell_JackstayView v={.view=rd_view_address_from_cfg(preview_cfg),.session=&session,.initialized=1};
+  WH_Jackstay *session=wh_js_test_session();
+  UIShell_JackstayView v={.view=rd_view_address_from_cfg(preview_cfg),.session=session,.initialized=1};
   uishell_jackstay_views=&v;
   U64 preview_key=ui_key_make(8120).u64[0];
   RD_SurfaceCacheNode *drawn=rd_window_surface_node_from_key(ws,preview_key,v2s32(64,48));
@@ -237,7 +237,7 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     if(publish)
     {
       U8 pixel[4]={(U8)frame,0,0,255};
-      JSPreviewCheck(wh_js_post_pixels(&session,1,1,pixel,4,FT_PIXEL_FORMAT_RGBA8_UNORM,0,0));
+      JSPreviewCheck(wh_js_test_post(session,1,1,pixel,4,FT_PIXEL_FORMAT_RGBA8_UNORM,0,0));
     }
     U64 previous=v.version;
     rd_state->num_frames_requested=0;
@@ -263,7 +263,9 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
     // Render admission, after the build: a presented, unqueued preview draws.
     if(presented && (!queued || chosen) && !foreground)drawn->last_render_frame_index=rd_state->frame_index;
     taken[frame]=v.version;
-    U64 newest=session.state.frame_version;
+    WH_JS_State published;
+    wh_js_snapshot(session,&published,0,0);
+    U64 newest=published.frame_version;
     if(frame<11 || chosen || frame==16 || (frame>=20 && frame<30) || frame==31 || foreground || (frame>=42 && frame<50) || frame==53 || frame==59)
       JSPreviewCheck(v.version==newest);
     if(frame>10 && frame<15)JSPreviewCheck(v.version==taken[10]);
@@ -281,13 +283,15 @@ uishell_jackstay_preview_diagnostics(RD_WindowState *ws)
       JSPreviewCheck(rd_state->num_frames_requested!=0);
     }
   }
+  WH_JS_State published;
+  wh_js_snapshot(session,&published,0,0);
   fprintf(stderr,"Jackstay preview: final image %llu of %llu publications\n",
-          (unsigned long long)taken[59],(unsigned long long)session.state.frame_version);
+          (unsigned long long)taken[59],(unsigned long long)published.frame_version);
   // Sampling a stream in a preview must not resize its logical viewport.
   { U32 frame=60; JSPreviewCheck(v.present_width>256 && v.present_height>128); }
 #undef JSPreviewCheck
   uishell_jackstay_drop_frames(&v);
-  free(session.pixels);mutex_release(session.mutex);
+  wh_js_destroy(&session);
   r_tex2d_release(drawn->texture);
   ws->first_surface_cache_node=saved_nodes;
   ws->active_workspace_surface_entry=saved_surface;ws->render_ready=saved_ready;
@@ -338,12 +342,7 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
   snprintf(v.page,sizeof(v.page),"https://example.invalid/");
   if(!producer)
   {
-    mutex_take(v.session->mutex);
-    v.session->state.affordances=true;
-    v.session->state.ready=true;
-    v.session->state.navigation_capabilities=1u<<(FT_AFF_NAVIGATION_LOAD-1);
-    snprintf(v.session->state.url,sizeof(v.session->state.url),"%s",v.page);
-    mutex_drop(v.session->mutex);
+    wh_js_test_report(v.session,1u<<(FT_AFF_NAVIGATION_LOAD-1),v.page);
   }
   uishell_jackstay_views=&v;
   ws->ui=test;ui_select_state(test);
@@ -414,10 +413,9 @@ uishell_jackstay_input_diagnostics(RD_WindowState *ws)
     }
     else
     {
-      mutex_take(v.session->mutex);
-      JSInputCheck(v.session->navigate_verb==FT_AFF_NAVIGATION_LOAD);
-      JSInputCheck(v.session->navigate_url && !strcmp(v.session->navigate_url,"https://x"));
-      mutex_drop(v.session->mutex);
+      char url[64];
+      JSInputCheck(wh_js_test_pending(v.session,url,sizeof(url))==FT_AFF_NAVIGATION_LOAD);
+      JSInputCheck(!strcmp(url,"https://x"));
     }
     // Explicitly clicking content transfers ownership back without waiting for
     // the text-field marker to expire on a later frame.

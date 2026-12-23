@@ -244,18 +244,19 @@ timeline outlives its incarnation while the GUI still holds one of its frames.
 `r_native_device`, `r_tex2d_open_shared`, `r_timeline_*`, `r_queue_wait`,
 `r_queue_signal`) that D3D11 implements and the other backends stub, so
 `uishell_jackstay.c` has no platform branches. The Jackstay D3D11 calls and the
-read-back device live in `native/src/jackstay/wheelhouse_jackstay_d3d11.c`, which the
-session module includes on Windows only. Jackstay's D3D11 frame calls need a
-library built with `backend-windows`; `native/build.bat` builds it so.
+read-back device live in `native/src/jackstay/wheelhouse_jackstay_d3d11.c`, the
+session's native media loop on Windows (`wheelhouse_jackstay_macos.c` on macOS).
+Jackstay's D3D11 frame calls need `backend-windows`, which `wheelhouse-ffi` turns
+on for Windows targets.
 
 ## Build and checks
 
-Builds on every platform require a sibling Jackstay checkout, or
-`WHEELHOUSE_JACKSTAY_DIR`. `WHEELHOUSE_JACKSTAY_TARGET_DIR` optionally selects its
-Cargo output directory. `native/build.sh` and `native/build.bat` call locked Cargo for the C
-library (`native/build.bat` with `backend-windows`); `native/build.bat` links
-`jackstay.dll.lib` and copies `jackstay.dll` beside `wheelhouse.exe`.
-Runtime admission requires an exact ABI match. Buck builds the tree's
+The session is Jackstay's consumer session
+([consumer-session.md](../../../jackstay/docs/design/consumer-session.md)), which
+`wheelhouse-ffi` builds in behind the `wh_js_*` facade (`src/jackstay.rs`), so
+Jackstay's C ABI ships in `libwheelhouse_ffi` and there is no separate Jackstay
+library to link. Builds read Jackstay's C headers from a sibling checkout, or
+`WHEELHOUSE_JACKSTAY_DIR`. Runtime admission requires an exact ABI match. Buck builds the tree's
 `../jackstay`.
 
 ```sh
@@ -266,8 +267,11 @@ WHEELHOUSE_JACKSTAY_DIR=/path/to/jackstay python3 tools/test-jackstay.py
 On Windows, run `python tools\test-jackstay.py` from a Visual Studio developer
 prompt after `native\build wheelhouse`; it compiles with `cl`.
 
-The session acceptance suite compiles Wheelhouse's actual module, on RAD's base
-layer, and Jackstay's independent reference sources into separate processes.
+The session acceptance suite links a consumer, on RAD's base layer, with the
+session in `libwheelhouse_ffi` from that build (`WHEELHOUSE_FFI_DIR` overrides
+where it looks), and runs it against Jackstay's independent reference sources
+in separate processes. `WHEELHOUSE_JACKSTAY_TARGET_DIR` optionally selects the
+Cargo output directory for those sources' Jackstay library.
 On Windows it also runs Jackstay's `d3d11_source` (resizing every 300 ms) three
 ways: imported on a device on the producer's adapter, with the renderer
 claiming another adapter, and with no renderer device. The last two must read

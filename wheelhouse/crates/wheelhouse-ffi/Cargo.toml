@@ -13,6 +13,10 @@ json = ["dep:serde_json"]
 
 [dependencies]
 wheelhouse-core = {workspace = true}
+# The Jackstay consumer session behind wh_js_*; Jackstay's C ABI ships in
+# this library too.
+jackstay.workspace = true
+porthole-protocol.workspace = true
 fearnought-client.workspace = true
 conversation-events.workspace = true
 wheelhouse-rich-text.workspace = true
@@ -34,3 +38,11 @@ tokio = {workspace = true, features = ["rt", "macros", "sync"]}
 [[bench]]
 name = "text"
 harness = false
+
+[target.'cfg(windows)'.dependencies.jackstay]
+workspace = true
+features = ["backend-windows"]
+
+[target.'cfg(target_os = "macos")'.dependencies.jackstay]
+workspace = true
+features = ["backend-macos"]
