@@ -416,10 +416,7 @@ impl Writer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::{fs, time::Duration};
-
-    /// Only ends a test that hangs.
-    const TIMEOUT: Duration = Duration::from_secs(50);
+    use std::{fs, process::Stdio};
 
     /// A helper that opens its pipe, then runs `script`. It retries the open:
     /// the pipe is busy from a stranger taking the instance to the next accept.
@@ -438,14 +435,6 @@ mod tests {
         command
     }
 
-    fn until(what: &str, mut done: impl FnMut() -> bool) {
-        let deadline = Instant::now() + TIMEOUT;
-        while !done() {
-            assert!(Instant::now() < deadline, "{what} never happened");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
     // docs/helper-protocol.md: the helper's records, then EOF, whichever
     // transport carries them. On a slow machine the helper can have come and
     // gone before Rust looks at the pipe; here it always has.
@@ -453,23 +442,21 @@ mod tests {
     fn a_helper_that_left_before_the_accept_yields_its_records_then_eof() {
         for sent in ["", "record"] {
             for exits in [false, true] {
-                let dir = tempfile::tempdir().unwrap();
-                let left = dir.path().join("left");
                 let (listener, name) = listen().unwrap();
                 let script = format!(
                     "if '{sent}': wire.write(b'{sent}')\n\
                      wire.close()\n\
-                     open(os.environ['LEFT'], 'w').close()\n\
+                     print('left', flush=True)\n\
                      time.sleep({})",
                     if exits { 0 } else { 600 }
                 );
                 let mut command = helper(&script);
-                let mut process = start(command.env("LEFT", &left), &name).unwrap();
-                until("the helper closing its pipe", || left.exists());
+                let mut process = start(command.stdout(Stdio::piped()), &name).unwrap();
+                let mut left = [0; 4];
+                let stdout = process.child.stdout.as_mut().unwrap();
+                stdout.read_exact(&mut left).unwrap();
                 if exits {
-                    until("the helper's exit", || {
-                        process.try_wait().unwrap().is_some()
-                    });
+                    process.wait().unwrap();
                 }
                 let mut spawned = open(listener, process).unwrap();
                 let mut received = String::new();
