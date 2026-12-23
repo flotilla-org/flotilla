@@ -650,8 +650,15 @@ for pid, variant in jobs:
     lib_srcs = glob_expr(lib_in + outside_paths(crate_dir, proj_dir, owned_lib, skip=("tests", "benches")), lib_ex)
     test_srcs = glob_expr(test_in + outside_paths(crate_dir, proj_dir, owned_test) + TEST_INPUTS.get(pkg, []), test_ex)
 
+    # The crate's directory in the checkout, as Cargo gives it: the prelude makes
+    # CARGO_MANIFEST_DIR absolute, and a plain value would name the crate's
+    # source links in buck-out, which only running its compile makes. A crate
+    # taken from the action cache (buck2/cache.sh) would then name a directory
+    # that is not there, and a test reading a fixture through
+    # env!("CARGO_MANIFEST_DIR") (its own, or a testkit's) would fail (#5069).
+    # The Cargo.toml's path is a source path; `/..` is its directory.
     env = {
-        "CARGO_MANIFEST_DIR": cdir,
+        "CARGO_MANIFEST_DIR": f"$(location :{pkg}.Cargo.toml)/..",
         "CARGO_PKG_NAME": pkg,
         "CARGO_PKG_VERSION": p["version"],
         "CARGO_PKG_AUTHORS": ":".join(p.get("authors") or []),
@@ -668,6 +675,13 @@ for pid, variant in jobs:
     env["CARGO_PKG_VERSION_PRE"] = pre
 
     rules = out[proj]
+    if not variant:
+        rules.append(f"""export_file(
+    name = {q(pkg + '.Cargo.toml')},
+    src = {q(os.path.normpath(os.path.join(cdir, 'Cargo.toml')))},
+    mode = "reference",
+)
+""")
     pkg_flags = lint_flags(p) + check_cfg_flags(p)
     clippy_attr = '\n    clippy_configuration = ":clippy-toml",' if clippy_toml(proj) else ""
     bs = next((t for t in p["targets"] if "custom-build" in t["kind"]), None)

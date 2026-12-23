@@ -12,6 +12,7 @@ pub mod api;
 pub mod egress;
 pub mod endpoint;
 pub mod exchange;
+pub mod feed;
 pub mod guest;
 pub mod image;
 pub mod labels;

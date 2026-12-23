@@ -326,6 +326,7 @@ impl DockerSandboxes {
     fn environment(&self, v: Sandbox) -> Environment {
         let core = v.core;
         Environment {
+            resources: None,
             id: v.uid.into(),
             provider: self.name.clone(),
             label: core.labels.as_ref().and_then(|l| l.get(LABEL_TAG)).cloned(),

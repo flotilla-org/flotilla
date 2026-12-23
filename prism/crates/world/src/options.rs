@@ -26,6 +26,8 @@ pub enum MeterScope {
 
 #[derive(Default, Clone, Copy, Debug)]
 pub struct RendererOptions {
+    /// Compile optional single-group passes on demand or via warmup tickets.
+    pub defer_effects: bool,
     pub depth: crate::DepthPolicy,
     pub geometry: GeometryPolicy,
     pub livery: Livery,
@@ -36,6 +38,10 @@ pub struct RendererOptions {
     pub cel: bool,
     pub trace_depth: bool,
     pub trace_geometry: bool,
+    /// Reuse the model's vertex buffer across passes only if the host
+    /// confines every clone of each geometry to a single wgpu device.
+    /// By default each renderer retains its own upload.
+    pub single_device_models: bool,
     pub trace_budget: bool,
     /// Measure only, leaving the render scale unchanged.
     pub meter_only: Option<MeterScope>,

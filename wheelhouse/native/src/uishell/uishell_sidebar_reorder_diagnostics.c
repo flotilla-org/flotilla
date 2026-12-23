@@ -356,7 +356,7 @@ uishell_sidebar_reorder_diagnostics(RD_WindowState *ws, UIShell_ControlledSplit 
     uishell_sidebar_refresh(&state);
     String8 before = push_str8_copy(scratch.arena, uishell_sidebar_reorder_ids(scratch.arena, &state, convoy));
     // Two compact items below a header: just past the first item's midpoint.
-    F32 row = floor_f32(11*2.2f);
+    F32 row = floor_f32(11*2.2f) + uishell_look_row_pad(11);
     Vec2F32 between = v2f32(160, 620+row+2+row*0.5f+3.f);
     UIShell_ReorderDrag ghost = uishell_sidebar_reorder_gesture(ws, &split, view, &state, str8_lit("c2"), between, str8_zero(), 0, UIShell_ReorderMode_Drag, area);
     UIShell_LocalPin *added = uishell_sidebar_reorder_pin(window, area, str8_lit("c2"));

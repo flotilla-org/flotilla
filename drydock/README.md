@@ -316,6 +316,24 @@ machine, for any caller, through any instance:
   refuses the provision, saying which.
 - **CPU sizes are ceilings**, and may sum past the machine's CPUs.
 
+An instance may give that up. `overcommit = true` beside its `module` lets its
+environments' memory add up to more than the machine has:
+
+```toml
+[providers.feta]
+module = "docker_engine"
+overcommit = true
+settings = { endpoint = "unix:///var/run/docker.sock", slice = "crews.slice" }
+```
+
+It is a boolean, read by drydockd alone, and turns the refusal off for that
+instance only. What it hands out still counts for every other instance on the
+machine. Absent, or `false`, the refusal stands: nothing is inferred from a slice
+or any other setting. On an instance without `machine_memory` it changes nothing.
+What then keeps the crews from taking the machine down is the operator's, usually
+a systemd slice with a `MemoryMax`
+([Docker Engine's settings](docs/provider-credentials.md#docker-engine-docker_engine-rust-host)).
+
 The CPU and memory rows of these instances' quota state as `in_use` what the
 instance's own environments were granted, and leave it out when a size cannot be
 read. `machine_memory` states the ceiling. No other module is refused this way: a
@@ -921,6 +939,21 @@ each kind: for each kind the provider declares, the `storage` scenario
 provisions with a mount of it, attaches and detaches it where the kind attaches
 while running, and mounts it again in a second environment once the first is
 destroyed. A declared kind the options name nothing of is reported not checked.
+On an engine that remaps users, `storage_owner` (`{"uid": 0, "gid": 0}`) is the owner
+the guest must be told the `host_path` storage has.
+
+`resources` in the options says what the `resources` scenario holds an instance to:
+
+```json
+{"slice": "crews.slice", "cpu_shares": 512, "overcommit": false,
+ "out_of_memory_probe": {"command": ["sh", "-c", "tail /dev/zero; true"]}}
+```
+
+Every environment must report that slice and weight and its granted memory as its
+limit; one made for it runs the probe and must be reported killed for memory; and one
+of all the machine's memory, beside the run's own, must be refused, or made where
+`overcommit` is true. What is left out is reported not checked.
+`scripts/live-crew-host.py` runs this on a real engine, from the instance's own settings.
 
 The `image_user` scenario checks the user the image declares, which an
 environment reports as `image_user`: through the vessel's agent it starts a
@@ -1209,15 +1242,15 @@ there is no watch.
 A module declares its `ways_in`: how drydockd can hear of a change. Most
 modules have `poll` (list at an interval); Daytona also declares `webhook`, its
 `sandbox.created` and `sandbox.state.updated` deliveries, and E2B its six
-`sandbox.lifecycle.*` deliveries. Sprites declares `feed` alone: a stream of
+`sandbox.lifecycle.*` deliveries. Sprites and Docker Engine declare `feed`: a stream of
 the vendor's events that drydockd follows itself, with no relay. drydockd
 opens the stream through the module, lists once it is open (as Fly says to,
 so no change falls between the list and the stream), reads each line as an
 event observed by `feed`, and opens it again, and lists again, when it ends
 or stays silent for three of its heartbeats. It waits a second before
 opening a failed feed again, twice as long after each failure up to a
-minute, and between feeds lists every `poll_seconds` (300 by default) to
-fill gaps. For webhooks the installation
+minute, and beside the feed lists every `poll_seconds` to fill gaps: 300 by default, or
+the module's own interval where it declares `poll` too, as Docker Engine does. For webhooks the installation
 chooses: an instance reads its vendor's webhooks from a
 [webhook relay](https://github.com/flotilla-org/flotilla.work) stream when
 given one:

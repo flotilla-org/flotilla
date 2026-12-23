@@ -15,8 +15,16 @@ fn mounts() -> Vec<(String, String)> {
     vec![("https://github.com".to_string(), "github".to_string())]
 }
 
+/// The newest stored-record generation's Repository records (ADR 0047).
 fn corpus() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../flotilla-store-testkit/tests/fixtures/stored-records/r355/Repository.json")
+    let generations = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../flotilla-store-testkit/tests/fixtures/stored-records");
+    std::fs::read_dir(generations)
+        .expect("corpus generations")
+        .map(|entry| entry.expect("generation").path())
+        .filter(|path| path.is_dir())
+        .max_by_key(|path| path.file_name().and_then(|name| name.to_str()).and_then(|name| name[1..].parse::<u64>().ok()))
+        .expect("a corpus generation")
+        .join("Repository.json")
 }
 
 fn repository(service: &str, full_name: &str, default_branch: Option<&str>) -> Value {
@@ -35,8 +43,9 @@ fn repository(service: &str, full_name: &str, default_branch: Option<&str>) -> V
 
 // Behaviour (#3374): the seed comes from the copied stores' real Repository
 // records. Over the stored-record corpus every github.com repository appears
-// once, however many replicas name it, with the default branch its status
-// reports. Records naming a forge with no mount are reported as skipped.
+// once, with the default branch its status reports. Records naming a forge
+// with no mount are reported as skipped. The corpus keeps one record per
+// shape, so merging replicas is the generated test's below.
 #[test]
 fn the_stored_corpus_seeds_each_github_repository_once() {
     let records: Value = serde_json::from_str(&std::fs::read_to_string(corpus()).expect("corpus")).expect("JSON");
@@ -52,7 +61,6 @@ fn the_stored_corpus_seeds_each_github_repository_once() {
         github.iter().map(|repository| format!("{}/{}", repository.owner, repository.name).to_ascii_lowercase()).collect();
     assert_eq!(seeded.iter().cloned().collect::<std::collections::BTreeSet<_>>(), expected);
     assert_eq!(seeded.len(), expected.len(), "one entry per repository");
-    assert!(objects.len() > seeded.len(), "the corpus has replicas, so this exercises merging");
     for repository in github {
         let reported = objects
             .iter()

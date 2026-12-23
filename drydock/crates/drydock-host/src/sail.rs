@@ -501,6 +501,7 @@ impl Sail {
         });
         let document = v.egress_policy.map(|p| p.document);
         Ok(Environment {
+            resources: None,
             id: v.sailbox_id.into(),
             label: v.external_id,
             // The external_id is all a Sailbox keeps of drydock's.

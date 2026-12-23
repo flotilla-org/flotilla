@@ -412,7 +412,10 @@ entry_point(CmdLine *cmd_line)
       { rd_state->frame_diagnostic = uishell_jackstay_input_diagnostics; }
 #endif
       if(cmd_line_has_flag(cmd_line, str8_lit("panel_diagnostics")))
-      { rd_state->frame_diagnostic = uishell_panel_diagnostics; }
+      {
+        rd_state->frame_diagnostic = uishell_panel_diagnostics;
+        uishell_panel_look = cmd_line_string(cmd_line, str8_lit("panel_look"));
+      }
       // In a frame, as rd_panel_area_ui needs the frame's eval context.
       if(cmd_line_has_flag(cmd_line, str8_lit("placement_diagnostics")))
       { rd_state->frame_diagnostic = uishell_placement_diagnostics; }
@@ -488,6 +491,19 @@ entry_point(CmdLine *cmd_line)
         if(run_sidebar_diagnostics)
         {
           RD_WindowState *ws = rd_state->first_window_state;
+          // These build UI after the last frame is done. Settings are read where
+          // the registers point, and evaluated in a context that outlives it.
+          uishell_regs()->window = ws->cfg_id;
+          E_BaseCtx base_ctx = {.address_arch = Arch_CURRENT, .space_gen = rd_eval_space_gen, .space_read = rd_eval_space_read, .space_write = rd_eval_space_write};
+          e_select_base_ctx(&base_ctx);
+          E_String2ExprMap macros = e_string2expr_map_make(rd_state->arena, 16);
+          E_Expr *raw = e_push_expr(rd_state->arena, E_ExprKind_LeafOffset, r1u64(0, 0));
+          raw->type_key = e_type_key_cons(.kind = E_TypeKind_LensSpec, .name = str8_lit("raw"));
+          e_string2expr_map_insert(rd_state->arena, &macros, str8_lit("raw"), raw);
+          E_IRCtx ir_ctx = {.macro_map = &macros};
+          e_select_ir_ctx(&ir_ctx);
+          E_InterpretCtx interpret_ctx = {0};
+          e_select_interpret_ctx(&interpret_ctx);
           B32 ok = ws != &rd_nil_window_state && uishell_sidebar_diagnostics(cfg_node_from_id(ws->cfg_id));
           ok = ws != &rd_nil_window_state && uishell_workspace_lifecycle_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
           ok = ws != &rd_nil_window_state && uishell_local_groups_diagnostics(cfg_node_from_id(ws->cfg_id)) && ok;
@@ -586,7 +602,7 @@ entry_point(CmdLine *cmd_line)
                                     "--table[:<name>]\nOpen a table tab over a canned table (records, huge or live), the debug table of the workspace subjects (subjects), or a described table by its link (http://host:port/tables/<table>?namespace=<ns>).\n\n"
                                     "--managed_content_diagnostics\nRun managed terminal reconciliation checks and exit (Unix).\n\n"
                                     "--shared_ui_diagnostics --shared_ui_fixture_dir:DIR\nRun config, file-picker and blur regressions using an empty temporary directory.\n\n"
-                                    "--panel_diagnostics\nRun panel drop and layout checks and exit.\n\n"
+                                    "--panel_diagnostics [--panel_look:cards|classic]\nRun panel drop and layout checks, in the given look, and exit.\n\n"
                                     "--jackstay_geometry_diagnostics\nCheck logical viewport and backing-pixel sizes and exit.\n\n"
                                     "--live_resize_diagnostics\nCheck Metal presentation during the native resize tracking loop and exit.\n\n"
                                     "--skipped_frame_diagnostics\nCheck that every built frame is presented, or leaves no surface marked drawn, and exit (macOS).\n\n"

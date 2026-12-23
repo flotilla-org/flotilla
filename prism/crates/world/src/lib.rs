@@ -490,7 +490,7 @@ mod render;
 #[cfg(feature = "pass-timing")]
 pub mod timing;
 pub use rail::{Course, Matter, ShellAnchor, TILE_BYTES};
-pub use render::{Aperture, Composition, Renderer, ViewFinish, ViewRole};
+pub use render::{Aperture, Composition, Effect, PipelineWarmup, Renderer, ViewFinish, ViewRole};
 
 /// Shared by the sun disc, specular highlights and the shadow projector.
 #[derive(Clone, Copy)]

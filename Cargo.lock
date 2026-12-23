@@ -1872,6 +1872,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tar",
  "tempfile",
  "tender",
  "tender-client",
@@ -4764,6 +4765,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "chrono",
+ "flotilla-cbor",
  "flotilla-engine-store",
  "flotilla-environment",
  "flotilla-observation",
@@ -4780,6 +4782,7 @@ dependencies = [
  "futures",
  "reqwest 0.13.5",
  "rusqlite",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

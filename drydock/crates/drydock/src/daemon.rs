@@ -1441,6 +1441,7 @@ mod tests {
     fn vessel_platform_falls_back_to_the_only_declared_platform() {
         let (amd, arm) = (Platform::new("linux", "amd64"), Platform::new("linux", "arm64"));
         let environment = Environment {
+            resources: None,
             caller: None,
             id: "e".into(),
             label: None,

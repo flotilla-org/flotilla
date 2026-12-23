@@ -104,6 +104,7 @@ typedef enum RD_TabTreatment
   RD_TabTreatment_Raised,     // a raised segment on a recessed track
   RD_TabTreatment_Underline,  // an accent bar on the body side
   RD_TabTreatment_Filled,     // a filled selection, like a list row
+  RD_TabTreatment_Pill,       // a soft fill, clear of the strip's edges
 }
 RD_TabTreatment;
 
@@ -177,6 +178,7 @@ read_only global RD_TabStyle rd_tab_style_presets[] =
   {str8_lit_comp("segmented"), RD_TabTreatment_Raised,    0.4f, 1, 0.f,   -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 0, 0, RD_TabSideText_Upright, RD_TabCrowding_Shrink, 4.f, {9.f, 5.f, 1.8f}},
   // A list: rows with a filled selection, upright on a side edge.
   {str8_lit_comp("side_list"), RD_TabTreatment_Filled,    0.3f, 0, 0.15f, -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 0, 0, RD_TabSideText_Upright, RD_TabCrowding_Shrink, 4.f, {9.f, 5.f, 1.8f}},
+  {str8_lit_comp("pill"),      RD_TabTreatment_Pill,      0.5f, 0, 0.25f, -1.f, 20.f, 0, 1, 1.f,   1, 1, 1, 0, 0, RD_TabSideText_Upright, RD_TabCrowding_Shrink, 6.f, {9.f, 5.f, 1.8f}},
   // Today's strip, its labels along a side edge (JetBrains' reading
   // direction). Full labels fit in about 1.8em; it has no compact step.
   {str8_lit_comp("rotated"),   RD_TabTreatment_Body,      0.6f, 0, -1.f,  -1.f, 20.f, 0, 0, 1.f,   1, 0, 1, 1, 0, RD_TabSideText_Rotated, RD_TabCrowding_Shrink, 6.f, {1.8f, 1.8f, 1.2f}},
@@ -1023,8 +1025,9 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
   Side side = l->side;
   F32 radius = em*style->corner_radius_em;
   B32 body = (style->selected == RD_TabTreatment_Body);
-  // A segmented control's items sit inside its track, clear of its edges.
-  F32 inset = (style->selected == RD_TabTreatment_Raised) ? floor_f32(l->thickness*0.15f) : 0;
+  // A segmented control's items sit inside its track, clear of its edges, as
+  // pills do of the strip's.
+  F32 inset = (style->selected == RD_TabTreatment_Raised || style->selected == RD_TabTreatment_Pill) ? floor_f32(l->thickness*0.15f) : 0;
   F32 item_thickness = l->thickness - 2*inset;
   Vec4F32 recessed = rd_tab_recessed_color(p->body_bg);
   // The corners away from the body round; a tab that opens into the body is
@@ -1149,6 +1152,10 @@ rd_tab_list_ui(Arena *arena, RD_TabListParams *p, RD_TabListLayout *l)
           case RD_TabTreatment_Filled:
           {
             if(selected) { ui_set_next_background_color(ui_color_from_name(str8_lit("selection"))); flags |= UI_BoxFlag_DrawBackground; }
+          }break;
+          case RD_TabTreatment_Pill:
+          {
+            if(selected) { ui_set_next_background_color(uishell_look_mix_seen(p->body_bg, ui_color_from_name(str8_lit("text")), 0.1f)); flags |= UI_BoxFlag_DrawBackground; }
           }break;
           default:{}break;
         }

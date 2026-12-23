@@ -1131,9 +1131,9 @@ internal RD_ViewAddressList rd_dock_restore(RD_DockDocuments *documents, RD_Dock
 // The body width `destination` (or the panel a split there makes) would have
 // once a drop of `view` completes, measured on a copy; `shown` is the rule
 // the drop commands settle its source with. With no View (nil) it measures
-// the split alone.
+// the split alone. A panel left alone takes `lone_inset`.
 internal F32 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset);
+                                 RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset);
 //~ END verbatim: shell_docking.h types
 
 //~ BEGIN verbatim: shell_docking.c
@@ -1420,7 +1420,7 @@ rd_dock_restore(RD_DockDocuments *documents, RD_DockRegistration *registration)
 // consumes both X edges.
 internal F32
 rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_ViewAddress view,
-                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset)
+                     RD_ArrangementTabRule *shown, Rng2F32 area, Dir2 dir, F32 inset, F32 lone_inset)
 {
   Temp scratch = scratch_begin(0, 0);
   RD_Arrangement *proposal = rd_arrangement_copy(scratch.arena, arrangement);
@@ -1431,6 +1431,7 @@ rd_dock_moving_width(RD_Arrangement *arrangement, RD_PanelID destination, RD_Vie
     panel = rd_arrangement_panel_from_id(proposal, dir == Dir2_Invalid ? destination : rd_arrangement_split(proposal, destination, dir));
   }
   Rng2F32 rect = rd_arrangement_rect(proposal, area, panel);
+  if(proposal->root->first == &rd_nil_arrangement_panel) { inset = lone_inset; }
   F32 result = panel == &rd_nil_arrangement_panel ? 0 : Max(0.f, round_f32(rect.x1-inset)-round_f32(rect.x0+inset));
   scratch_end(scratch);
   return result;

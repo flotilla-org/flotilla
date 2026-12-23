@@ -140,6 +140,9 @@ pub trait Element: Sized {
     fn decode_row(d: &mut Decoder) -> Result<Self, DecodeError>;
 }
 
+/// Decodes an edge entry's arguments as a kind's edge, discarding it ([`Kind::ARGUMENTS`]).
+pub type DecodeArguments = fn(&[u8]) -> Result<(), DecodeError>;
+
 /// A resource kind: a struct with `#[store(kind = "...", code = "..")]`.
 #[diagnostic::on_unimplemented(
     message = "`{Self}` is not a stored kind: a kind is a struct deriving Stored with #[store(kind = \"Name\", code = \"..\")]",
@@ -157,6 +160,13 @@ pub trait Kind: Element {
         let _ = (name, version);
         self
     }
+
+    /// Decodes one of this kind's edge entries' arguments ([`Event::arguments`]) as the kind's
+    /// edge, discarding it: how a reader holding only the registry checks a logged document
+    /// against this build (ADR 0047). `None` for a kind without edges, whose entries carry none.
+    ///
+    /// [`Event::arguments`]: crate::Event::arguments
+    const ARGUMENTS: Option<DecodeArguments> = None;
 }
 
 /// The spec of a kind stored through a generic holder: a struct deriving `Stored` with

@@ -3,102 +3,28 @@
 //! daemons in this process, the vendor the reference module, whose instances
 //! model a machine and the engines on it.
 #![cfg(unix)]
+#[path = "support/drydockd.rs"]
+mod drydockd;
+#[path = "support/engine.rs"]
+mod engine;
 #[path = "support/tender.rs"]
 mod tender_support;
-use axum::{
-    Json,
-    extract::{Request, State},
-    http::StatusCode,
-    response::{IntoResponse, Response},
-};
 use drydock::{
-    HostConnection,
     client::{Client, Error, ProvisionError},
     config::Config,
-    daemon::{Daemon, HostOption, ProviderApi, Seams},
+    daemon::ProviderApi,
 };
 use drydock_protocol::*;
+use drydockd::Drydock;
+use engine::Engine;
 use futures::StreamExt;
 use hegel::generators as gs;
-use serde_json::{Value, json};
-use std::{
-    path::{Path, PathBuf},
-    sync::{Arc, Mutex},
-    time::Duration,
-};
+use serde_json::json;
+use std::time::Duration;
 use tender_support::{Tender, eventually, private_dir};
-use tokio::sync::oneshot;
 
 const GIB: u64 = 1 << 30;
 const PATIENCE: Duration = Duration::from_secs(20);
-
-struct Digests;
-#[async_trait::async_trait]
-impl drydock::launch::ImageResolver for Digests {
-    async fn resolve(&self, image: &str) -> Result<String, Error> {
-        Ok(image.into())
-    }
-}
-/// drydockd on a socket, over a host that outlives it, as vendors do.
-struct Drydock {
-    config: String,
-    host: PathBuf,
-    socket: PathBuf,
-    tender: Result<PathBuf, String>,
-    serving: Option<(oneshot::Sender<()>, tokio::task::JoinHandle<()>)>,
-    dir: tempfile::TempDir,
-}
-impl Drydock {
-    async fn start(config: &str, tender: Option<&Tender>) -> Self {
-        let dir = private_dir();
-        let host = dir.path().join("host.sock");
-        let mut registry = drydock_host::reference::registry();
-        let recipe = Recipe {
-            service: service::Service { program: "engine".into(), ..Default::default() },
-            requires: vec![],
-            endpoint: Carried::Unix("/run/engine.sock".into()),
-        };
-        registry.insert("docker_engine".into(), Arc::new(drydock_host::docker_engine::DockerEngineModule));
-        registry.insert("engine".into(), Arc::new(drydock_host::reference::CarriedReference(recipe)));
-        let (served, at) = (drydock_host::Host::new(registry), host.clone());
-        tokio::spawn(async move { served.serve_unix(at, std::future::pending()).await.unwrap() });
-        let answering = Client::local(&host).unwrap();
-        eventually("the host answers", || async { answering.hello().await.ok() }).await;
-        let tender = tender.map(|t| t.paths.runtime.clone()).ok_or_else(|| "no Tender in this test".to_owned());
-        let mut drydock = Self { config: config.into(), host, socket: dir.path().join("d.sock"), tender, serving: None, dir };
-        drydock.serve().await;
-        drydock
-    }
-    async fn serve(&mut self) {
-        let run = self.dir.path().join("run");
-        let connection = HostConnection::ExternalUnix { path: self.host.clone() };
-        let option = HostOption { optional: false, name: "rust".into(), connection };
-        let seams = Seams { tender: self.tender.clone(), ..Seams::new(Arc::new(Digests)) };
-        let config = Config::parse(&self.config).unwrap();
-        let daemon = Daemon::start_with_seams(config, &run, run.join("keys"), vec![option], seams).await.unwrap();
-        let (stop, stopped) = oneshot::channel::<()>();
-        let socket = self.socket.clone();
-        let task = tokio::spawn(async move {
-            let stopped = async move { drop(stopped.await) };
-            daemon.serve(&socket, stopped).await.unwrap();
-        });
-        self.serving = Some((stop, task));
-        let client = self.local();
-        eventually("drydockd answers", || async { client.hello().await.ok() }).await;
-    }
-    async fn stop(&mut self) {
-        let (stop, task) = self.serving.take().unwrap();
-        stop.send(()).unwrap();
-        task.await.unwrap();
-    }
-    fn local(&self) -> Client {
-        Client::local(&self.socket).unwrap()
-    }
-    /// The vendor's own side: a request drydockd never saw.
-    fn vendor(&self) -> Client {
-        Client::local(&self.host).unwrap()
-    }
-}
 
 /// A reference instance of drydock's own account, with these settings.
 fn provider(name: &str, module: &str, parent: Option<&str>, settings: &str) -> String {
@@ -107,6 +33,13 @@ fn provider(name: &str, module: &str, parent: Option<&str>, settings: &str) -> S
 }
 fn limit(gib: u64) -> String {
     format!("machine_memory={{limit_bytes={}}}", gib * GIB)
+}
+/// `config` with these of its instances set to overcommit their machine.
+fn overcommitting(mut config: String, names: &[&str]) -> String {
+    for name in names {
+        config = config.replace(&format!("[providers.{name}]\n"), &format!("[providers.{name}]\novercommit=true\n"));
+    }
+    config
 }
 /// A machine with this much memory and two engines on it, which believe the
 /// machine has more.
@@ -346,11 +279,14 @@ struct Made {
 // what is free and what was asked, and a destroy frees its memory; a
 // suspended environment keeps it. Each instance's quota says what its own
 // environments hold. CPUs are ceilings and are never refused.
-// Sizes 0..=6 GiB on 10 GiB draw exact fits, overflows and an empty machine.
+// #5158: an instance that says it overcommits is never refused for memory,
+// and the others on its machine still count all it handed out.
+// Any of the instances may overcommit. Sizes 1..=6 GiB on 10 GiB draw exact fits, overflows and an empty machine.
 #[hegel::test]
 fn a_machines_memory_is_never_handed_out_twice(tc: hegel::TestCase) {
     const LIMIT: u64 = 10;
     let names = ["box", "rootless", "rootful"];
+    let over: Vec<&str> = names.into_iter().filter(|_| tc.draw(gs::integers::<u8>().min_value(0).max_value(3)) == 0).collect();
     let steps: Vec<(usize, u64, usize)> = (0..tc.draw(gs::integers::<usize>().min_value(1).max_value(12)))
         .map(|_| {
             let provider = tc.draw(gs::integers::<usize>().min_value(0).max_value(2));
@@ -359,7 +295,7 @@ fn a_machines_memory_is_never_handed_out_twice(tc: hegel::TestCase) {
         .collect();
     let runtime = tokio::runtime::Builder::new_multi_thread().worker_threads(2).enable_all().build().unwrap();
     runtime.block_on(async {
-        let drydock = Drydock::start(&machine(LIMIT), None).await;
+        let drydock = Drydock::start(&overcommitting(machine(LIMIT), &over), None).await;
         let client = drydock.local();
         let mut made: Vec<Made> = vec![];
         for (step, (provider, gib, act)) in steps.into_iter().enumerate() {
@@ -376,15 +312,15 @@ fn a_machines_memory_is_never_handed_out_twice(tc: hegel::TestCase) {
                     let provider = names[provider];
                     match provision(&client, provider, &format!("crew-{step}"), gib * GIB).await {
                         Ok(row) => {
-                            assert!(used + gib <= LIMIT, "{gib} GiB beside {used}");
+                            assert!(used + gib <= LIMIT || over.contains(&provider), "{gib} GiB beside {used}");
                             made.push(Made { id: row.id, provider, gib });
                         }
                         Err(failure) => {
-                            assert!(used + gib > LIMIT, "{gib} GiB beside {used}: {:?}", failure.error);
+                            assert!(used + gib > LIMIT && !over.contains(&provider), "{gib} GiB beside {used}: {:?}", failure.error);
                             assert_eq!(failure.left, Left::None);
                             let reason = reason(failure.error);
                             assert!(
-                                reason.contains(&format!("{} GiB", LIMIT - used)) && reason.contains(&format!("{gib} GiB")),
+                                reason.contains(&format!("{} GiB", LIMIT.saturating_sub(used))) && reason.contains(&format!("{gib} GiB")),
                                 "{reason}"
                             );
                         }
@@ -489,71 +425,6 @@ fn a_publication_names_its_audience_by_fingerprint() {
     assert!(Config::parse("[publication]\n").is_err());
 }
 
-/// A Docker Engine's API, as far as making, listing and removing containers:
-/// it stands in for the engine process. Its list states no limits, as Docker's
-/// does not.
-#[derive(Clone, Default)]
-struct Engine(Arc<Mutex<Vec<Value>>>);
-impl Engine {
-    fn serve(&self, socket: &Path) {
-        let app =
-            axum::Router::new().fallback(|State(engine): State<Engine>, request: Request| engine.answer(request)).with_state(self.clone());
-        let listener = tokio::net::UnixListener::bind(socket).unwrap();
-        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    }
-    async fn answer(self, request: Request) -> Response {
-        let (parts, body) = request.into_parts();
-        let body = axum::body::to_bytes(body, 1 << 20).await.unwrap();
-        let path: Vec<&str> = parts.uri.path().trim_start_matches("/v1.44/").split('/').collect();
-        let mut held = self.0.lock().unwrap();
-        let at = |held: &[Value], id: &str| held.iter().position(|c| c["Id"] == id || c["Name"] == id);
-        let missing = || (StatusCode::NOT_FOUND, Json(json!({"message": "No such container"}))).into_response();
-        match (parts.method.as_str(), &path[..]) {
-            ("GET", ["version"]) => Json(json!({"Os": "linux", "Arch": "amd64"})).into_response(),
-            ("GET", ["info"]) => {
-                let limits = json!({"MemoryLimit": true, "CpuCfsQuota": true, "SwapLimit": true});
-                let mut info = json!({"NCPU": 8, "MemTotal": 10 * GIB, "ContainersRunning": held.len(), "SecurityOptions": []});
-                info.as_object_mut().unwrap().extend(limits.as_object().unwrap().clone());
-                Json(info).into_response()
-            }
-            ("GET", ["images", ..]) => Json(json!({"Id": "sha256:i", "Os": "linux", "Architecture": "amd64"})).into_response(),
-            ("GET", ["containers", "json"]) => {
-                let row = |c: &Value| {
-                    json!({"Id": c["Id"], "ImageID": "sha256:i", "State": "running", "Labels": c["Config"]["Labels"],
-                        "HostConfig": {"NetworkMode": "bridge"}})
-                };
-                Json(held.iter().map(row).collect::<Vec<_>>()).into_response()
-            }
-            ("POST", ["containers", "create"]) => {
-                let query = parts.uri.query().unwrap();
-                let name = query.split('&').find_map(|pair| pair.strip_prefix("name=")).unwrap();
-                if at(&held, name).is_some() {
-                    return (StatusCode::CONFLICT, Json(json!({"message": "name in use"}))).into_response();
-                }
-                let asked: Value = serde_json::from_slice(&body).unwrap();
-                let id = format!("c{}", held.len());
-                held.push(json!({"Id": id, "Name": name, "Image": "sha256:i", "State": {"Status": "running"},
-                    "Config": {"Labels": asked["Labels"]}, "HostConfig": asked["HostConfig"]}));
-                (StatusCode::CREATED, Json(json!({"Id": id, "Warnings": []}))).into_response()
-            }
-            ("POST", ["containers", _, "start"]) => StatusCode::NO_CONTENT.into_response(),
-            ("GET", ["containers", id, "json"]) => at(&held, id).map_or_else(missing, |n| Json(held[n].clone()).into_response()),
-            ("DELETE", ["containers", id]) => match at(&held, id) {
-                Some(n) => {
-                    held.remove(n);
-                    StatusCode::NO_CONTENT.into_response()
-                }
-                None => missing(),
-            },
-            // The agent's upload, which ends the provision with its container made.
-            ("POST", ["containers", _, "exec"]) => {
-                (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({"message": "no exec here"}))).into_response()
-            }
-            other => panic!("the engine was asked {other:?}"),
-        }
-    }
-}
-
 // #4982, on an engine: the caller, and the memory each container holds, are
 // what the engine keeps, so a drydockd and a host that never saw them made
 // read them back. A container without a limit holds an amount nobody knows.
@@ -602,7 +473,7 @@ async fn an_engine_keeps_who_has_what() {
     }
     assert!(made.iter().all(|own| own.len() == 1) && made[0] != made[1], "{made:?}");
 
-    engine.0.lock().unwrap()[1]["HostConfig"]["Memory"] = json!(0);
+    engine.containers.lock().unwrap()[1]["HostConfig"]["Memory"] = json!(0);
     let drydock = Drydock::start(&config, Some(&home)).await;
     let said = reason(ProviderApi::provision(&drydock.local(), "engine", &asks("more", 1)).await.unwrap_err().error);
     // It is another caller's, whose environments are not named.
