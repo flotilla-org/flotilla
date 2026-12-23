@@ -552,9 +552,19 @@ pub const CREW_CLAIMS_HEADER: &str = "flotilla-crew-claims";
 /// the stream is open.
 pub const SESSION_STREAM_PATH: &str = "/v1/session";
 
-/// The HTTP header in which a call on another connection names the caller's own session, by the
-/// address its open stream was answered with.
+/// The HTTP header in which a call on another connection names the caller's own session: a
+/// [`SessionCall`], as JSON.
 pub const SESSION_HEADER: &str = "flotilla-session";
+
+/// The session a call is made as.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionCall {
+    /// The address its open stream was answered with.
+    pub session: String,
+    /// The harness's thread that makes the call, by which its session logs are kept: the
+    /// conversation's own, or one of its subagents'.
+    pub thread: String,
+}
 
 /// Who is on an MCP connection, as its server says.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -574,9 +584,6 @@ pub struct SessionOpened {
     /// The session's address. None for a crew, which has its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session: Option<String>,
-    /// Whom the session works for, by address, as it was made with. None is unknown.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub on_behalf_of: Option<String>,
 }
 
 /// The crew claims present in an environment, keeping only nonempty identity variables.

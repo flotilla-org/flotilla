@@ -53,9 +53,6 @@ pub async fn run(args: Args) -> Result<()> {
     let caller = daemon::caller_from(|key| std::env::var(key).ok());
     let claims = flotilla_protocol::crew_claims_from(|key| std::env::var(key).ok());
     let conversation = daemon::conversation_from(|key| std::env::var(key).ok());
-    if let (server::Caller::Crew { .. }, Some(name)) = (&caller, &args.works_for) {
-        eprintln!("flotilla-mcp: `--for {name}` is not recorded: a crew has its own session");
-    }
     let verbs = daemon::SocketVerbs::new(socket, claims).working_for(args.works_for);
     let context = daemon::resolve_context(&verbs, &caller, explicit).await.map_err(|error| eyre!(error))?;
     let server = Arc::new(server::Server::new(verbs, context, caller).in_conversation(conversation));

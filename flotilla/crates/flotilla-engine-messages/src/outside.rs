@@ -147,8 +147,6 @@ pub struct Connection {
     session: String,
     /// The session's address, which is also its inbox.
     pub address: Address,
-    /// Whom it was made to work for; none is unknown.
-    pub on_behalf_of: Option<Address>,
 }
 
 impl Drop for Connection {
@@ -181,12 +179,7 @@ impl MessagePrimitives {
             let session = tokio::task::spawn_blocking(carry(connect)).await.map_err(|error| error.to_string())??;
             let name = session.name().to_owned();
             let address = outside_address(&primitives.home, &name).ok_or_else(|| format!("session `{name}` has no address"))?;
-            let connection = Connection {
-                primitives: Arc::clone(&primitives),
-                session: name.clone(),
-                address: address.clone(),
-                on_behalf_of: session.spec().on_behalf_of.clone(),
-            };
+            let connection = Connection { primitives: Arc::clone(&primitives), session: name.clone(), address: address.clone() };
             let consumer = primitives.consumer(&name);
             primitives.register_receipts(&name, &consumer).await?;
             primitives.inbox.bind(address, consumer).await.map_err(|error| error.to_string())?;

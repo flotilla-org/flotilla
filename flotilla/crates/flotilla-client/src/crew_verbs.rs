@@ -12,7 +12,7 @@ use flotilla_address::{Address, Kind, Reference};
 use flotilla_protocol::{
     commands::CrewPromiseOperation,
     verbs::{Invocation, Invoked, Outcome, Status},
-    CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionOpen, SessionOpened,
+    CommandValue, ConvoyStartIntent, CrewCommandContext, CrewSupervisionAction, Response, SessionCall, SessionOpen, SessionOpened,
     StallProposedDisposition, StallReason, CREW_CLAIMS_HEADER, SESSION_HEADER, SESSION_STREAM_PATH,
 };
 use serde_json::{json, Map, Value};
@@ -442,13 +442,13 @@ pub async fn post<S: AsyncRead + AsyncWrite + Unpin>(
     post_as(stream, verb, invocation, claims, None).await
 }
 
-/// [`post`], as the session at address `session`, whose stream ([`open_session`]) is open.
+/// [`post`], as `session`, whose stream ([`open_session`]) is open.
 pub async fn post_as<S: AsyncRead + AsyncWrite + Unpin>(
     stream: S,
     verb: &str,
     invocation: &Invocation,
     claims: &BTreeMap<String, String>,
-    session: Option<&str>,
+    session: Option<&SessionCall>,
 ) -> Result<Invoked, String> {
     let body = serde_json::to_vec(invocation).map_err(|error| format!("{verb} invocation: {error}"))?;
     let call = Call { method: "POST", path: &format!("/verbs/{verb}"), body, claims, session };
@@ -511,7 +511,7 @@ struct Call<'a> {
     path: &'a str,
     body: Vec<u8>,
     claims: &'a BTreeMap<String, String>,
-    session: Option<&'a str>,
+    session: Option<&'a SessionCall>,
 }
 
 impl Call<'_> {
@@ -519,7 +519,13 @@ impl Call<'_> {
         let Self { method, path, body, claims, session } = self;
         let claims = serde_json::to_string(claims).map_err(|error| format!("crew claims: {error}"))?;
         let content_type = if body.is_empty() { "" } else { "Content-Type: application/json\r\n" };
-        let session = session.map_or_else(String::new, |session| format!("{SESSION_HEADER}: {session}\r\n"));
+        let session = match session {
+            Some(session) => {
+                let session = serde_json::to_string(session).map_err(|error| format!("the caller's session: {error}"))?;
+                format!("{SESSION_HEADER}: {session}\r\n")
+            }
+            None => String::new(),
+        };
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/json\r\n{content_type}\
              {CREW_CLAIMS_HEADER}: {claims}\r\n{session}Content-Length: {}\r\nConnection: close\r\n\r\n",

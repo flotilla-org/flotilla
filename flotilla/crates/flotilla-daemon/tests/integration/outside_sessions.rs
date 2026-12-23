@@ -93,6 +93,18 @@ fn text(row: &Row, column: &str) -> String {
     row.get(column).and_then(Value::as_str).unwrap_or_default().to_owned()
 }
 
+/// `convoy_start`'s arguments for task `name`, whose worker runs `script`.
+fn start(name: &str, script: &str) -> Value {
+    json!({
+        "subject": format!("project:{}", catalog::FLEET_PROJECT),
+        "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
+        "workflow": flotilla_resources::TASK_WORKFLOW,
+        "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
+        "placement": DUMMY_FULFILMENT_KIND,
+        "name": name,
+    })
+}
+
 /// One agent's connection: dropped, its MCP server is gone.
 struct Agent(Server<SocketVerbs>);
 
@@ -104,11 +116,12 @@ impl Agent {
 
     /// Calls `tool` as conversation `thread` of Codex, which names it in the call's `_meta`.
     async fn call(&self, thread: Option<&str>, tool: &str, arguments: Value) -> Value {
-        let mut params = json!({"name": tool, "arguments": arguments});
-        if let Some(thread) = thread {
-            params["_meta"] = json!({"threadId": thread});
-        }
-        self.request("tools/call", params).await["result"].clone()
+        self.call_as(thread.map_or(Value::Null, |thread| json!({"threadId": thread})), tool, arguments).await
+    }
+
+    /// Calls `tool` with `meta` as the call's `_meta`.
+    async fn call_as(&self, meta: Value, tool: &str, arguments: Value) -> Value {
+        self.request("tools/call", json!({"name": tool, "arguments": arguments, "_meta": meta})).await["result"].clone()
     }
 
     async fn read(&self, thread: Option<&str>) -> Value {
@@ -117,20 +130,7 @@ impl Agent {
 
     /// Starts task `name`, whose worker runs `script`: its convoy's address.
     async fn start(&self, thread: Option<&str>, name: &str, script: &str) -> String {
-        let started = self
-            .call(
-                thread,
-                "convoy_start",
-                json!({
-                    "subject": format!("project:{}", catalog::FLEET_PROJECT),
-                    "brief": format!("Find where X is decided.\n{SCRIPT_LINE_PREFIX} {script}"),
-                    "workflow": flotilla_resources::TASK_WORKFLOW,
-                    "agent": flotilla_dummy_fleet::DUMMY_AGENT_ADAPTER,
-                    "placement": DUMMY_FULFILMENT_KIND,
-                    "name": name,
-                }),
-            )
-            .await;
+        let started = self.call(thread, "convoy_start", start(name, script)).await;
         assert_eq!(started["isError"], json!(false), "convoy_start: {started}");
         started["structuredContent"]["outcomes"][0]["result"]["convoy"].as_str().expect("the convoy's address").to_owned()
     }
@@ -175,6 +175,27 @@ async fn each_conversation_is_a_session_that_starts_convoys_as_itself() {
     assert_eq!(sent["isError"], json!(false), "{sent}");
     let message = fleet.fleet.wait_row("sent", "message", "", |row| row["body"].to_string().contains("hello from one")).await;
     assert_eq!(text(&message, "sender"), sender, "from the session, not the person: {message:?}");
+}
+
+// Behaviour (#5323): a harness's subagents are one session with it. Codex gives each subagent a
+// thread, and an MCP connection, of its own under its root thread's `sessionId`: calls of two
+// threads are one session, known by the root's id, and what each starts names its own thread, by
+// which session logs are kept.
+#[tokio::test(start_paused = true)]
+async fn a_harnesss_subagents_are_one_session_and_start_as_their_own_threads() {
+    let fleet = Fleet::start().await;
+    let (root, subagent) = (fleet.agent(None), fleet.agent(None));
+    for (agent, thread, name) in [(&subagent, "child", "by-child"), (&root, "root", "by-root")] {
+        let started = agent.call_as(json!({"sessionId": "root", "threadId": thread}), "convoy_start", start(name, "supervisor")).await;
+        assert_eq!(started["isError"], json!(false), "{started}");
+    }
+    let session = fleet.session().await;
+    assert_eq!((text(&session, "harness"), text(&session, "thread_id")), ("codex".to_owned(), "root".to_owned()));
+    for (name, thread) in [("by-child", "child"), ("by-root", "root")] {
+        let convoy = fleet.convoy(name).await;
+        let starter = ["started_by_session", "started_by_thread"].map(|column| text(&convoy, column));
+        assert_eq!(starter, [text(&session, "address"), thread.to_owned()], "{name}");
+    }
 }
 
 // Behaviour (#5323): a session follows its connections. When the last closes it is detached, and

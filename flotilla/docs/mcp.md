@@ -24,18 +24,20 @@ finds it again, so a conversation resumed under the same id is the same session:
 | Harness | Where the id is |
 | --- | --- |
 | Claude Code | `CLAUDE_CODE_SESSION_ID` in the server's environment |
-| Codex | `threadId` in each tool call's `_meta` |
+| Codex | `sessionId` in each tool call's `_meta`, else `threadId` |
 
-The first id a connection gives is its id throughout; a call's `threadId` comes before the
-environment. An agent whose harness gives no id has no session: its calls run, and are recorded, as
-the user.
+Codex's `sessionId` is its root thread's id, which its subagents share, so they are one session
+though each has a connection and a `threadId` of its own. The first id a connection gives is its id
+throughout; a call's comes before the environment's. An agent whose harness gives no id has no
+session: its calls run, and are recorded, as the user.
 
 Claude Code says its `--continue`, and `--resume` without an id, may give the server a new id: such a
 conversation is a new session.
 
 What the agent does is recorded as its session: a convoy it starts has it in `started_by_session`,
-and a message it sends is from its address. It may do what this machine's user may do. A question
-from a convoy it started goes to the person, as from one they started themselves.
+with the thread that made the call in `started_by_thread`, and a message it sends is from its
+address. It may do what this machine's user may do. A question from a convoy it started goes to the
+person, as from one they started themselves.
 
 | Address | Of |
 | --- | --- |
@@ -60,7 +62,7 @@ The session shows it as `on_behalf_of`, here `person:robert`; without `--for` it
 unknown. The name must be one the fleet's designation lists as a person, else each tool call is
 refused and says so. It is the agent's claim, not proof: it grants nothing, and no permission check
 reads it. It is set when the session is made and does not change: a conversation that returns with
-another `--for` keeps the first, and the server says so on its standard error.
+another `--for` keeps the first.
 
 ## Tools
 

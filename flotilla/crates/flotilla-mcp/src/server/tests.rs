@@ -20,7 +20,7 @@ impl Verbs for Daemon {
         Ok(self.listing.clone())
     }
 
-    async fn invoke(&self, verb: &str, invocation: &Invocation) -> Result<Invoked, String> {
+    async fn invoke(&self, verb: &str, invocation: &Invocation, _: Option<&str>) -> Result<Invoked, String> {
         self.invoked.lock().unwrap().push((verb.to_owned(), invocation.clone()));
         Ok(Invoked { invocation: invocation.invocation.clone(), outcomes: vec![Outcome::done(invocation.subjects[0].clone(), None)] })
     }

@@ -17,7 +17,7 @@ use axum::{
 use flotilla_address::{Address, Kind};
 use flotilla_core::in_process::InProcessDaemon;
 use flotilla_engine_messages::outside::Conversation;
-use flotilla_protocol::{SessionOpen, SessionOpened, StartedBy, SESSION_HEADER};
+use flotilla_protocol::{SessionCall, SessionOpen, SessionOpened, StartedBy, SESSION_HEADER};
 use futures::{stream, StreamExt};
 use rigging_http_wire::{Encoding, Wire};
 
@@ -39,13 +39,10 @@ pub(super) async fn open(
 ) -> Response {
     // A crew is known by its own session, and makes no second.
     if caller.crew.is_some() {
-        return held(&SessionOpened { session: None, on_behalf_of: None }, ());
+        return held(&SessionOpened { session: None }, ());
     }
     if !matches!(authenticated, CallerAuth::Socket(_)) {
         return encoding.error_code(StatusCode::FORBIDDEN, "unauthorized", NOT_LOCAL);
-    }
-    if open.harness.trim().is_empty() || open.conversation.trim().is_empty() {
-        return encoding.error_code(StatusCode::BAD_REQUEST, "invalid_request", "a session names its harness and conversation");
     }
     let Some(daemon) = router.daemon.as_ref() else {
         return encoding.error(StatusCode::SERVICE_UNAVAILABLE, "the daemon is unavailable");
@@ -60,10 +57,7 @@ pub(super) async fn open(
     let conversation = Conversation { harness: open.harness, id: open.conversation };
     match daemon.message_primitives().connect_outside(conversation, on_behalf_of).await {
         Ok(connection) => {
-            let opened = SessionOpened {
-                session: Some(connection.address.to_string()),
-                on_behalf_of: connection.on_behalf_of.as_ref().map(Address::to_string),
-            };
+            let opened = SessionOpened { session: Some(connection.address.to_string()) };
             held(&opened, connection)
         }
         Err(error) => encoding.error(StatusCode::INTERNAL_SERVER_ERROR, error),
@@ -97,7 +91,8 @@ async fn listed_person(members: &FleetMembers, name: &str) -> Result<Address, St
 }
 
 /// The session [`SESSION_HEADER`] names, as what its calls start records: one flotilla did not
-/// start, whose stream is open on this daemon now. None without the header.
+/// start, whose stream is open on this daemon now, with the thread that makes the call. None
+/// without the header.
 pub(super) async fn named_session(
     daemon: &InProcessDaemon,
     authenticated: &CallerAuth,
@@ -107,7 +102,8 @@ pub(super) async fn named_session(
     if !matches!(authenticated, CallerAuth::Socket(_)) {
         return Err((StatusCode::FORBIDDEN, NOT_LOCAL.into()));
     }
-    let named = String::from_utf8_lossy(named.as_bytes()).into_owned();
+    let SessionCall { session: named, thread } = serde_json::from_slice(named.as_bytes())
+        .map_err(|error| (StatusCode::BAD_REQUEST, format!("the {SESSION_HEADER} header: {error}")))?;
     let sessions = daemon.message_primitives().sessions().clone();
     let read = tokio::task::spawn_blocking(flotilla_schema::reads::carry(move || {
         let name = named.parse::<Address>().ok().filter(|address| address.kind() == Kind::Session);
@@ -115,7 +111,7 @@ pub(super) async fn named_session(
         let starter = name.map(|address| sessions.as_starter(address.name())).transpose()?.flatten();
         starter
             .filter(|starter| starter.session.as_str() == named)
-            .map(|starter| flotilla_engine_convoys::convoy_map::old_started_by(&starter))
+            .map(|starter| StartedBy { thread, ..flotilla_engine_convoys::convoy_map::old_started_by(&starter) })
             .ok_or_else(|| format!("session `{named}` is not connected to this daemon"))
     }))
     .await;

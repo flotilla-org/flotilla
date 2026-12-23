@@ -44,9 +44,10 @@ pub trait Verbs: Send + Sync {
     /// The verbs listed to this caller: `{"verbs": [...]}`, as `GET /verbs` answers.
     async fn listing(&self) -> Result<Value, String>;
 
-    /// Invokes `verb`; an error is the route's refusal of the whole call, or an unreachable
+    /// Invokes `verb`, for the harness thread `thread` of the [`connect`](Self::connect)ed
+    /// conversation, if any; an error is the route's refusal of the whole call, or an unreachable
     /// service.
-    async fn invoke(&self, verb: &str, invocation: &Invocation) -> Result<Invoked, String>;
+    async fn invoke(&self, verb: &str, invocation: &Invocation, thread: Option<&str>) -> Result<Invoked, String>;
 
     /// The JSON values `GET path` answers with, `path` under `/tables`: a document, or a rows
     /// read's messages. An error is the route's refusal, or an unreachable service.
@@ -72,12 +73,18 @@ pub struct Conversation {
 }
 
 impl Conversation {
-    /// The conversation a `tools/call` names: Codex sends its thread's id as `threadId` in the
-    /// call's `_meta`.
+    /// The conversation a `tools/call` names. Codex sends in the call's `_meta` its `sessionId`,
+    /// the root thread's id, which every subagent's thread shares, and the calling thread's own
+    /// `threadId`.
     fn of_call(params: &Map<String, Value>) -> Option<Self> {
-        let id = params.get("_meta")?.get("threadId")?.as_str().filter(|id| !id.trim().is_empty())?;
+        let id = meta(params, "sessionId").or_else(|| meta(params, "threadId"))?;
         Some(Self { harness: "codex", id: id.to_owned() })
     }
+}
+
+/// The text a `tools/call` gives as `key` in its `_meta`.
+fn meta<'a>(params: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    params.get("_meta")?.get(key)?.as_str().filter(|id| !id.trim().is_empty())
 }
 
 /// One MCP session over a service of verbs.
@@ -276,6 +283,7 @@ impl<V: Verbs + 'static> Server<V> {
             Some(Value::Object(arguments)) => arguments.clone(),
             Some(_) => return Err((INVALID_PARAMS, "tools/call's arguments are an object".into())),
         };
+        let mut thread = None;
         // A crew has its session already, and an agent that names no conversation has none.
         if self.caller == Caller::User {
             if let Some(named) = Conversation::of_call(params).or_else(|| self.environment.clone()) {
@@ -285,6 +293,7 @@ impl<V: Verbs + 'static> Server<V> {
                 if let Err(message) = self.verbs.connect(conversation).await {
                     return Ok(tools::error_result(&message));
                 }
+                thread = Some(meta(params, "threadId").unwrap_or(&conversation.id));
             }
         }
         if tool == tables::TOOL {
@@ -309,7 +318,7 @@ impl<V: Verbs + 'static> Server<V> {
             Ok(called) => called,
             Err(CallError(message)) => return Ok(tools::error_result(&message)),
         };
-        Ok(match self.verbs.invoke(&verb, &invocation).await {
+        Ok(match self.verbs.invoke(&verb, &invocation, thread).await {
             Ok(invoked) => tools::result(&invoked),
             Err(message) => tools::error_result(&message),
         })
