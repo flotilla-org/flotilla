@@ -1,0 +1,66 @@
+# The picker
+
+What `+` opens: a workspace whose one view chooses what to start in it. The
+sketches beside this page show its layout and behaviour; open them in a
+browser and click. The names, machines and percentages in them are made up.
+
+| Sketch | Shows |
+|---|---|
+| `start-and-chrome.html` | The first screen, and what each workspace shows around it |
+| `value-sources.html` | Where each value comes from, and a start that would be refused |
+| `clashing-choices.html` | Choices that do not go together |
+
+To draw every state of the built page over canned answers, light and dark, at
+a narrow and a wide pane:
+
+```bash
+./build/wheelhouse --picker_page_diagnostics --picker_page_screenshots:DIR
+```
+
+## Who knows what
+
+Flotilla knows what can be started and what a start would use. The picker
+asks it with `flotilla convoy preview --json` and the person's choices as the
+flags a start takes, and shows the answer: the workflows as tiles, with their
+names, help and prompts; each value with its source and its odds; the options
+of each, with why one is refused or clashes; and what a start would be refused
+for. Wheelhouse knows none of this itself. A workflow given a `start` block
+is a tile the next time a picker asks.
+
+Terminal and Empty workspace are Wheelhouse's own, and need no answer.
+
+| Part | Where |
+|---|---|
+| What is chosen, asked, remembered and shown | `wheelhouse-core`, `picker.rs` and `picker/` |
+| Running `flotilla`, and the C ABI | `wheelhouse-ffi`, `picker.rs` |
+| The page, and the workspace it is in | `native/src/uishell/uishell_picker.c`, on the [page parts](../page-parts.md) |
+
+## Values
+
+- Only the person's choices are sent, so only those restrict the others; a
+  value flotilla picks moves by itself. The person's are drawn as text, all
+  others in the secondary grey.
+- A draw shows as "Usually codex", or "Either main or second" when none is
+  likelier, until the start settles it.
+- One preview runs at a time. While an answer is due, and when flotilla cannot
+  be reached, a value it has yet to give shows as "…", never as the last one.
+- For an open row the person chose, the picker also asks for a preview without
+  that choice, which is what Undo says it goes back to; and likewise for a
+  refused choice, which is what its fix offers.
+- Choosing an option that clashes drops the choices it clashes with. The line
+  that says so has the Undo that restores them.
+- An option flotilla refuses whatever else is chosen, such as a machine with
+  no room, stays listed with its reason and cannot be chosen. One remembered
+  from last time can still be held, and is then what the start is refused for.
+
+## Starting
+
+Start is ready when there is a message and flotilla would take the start.
+`flotilla convoy start` runs with the same flags and the message as its
+instruction. The picker then waits; once flotilla publishes the convoy, its
+own workspace replaces the picker's, and the choices are remembered for that
+project and workflow, all but the title. A start flotilla refuses gives the
+picker back with the reason.
+
+A picker left without starting anything closes. What was typed in its message
+box waits for the window's next picker.

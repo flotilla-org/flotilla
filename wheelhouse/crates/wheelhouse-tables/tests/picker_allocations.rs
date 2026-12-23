@@ -1,5 +1,4 @@
-//! What a picker's frame costs in allocations (AGENTS.md, "Allocation";
-//! flotilla#4962): native asks whether its workspace started a convoy, and
+//! What a picker's frame costs in allocations (AGENTS.md, "Allocation"): native asks whether its workspace started a convoy, and
 //! while one waits whether flotilla has published it, every frame. Neither
 //! allocates, before a start or while one waits; the start itself is
 //! counted and printed.
@@ -72,9 +71,8 @@ fn a_pickers_frames_allocate_nothing_before_a_start_or_while_it_waits() {
 
     let start = ConvoyStart {
         project: "wheelhouse".into(),
-        workflow: Some("interactive-single".into()),
+        workflow: "conversation".into(),
         brief: "Let's go over the picker".into(),
-        title: None,
         choices: Choices::default(),
     };
     let started = allocations(|| drop(fleet.sidebar.dispatch(Action::StartConvoy { workspace, start }).unwrap()));

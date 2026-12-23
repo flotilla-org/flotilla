@@ -118,6 +118,58 @@ pub fn clash(
         .then(|| format!("{harness} has no shape that runs in the {} surface", surface.as_str()))
 }
 
+/// The shapes `harness` can run in on `surface` for this draw, or why it cannot be drawn: it has no
+/// weight, no such shape, or no account.
+fn runnable(
+    weights: &DispatchWeightsSpec,
+    harness: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Result<Vec<String>, String> {
+    if weights.harnesses.get(harness).is_none_or(|harness| harness.weight.0 <= 0.0) {
+        return Err("weight 0".into());
+    }
+    let shapes =
+        shapes_on(&shapes_of(harness), surface).ok_or_else(|| format!("no shape it declares runs in the {} surface", surface.as_str()))?;
+    match accounts.get(harness).and_then(drop_reason) {
+        Some(reason) => Err(reason),
+        None => Ok(shapes),
+    }
+}
+
+/// Why a start that chose `harness` would be refused, whatever else it chose.
+pub fn harness_refusal(
+    weights: &DispatchWeightsSpec,
+    harness: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Option<String> {
+    runnable(weights, harness, surface, shapes_of, accounts).err()
+}
+
+/// Why a start that chose the family `model` for `capability` would be refused, whatever harness it
+/// chose.
+pub fn model_refusal(
+    weights: &DispatchWeightsSpec,
+    capability: &str,
+    model: &str,
+    surface: DispatchSurface,
+    shapes_of: ShapesOf<'_>,
+    accounts: AccountsOf<'_>,
+) -> Option<String> {
+    let weight = weights.base_row(capability).and_then(|(_, row)| row.get(model)).map_or(0.0, |weight| weight.0);
+    if weight <= 0.0 {
+        return Some(format!("the dispatch weights give it none for `{}`", canonical_capability(capability)));
+    }
+    let runs = weights
+        .harnesses
+        .iter()
+        .any(|(name, harness)| harness.runs(model).is_some() && runnable(weights, name, surface, shapes_of, accounts).is_ok());
+    (!runs).then(|| "no harness that can be used runs it".to_owned())
+}
+
 /// Draws one index of `weights` with probability proportional to its weight. `weights` sum to
 /// more than zero.
 pub(crate) fn pick(weights: &[f64], random: &dyn RandomSource) -> usize {
@@ -186,13 +238,12 @@ pub fn draw(
             working.dropped_harnesses.push(drop("the role pins another harness".into()));
             continue;
         }
-        if harness.weight.0 <= 0.0 {
-            working.dropped_harnesses.push(drop("weight 0".into()));
-            continue;
-        }
-        let Some(mut shapes) = shapes_on(&shapes_of(name), surface) else {
-            working.dropped_harnesses.push(drop(format!("no shape it declares runs in the {} surface", surface.as_str())));
-            continue;
+        let mut shapes = match runnable(weights, name, surface, shapes_of, accounts) {
+            Ok(shapes) => shapes,
+            Err(reason) => {
+                working.dropped_harnesses.push(drop(reason));
+                continue;
+            }
         };
         if let Some(pinned) = &pins.shape {
             if !shapes.contains(pinned) {
@@ -200,10 +251,6 @@ pub fn draw(
                 continue;
             }
             shapes = vec![pinned.clone()];
-        }
-        if let Some(reason) = accounts.get(name).and_then(drop_reason) {
-            working.dropped_harnesses.push(drop(reason));
-            continue;
         }
         harnesses.insert(name, (harness.weight.0, shapes));
     }
