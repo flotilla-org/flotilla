@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
-# Prepare this host for the staging lane: the daemon configuration a lane daemon runs with (a dummy
-# fleet, no real forge or credential), the follower's configuration (follow the channel on Forgejo
-# like any fleet host, run the scenario after each install), the lane's own settings, and drydockd's
-# configuration, this user's rootless Docker Engine as its instance (`setup-drydock`).
+# Prepare this host for the staging lane: describe it to `setup-fleet-host`, which writes the
+# host's configuration (daemon.toml, the follower's, drydockd's) as for a host of any fleet, and
+# write the lane's own settings, ~/staging-lane/lane.json. What is the lane's: a dummy fleet with no
+# real forge or credential, the scenario after each install, and one drydock instance, this user's
+# rootless Docker Engine (`setup-drydock`).
 # Installs nothing: run the first install afterwards, as docs/staging-lane.md says.
 #
 # Usage:
@@ -20,17 +21,16 @@
 # --shared-forge points the dummy forge (https://forge.dummy.invalid) at a fake forge every lane
 # host shares (flotilla-fake-forge, scripts/rehearsal/install-fake-forge.sh), such as
 # https://fake-forge.lab.flotilla.work/dummy, with its token file: crews then run on every host,
-# and --crews-on is not needed. Rerunning rewrites the lane's files only, and refuses a
-# daemon.toml the lane did not write.
+# and --crews-on is not needed. Rerunning changes nothing that is already so, and refuses a file
+# setup-fleet-host did not write for the lane.
 #
 # --source-dir makes the follower read its channel and generations from DIR on this host
 # (`fleet-install`'s `source_dir`), written there by `publish` with a local channel, instead of
 # Forgejo. Rerun without it to follow Forgejo again. Restart the follower after either change.
 #
 # --package-owner makes the follower read generations from OWNER's package store on Forgejo (the
-# lane's own, `lab-staging`) instead of the fleet's (`lab`): a drop-in for fleet-follow.service sets
-# `FLEET_INSTALL_OWNER`, which fleet-install reads, and survives each install rewriting the unit.
-# Without it the drop-in is removed. The host's fleet-reader token must read that store.
+# lane's own, `lab-staging`) instead of the fleet's (`lab`). The host's fleet-reader token must read
+# that store.
 set -euo pipefail
 
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; exit "${1:-2}"; }
@@ -65,31 +65,33 @@ fi
 if [[ $seed == true ]]; then crews=${crews:-$name}; fi
 [[ -n $crews ]] || die "--crews-on names the seed host on a host that does not seed"
 
-config="${XDG_CONFIG_HOME:-$HOME/.config}/flotilla"
 lane="$HOME/staging-lane"
-mkdir -p "$config" "$lane/catalog" "$lane/results" "$lane/cleat-rt"
-marker='# managed by the staging lane (scripts/staging-lane/setup-host)'
-if [[ -e $config/daemon.toml ]] && ! grep -Fxq "$marker" "$config/daemon.toml"; then
-  die "$config/daemon.toml exists and the lane did not write it; move it aside first"
-fi
-cat >"$config/daemon.toml.new" <<TOML
-$marker
-# The lane is its own fleet: it never follows, nor is followed by, a host of another (#4980).
+mkdir -p "$lane/catalog" "$lane/results" "$lane/cleat-rt"
+here=$(cd "$(dirname "$0")" && pwd)
+# The lane's part of the host: a dummy fleet, the scenario after each install, and the follower's
+# source. scripts/setup-fleet-host writes the host's configuration from it.
+{
+  cat <<TOML
 fleet = "staging"
-machine_id = "$name"
 host_name = "$name"
-
-# A dummy fleet: dummy environments, crews, VCS and forge. No real forge is written to.
-[dummy_fleet]
+providers = "dummy"
 
 [dummy_fleet.agent]
 turn_delay_ms = 2000
 
 [dummy_fleet.terminal]
 runtime_root = "$lane/cleat-rt"
+
+[follower]
+after_install = "$lane/bin/after-install"
 TOML
-if [[ -n $shared ]]; then
-  cat >>"$config/daemon.toml.new" <<TOML
+  if [[ -n $source_dir ]]; then
+    printf 'source = "directory"\nsource_dir = "%s"\n' "$source_dir"
+  else
+    printf 'source = "forgejo"\npackage_owner = "%s"\n' "${owner:-lab}"
+  fi
+  if [[ -n $shared ]]; then
+    cat <<TOML
 
 # Every lane host's crews open their pull requests on one shared fake forge, which the Forgejo
 # provider observes in place of each daemon's own dummy forge.
@@ -104,24 +106,11 @@ provider = "forgejo"
 endpoint_url = "$shared"
 token_path = "$shared_token"
 TOML
-fi
-mv "$config/daemon.toml.new" "$config/daemon.toml"
-if [[ -n $source_dir ]]; then
-  mkdir -p "$source_dir/packages" "$source_dir/channels"
-  printf '{"after_install": "%s", "source_dir": "%s"}\n' "$lane/bin/after-install" "$source_dir" >"$config/fleet-follow.json"
-else
-  printf '{"after_install": "%s"}\n' "$lane/bin/after-install" >"$config/fleet-follow.json"
-fi
-dropin="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user/fleet-follow.service.d"
-if [[ -n $owner ]]; then
-  mkdir -p "$dropin"
-  printf '%s\n[Service]\nEnvironment="FLEET_INSTALL_OWNER=%s"\n' "$marker" "$owner" >"$dropin/staging-lane.conf"
-else
-  rm -f "$dropin/staging-lane.conf"
-fi
-command -v systemctl >/dev/null && systemctl --user daemon-reload 2>/dev/null || true
+  fi
+  "$here/setup-drydock" --describe "$name"
+} | "$("$here/setup-drydock" --script)" -
 shared_json=""
 if [[ -n $shared ]]; then shared_json=$(printf ', "shared_forge": {"endpoint_url": "%s", "token_path": "%s"}' "$shared" "$shared_token"); fi
-printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"%s}\n' "$name" "$peer" "$seed" "$crews" "$shared_json" >"$lane/lane.json"
-"$(dirname "$0")/setup-drydock" --lane "$lane/lane.json"
+settings=$(printf '{"name": "%s", "peer": "%s", "seed": %s, "crews": "%s"%s}' "$name" "$peer" "$seed" "$crews" "$shared_json")
+if [[ ! -e $lane/lane.json || $(<"$lane/lane.json") != "$settings" ]]; then printf '%s\n' "$settings" >"$lane/lane.json"; fi
 echo "setup-host: $name configured (peer $peer, seed $seed, crews on $crews${shared:+, shared forge $shared}, channel ${source_dir:-on Forgejo}${owner:+, packages from $owner})"

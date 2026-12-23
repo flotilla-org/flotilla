@@ -1,0 +1,729 @@
+#!/usr/bin/env python3
+"""Prepare this host for a fleet: flotillad's, the follower's and drydockd's configuration.
+
+    setup-fleet-host FILE [--drydockd-only]
+
+FILE describes the host, in TOML (`-` reads it from stdin). From it this writes, under
+`$XDG_CONFIG_HOME` (else `~/.config`):
+
+- `flotilla/daemon.toml` and `flotilla/fleet-follow.json`;
+- `systemd/user/fleet-follow.service.d/setup-fleet-host.conf`, on a host following Forgejo;
+- `drydock/drydock.toml`, and `systemd/user/<slice>` for a slice of a rootless engine (on the
+  engine's own machine).
+
+It installs nothing, needs no sudo and guesses nothing: a value that is missing is refused by
+name, and so is one it does not know. Tokens and keys are named by the path of their file, which
+it never reads, prints, copies or creates. It refuses, naming it, a file it did not write or
+wrote for another fleet, unless that file already says what is wanted; rerunning changes nothing
+that is already so. Tables it does not manage (`[manifests]`, `[[blob_stores]]`, drydock's
+`[registries]`) stay as they are in a file it wrote.
+
+--drydockd-only writes drydockd's part alone, and needs `fleet` and `[drydockd]` alone. It
+refuses unless daemon.toml already names this drydockd.
+
+Every engine is checked before drydock.toml names it: it is rootless or rootful as described,
+uses the systemd cgroup driver, and holds a container to limits. For that it runs a container of
+the instance's image (pulled when the engine does not have it) with --memory and --cpus, reads
+both limits inside it, and removes it.
+
+    fleet = "rehearsal"
+    host_name = "rehearsal-b5"        # flotillad's host name and machine id
+    providers = "real"                # or "dummy": flotilla's stand-ins for load and rehearsal
+
+    [dummy_fleet.agent]               # optional, with "dummy" alone: daemon.toml's own table
+    turn_delay_ms = 2000
+    # [forge_overrides."https://..."] # optional: daemon.toml's own table
+
+    [follower]                        # one source:
+    source = "flotilla.work"          #   an install's release store
+    source_url = "https://api.flotilla.work/i/rehearsal"
+    source_token_file = "/home/me/.config/flotilla/fleet-relay-token"
+    # source = "directory"            #   this host's directory
+    # source_dir = "/home/me/source"
+    # source = "forgejo"              #   the lab's Forgejo, with the token files fleet-install.md names
+    # package_owner = "lab"           #     whose package store
+    # after_install = "/abs/command"  # optional, with any source
+
+    [relay]                           # optional
+    endpoint = "https://api.flotilla.work"
+    install_id = "rehearsal"
+    consumer_token_file = "/home/me/.config/flotilla/relay-consumer-token"
+
+    [tracing]                         # optional: where flotillad sends its traces
+    endpoint = "http://127.0.0.1:4318/v1/traces"
+
+    [metrics]                         # optional: flotillad sends no metrics, it serves /metrics
+    listen = "127.0.0.1:7878"         #   here, on loopback, for a scraper on this host
+
+    [drydockd.publication]            # optional: publish drydockd through Tender
+    audience = ["<fingerprint>"]      #   the Tender instances of the homes that may use it
+    scope = "drydock:rehearsal"       #   what the fleet's drydock kinds name it by
+    name = "drydock/api"
+
+    [drydockd.box.b3]                 # an ssh_host instance: another machine, reached over SSH
+    address = "b3.example"
+    port = 22
+    user = "flotilla"
+    host_key = "ssh-ed25519 AAAA..."  #   its public host key
+    identity_file = "/home/me/.config/drydock/b3_ed25519"
+    image = "docker.io/library/debian@sha256:..."
+    cpus = 1                          #   a launch's size and egress when it names none
+    memory = "1GiB"
+    egress = "open"
+
+    [drydockd.engine.b3-docker]       # a docker_engine instance
+    box = "b3"                        #   the box it is on; absent, this host
+    mode = "rootless"                 #   or "rootful"
+    socket = "/run/user/1002/docker.sock"
+    image = "docker.io/library/debian@sha256:..."
+    cpus = 1
+    memory = "1GiB"
+    egress = "open"
+    # slice = "crews.slice"           #   optional, with its limit: the slice its containers run in
+    # slice_memory_max = "12GiB"
+    # cpu_shares = 1024               #   optional
+    # overcommit = true               #   optional: grant more memory than the machine has
+
+A slice of a rootless engine is written as its user's unit. A rootful engine's belongs to root:
+it must exist with that limit. A slice bounds what its containers use, never what drydock grants;
+the output says what each instance's grants are held to.
+"""
+import argparse
+import contextlib
+import hashlib
+import http.client
+import json
+import os
+import re
+import shlex
+import shutil
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import tempfile
+import tomllib
+from pathlib import Path
+from urllib.parse import quote, urlsplit
+
+HERE = Path(__file__).resolve().parent
+# Beside this script where the lane's scripts are installed, as fleet-install finds it.
+sys.path.insert(0, str(next((d for d in (HERE, HERE.parent / "ci/fleet-candidates") if (d / "generation_validation.py").is_file()), HERE)))
+sys.dont_write_bytecode = True
+from generation_validation import ValidationError, follow_config, toml_document  # noqa: E402
+
+CONFIG = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+DAEMON = CONFIG / "flotilla/daemon.toml"
+FOLLOW = CONFIG / "flotilla/fleet-follow.json"
+# fleet-follow.json can hold no marker: this holds the digest of the one written, and its fleet.
+FOLLOW_WRITTEN = CONFIG / "flotilla/setup-fleet-host.json"
+FOLLOW_UNIT = CONFIG / "systemd/user/fleet-follow.service.d"
+OWNER = FOLLOW_UNIT / "setup-fleet-host.conf"
+DRYDOCK = CONFIG / "drydock/drydock.toml"
+DRYDOCK_SOCKET = CONFIG / "drydock/run/drydock.sock"
+# What the limits check asks for: CPUs in billionths, as the engine takes them.
+CHECK_MEMORY, CHECK_CPUS = 128 << 20, 500_000_000
+REQUIRED = object()
+
+
+class Refused(Exception):
+    pass
+
+
+# ---------------------------------------------------------------------------
+# The description
+
+
+class Table:
+    """One table of the description. Every key is taken by name; `done` refuses the rest."""
+
+    def __init__(self, name, value):
+        if not isinstance(value, dict):
+            raise Refused(f"{name} must be a table")
+        self.name, self.rest = name, dict(value)
+
+    def path(self, key):
+        return f"{self.name}.{key}" if self.name else key
+
+    def take(self, key, kind=str, absent=REQUIRED):
+        """The value under `key`. A refusal never repeats the value: it could be a misplaced token."""
+        value = self.rest.pop(key, REQUIRED)
+        if value is REQUIRED:
+            if absent is REQUIRED:
+                raise Refused(f"{self.path(key)} is missing")
+            return absent
+        kinds = kind if isinstance(kind, tuple) else (kind,)
+        if type(value) not in kinds or value == "" or (kind is str and any(ord(c) < 32 for c in value)):
+            raise Refused(f"{self.path(key)} must be a {' or '.join(k.__name__ for k in kinds)}, and not empty")
+        return value
+
+    def match(self, key, pattern, what, absent=REQUIRED):
+        value = self.take(key, absent=absent)
+        if value is not absent and not re.fullmatch(pattern, value):
+            raise Refused(f"{self.path(key)} must be {what}")
+        return value
+
+    def file(self, key):
+        """The path of a token or key: a file of its reader's alone. The contents stay unread."""
+        path = self.match(key, r"/.+", "the absolute path of a file")
+        try:
+            info = os.lstat(path)
+        except OSError as error:
+            raise Refused(f"{self.path(key)}: {path}: {error.strerror}") from None
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or not os.access(path, os.R_OK):
+            raise Refused(f"{self.path(key)}: {path} must be a regular file of this user's, with mode 0600")
+        return path
+
+    def url(self, key):
+        value = self.take(key)
+        parts = urlsplit(value)
+        if parts.scheme not in ("http", "https") or not parts.hostname or parts.username or parts.password:
+            raise Refused(f"{self.path(key)} must be an http or https URL without credentials")
+        return value
+
+    def tables(self, key):
+        return Table(self.path(key), self.take(key, dict, {})).rest.items()
+
+    def done(self):
+        if self.rest:
+            raise Refused(f"unknown: {', '.join(self.path(key) for key in self.rest)}")
+
+
+NAME = r"[A-Za-z0-9][A-Za-z0-9._-]*"
+QUANTITY = r"[1-9][0-9]*(MiB|GiB)"
+
+
+def quantity_bytes(text):
+    return int(text[:-3]) << {"MiB": 20, "GiB": 30}[text[-3:]]
+
+
+def gib(number):
+    return f"{number / (1 << 30):.4g} GiB"
+
+
+def launch_defaults(table):
+    cpus = table.take("cpus", (int, float))
+    if not 0 < cpus < 1 << 16:
+        raise Refused(f"{table.path('cpus')} must be a positive number")
+    return {
+        "image": table.match("image", r"[^\s@]+@sha256:[0-9a-f]{64}", "an image pinned by digest"),
+        "size": {"cpus": cpus, "memory": table.match("memory", QUANTITY, "a quantity such as 4GiB")},
+        "egress": table.match("egress", "open|deny-all", "open or deny-all"),
+    }
+
+
+class Drydockd:
+    """`[drydockd]`: its instances as drydock.toml has them, and what each one needs checked."""
+
+    def __init__(self, table):
+        self.providers, self.boxes, self.engines, self.publication = {}, {}, {}, None
+        for name, value in table.tables("box"):
+            self.add_box(name, Table(f"drydockd.box.{name}", value))
+        for name, value in table.tables("engine"):
+            self.add_engine(name, Table(f"drydockd.engine.{name}", value))
+        if not self.engines:
+            raise Refused("drydockd.engine is missing: name at least one engine")
+        bare = [name for name in self.boxes if name not in {engine["box"] for engine in self.engines.values()}]
+        if bare:
+            raise Refused(f"drydockd.box.{bare[0]} has no engine: a drydockd.engine names it as its box")
+        if "publication" in table.rest:
+            published = Table("drydockd.publication", table.take("publication", dict))
+            audience = published.take("audience", list)
+            if not audience or not all(isinstance(f, str) and re.fullmatch(r"[0-9a-f]{64}", f) for f in audience):
+                raise Refused("drydockd.publication.audience must name Tender instances by their fingerprints, at least one")
+            self.publication = {"scope": published.take("scope"), "name": published.take("name"), "audience": audience}
+            published.done()
+        table.done()
+
+    def add_box(self, name, table):
+        self.check_name(name)
+        settings = {
+            "address": table.match("address", r"[A-Za-z0-9:][A-Za-z0-9.:_-]*", "a host name or address"),
+            "port": table.take("port", int),
+            "user": table.match("user", r"[A-Za-z0-9_][A-Za-z0-9._-]*", "a user name"),
+            "host_key": table.match("host_key", r"[a-z0-9@.-]+ [A-Za-z0-9+/=]+", "the box's public host key, as `ssh-keyscan` prints it without the name"),
+            "identity_file": table.file("identity_file"),
+        }
+        self.providers[name] = {"module": "ssh_host", **launch_defaults(table), "settings": settings}
+        self.boxes[name] = settings
+        if not 0 < settings["port"] < 1 << 16:
+            raise Refused(f"{table.path('port')} must be a port")
+        table.done()
+
+    def add_engine(self, name, table):
+        self.check_name(name)
+        box = table.take("box", absent=None)
+        if box is not None and box not in self.boxes:
+            raise Refused(f"drydockd.engine.{name}.box names {box}, and drydockd.box.{box} is missing")
+        mode = table.match("mode", "rootless|rootful", "rootless or rootful")
+        path = table.match("socket", r"/\S+", "the absolute path of the engine's socket")
+        instance = {"module": "docker_engine", **launch_defaults(table)}
+        settings = {} if box else {"endpoint": f"unix://{path}"}
+        if box:
+            instance["parent"] = {"instance": box, "endpoint": {"unix": path}}
+        if (overcommit := table.take("overcommit", bool, None)) is not None:
+            instance["overcommit"] = overcommit
+        slice_name = table.match("slice", r"[A-Za-z0-9_][A-Za-z0-9_.-]*\.slice", "a systemd slice's unit name", absent=None)
+        limit = None
+        if slice_name:
+            limit = quantity_bytes(table.match("slice_memory_max", QUANTITY, "a quantity such as 12GiB"))
+            settings["slice"] = slice_name
+        elif "slice_memory_max" in table.rest:
+            raise Refused(f"drydockd.engine.{name}.slice is missing, and slice_memory_max is its limit")
+        if (shares := table.take("cpu_shares", int, None)) is not None:
+            if not 2 <= shares <= 262144:
+                raise Refused(f"drydockd.engine.{name}.cpu_shares must be from 2 to 262144")
+            settings["cpu_shares"] = shares
+        if settings:
+            instance["settings"] = settings
+        table.done()
+        self.providers[name] = instance
+        self.engines[name] = {"box": box, "mode": mode, "socket": path, "slice": slice_name, "slice_limit": limit,
+                              "image": instance["image"], "overcommit": bool(overcommit)}
+
+    def check_name(self, name):
+        if not re.fullmatch(NAME, name) or name in self.providers:
+            raise Refused(f"drydockd: {name} is not a name for an instance, or names two")
+
+    def document(self, current):
+        """drydock.toml, given the one this script wrote before."""
+        gone = sorted(set(current.get("providers", {})) - set(self.providers))
+        if gone:
+            raise Refused(f"{DRYDOCK} has [providers.{gone[0]}], which the description does not; remove it there first if it is to go")
+        document = {key: value for key, value in current.items() if key not in ("providers", "publication")}
+        if self.publication:
+            document["publication"] = self.publication
+        return {**document, "providers": self.providers}
+
+
+class Description:
+    def __init__(self, document, drydockd_only):
+        table = Table("", document)
+        self.fleet = table.match("fleet", r"[A-Za-z0-9._-]+", "letters, digits, '.', '_' and '-'")
+        self.drydockd = None
+        if drydockd_only or "drydockd" in table.rest:
+            self.drydockd = Drydockd(Table("drydockd", table.take("drydockd", dict)))
+        if not drydockd_only:
+            self.read_host(table)
+        table.done()
+
+    def read_host(self, table):
+        self.host_name = table.match("host_name", r"[a-z0-9][a-z0-9-]{0,62}", "lowercase letters, digits and '-'")
+        dummy = table.match("providers", "real|dummy", "real or dummy") == "dummy"
+        self.daemon = {"fleet": self.fleet, "machine_id": self.host_name, "host_name": self.host_name}
+        if dummy:
+            self.daemon["dummy_fleet"] = table.take("dummy_fleet", dict, {})
+        elif "dummy_fleet" in table.rest:
+            raise Refused('dummy_fleet is for providers = "dummy"')
+        if "forge_overrides" in table.rest:
+            self.daemon["forge_overrides"] = table.take("forge_overrides", dict)
+        if "relay" in table.rest:
+            relay = Table("relay", table.take("relay", dict))
+            self.daemon["relay"] = {"endpoint": relay.url("endpoint"), "install_id": relay.match("install_id", NAME, "an install's id"),
+                                    "consumer_token_file": relay.file("consumer_token_file")}
+            relay.done()
+        if "tracing" in table.rest:
+            tracing = Table("tracing", table.take("tracing", dict))
+            self.daemon["tracing"] = {"endpoint": tracing.url("endpoint")}
+            tracing.done()
+        if "metrics" in table.rest:
+            metrics = Table("metrics", table.take("metrics", dict))
+            self.daemon["http"] = {"listen": metrics.match("listen", r"(127\.[0-9.]+|localhost|\[::1\]):[0-9]+", "a loopback host:port"),
+                                   "metrics": True}
+            metrics.done()
+        follower = Table("follower", table.take("follower", dict))
+        self.follow, self.package_owner = {}, None
+        self.source = follower.match("source", r"forgejo|directory|flotilla\.work", "forgejo, directory or flotilla.work")
+        if self.source == "forgejo":
+            self.package_owner = follower.match("package_owner", r"[A-Za-z0-9][A-Za-z0-9._-]{0,62}", "a Forgejo owner's name")
+        elif self.source == "directory":
+            self.follow["source_dir"] = follower.match("source_dir", r'/[^\s"\\]*', "an absolute path without spaces or quotes")
+        else:
+            self.follow["source_url"] = follower.url("source_url")
+            self.follow["source_token_file"] = follower.file("source_token_file")
+        if after := follower.match("after_install", r"/.+", "the absolute path of a command", absent=None):
+            self.follow["after_install"] = after
+        follower.done()
+
+    def daemon_document(self, current):
+        """daemon.toml, given the one this script wrote before: its other tables stay."""
+        managed = ("fleet", "machine_id", "host_name", "dummy_fleet", "forge_overrides", "relay", "tracing", "http", "drydock")
+        document = {**self.daemon, **{key: value for key, value in current.items() if key not in managed}}
+        drydock = {key: value for key, value in current.get("drydock", {}).items() if key != "drydockd"}
+        if self.drydockd:
+            named = {"socket": str(DRYDOCK_SOCKET)}
+            if self.drydockd.publication:
+                named["publication"] = {key: self.drydockd.publication[key] for key in ("scope", "name")}
+            drydock["drydockd"] = [named]
+        return {**document, "drydock": drydock} if drydock else document
+
+
+# ---------------------------------------------------------------------------
+# Files
+
+
+def marker(fleet):
+    return f"# written by setup-fleet-host for fleet {fleet}"
+
+
+def in_the_way(path, fleet):
+    return Refused(f"{path} is in the way: it was not written by setup-fleet-host for fleet {fleet}, and does not say what is wanted; move it aside first")
+
+
+def replace(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_name(f".{path.name}.setup-fleet-host")
+    temporary.write_text(text)
+    temporary.replace(path)
+
+
+def plan_toml(path, fleet, document):
+    """The text to write to `path`, or None when what it says is `document(current)` already."""
+    current, ours = {}, True
+    if path.exists():
+        text = path.read_text()
+        ours = marker(fleet) in text.splitlines()
+        try:
+            current = tomllib.loads(text)
+        except tomllib.TOMLDecodeError:
+            raise in_the_way(path, fleet) from None
+    wanted = document(current if ours else {})
+    if path.exists() and wanted == current:
+        return None
+    if not ours:
+        raise in_the_way(path, fleet)
+    text = f"{marker(fleet)}\n{toml_document(wanted)}\n"
+    if tomllib.loads(text) != wanted:
+        raise Refused(f"{path} cannot be written: the description has a value TOML does not carry")
+    return text
+
+
+def plan_follow(fleet, wanted):
+    """What to write for the follower's configuration: nothing when it says so already."""
+    if FOLLOW.exists():
+        text = FOLLOW.read_text()
+        with contextlib.suppress(ValueError):
+            if json.loads(text) == wanted:
+                return []
+        written = json.loads(FOLLOW_WRITTEN.read_text()) if FOLLOW_WRITTEN.exists() else None
+        if written != {"fleet": fleet, "sha256": hashlib.sha256(text.encode()).hexdigest()}:
+            raise in_the_way(FOLLOW, fleet)
+    text = json.dumps(wanted, indent=2) + "\n"
+    with tempfile.NamedTemporaryFile("w", suffix=".json") as candidate:
+        candidate.write(text)
+        candidate.flush()
+        try:
+            follow_config(candidate.name)
+        except ValidationError as error:
+            raise Refused(str(error).replace(candidate.name, "[follower]")) from None
+    record = json.dumps({"fleet": fleet, "sha256": hashlib.sha256(text.encode()).hexdigest()}) + "\n"
+    return [(FOLLOW, text), (FOLLOW_WRITTEN, record)]
+
+
+def plan_owner(fleet, owner):
+    """The drop-in naming whose package store the follower reads, as (path, text), or (path, None)
+    to remove one this script wrote; None when it is so already."""
+    ours = OWNER.exists() and marker(fleet) in OWNER.read_text().splitlines()
+    if OWNER.exists() and not ours:
+        raise in_the_way(OWNER, fleet)
+    if owner is None:
+        return (OWNER, None) if ours else None
+    for path in sorted(FOLLOW_UNIT.glob("*.conf")):
+        if path != OWNER and (said := re.findall(r'FLEET_INSTALL_OWNER=([^"\s]+)', path.read_text())):
+            if said[-1] != owner:
+                raise in_the_way(path, fleet)
+            return None
+    text = f'{marker(fleet)}\n[Service]\nEnvironment="FLEET_INSTALL_OWNER={owner}"\n'
+    return None if ours and OWNER.read_text() == text else (OWNER, text)
+
+
+# ---------------------------------------------------------------------------
+# Machines and engines
+
+
+class Machine:
+    """This host, or a box over SSH: where an engine runs, and its user's systemd."""
+
+    def __init__(self, name, box=None):
+        self.name, self.box, self.scratch = name, box, None
+
+    def __enter__(self):
+        # Short, since a Unix socket's path is.
+        self.scratch = Path(tempfile.mkdtemp(prefix="setup-", dir="/tmp"))
+        if self.box:
+            (self.scratch / "known_hosts").write_text(f"box {self.box['host_key']}\n")
+        return self
+
+    def __exit__(self, *_):
+        shutil.rmtree(self.scratch, ignore_errors=True)
+
+    def ssh(self):
+        # The box as drydock reaches it: this key and this host key alone, and no ssh_config.
+        options = ["IdentitiesOnly=yes", "IdentityAgent=none", "BatchMode=yes", "StrictHostKeyChecking=yes", "HostKeyAlias=box",
+                   "GlobalKnownHostsFile=/dev/null", f"UserKnownHostsFile={self.scratch}/known_hosts", "ExitOnForwardFailure=yes",
+                   "ConnectTimeout=20", "LogLevel=ERROR"]
+        return ["ssh", "-F", "/dev/null", "-T", *(part for option in options for part in ("-o", option)), "-i", self.box["identity_file"],
+                "-p", str(self.box["port"]), "-l", self.box["user"]]
+
+    def sh(self, script, *arguments, text=None):
+        command = ["sh", "-c", script, "sh", *arguments]
+        if self.box:
+            command = [*self.ssh(), self.box["address"], shlex.join(command)]
+        try:
+            done = subprocess.run(command, input=text or "", capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            raise Refused(f"{self.name} did not answer within 60 seconds") from None
+        if done.returncode:
+            raise Refused(f"{self.name}: {done.stderr.strip()[-1000:] or f'exit status {done.returncode}'}")
+        return done.stdout
+
+    @contextlib.contextmanager
+    def socket(self, path):
+        """The engine's socket at `path` on this machine, as one on this host."""
+        if not self.box:
+            yield path
+            return
+        digest = hashlib.sha256(path.encode()).hexdigest()[:8]
+        local, control, said = (self.scratch / f"{digest}.{kind}" for kind in ("sock", "ctl", "err"))
+        # -f returns once the forward listens, or fails. Its background process may keep stderr, so that is a file.
+        with said.open("w") as errors:
+            started = subprocess.run([*self.ssh(), "-f", "-N", "-M", "-S", str(control), "-L", f"{local}:{path}", self.box["address"]],
+                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=errors)
+        if started.returncode:
+            raise Refused(f"{self.name}: no SSH connection: {said.read_text().strip()[-1000:]}")
+        try:
+            yield local
+        finally:
+            subprocess.run([*self.ssh(), "-S", str(control), "-O", "exit", self.box["address"]], stdin=subprocess.DEVNULL, capture_output=True)
+
+    def boot(self):
+        """What only this machine says, whatever it is called."""
+        return self.sh("cat /proc/sys/kernel/random/boot_id").strip()
+
+    def memory(self):
+        """The most memory this machine's user may hold and what sets it, as drydock's ssh_host
+        states it: the machine's own, or a lower limit systemd holds the user to."""
+        total, units = self.sh("""grep '^MemTotal:' /proc/meminfo; echo; uid=$(id -u)
+systemctl show -p Id -p MemoryMax "user@$uid.service" "user-$uid.slice" user.slice""").split("\n", 1)
+        limits = [(int(total.split()[1]) << 10, "its physical memory; systemd holds its user to no less")]
+        for unit in units.strip().split("\n\n"):
+            said = dict(line.split("=", 1) for line in unit.splitlines())
+            if said["MemoryMax"].isdigit():
+                limits.append((int(said["MemoryMax"]), f"the MemoryMax of {said['Id']} there"))
+        return min(limits)
+
+    def slice_state(self, scope, name):
+        shown = self.sh('systemctl "$1" show -p FragmentPath -p MemoryMax -- "$2"', scope, name)
+        said = dict(line.split("=", 1) for line in shown.splitlines())
+        return said.get("FragmentPath", ""), said.get("MemoryMax", "")
+
+    def slice(self, name, limit, mode, fleet):
+        """The slice has a unit with this limit: written for a rootless engine, checked for a rootful one."""
+        scope = "--user" if mode == "rootless" else "--system"
+        fragment, stated = self.slice_state(scope, name)
+        if fragment and not fragment.startswith("/run/") and stated == str(limit):
+            return
+        if mode == "rootful":
+            found = f"its unit {fragment} says MemoryMax={stated}" if fragment else "it has no unit file, so systemd would start it without a limit"
+            raise Refused(f"{self.name}: {name} must be root's unit with MemoryMax={limit}: {found}")
+        where = 'd="${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user"; f="$d/$1"; '
+        path = self.sh(where + 'printf %s "$f"', name)
+        text = f"{marker(fleet)}\n[Slice]\nMemoryMax={limit}\n"
+        current = self.sh(where + 'if [ -e "$f" ]; then cat "$f"; fi', name)
+        if current and marker(fleet) not in current.splitlines():
+            raise in_the_way(f"{self.name}: {path}", fleet)
+        if fragment and fragment != path:
+            raise in_the_way(f"{self.name}: {fragment}", fleet)
+        if current != text:
+            self.sh(where + 'mkdir -p "$d" && cat >"$d/.$1.new" && mv "$d/.$1.new" "$f"', name, text=text)
+        self.sh("systemctl --user daemon-reload")
+        fragment, stated = self.slice_state(scope, name)
+        if fragment != path or stated != str(limit):
+            raise Refused(f"{self.name}: {path} says MemoryMax={limit}, and its user's systemd says {stated or 'nothing'} of {name}"
+                          f" (from {fragment or 'no unit file'})")
+        print(f"setup-fleet-host: {self.name}: {name} written to {path} with MemoryMax={limit}")
+
+
+class Engine:
+    """A Docker Engine's API, on a socket on this host."""
+
+    def __init__(self, name, path):
+        self.name, self.path = name, str(path)
+
+    def ask(self, method, route, body=None, allowed=(), timeout=60):
+        connection = http.client.HTTPConnection("localhost", timeout=timeout)
+        # http.client dials TCP alone; the engine listens on a Unix socket.
+        connection.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        connection.sock.settimeout(timeout)
+        try:
+            connection.sock.connect(self.path)
+            connection.request(method, f"/v1.44{route}", json.dumps(body) if body is not None else None, {"Content-Type": "application/json"})
+            response = connection.getresponse()
+            answer = response.read()
+        except (OSError, http.client.HTTPException) as error:
+            raise Refused(f"{self.name}: no Docker Engine answers: {error}") from None
+        finally:
+            connection.close()
+        if response.status >= 400 and response.status not in allowed:
+            try:
+                answer = json.loads(answer)["message"]
+            except (ValueError, KeyError, TypeError):
+                answer = answer.decode(errors="replace")
+            raise Refused(f"{self.name}: the Docker Engine answered {method} {route.split('?')[0]} with {response.status}: {answer.strip()[-2000:]}")
+        return response.status, answer
+
+    def info(self, mode):
+        """What the engine says of itself; refused when it is not `mode` or cannot hold limits."""
+        info = json.loads(self.ask("GET", "/info")[1])
+        security = [part for option in info.get("SecurityOptions") or [] for part in option.split(",")]
+        wrong = []
+        if ("name=rootless" in security) != (mode == "rootless"):
+            wrong.append(f"it is not {mode}")
+        if info.get("CgroupDriver") != "systemd":
+            wrong.append(f"its cgroup driver is {info.get('CgroupDriver')}, not systemd")
+        wrong += [f"it states no {flag}" for flag in ("MemoryLimit", "CpuCfsQuota") if not info.get(flag)]
+        if wrong:
+            raise Refused(f"{self.name}: this Docker Engine cannot be used: {'; '.join(wrong + (info.get('Warnings') or []))}")
+        return info
+
+    def pull(self, image):
+        route = quote(image, safe="/@:")
+        if self.ask("GET", f"/images/{route}/json", allowed=(404,))[0] == 200:
+            return
+        progress = self.ask("POST", f"/images/create?fromImage={quote(image, safe='')}", timeout=600)[1]
+        for line in filter(None, progress.splitlines()):
+            if error := json.loads(line).get("error"):
+                raise Refused(f"{self.name}: the Docker Engine cannot pull {image}: {error}")
+
+    def check_limits(self, image, slice_name):
+        """Runs a container with a memory and a CPU limit, and reads both inside it. `/info` is not
+        enough: an engine has stated both while runc could start no container (#4988)."""
+        self.pull(image)
+        name = f"setup-fleet-host-{os.getpid()}-{os.urandom(4).hex()}"
+        host = {"Memory": CHECK_MEMORY, "MemorySwap": CHECK_MEMORY, "NanoCpus": CHECK_CPUS, "NetworkMode": "none", "CgroupnsMode": "private",
+                "LogConfig": {"Type": "json-file"}, **({"CgroupParent": slice_name} if slice_name else {})}
+        # On a terminal the engine sends the output as it is, unframed.
+        body = {"Image": image, "User": "0", "Tty": True, "HostConfig": host, "Cmd": [],
+                "Entrypoint": ["sh", "-c", "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/cpu.max"]}
+        left = None
+        try:
+            created = json.loads(self.ask("POST", f"/containers/create?name={name}", body)[1])
+            self.ask("POST", f"/containers/{name}/start")
+            self.ask("POST", f"/containers/{name}/wait")
+            said = self.ask("GET", f"/containers/{name}/logs?stdout=1&stderr=1")[1].decode(errors="replace").split()
+        finally:
+            try:
+                self.ask("DELETE", f"/containers/{name}?force=1&v=1", allowed=(404,))
+            except Refused as error:
+                left = f"container {name} may be left on it: {error}"
+                print(f"setup-fleet-host: {left}", file=sys.stderr)
+        if left:
+            raise Refused(left)
+        held = len(said) == 3 and said[0] == str(CHECK_MEMORY) and said[1].isdigit() and said[2].isdigit() \
+            and int(said[1]) * 10**9 == CHECK_CPUS * int(said[2])
+        if not held:
+            warned = "; ".join(created.get("Warnings") or [])
+            raise Refused(f"{self.name}: this Docker Engine does not hold a container to its limits: asked for {CHECK_MEMORY} bytes and"
+                          f" {CHECK_CPUS / 10**9} CPUs, the container read {' '.join(said) or 'nothing'}{': ' + warned if warned else ''}")
+
+
+def check_engines(drydockd, fleet):
+    """Checks every engine, writes the slices, and returns what each instance's grants are held to."""
+    lines, machines = [], {}
+    with contextlib.ExitStack() as stack:
+        here = stack.enter_context(Machine("this host"))
+        boxes = {name: stack.enter_context(Machine(name, box)) for name, box in drydockd.boxes.items()}
+        # drydockd counts the memory of each of these alone, so each must be a machine of its own.
+        parentless = [name for name, engine in drydockd.engines.items() if not engine["box"]]
+        for name, machine in [*((name, here) for name in parentless), *boxes.items()]:
+            other = machines.setdefault(machine.boot(), name)
+            if other != name:
+                raise Refused(f"drydockd: {other} and {name} are on one machine, and drydockd would hand out its memory twice:"
+                              " name the machine once, as a box, and give each engine on it that box")
+        opened = []
+        for name, engine in drydockd.engines.items():
+            machine = boxes.get(engine["box"], here)
+            api = Engine(name, stack.enter_context(machine.socket(engine["socket"])))
+            opened.append((name, engine, machine, api, api.info(engine["mode"])))
+        for name, engine, machine, api, info in opened:
+            if engine["slice"]:
+                machine.slice(engine["slice"], engine["slice_limit"], engine["mode"], fleet)
+            api.check_limits(engine["image"], engine["slice"])
+            if engine["box"]:
+                figure, source = machine.memory()
+                source = f"{source}, read on {engine['box']}, its parent"
+            else:
+                figure, source = info["MemTotal"], "this whole machine's memory, the MemTotal its engine states; a limit on this user's slice does not lower it"
+            if engine["overcommit"]:
+                line = f"provisions are held to no memory figure (overcommit); the machine's is {gib(figure)}: {source}"
+            else:
+                line = f"provisions are held to {gib(figure)} in all: {source}"
+            if engine["slice"]:
+                line += f". {engine['slice']} bounds what its containers use to {gib(engine['slice_limit'])}, and does not change what is granted"
+            lines.append(f"{name}: {line}")
+        for name, machine in boxes.items():
+            figure, source = machine.memory()
+            lines.append(f"{name}: provisions are held to {gib(figure)} in all, its engines' included: {source}")
+    return lines
+
+
+# ---------------------------------------------------------------------------
+
+
+def systemctl(*arguments):
+    if shutil.which("systemctl"):
+        subprocess.run(["systemctl", "--user", *arguments], check=False)
+
+
+def setup(description, drydockd_only):
+    fleet, drydockd = description.fleet, description.drydockd
+    # Everything that can refuse comes first; then nothing is left half written.
+    writes, owner = [], None
+    if drydockd_only:
+        daemon = tomllib.loads(DAEMON.read_text()) if DAEMON.exists() else {}
+        if daemon.get("fleet") != fleet or str(DRYDOCK_SOCKET) not in [d.get("socket") for d in daemon.get("drydock", {}).get("drydockd", [])]:
+            raise Refused(f"{DAEMON} does not name fleet {fleet} and drydockd's socket {DRYDOCK_SOCKET}; set up the whole host first")
+    else:
+        writes.append((DAEMON, plan_toml(DAEMON, fleet, description.daemon_document)))
+        writes += plan_follow(fleet, description.follow)
+        owner = plan_owner(fleet, description.package_owner)
+    drydock = plan_toml(DRYDOCK, fleet, drydockd.document) if drydockd else None
+    for line in check_engines(drydockd, fleet) if drydockd else []:
+        print(f"setup-fleet-host: {line}")
+
+    changed = []
+    for path, text in [*writes, (DRYDOCK, drydock)]:
+        if text is not None:
+            replace(path, text)
+            changed.append(path)
+    if owner:
+        path, text = owner
+        path.unlink() if text is None else replace(path, text)
+        changed.append(path)
+        systemctl("daemon-reload")
+    if not drydockd_only and "source_dir" in description.follow:
+        for part in ("packages", "channels"):
+            Path(description.follow["source_dir"], part).mkdir(parents=True, exist_ok=True)
+    if drydock:
+        # A running drydockd reads it again; one that is not running reads it when it starts.
+        systemctl("try-reload-or-restart", "drydockd.service")
+    print(f"setup-fleet-host: fleet {fleet}: " + (f"wrote {', '.join(map(str, changed))}" if changed else "nothing to change"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("file")
+    parser.add_argument("--drydockd-only", action="store_true")
+    options = parser.parse_args()
+    # A stopped run still removes its container and its SSH connections.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(143))
+    try:
+        text = sys.stdin.read() if options.file == "-" else Path(options.file).read_text()
+        setup(Description(tomllib.loads(text), options.drydockd_only), options.drydockd_only)
+    except (Refused, ValidationError, OSError, tomllib.TOMLDecodeError) as error:
+        sys.exit(f"setup-fleet-host: {error}")
+
+
+if __name__ == "__main__":
+    main()
