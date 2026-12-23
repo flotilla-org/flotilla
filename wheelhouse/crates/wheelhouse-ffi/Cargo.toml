@@ -30,8 +30,6 @@ png.workspace = true
 wheelhouse-text.workspace = true
 tender-types.workspace = true
 serde_json = {workspace = true, optional = true}
-
-[target.'cfg(target_os = "macos")'.dependencies]
 prism-overview = { path = "../prism-overview", optional = true }
 
 [dev-dependencies]

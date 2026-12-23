@@ -2491,6 +2491,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -2621,6 +2622,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -4574,6 +4576,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -10437,24 +10440,17 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PATCH": "1",
         "CARGO_PKG_VERSION_PRE": "",
     },
+    features = ["num-traits"],
     platform = {
-        "linux-x86_64": dict(
-            features = ["num-traits"],
-            deps = [":num-traits-0.2"],
-        ),
-        "macos-arm64": dict(
-            features = ["num-traits"],
-            deps = [":num-traits-0.2"],
-        ),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(
-            features = ["num-traits"],
-            deps = [":num-traits-0.2"],
-        ),
+        "windows-msvc": dict(),
     },
     visibility = [],
     deps = [
         ":cfg-if-1",
+        ":num-traits-0.2",
         ":zerocopy-0.8",
     ],
 )
@@ -16323,6 +16319,7 @@ third_party.rust_library(
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :naga-30-build-script-run[rustc_flags])"],
@@ -16379,6 +16376,7 @@ third_party.rust_binary(
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],
@@ -16410,6 +16408,7 @@ third_party.buildscript_run(
         "macos-arm64": dict(
             features = ["msl-out"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     version = "30.0.2",
@@ -34280,33 +34279,17 @@ third_party.rust_library(
     },
     features = [
         "metal",
+        "noop",
         "parking_lot",
         "std",
+        "wgpu-core",
         "wgsl",
     ],
     platform = {
-        "linux-x86_64": dict(
-            deps = [
-                ":smallvec-1",
-                ":wgpu-core-30",
-                ":wgpu-hal-30",
-            ],
-        ),
-        "macos-arm64": dict(
-            deps = [
-                ":smallvec-1",
-                ":wgpu-core-30",
-                ":wgpu-hal-30",
-            ],
-        ),
+        "linux-x86_64": dict(),
+        "macos-arm64": dict(),
         "wasm32": dict(),
-        "windows-msvc": dict(
-            deps = [
-                ":smallvec-1",
-                ":wgpu-core-30",
-                ":wgpu-hal-30",
-            ],
-        ),
+        "windows-msvc": dict(),
     },
     rustc_flags = ["@$(location :wgpu-30-build-script-run[rustc_flags])"],
     visibility = [],
@@ -34321,7 +34304,10 @@ third_party.rust_library(
         ":parking_lot-0.12",
         ":profiling-1",
         ":raw-window-handle-0.6",
+        ":smallvec-1",
         ":static_assertions-1",
+        ":wgpu-core-30",
+        ":wgpu-hal-30",
         ":wgpu-types-30",
     ],
 )
@@ -34351,8 +34337,10 @@ third_party.rust_binary(
     },
     features = [
         "metal",
+        "noop",
         "parking_lot",
         "std",
+        "wgpu-core",
         "wgsl",
     ],
     platform = {
@@ -34383,8 +34371,10 @@ third_party.buildscript_run(
     },
     features = [
         "metal",
+        "noop",
         "parking_lot",
         "std",
+        "wgpu-core",
         "wgsl",
     ],
     platform = {
@@ -34432,22 +34422,34 @@ third_party.rust_library(
     features = [
         "default",
         "metal",
-        "portable-atomic",
-        "renderdoc",
+        "noop",
         "std",
         "wgsl",
     ],
     platform = {
         "linux-x86_64": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
             deps = [":wgpu-core-deps-windows-linux-android-30"],
         ),
         "macos-arm64": dict(
-            features = ["wgpu-core-deps-apple"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-apple",
+            ],
             deps = [":wgpu-core-deps-apple-30"],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
             deps = [":wgpu-core-deps-windows-linux-android-30"],
         ),
     },
@@ -34504,20 +34506,32 @@ third_party.rust_binary(
     features = [
         "default",
         "metal",
-        "portable-atomic",
-        "renderdoc",
+        "noop",
         "std",
         "wgsl",
     ],
     platform = {
         "linux-x86_64": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
         ),
         "macos-arm64": dict(
-            features = ["wgpu-core-deps-apple"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-apple",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
         ),
     },
     visibility = [],
@@ -34543,20 +34557,32 @@ third_party.buildscript_run(
     features = [
         "default",
         "metal",
-        "portable-atomic",
-        "renderdoc",
+        "noop",
         "std",
         "wgsl",
     ],
     platform = {
         "linux-x86_64": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
         ),
         "macos-arm64": dict(
-            features = ["wgpu-core-deps-apple"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-apple",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["wgpu-core-deps-windows-linux-android"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+                "wgpu-core-deps-windows-linux-android",
+            ],
         ),
     },
     version = "30.0.2",
@@ -34676,18 +34702,27 @@ third_party.rust_library(
         "CARGO_PKG_VERSION_PRE": "",
         "OUT_DIR": "$(location :wgpu-hal-30-build-script-run[out_dir])",
     },
-    features = ["portable-atomic"],
     platform = {
         "linux-x86_64": dict(
-            features = ["renderdoc"],
-            deps = [":renderdoc-sys-1"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
+            deps = [
+                ":libloading-0.8",
+                ":renderdoc-sys-1",
+            ],
         ),
         "macos-arm64": dict(
-            features = ["metal"],
+            features = [
+                "metal",
+                "portable-atomic",
+            ],
             deps = [
                 ":arrayvec-0.7",
                 ":block2-0.6",
                 ":bytemuck-1",
+                ":libloading-0.8",
                 ":objc2-0.6",
                 ":objc2-core-foundation-0.3",
                 ":objc2-core-graphics-0.3",
@@ -34700,9 +34735,16 @@ third_party.rust_library(
                 ":smallvec-1",
             ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["renderdoc"],
-            deps = [":renderdoc-sys-1"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
+            deps = [
+                ":libloading-0.8",
+                ":renderdoc-sys-1",
+            ],
         ),
     },
     rustc_flags = ["@$(location :wgpu-hal-30-build-script-run[rustc_flags])"],
@@ -34711,7 +34753,6 @@ third_party.rust_library(
         ":bitflags-2",
         ":cfg-if-1",
         ":hashbrown-0.17",
-        ":libloading-0.8",
         ":log-0.4",
         ":naga-30",
         ":naga-types-30",
@@ -34746,16 +34787,25 @@ third_party.rust_binary(
         "CARGO_PKG_VERSION_PATCH": "2",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["portable-atomic"],
     platform = {
         "linux-x86_64": dict(
-            features = ["renderdoc"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
         ),
         "macos-arm64": dict(
-            features = ["metal"],
+            features = [
+                "metal",
+                "portable-atomic",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["renderdoc"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
         ),
     },
     visibility = [],
@@ -34778,16 +34828,25 @@ third_party.buildscript_run(
         "CARGO_PKG_VERSION_PATCH": "2",
         "CARGO_PKG_VERSION_PRE": "",
     },
-    features = ["portable-atomic"],
     platform = {
         "linux-x86_64": dict(
-            features = ["renderdoc"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
         ),
         "macos-arm64": dict(
-            features = ["metal"],
+            features = [
+                "metal",
+                "portable-atomic",
+            ],
         ),
+        "wasm32": dict(),
         "windows-msvc": dict(
-            features = ["renderdoc"],
+            features = [
+                "portable-atomic",
+                "renderdoc",
+            ],
         ),
     },
     version = "30.0.2",
@@ -34828,6 +34887,7 @@ third_party.rust_library(
     platform = {
         "linux-x86_64": dict(),
         "macos-arm64": dict(),
+        "wasm32": dict(),
         "windows-msvc": dict(),
     },
     visibility = [],

@@ -1,17 +1,14 @@
 //! Placement, camera and displayed hit map for SPATIAL-COMPOSITION.md.
 use crate::{
     cast,
-    layer::{admissible, step, Layer},
     scene::{MotionProvider, Scene},
-    slab, terrain,
-    tiles::Batch,
-    view,
+    slab, terrain, view,
 };
-use glam::{vec3 as v, Vec2, Vec3};
+use glam::{vec3 as v, Vec3};
 use prism_world::{Camera, Mesh};
-use std::{ffi::c_void, sync::Arc};
+use std::sync::Arc;
 use wheelhouse_core::overview::navigation::Departure;
-use wheelhouse_core::overview::spatial::{Branch, SpatialInputs, Tile};
+use wheelhouse_core::overview::spatial::{Branch, Tile};
 
 pub use wheelhouse_core::overview::navigation::SpatialPose as LensState;
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -34,21 +31,21 @@ impl HitBox {
 }
 pub(super) struct Snapshot {
     pub(super) generation: u64,
-    target: u64,
-    branch: u64,
-    source_revision: u64,
+    pub target: u64,
+    pub branch: u64,
+    pub source_revision: u64,
     extent: [u32; 2],
     pub mode: u32,
     pub camera: Camera,
-    aspect: f32,
-    boxes: Arc<[HitBox]>,
+    pub aspect: f32,
+    pub boxes: Arc<[HitBox]>,
 }
 impl Snapshot {
     pub(super) fn compatible(&self, scene: &Scene) -> bool {
         self.same_view(scene) && self.source_revision == scene.source_revision && self.extent == [scene.width, scene.height]
     }
 
-    fn same_view(&self, scene: &Scene) -> bool {
+    pub(super) fn same_view(&self, scene: &Scene) -> bool {
         self.generation == scene.generation
             && self.target == scene.pose.target
             && self.branch == scene.pose.branch
@@ -425,151 +422,12 @@ fn marker(m: &mut Mesh, p: Vec3, placed: Vec3) {
     }
 }
 
-/// Submit the window's retained projection. Only owned scene data goes to
-/// the worker. The texture lease lasts until the next accepted result.
-pub fn submit(
-    layer: &mut Layer,
-    inputs: &SpatialInputs,
-    width: u32,
-    height: u32,
-    texture: &mut *const c_void,
-    (pose, departure): (LensState, Departure),
-    source_revision: u64,
-) -> i32 {
-    // A rejected request must not change the active branch table or
-    // invalidate picks on a presentation that is still on screen.
-    if pose.mode == 0
-        || inputs.revision() != Some(source_revision)
-        || inputs.branches().is_empty()
-        || !admissible(inputs.tiles().len(), width, height)
-    {
-        return -1;
-    }
-    if layer.scene.departure != departure {
-        layer.scene.departure = departure;
-        layer.scene.rev += 1;
-    }
-    if layer.scene.source_revision != source_revision {
-        layer.scene.source_revision = source_revision;
-        layer.scene.rev += 1;
-    }
-    let nodes = inputs.branches();
-    if layer.scene.branches.as_ref() != nodes {
-        layer.scene.branches = Arc::from(nodes);
-        layer.scene.rev += 1;
-    }
-    unsafe { step(layer, Batch::Spatial(inputs.tiles()), width, height, texture, pose) }
-}
-
-impl Layer {
-    // Labels can arrive during pipeline compilation. Ray picks and provider
-    // commits require an actual leased image and only consult displayed.
-    fn labels(&self) -> Option<&Snapshot> {
-        self.displayed.as_ref().or(self.startup_labels.as_ref())
-    }
-}
-
-impl Layer {
-    /// Requested revision, retained revision and branch available for picking.
-    /// Startup labels alone do not establish a displayed image.
-    pub fn spatial_progress(&self) -> (u64, u64, u64) {
-        let (shown, branch) = self.displayed.as_ref().map_or((0, 0), |view| (self.shown, view.branch));
-        (self.scene.rev, shown, branch)
-    }
-}
-
-// Resize can also change the layout revision. Retain only an exact
-// occurrence while waiting for the new projection. No hit rights transfer.
-#[no_mangle]
-pub extern "C" fn wh_world_pending_focus(layer: &Layer, group: u64, cluster: u64, item: u64) -> bool {
-    let scene = &layer.scene;
-    layer.labels().is_some_and(|s| s.same_view(scene) && !s.compatible(scene)) && scene.contains_mark(group, cluster, item)
-}
-
-impl Scene {
-    fn contains_mark(&self, group: u64, cluster: u64, item: u64) -> bool {
-        if self.pose.mode == 0 {
-            return false;
-        }
-        let parent = if self.pose.branch != 0 { self.pose.branch } else { self.pose.target };
-        if item != 0 {
-            return group == self.pose.target
-                && cluster == parent
-                && self.spatial().iter().any(|t| (t.group, t.cluster, t.item) == (group, cluster, item));
-        }
-        let id = if cluster == 0 { group } else { cluster };
-        self.branches.iter().any(|b| (b.group, b.id, b.parent) == (group, id, parent))
-    }
-}
-
-#[no_mangle]
-pub extern "C" fn wh_world_pick_generation(layer: &Layer, revision: u64, mode: u32) -> u64 {
-    if layer.labels().is_some_and(|s| s.mode == mode && s.source_revision == revision && s.compatible(&layer.scene)) {
-        layer.scene.generation
-    } else {
-        0
-    }
-}
-
-#[repr(C)]
-#[derive(Default)]
-pub struct Target {
-    group: u64,
-    cluster: u64,
-    item: u64,
-    x: f32,
-    y: f32,
-}
-#[no_mangle]
-pub extern "C" fn wh_world_hit(layer: &Layer, x: f32, y: f32, out: &mut Target) -> bool {
-    let Some(f) = &layer.displayed else { return false };
-    let Some(i) = view::pick(&f.camera, f.aspect, Vec2::new(x, y), &f.boxes) else { return false };
-    let b = &f.boxes[i];
-    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x, y };
-    true
-}
-#[no_mangle]
-pub extern "C" fn wh_world_label(layer: &Layer, i: usize, out: &mut Target) -> i32 {
-    let Some(f) = layer.labels() else { return -1 };
-    let Some(b) = f.boxes.get(i) else { return -1 };
-    // Preserve identity on a clipped projection so the host can filter
-    // inactive branches before requesting a more expensive anchor.
-    *out = Target { group: b.group, cluster: b.cluster, item: b.item, ..Default::default() };
-    let p = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + 0.05);
-    let Some(q) = view::project(&f.camera, f.aspect, p) else { return 0 };
-    out.x = q.x;
-    out.y = q.y;
-    1
-}
-
-// Called only after the shell resolves the inspected branch. Do not
-// trace a ray per hidden label, or rebuild geometry on camera movement.
-#[no_mangle]
-pub extern "C" fn wh_world_item_anchor(layer: &Layer, i: usize, top: f32, bottom: f32, out: &mut Target) -> bool {
-    let Some(f) = layer.labels() else { return false };
-    let Some(p) = view::item_anchor(&f.camera, f.aspect, &f.boxes, i, top..=bottom) else { return false };
-    let b = &f.boxes[i];
-    *out = Target { group: b.group, cluster: b.cluster, item: b.item, x: p.x, y: p.y };
-    true
-}
-
-#[no_mangle]
-pub extern "C" fn wh_world_visible(layer: &Layer, i: usize) -> bool {
-    let Some(f) = layer.labels() else { return false };
-    let Some(b) = f.boxes.get(i) else { return false };
-    if b.rotation == glam::Quat::IDENTITY && b.cap_radius == 0. {
-        return true;
-    }
-    let tip = b.pivot() + b.rotation * Vec3::Y * (b.max.y - b.min.y + b.cap_radius);
-    !f.boxes.iter().enumerate().any(|(j, other)| {
-        j != i && (b.item != 0 || other.group != b.group) && view::entry(f.camera.eye, tip - f.camera.eye, other).is_some()
-    })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::ALLOCS;
+    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS};
+    use crate::{scene::MotionProvider, tiles::Batch, Layer};
+    use wheelhouse_core::overview::spatial::SpatialInputs;
     fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
         use crate::{OverviewEntry, Presented, WorkspaceId};
         use wheelhouse_core::overview::{OverviewWindow, ViewMode};
@@ -631,42 +489,41 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "needs two Metal workers and a local GPU"]
-    fn one_projection_survives_pressure_resize_and_held_input() {
-        use crate::layer::LayerOptions;
+    on_each_host!(one_projection_survives_pressure_resize_and_held_input);
+    fn one_projection_survives_pressure_resize_and_held_input<H: TestHost>() {
+        use crate::layer::{LayerOptions, Step};
         use std::time::{Duration, Instant};
         use wheelhouse_core::overview::navigation::{Navigation, SpatialPick};
 
-        fn view() -> Box<Layer> {
-            let mut layer = Box::new(Layer::open(LayerOptions { pooled: true, models: false }, None).unwrap());
+        fn view<H: TestHost>() -> Layer<H> {
+            let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
             assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
             layer
         }
-        fn present(layer: &mut Layer, source: &SpatialInputs, width: u32, yaw: f32) {
+        fn present<H: TestHost>(layer: &mut Layer<H>, source: &SpatialInputs, width: u32, yaw: f32) {
             let start = Instant::now();
             let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, yaw, ..Default::default() };
             loop {
-                match submit(layer, source, width, 160, &mut std::ptr::null(), (pose, None), source.revision().unwrap()) {
-                    2 => return,
-                    1 if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
-                    other => panic!("failed presentation {other}"),
+                match layer.submit(source, [width, 160], &mut H::window(), (pose, None), source.revision().unwrap()) {
+                    Step::Current => return,
+                    Step::Waiting if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
+                    other => panic!("failed presentation {other:?}"),
                 }
             }
         }
-        fn pick(layer: &Layer, source: &SpatialInputs) -> SpatialPick {
-            let generation = wh_world_pick_generation(layer, source.revision().unwrap(), 1);
+        fn pick<H: TestHost>(layer: &Layer<H>, source: &SpatialInputs) -> SpatialPick {
+            let generation = layer.pick_generation(source.revision().unwrap(), 1);
             assert_ne!(generation, 0);
             let snapshot = layer.displayed.as_ref().unwrap();
             let i = snapshot.boxes.iter().position(|b| b.item != 0).expect("workspace missing from hit map");
-            let mut t = Target::default();
-            assert_eq!(wh_world_label(layer, i, &mut t), 1);
+            let (t, visible) = layer.label(i).unwrap();
+            assert!(visible);
             SpatialPick { generation, group: t.group, cluster: t.cluster, item: t.item }
         }
 
         let (mut window, mut source) = cargo();
         let id = window.current().unwrap();
-        let (mut a, mut b) = (view(), view());
+        let (mut a, mut b) = (view::<H>(), view::<H>());
         let mut held = Vec::new();
         for i in 0..6 {
             present(&mut a, &source, 256, i as f32 * 0.01);
@@ -683,7 +540,7 @@ mod tests {
         let state = (a.scene.rev, a.scene.source_revision, a.requested_motion());
         let revision = source.revision().unwrap();
         for (width, requested) in [(31, revision), (2049, revision), (256, revision + 1)] {
-            assert_eq!(submit(&mut a, &source, width, 160, &mut std::ptr::null(), (LensState::default(), None), requested), -1);
+            assert_eq!(a.submit(&source, [width, 160], &mut H::window(), (LensState::default(), None), requested), Step::Refused);
             assert_eq!((a.scene.rev, a.scene.source_revision, a.requested_motion()), state);
             assert_eq!(pick(&a, &source), before);
         }
@@ -693,7 +550,7 @@ mod tests {
         // All six attachments have outstanding readers. Observe a real
         // worker retry without withdrawing the previously shown frame.
         loop {
-            assert_eq!(submit(&mut a, &source, 320, 160, &mut std::ptr::null(), (pose, None), revision), 1);
+            assert_eq!(a.submit(&source, [320, 160], &mut H::window(), (pose, None), revision), Step::Waiting);
             if a.sent == previous {
                 break;
             }
@@ -701,7 +558,7 @@ mod tests {
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(Arc::ptr_eq(a.lease.as_ref().unwrap(), &held[5]));
-        assert_eq!(wh_world_pick_generation(&a, revision, 1), 0);
+        assert_eq!(a.pick_generation(revision, 1), 0);
         assert_eq!(a.shown, previous);
         present(&mut b, &source, 256, 0.45);
         assert_eq!(pick(&b, &source), peer);
@@ -743,7 +600,7 @@ mod tests {
     fn replacement_rejects_late_results_even_after_switching_back() {
         use std::sync::mpsc::sync_channel;
         use MotionProvider::{Cpu, Resident};
-        let make = || Layer::new(sync_channel(1).0, sync_channel(1).1);
+        let make = || Layer::<Headless>::new(sync_channel(1).0, sync_channel(1).1);
         let mut a = make();
         let b = make();
         let other = b.requested_motion();

@@ -1,5 +1,6 @@
-//! Optional Wheelhouse overview underlay. See prism/README.md.
+//! One window's overview: a worker that draws, and the image on screen.
 use crate::{
+    host::Host,
     scene::{flat, next_generation, MotionProvider, Scene},
     targets::Targets,
     tiles::{empty_tiles, Batch, FlatTile, Input, Tiles, MAX},
@@ -8,8 +9,7 @@ use crate::{
 use glam::vec3 as v;
 use prism_world::{Mesh, Renderer, Sun};
 use std::{
-    ffi::c_void,
-    ptr, slice,
+    error::Error,
     sync::mpsc::{sync_channel, Receiver, SyncSender, TryRecvError, TrySendError},
     sync::{
         atomic::{AtomicBool, Ordering},
@@ -17,8 +17,9 @@ use std::{
     },
     thread,
 };
-use wgpu::{hal::api::Metal, Extent3d, Instance, PollType, Texture, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages};
-type Wake = extern "C" fn();
+use wheelhouse_core::overview::{navigation::Departure, spatial::SpatialInputs};
+
+pub type Wake = extern "C" fn();
 
 /// The host callback is process-wide and never captures a window pointer.
 #[derive(Default)]
@@ -39,10 +40,17 @@ impl Signal {
     }
 }
 
-// Drop the texture reference before announcing that a slot may be writable.
-pub(crate) struct Lease {
-    image: Arc<Texture>,
+/// Holds an image for the host, past the worker's or the window's end if need
+/// be. Keep one until the GPU has read the image for the last time.
+// Drop the image reference before announcing that a slot may be writable.
+pub struct Lease<T> {
+    image: Arc<T>,
     _release: Release,
+}
+impl<T> Lease<T> {
+    pub fn target(&self) -> &T {
+        &self.image
+    }
 }
 struct Release(Weak<Signal>);
 impl Drop for Release {
@@ -53,37 +61,56 @@ impl Drop for Release {
     }
 }
 
-struct Output {
-    replies: SyncSender<Delivery>,
+struct Output<T> {
+    replies: SyncSender<Delivery<T>>,
     signal: Arc<Signal>,
 }
-impl Output {
-    fn send(&self, event: Delivery) -> Result<(), ()> {
+impl<T> Output<T> {
+    fn send(&self, event: Delivery<T>) -> Result<(), ()> {
         self.replies.send(event).map_err(|_| ())?;
         self.signal.notify();
         Ok(())
     }
 }
 
-pub(crate) enum Delivery {
-    Frame(u64, Arc<Lease>, Option<Snapshot>),
+pub(crate) enum Delivery<T> {
+    Frame(u64, Arc<Lease<T>>, Option<Snapshot>),
     Full(u64),
     Labels(u64, Snapshot),
 }
-pub struct Layer {
+
+/// What a submission came to. The C client reads the number.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[repr(i32)]
+pub enum Step {
+    /// The worker is gone. The last image stays valid, and no other will come.
+    Lost = -3,
+    /// The request was not valid, or the host could not show the image.
+    Refused = -1,
+    /// The image on screen is this submission's.
+    Idle = 0,
+    /// The worker has yet to draw this submission. Submit again after a wake.
+    Waiting = 1,
+    /// This submission's image was shown.
+    Current = 2,
+    /// An earlier image of the same view was shown. Submit again after a wake.
+    Earlier = 3,
+}
+
+pub struct Layer<H: Host> {
     pub(crate) scene: Scene,
     pub(crate) spare: [Tiles; 3],
     pub(crate) sent: u64,
     pub(crate) shown: u64,
     pub(crate) jobs: SyncSender<Scene>,
-    pub(crate) results: Receiver<Delivery>,
+    pub(crate) results: Receiver<Delivery<H::Target>>,
     pub(crate) startup_labels: Option<Snapshot>,
     pub(crate) displayed: Option<Snapshot>,
     pub(crate) signal: Arc<Signal>,
-    pub(crate) lease: Option<Arc<Lease>>,
+    pub(crate) lease: Option<Arc<Lease<H::Target>>>,
 }
 
-impl Layer {
+impl<H: Host> Layer<H> {
     /// Use this token when submitting a change after asynchronous preparation.
     pub fn requested_motion(&self) -> (u64, MotionProvider) {
         (self.scene.generation, self.scene.provider)
@@ -103,7 +130,7 @@ impl Layer {
         true
     }
 
-    pub(crate) fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery>) -> Self {
+    pub(crate) fn new(jobs: SyncSender<Scene>, results: Receiver<Delivery<H::Target>>) -> Self {
         Self {
             scene: Scene::new(),
             spare: std::array::from_fn(|_| empty_tiles()),
@@ -119,10 +146,9 @@ impl Layer {
     }
 }
 
-fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let adapter = pollster::block_on(Instance::default().request_adapter(&Default::default()))?;
-    let (d, q) = pollster::block_on(adapter.request_device(&Default::default()))?;
-    let format = TextureFormat::Rgba8UnormSrgb;
+fn worker<H: Host>(mut host: H, jobs: Receiver<Scene>, out: Output<H::Target>, options: LayerOptions) -> Result<(), Box<dyn Error>> {
+    let (d, q) = host.open()?;
+    let format = host.format();
     let device = d.clone();
     let compiling = thread::Builder::new().name("wheelhouse-prism-pipelines".into()).spawn(move || Renderer::new(&device, format))?;
     let mut first = true;
@@ -134,7 +160,7 @@ fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(
     }
     let mut active = MotionProvider::Static;
     // Three host retirement slots plus displayed, awaiting collection and drawing.
-    let mut targets = Targets::<Texture, 6>::default();
+    let mut targets = Targets::<H::Target, 6>::default();
     let mut project = |stage: &mut world::Stage, mesh: &mut Mesh, s: &Scene| {
         if s.provider != active {
             stage.set_provider(s.provider);
@@ -162,23 +188,11 @@ fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(
         if let Ok(new) = jobs.try_recv() {
             s = new;
         }
-        let size = Extent3d { width: s.width, height: s.height, depth_or_array_layers: 1 };
-        let make = || {
-            d.create_texture(&TextureDescriptor {
-                label: Some("Wheelhouse overview"),
-                size,
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: TextureDimension::D2,
-                format,
-                usage: TextureUsages::RENDER_ATTACHMENT | TextureUsages::TEXTURE_BINDING,
-                view_formats: &[],
-            })
-        };
-        let texture = if options.pooled {
+        let size = [s.width, s.height];
+        let target = if options.pooled {
             // Arm first so a release racing the scan cannot be lost.
             out.signal.waiting.store(true, Ordering::Release);
-            let Some(image) = targets.acquire([s.width, s.height], make) else {
+            let Some(image) = targets.acquire(size, || host.target(&d, size))? else {
                 if out.send(Delivery::Full(s.rev)).is_err() {
                     break;
                 }
@@ -187,7 +201,7 @@ fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(
             out.signal.waiting.store(false, Ordering::Release);
             image
         } else {
-            Arc::new(make())
+            Arc::new(host.target(&d, size)?)
         };
         let (cam, snapshot, changed) = project(&mut stage, &mut mesh, &s);
         let mut e = d.create_command_encoder(&Default::default());
@@ -202,14 +216,13 @@ fn worker(jobs: Receiver<Scene>, out: Output, options: LayerOptions) -> Result<(
                 renderer.prepare(&d, &q, &mut e, mesh, sun);
             }
         }
-        if !renderer.redraw(&d, &q, &mut e, &texture.create_view(&Default::default()), [s.width, s.height], cam, false) {
+        if !renderer.redraw(&d, &q, &mut e, &host.view(&target), size, cam, false) {
             break;
         }
-        q.submit([e.finish()]);
         // Publish only an immutable, finished image. The UI never waits for the GPU.
-        d.poll(PollType::wait_indefinitely())?;
+        host.finish(&d, &q, e, &target)?;
         first = false;
-        let lease = Arc::new(Lease { image: texture, _release: Release(Arc::downgrade(&out.signal)) });
+        let lease = Arc::new(Lease { image: target, _release: Release(Arc::downgrade(&out.signal)) });
         if out.send(Delivery::Frame(s.rev, lease, snapshot)).is_err() {
             break;
         }
@@ -224,13 +237,14 @@ pub struct LayerOptions {
     pub models: bool,
 }
 
-impl Layer {
-    /// Start an independent worker. The optional callback may run on another thread.
-    pub fn open(options: LayerOptions, wake: Option<extern "C" fn()>) -> Option<Layer> {
+impl<H: Host> Layer<H> {
+    /// Start an independent worker. It calls `wake`, from any thread, whenever
+    /// submitting again may have a new result.
+    pub fn open(host: H, options: LayerOptions, wake: Option<Wake>) -> Option<Self> {
         let (jobs, rx) = sync_channel(1);
         // An idle observer may hold both the initial labels and the final image.
         let (tx, results) = sync_channel(2);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Self::new(jobs, results);
         layer.signal = Arc::new(Signal { wake, ..Default::default() });
         let tx = Output { replies: tx, signal: layer.signal.clone() };
         thread::Builder::new()
@@ -246,7 +260,7 @@ impl Layer {
                 }
                 // The worker drops its reply sender before this guard wakes the host.
                 let _exit = Exit(wake);
-                if let Err(e) = worker(rx, tx, options) {
+                if let Err(e) = worker(host, rx, tx, options) {
                     eprintln!("Prism unavailable: {e}")
                 }
             })
@@ -255,140 +269,138 @@ impl Layer {
     }
 }
 
-/// Caller provides an exclusive live layer and a valid tile slice. A returned
-/// texture is borrowed until the next call. Retain before encoding on Metal.
-#[no_mangle]
-pub unsafe extern "C" fn wh_prism_step(
-    layer: &mut Layer,
-    tiles: *const FlatTile,
-    count: usize,
-    width: u32,
-    height: u32,
-    texture: &mut *const c_void,
-) -> i32 {
-    if tiles.is_null() || count > MAX {
-        return -1;
-    }
-    submit_flat(layer, slice::from_raw_parts(tiles, count), width, height, texture)
-}
-
-pub fn submit_flat(layer: &mut Layer, tiles: &[FlatTile], width: u32, height: u32, texture: &mut *const c_void) -> i32 {
-    // The layer owns the Metal resource and retains the returned frame.
-    unsafe { step(layer, Batch::Flat(tiles), width, height, texture, LensState::default()) }
-}
-
-pub(crate) fn admissible(len: usize, width: u32, height: u32) -> bool {
+fn admissible(len: usize, width: u32, height: u32) -> bool {
     (1..=MAX).contains(&len) && (32..=2048).contains(&width) && (32..=2048).contains(&height)
 }
 
-pub(crate) unsafe fn step(
-    layer: &mut Layer,
-    tiles: Input<'_>,
-    width: u32,
-    height: u32,
-    texture: &mut *const c_void,
-    pose: LensState,
-) -> i32 {
-    if !admissible(tiles.len(), width, height) || matches!(tiles, Batch::Flat(_)) != (pose.mode == 0) {
-        return -1;
+impl<H: Host> Layer<H> {
+    /// The image on screen, to hold for as long as the GPU reads it.
+    pub fn lease(&self) -> Option<Arc<Lease<H::Target>>> {
+        self.lease.clone()
     }
-    if layer.scene.pose != pose {
-        layer.scene.pose = pose;
-        layer.scene.rev += 1;
+
+    pub fn submit_flat(&mut self, tiles: &[FlatTile], width: u32, height: u32, window: &mut H::Window) -> Step {
+        self.step(Batch::Flat(tiles), width, height, window, LensState::default())
     }
-    layer.scene.publish(tiles, width, height, &mut layer.spare);
-    if layer.sent != layer.scene.rev && !layer.signal.waiting.load(Ordering::Acquire) {
-        match layer.jobs.try_send(layer.scene.clone()) {
-            Ok(()) => {
-                layer.sent = layer.scene.rev;
-            }
-            Err(TrySendError::Disconnected(_)) => return -3,
-            Err(TrySendError::Full(_)) => {}
-        }
-    }
-    if layer.shown == layer.scene.rev {
-        // A worker can disconnect while the displayed revision is still current.
-        // With no outstanding request the reply queue must be empty.
-        if matches!(layer.results.try_recv(), Err(TryRecvError::Disconnected)) {
-            return -3;
-        }
-        return 0;
-    }
-    match layer.results.try_recv() {
-        Ok(Delivery::Labels(_rev, snapshot)) => {
-            // No lease or shown revision changes until the actual image arrives.
-            if layer.lease.is_none() && snapshot.compatible(&layer.scene) {
-                layer.startup_labels = Some(snapshot);
-            }
-            // The frame may already have arrived in the same wakeup.
-            layer.signal.notify();
-            1
-        }
-        Ok(Delivery::Full(rev)) => {
-            if layer.sent == rev {
-                layer.sent = layer.shown;
-            }
-            if !layer.signal.waiting.load(Ordering::Acquire) {
-                layer.signal.notify();
-            }
-            1
-        }
-        Ok(Delivery::Frame(rev, t, snapshot))
-            if rev == layer.scene.rev || (rev > layer.shown && snapshot.as_ref().is_some_and(|p| p.compatible(&layer.scene))) =>
+
+    /// Submit the window's retained projection. Only owned scene data goes to
+    /// the worker. The image is leased until the next accepted result.
+    pub fn submit(
+        &mut self,
+        inputs: &SpatialInputs,
+        [width, height]: [u32; 2],
+        window: &mut H::Window,
+        (pose, departure): (LensState, Departure),
+        source_revision: u64,
+    ) -> Step {
+        // A rejected request must not change the active branch table or
+        // invalidate picks on a presentation that is still on screen.
+        if pose.mode == 0
+            || inputs.revision() != Some(source_revision)
+            || inputs.branches().is_empty()
+            || !admissible(inputs.tiles().len(), width, height)
         {
-            let Some(raw) = t.image.as_hal::<Metal>() else { return -1 };
-            *texture = ptr::from_ref(raw.raw_handle()).cast();
-            drop(raw);
-            layer.startup_labels = None;
-            layer.displayed = snapshot;
-            layer.lease = Some(t);
-            layer.shown = rev;
-            if rev == layer.scene.rev {
-                2
-            } else {
-                3
+            return Step::Refused;
+        }
+        if self.scene.departure != departure {
+            self.scene.departure = departure;
+            self.scene.rev += 1;
+        }
+        if self.scene.source_revision != source_revision {
+            self.scene.source_revision = source_revision;
+            self.scene.rev += 1;
+        }
+        let nodes = inputs.branches();
+        if self.scene.branches.as_ref() != nodes {
+            self.scene.branches = Arc::from(nodes);
+            self.scene.rev += 1;
+        }
+        self.step(Batch::Spatial(inputs.tiles()), width, height, window, pose)
+    }
+
+    /// Requested revision, retained revision and branch available for picking.
+    /// Startup labels alone do not establish a displayed image.
+    pub fn spatial_progress(&self) -> (u64, u64, u64) {
+        let (shown, branch) = self.displayed.as_ref().map_or((0, 0), |view| (self.shown, view.branch));
+        (self.scene.rev, shown, branch)
+    }
+
+    fn step(&mut self, tiles: Input<'_>, width: u32, height: u32, window: &mut H::Window, pose: LensState) -> Step {
+        if !admissible(tiles.len(), width, height) || matches!(tiles, Batch::Flat(_)) != (pose.mode == 0) {
+            return Step::Refused;
+        }
+        if self.scene.pose != pose {
+            self.scene.pose = pose;
+            self.scene.rev += 1;
+        }
+        self.scene.publish(tiles, width, height, &mut self.spare);
+        if self.sent != self.scene.rev && !self.signal.waiting.load(Ordering::Acquire) {
+            match self.jobs.try_send(self.scene.clone()) {
+                Ok(()) => {
+                    self.sent = self.scene.rev;
+                }
+                Err(TrySendError::Disconnected(_)) => return Step::Lost,
+                Err(TrySendError::Full(_)) => {}
             }
         }
-        Err(TryRecvError::Disconnected) => -3,
-        _ => 1,
-    }
-}
-/// A host lease can outlive its worker and window. Each Metal command
-/// sampling this image holds another reference until completion.
-#[no_mangle]
-pub extern "C" fn wh_prism_acquire(layer: &Layer) -> *const c_void {
-    layer.lease.as_ref().map_or(ptr::null(), |image| Arc::into_raw(image.clone()).cast())
-}
-
-/// # Safety
-/// The caller holds a live lease returned by wh_prism_acquire.
-#[no_mangle]
-pub unsafe extern "C" fn wh_prism_hold(token: *const c_void) {
-    Arc::increment_strong_count(token.cast::<Lease>())
-}
-
-/// # Safety
-/// Consumes one reference from wh_prism_acquire or wh_prism_hold.
-#[no_mangle]
-pub unsafe extern "C" fn wh_prism_complete(token: *const c_void) {
-    Arc::decrement_strong_count(token.cast::<Lease>())
-}
-
-#[no_mangle]
-pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
-    if !p.is_null() {
-        drop(Box::from_raw(p))
+        if self.shown == self.scene.rev {
+            // A worker can disconnect while the displayed revision is still current.
+            // With no outstanding request the reply queue must be empty.
+            if matches!(self.results.try_recv(), Err(TryRecvError::Disconnected)) {
+                return Step::Lost;
+            }
+            return Step::Idle;
+        }
+        match self.results.try_recv() {
+            Ok(Delivery::Labels(_rev, snapshot)) => {
+                // No lease or shown revision changes until the actual image arrives.
+                if self.lease.is_none() && snapshot.compatible(&self.scene) {
+                    self.startup_labels = Some(snapshot);
+                }
+                // The frame may already have arrived in the same wakeup.
+                self.signal.notify();
+                Step::Waiting
+            }
+            Ok(Delivery::Full(rev)) => {
+                if self.sent == rev {
+                    self.sent = self.shown;
+                }
+                if !self.signal.waiting.load(Ordering::Acquire) {
+                    self.signal.notify();
+                }
+                Step::Waiting
+            }
+            Ok(Delivery::Frame(rev, t, snapshot))
+                if rev == self.scene.rev || (rev > self.shown && snapshot.as_ref().is_some_and(|p| p.compatible(&self.scene))) =>
+            {
+                if !H::show(t.target(), window) {
+                    // Let the next submission ask for this revision again.
+                    self.sent = self.shown;
+                    return Step::Refused;
+                }
+                self.startup_labels = None;
+                self.displayed = snapshot;
+                self.lease = Some(t);
+                self.shown = rev;
+                if rev == self.scene.rev {
+                    Step::Current
+                } else {
+                    Step::Earlier
+                }
+            }
+            Err(TryRecvError::Disconnected) => Step::Lost,
+            _ => Step::Waiting,
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::ALLOCS;
-    use wheelhouse_core::overview::spatial::Tile;
-    #[test]
-    #[ignore = "requires Metal"]
-    fn a_sleeping_host_only_steps_on_delivery_release_or_disconnect() {
+    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS};
+    use wheelhouse_core::overview::spatial::{Branch, Tile};
+    on_each_host!(a_sleeping_host_only_steps_on_delivery_release_or_disconnect);
+    fn a_sleeping_host_only_steps_on_delivery_release_or_disconnect<H: TestHost>() {
         use std::{sync::Mutex, time::Duration};
         static HOST: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
         extern "C" fn wake() {
@@ -399,47 +411,40 @@ mod tests {
         let (tx, events) = sync_channel(1);
         *HOST.lock().unwrap() = Some(tx);
         let wait = || events.recv_timeout(Duration::from_secs(10)).expect("host was never woken");
-        let mut layer = Box::new(Layer::open(LayerOptions { pooled: true, models: false }, Some(wake)).unwrap());
-        let step = |layer: &mut Layer, group| {
+        let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, Some(wake)).unwrap();
+        let step = |layer: &mut Layer<H>, group| {
             let tile = FlatTile { group, ..Default::default() };
-            unsafe { wh_prism_step(layer, &tile, 1, 128, 96, &mut ptr::null()) }
+            layer.submit_flat(&[tile], 128, 96, &mut H::window())
         };
         let mut held = Vec::new();
         for group in 1..=6 {
-            while step(&mut layer, group) == 1 {
+            while step(&mut layer, group) == Step::Waiting {
                 wait();
             }
             assert_eq!(layer.shown, layer.scene.rev);
-            held.push(wh_prism_acquire(&layer));
+            held.push(layer.lease().unwrap());
         }
         while events.try_recv().is_ok() {}
-        assert_eq!(step(&mut layer, 7), 1);
+        assert_eq!(step(&mut layer, 7), Step::Waiting);
         wait();
-        assert_eq!(step(&mut layer, 7), 1);
+        assert_eq!(step(&mut layer, 7), Step::Waiting);
         assert!(layer.signal.waiting.load(Ordering::Acquire));
-        let token = held.remove(0);
-        unsafe {
-            wh_prism_hold(token);
-            wh_prism_complete(token);
-            assert!(events.try_recv().is_err());
-            wh_prism_complete(token);
-        }
+        let lease = held.remove(0);
+        drop(lease.clone());
+        assert!(events.try_recv().is_err());
+        drop(lease);
         wait();
-        while step(&mut layer, 7) == 1 {
+        while step(&mut layer, 7) == Step::Waiting {
             wait();
         }
         assert_eq!(layer.shown, layer.scene.rev);
-        for token in held {
-            unsafe {
-                wh_prism_complete(token);
-            }
-        }
+        drop(held);
         // Close the producer input while leaving the last image on screen.
         let (closed, _) = sync_channel(1);
         layer.jobs = closed;
         for _ in 0..2 {
             wait();
-            if step(&mut layer, 7) == -3 {
+            if step(&mut layer, 7) == Step::Lost {
                 *HOST.lock().unwrap() = None;
                 return;
             }
@@ -447,33 +452,32 @@ mod tests {
         panic!("disconnect did not wake the idle host");
     }
 
-    #[test]
-    #[ignore = "needs two Metal workers and a local GPU"]
-    fn late_worker_frame_cannot_displace_a_held_lease_or_reset_a_peer() {
+    on_each_host!(late_worker_frame_cannot_displace_a_held_lease_or_reset_a_peer);
+    fn late_worker_frame_cannot_displace_a_held_lease_or_reset_a_peer<H: TestHost>() {
         use std::time::{Duration, Instant};
-        fn view() -> Box<Layer> {
-            let mut layer = Box::new(Layer::open(LayerOptions { pooled: true, models: false }, None).unwrap());
+        fn view<H: TestHost>() -> Layer<H> {
+            let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap();
             assert!(layer.replace_motion(layer.requested_motion().0, MotionProvider::Cpu));
             layer
         }
-        fn tick(layer: &mut Layer, yaw: f32) -> i32 {
+        fn tick<H: TestHost>(layer: &mut Layer<H>, yaw: f32) -> Step {
             let pose = LensState { mode: 1, zoom: 1., yaw, ..Default::default() };
             let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
-            unsafe { step(layer, Batch::Spatial(&[tile]), 160, 128, &mut ptr::null(), pose) }
+            layer.step(Batch::Spatial(&[tile]), 160, 128, &mut H::window(), pose)
         }
-        fn present(layer: &mut Layer, yaw: f32) {
+        fn present<H: TestHost>(layer: &mut Layer<H>, yaw: f32) {
             let start = Instant::now();
             loop {
                 match tick(layer, yaw) {
-                    2 => break,
-                    1 if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
-                    other => panic!("worker failed to deliver, status {other}"),
+                    Step::Current => break,
+                    Step::Waiting if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
+                    other => panic!("worker failed to deliver, status {other:?}"),
                 }
             }
             assert!(layer.displayed.as_ref().unwrap().compatible(&layer.scene));
         }
 
-        let (mut a, mut b) = (view(), view());
+        let (mut a, mut b) = (view::<H>(), view::<H>());
         present(&mut a, 0.);
         present(&mut b, 0.25);
         let peer = b.requested_motion();
@@ -481,7 +485,7 @@ mod tests {
         let lease = a.lease.clone().unwrap();
         let shown = a.shown;
         assert!(a.replace_motion(initial, MotionProvider::Resident));
-        assert_eq!(tick(&mut a, 0.), 1);
+        assert_eq!(tick(&mut a, 0.), Step::Waiting);
         let late = a.results.recv_timeout(Duration::from_secs(10)).unwrap();
         assert!(matches!(&late, Delivery::Frame(rev, _, Some(snapshot)) if *rev == a.scene.rev && snapshot.compatible(&a.scene)));
         present(&mut b, 0.75);
@@ -493,7 +497,7 @@ mod tests {
         let (tx, mut staged) = sync_channel(1);
         tx.send(late).unwrap();
         std::mem::swap(&mut a.results, &mut staged);
-        assert_eq!(tick(&mut a, 0.), 1);
+        assert_eq!(tick(&mut a, 0.), Step::Waiting);
         assert!(matches!(a.results.try_recv(), Err(TryRecvError::Empty)));
         std::mem::swap(&mut a.results, &mut staged);
         assert_eq!(a.shown, shown);
@@ -502,49 +506,38 @@ mod tests {
         present(&mut a, 0.);
         assert_ne!(a.displayed.as_ref().unwrap().generation, initial);
         assert!(!Arc::ptr_eq(a.lease.as_ref().unwrap(), &lease));
-        assert_eq!(tick(&mut b, 0.75), 0);
+        assert_eq!(tick(&mut b, 0.75), Step::Idle);
     }
 
-    #[test]
-    #[ignore = "needs two Metal workers and a local GPU"]
-    fn held_frames_survive_exhaustion_resize_and_worker_replacement() {
+    on_each_host!(held_frames_survive_exhaustion_resize_and_worker_replacement);
+    fn held_frames_survive_exhaustion_resize_and_worker_replacement<H: TestHost>() {
         use std::time::{Duration, Instant};
 
-        struct Read(*const c_void);
-        impl Drop for Read {
-            fn drop(&mut self) {
-                unsafe { wh_prism_complete(self.0) }
-            }
+        type Read<H> = Arc<Lease<<H as Host>::Target>>;
+        fn layer<H: TestHost>() -> Layer<H> {
+            Layer::open(H::host(), LayerOptions { pooled: true, models: false }, None).unwrap()
         }
-        fn layer() -> Box<Layer> {
-            Box::new(Layer::open(LayerOptions { pooled: true, models: false }, None).unwrap())
-        }
-        fn draw(l: &mut Layer, id: u64, w: u32) -> (*const c_void, Read) {
+        fn draw<H: TestHost>(l: &mut Layer<H>, id: u64, w: u32) -> (H::Window, Read<H>) {
             let tile = FlatTile { rect: [0.1, 0.1, 0.9, 0.9], group: id, ..Default::default() };
             let start = Instant::now();
             loop {
-                let mut raw = ptr::null();
-                let result = unsafe { wh_prism_step(l, &tile, 1, w, 96, &mut raw) };
-                if result == 2 {
-                    assert!(!raw.is_null());
-                    let host = Read(wh_prism_acquire(l));
-                    assert!(!host.0.is_null());
-                    unsafe { wh_prism_hold(host.0) };
-                    let command = Read(host.0);
-                    drop(host);
-                    return (raw, command);
+                let mut shown = H::window();
+                let result = l.submit_flat(&[tile], w, 96, &mut shown);
+                if result == Step::Current {
+                    assert_ne!(shown, H::window());
+                    return (shown, l.lease().unwrap());
                 }
-                assert_eq!(result, 1);
+                assert_eq!(result, Step::Waiting);
                 assert!(start.elapsed() < Duration::from_secs(30));
                 thread::sleep(Duration::from_millis(2));
             }
         }
-        let mut a = layer();
-        let mut b = layer();
+        let mut a = layer::<H>();
+        let mut b = layer::<H>();
         let mut reads = Vec::new();
         for i in 1..=6 {
             let frame = draw(&mut a, i, 128);
-            assert!(reads.iter().all(|(raw, _)| *raw != frame.0));
+            assert!(reads.iter().all(|(shown, _)| *shown != frame.0));
             reads.push(frame);
         }
         let b_frame = draw(&mut b, 19, 160);
@@ -554,7 +547,7 @@ mod tests {
         let held = a.shown;
         let start = Instant::now();
         loop {
-            assert_eq!(unsafe { wh_prism_step(&mut a, &request, 1, 128, 96, &mut ptr::null()) }, 1);
+            assert_eq!(a.submit_flat(&[request], 128, 96, &mut H::window()), Step::Waiting);
             assert_eq!(a.shown, held);
             assert_ne!(a.scene.rev, held);
             if a.sent == held {
@@ -563,31 +556,57 @@ mod tests {
             assert!(start.elapsed() < Duration::from_secs(5));
             thread::sleep(Duration::from_millis(2));
         }
-        let (free, token) = reads.remove(0);
-        drop(token);
+        let (free, lease) = reads.remove(0);
+        drop(lease);
         let resumed = draw(&mut a, 7, 128);
         assert_eq!(resumed.0, free);
         drop(a);
-        let mut replacement = layer();
+        let mut replacement = layer::<H>();
         let fresh = draw(&mut replacement, 8, 192);
-        assert!(reads.iter().all(|(raw, _)| *raw != fresh.0));
+        assert!(reads.iter().all(|(shown, _)| *shown != fresh.0));
         assert_ne!(fresh.0, b_frame.0);
         let resized = draw(&mut b, 20, 256);
         assert_ne!(resized.0, b_frame.0);
     }
 
     #[test]
+    fn an_image_the_host_could_not_show_commits_nothing_and_is_drawn_again() {
+        use std::time::{Duration, Instant};
+        let mut layer = Layer::open(Headless, LayerOptions { pooled: true, models: false }, None).unwrap();
+        let tile = Tile { group: 1, cluster: 1, item: 3, ..Default::default() };
+        layer.scene.branches = Arc::from([Branch { group: 1, id: 1, parent: 0, layout: 0 }]);
+        let pose = LensState { mode: 1, zoom: 1., pitch: 0.7, ..Default::default() };
+        let mut present = |window: &mut usize| {
+            let start = Instant::now();
+            loop {
+                let step = layer.step(Batch::Spatial(&[tile]), 160, 128, window, pose);
+                if step != Step::Waiting {
+                    let picks = (0..=20).any(|x| (0..=20).any(|y| layer.hit(x as f32 / 20., y as f32 / 20.).is_some()));
+                    return (step, layer.lease().is_some(), layer.spatial_progress().1, picks);
+                }
+                assert!(start.elapsed() < Duration::from_secs(30));
+                thread::sleep(Duration::from_millis(2));
+            }
+        };
+        assert_eq!(present(&mut Headless::CLOSED.clone()), (Step::Refused, false, 0, false));
+        let mut window = 0;
+        let (step, leased, shown, picks) = present(&mut window);
+        assert_eq!((step, leased, picks), (Step::Current, true, true));
+        assert!(shown > 0 && window != 0);
+    }
+
+    #[test]
     fn startup_labels_do_not_commit_a_texture_or_revive_stale_geometry() {
         let (jobs, rx) = sync_channel(1);
         let (tx, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let tile = Tile { group: 1, cluster: 2, item: 3, ..Default::default() };
-        let draw = |layer: &mut Layer| {
-            let mut raw = ptr::null();
+        let draw = |layer: &mut Layer<Headless>| {
+            let mut window = 0;
             let pose = LensState { mode: 1, zoom: 1., ..Default::default() };
-            assert_eq!(unsafe { step(layer, Batch::Spatial(&[tile]), 160, 128, &mut raw, pose) }, 1);
-            assert!(raw.is_null());
-            assert!(wh_prism_acquire(layer).is_null());
+            assert_eq!(layer.step(Batch::Spatial(&[tile]), 160, 128, &mut window, pose), Step::Waiting);
+            assert_eq!(window, 0);
+            assert!(layer.lease().is_none());
             assert_eq!(layer.shown, 0);
         };
         let mut stage = world::Stage::default();
@@ -599,16 +618,16 @@ mod tests {
         ALLOCS.set(0);
         draw(&mut layer);
         assert_eq!(ALLOCS.get(), 0);
-        assert_eq!(world::wh_world_pick_generation(&layer, 0, 1), job.generation);
+        assert_eq!(layer.pick_generation(0, 1), job.generation);
         assert!(layer.displayed.is_none());
-        assert!(!world::wh_world_hit(&layer, 0.5, 0.5, &mut world::Target::default()));
+        assert!(layer.hit(0.5, 0.5).is_none());
         draw(&mut layer);
         assert!(rx.try_recv().is_err());
         assert!(layer.replace_motion(job.generation, MotionProvider::Cpu));
         let (late, _) = stage.draw(&mut mesh, &job);
         tx.try_send(Delivery::Labels(job.rev, late)).unwrap();
         draw(&mut layer);
-        assert_eq!(world::wh_world_pick_generation(&layer, 0, 1), 0);
+        assert_eq!(layer.pick_generation(0, 1), 0);
         assert_eq!(rx.try_recv().unwrap().generation, layer.scene.generation);
     }
 
@@ -616,21 +635,21 @@ mod tests {
     fn pool_pressure_blocks_submission_until_a_reader_releases() {
         let (jobs, rx) = sync_channel(1);
         let (out, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let tile = FlatTile::default();
         let signal = layer.signal.clone();
-        let mut next = || unsafe { wh_prism_step(&mut layer, &tile, 1, 128, 96, &mut ptr::null()) };
-        assert_eq!(next(), 1);
+        let mut next = || layer.submit_flat(&[tile], 128, 96, &mut 0);
+        assert_eq!(next(), Step::Waiting);
         let rev = rx.try_recv().unwrap().rev;
         signal.waiting.store(true, Ordering::Release);
         out.try_send(Delivery::Full(rev)).unwrap();
         for _ in 0..100 {
-            assert_eq!(next(), 1);
+            assert_eq!(next(), Step::Waiting);
         }
         assert!(rx.try_recv().is_err());
         signal.released();
-        assert_eq!(next(), 1);
-        assert_eq!(next(), 1);
+        assert_eq!(next(), Step::Waiting);
+        assert_eq!(next(), Step::Waiting);
         assert_eq!(rx.try_recv().unwrap().rev, rev);
     }
 
@@ -638,28 +657,28 @@ mod tests {
     fn camera_jobs_share_immutable_tiles_through_queue_pressure() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let mut tiles = [Tile::default(); MAX];
-        let send = |l: &mut Layer, tiles: &[Tile], yaw: f32| unsafe {
-            step(l, Batch::Spatial(tiles), 1024, 768, &mut ptr::null(), LensState { mode: 1, yaw, ..Default::default() })
+        let send = |l: &mut Layer<Headless>, tiles: &[Tile], yaw: f32| {
+            l.step(Batch::Spatial(tiles), 1024, 768, &mut 0, LensState { mode: 1, yaw, ..Default::default() })
         };
-        assert_eq!(send(&mut layer, &tiles, 0.), 1);
+        assert_eq!(send(&mut layer, &tiles, 0.), Step::Waiting);
         let original = rx.recv().unwrap();
         ALLOCS.set(0);
         for i in 1..=100 {
-            assert_eq!(send(&mut layer, &tiles, i as f32), 1);
+            assert_eq!(send(&mut layer, &tiles, i as f32), Step::Waiting);
             assert!(Arc::ptr_eq(&original.tiles, &rx.recv().unwrap().tiles));
         }
-        let change = |l: &mut Layer, tiles: &mut [Tile], id| {
+        let change = |l: &mut Layer<Headless>, tiles: &mut [Tile], id| {
             tiles[MAX - 1].item = id;
-            assert_eq!(send(l, tiles, 100.), 1);
+            assert_eq!(send(l, tiles, 100.), Step::Waiting);
         };
         change(&mut layer, &mut tiles, 1);
         let worker = rx.recv().unwrap();
         change(&mut layer, &mut tiles, 2);
         change(&mut layer, &mut tiles, 3);
         assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 2);
-        assert_eq!(send(&mut layer, &tiles, 100.), 1);
+        assert_eq!(send(&mut layer, &tiles, 100.), Step::Waiting);
         assert_eq!(rx.recv().unwrap().spatial()[MAX - 1].item, 3);
         assert_eq!(original.spatial()[MAX - 1].item, 0);
         assert_eq!(worker.spatial()[MAX - 1].item, 1);
@@ -671,20 +690,20 @@ mod tests {
     fn rejecting_oversize_input_preserves_the_last_frame_and_queue() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let tiles = [FlatTile::default(); MAX + 1];
         for count in [MAX - 1, MAX] {
             for width in [32, 2047, 2048] {
-                assert_eq!(submit_flat(&mut layer, &tiles[..count], width, 100, &mut ptr::null()), 1);
+                assert_eq!(layer.submit_flat(&tiles[..count], width, 100, &mut 0), Step::Waiting);
                 let job = rx.try_recv().unwrap();
                 assert_eq!((job.len, job.width), (count, width));
                 layer.shown = job.rev;
                 for (n, w, h) in [(0, width, 100), (MAX + 1, width, 100), (count, 2049, 100), (count, width, 31), (count, 100, 2049)] {
-                    assert_eq!(submit_flat(&mut layer, &tiles[..n], w, h, &mut ptr::null()), -1);
+                    assert_eq!(layer.submit_flat(&tiles[..n], w, h, &mut 0), Step::Refused);
                     assert_eq!((layer.scene.rev, layer.sent, layer.shown), (job.rev, job.rev, job.rev));
                     assert!(matches!(rx.try_recv(), Err(TryRecvError::Empty)));
                 }
-                assert_eq!(submit_flat(&mut layer, &tiles[..count], width, 100, &mut ptr::null()), 0);
+                assert_eq!(layer.submit_flat(&tiles[..count], width, 100, &mut 0), Step::Idle);
             }
         }
     }
@@ -693,18 +712,17 @@ mod tests {
     fn changing_projection_with_an_older_job_in_flight_preserves_both_batches() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
-        let mut raw = ptr::null();
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let rect = [FlatTile { group: 3, rect: [0., 0., 1., 0.5], label_bottom: 0.7, ..Default::default() }];
         let subjects = [Tile { group: 3, item: 17, ..Default::default() }];
         let pose = LensState { mode: 1, ..Default::default() };
-        let draw = |layer: &mut Layer, raw: &mut _| unsafe { step(layer, Batch::Spatial(&subjects), 256, 128, raw, pose) };
-        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        let draw = |layer: &mut Layer<Headless>| layer.step(Batch::Spatial(&subjects), 256, 128, &mut 0, pose);
+        assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
         let held = rx.recv().unwrap();
-        assert_eq!(draw(&mut layer, &mut raw), 1);
-        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        assert_eq!(draw(&mut layer), Step::Waiting);
+        assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
         let pending = rx.recv().unwrap();
-        assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+        assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
         let restored = rx.recv().unwrap();
         assert!(held.rev < pending.rev && pending.rev < restored.rev);
         assert_eq!(held.flat(), rect);
@@ -713,9 +731,9 @@ mod tests {
         drop((held, pending, restored));
         ALLOCS.set(0);
         for _ in 0..50 {
-            assert_eq!(draw(&mut layer, &mut raw), 1);
+            assert_eq!(draw(&mut layer), Step::Waiting);
             assert_eq!(rx.try_recv().unwrap().spatial(), subjects);
-            assert_eq!(submit_flat(&mut layer, &rect, 256, 128, &mut raw), 1);
+            assert_eq!(layer.submit_flat(&rect, 256, 128, &mut 0), Step::Waiting);
             assert_eq!(rx.try_recv().unwrap().flat(), rect);
         }
         assert_eq!(ALLOCS.get(), 0);
@@ -729,25 +747,24 @@ mod tests {
     fn overview_ui_path() {
         let (jobs, rx) = sync_channel(1);
         let (_out, results) = sync_channel(1);
-        let mut layer = Layer::new(jobs, results);
+        let mut layer = Layer::<Headless>::new(jobs, results);
         let mut parts = [FlatTile::default(); 48];
-        let step =
-            |l: &mut Layer, tiles: &[FlatTile]| unsafe { wh_prism_step(l, tiles.as_ptr(), tiles.len(), 1024, 768, &mut ptr::null()) };
-        assert_eq!(step(&mut layer, &parts), 1);
+        let step = |l: &mut Layer<Headless>, tiles: &[FlatTile]| l.submit_flat(tiles, 1024, 768, &mut 0);
+        assert_eq!(step(&mut layer, &parts), Step::Waiting);
         layer.shown = rx.recv().unwrap().rev;
         ALLOCS.set(0);
         for _ in 0..1000 {
-            assert_eq!(step(&mut layer, &parts), 0);
+            assert_eq!(step(&mut layer, &parts), Step::Idle);
         }
         let idle = ALLOCS.get();
         ALLOCS.set(0);
         for i in 1..1001 {
             parts[0].group = i;
-            assert_eq!(step(&mut layer, &parts), 1);
+            assert_eq!(step(&mut layer, &parts), Step::Waiting);
         }
         let busy = ALLOCS.get();
         assert_eq!(rx.recv().unwrap().flat()[0].group, 1);
-        assert_eq!(step(&mut layer, &parts), 1);
+        assert_eq!(step(&mut layer, &parts), Step::Waiting);
         assert_eq!(rx.recv().unwrap().flat()[0].group, 1000);
         eprintln!("1000 UI calls: idle {idle} busy {busy}");
         assert_eq!((idle, busy), (0, 0));

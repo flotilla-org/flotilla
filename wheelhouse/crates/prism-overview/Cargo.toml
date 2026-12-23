@@ -11,7 +11,11 @@ prism-core = {path="../../../prism/crates/core"}
 prism-world = {default-features=false, path="../../../prism/crates/world"}
 wgpu = {version="=30.0.2",default-features=false,features=["metal","std","parking_lot","wgsl"]}
 glam = "0.33"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 pollster = "0.4"
 
-[lib]
-crate-type = ["rlib","cdylib"]
+[dev-dependencies]
+pollster = "0.4"
+# A device that runs no GPU work, for the tests that need no pixels.
+wgpu = {version="=30.0.2",default-features=false,features=["noop"]}
