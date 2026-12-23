@@ -1,0 +1,17 @@
+
+[package]
+name = "prism-overview"
+edition = "2021"
+version = "0.1.0"
+publish = false
+
+[dependencies]
+wheelhouse-core = {path="../../crates/wheelhouse-core"}
+prism-core = {path="../../../prism/crates/core"}
+prism-world = {default-features=false, path="../../../prism/crates/world"}
+wgpu = {version="=30.0.2",default-features=false,features=["metal","std","parking_lot","wgsl"]}
+glam = "0.33"
+pollster = "0.4"
+
+[lib]
+crate-type = ["rlib","cdylib"]

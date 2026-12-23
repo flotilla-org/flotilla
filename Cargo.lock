@@ -8167,6 +8167,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "pollster"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2f3a9f18d041e6d0e102a0a46750538147e5e8992d3b4873aaafee2520b00ce3"
+
+[[package]]
 name = "portable-atomic"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -8413,6 +8419,18 @@ dependencies = [
  "serde",
  "serde_json",
  "wgpu",
+]
+
+[[package]]
+name = "prism-overview"
+version = "0.1.0"
+dependencies = [
+ "glam",
+ "pollster",
+ "prism-core",
+ "prism-world",
+ "wgpu",
+ "wheelhouse-core",
 ]
 
 [[package]]
