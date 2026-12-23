@@ -134,6 +134,12 @@ pub fn listed_launches(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, 
     Convoys::new(reads).listed(launches)
 }
 
+/// The launches [`listed`] lists that this home holds, without what they are joined with.
+pub fn listed_launches_here(reads: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
+    let home = reads.home()?;
+    Ok(listed_launches(reads)?.into_iter().filter(|launch| launch.home == home).collect())
+}
+
 /// The vessels listed of convoy `convoy`'s works, at every home.
 pub fn of_convoy(reads: &dyn LifecycleReads, convoy: &str) -> Result<Vec<VesselRead>, String> {
     listed_among(reads, reads.vessels()?.of_convoy(convoy)?)

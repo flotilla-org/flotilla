@@ -25,7 +25,6 @@ use flotilla_provisioning::engine::access_deliveries::HeldDelivery;
 use flotilla_resources::{
     access_delivery::convoy_of_access,
     account_access::{requester_home, requester_material, AccessName},
-    lifecycle_reads::LifecycleReads,
     vessel_reads,
     vessel_records::VesselRecord,
     Convoy, PinUnpack,
@@ -475,7 +474,7 @@ pub(super) async fn redeliver_central_logins(state: &Arc<ControllerRuntimeState>
         }
         let vessels = match &vessels {
             Some(vessels) => vessels,
-            None => vessels.insert(vessels_here(state.daemon.lifecycle_reads().as_ref())?),
+            None => vessels.insert(vessel_reads::listed_launches_here(state.daemon.lifecycle_reads().as_ref())?),
         };
         // A record whose vessel is gone goes with its place or convoy.
         let Some(vessel) = record_vessel(vessels, &record) else {
@@ -516,12 +515,6 @@ pub(super) async fn redeliver_central_logins(state: &Arc<ControllerRuntimeState>
 fn record_vessel<'a>(vessels: &'a [VesselRecord], record: &HeldDelivery) -> Option<&'a VesselRecord> {
     let convoy = convoy_of_access(&record.spec.access)?;
     vessels.iter().find(|vessel| vessel.convoy == convoy && access_names_vessel(&record.spec.access, &convoy, vessel.work()))
-}
-
-/// The vessels this home holds.
-fn vessels_here(lifecycles: &dyn LifecycleReads) -> Result<Vec<VesselRecord>, String> {
-    let home = lifecycles.home()?;
-    Ok(vessel_reads::listed_launches(lifecycles)?.into_iter().filter(|vessel| vessel.home == home).collect())
 }
 
 /// Whether an access key `{project}/{convoy}/{vessel}/{role}` names this convoy's vessel,

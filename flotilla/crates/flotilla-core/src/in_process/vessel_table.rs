@@ -116,7 +116,7 @@ impl MemoryTable for VesselTable {
             let here = vessel.here;
             let name = vessel.name().to_owned();
             if here || !rows.contains_key(&name) {
-                rows.insert(name, row(&vessel)?);
+                rows.insert(name, row(&vessel));
             }
         }
         Ok((rows.into_values().collect(), counted))
@@ -127,13 +127,13 @@ impl MemoryTable for VesselTable {
     }
 }
 
-fn row(vessel: &VesselRead) -> Result<Row, String> {
+fn row(vessel: &VesselRead) -> Row {
     let convoy = vessel.convoy.as_ref().and_then(|convoy| {
         let role = convoy.role();
         ConvoyIdentity { record: &convoy.name, role: Some(role), project: Some(&convoy.project), terminal: vessel.convoy_over }.address()
     });
     let address = convoy.as_ref().and_then(|convoy| convoy.child(flotilla_address::Kind::Vessel, vessel.work()).ok());
-    Ok(Row::from([
+    Row::from([
         (NAME.into(), json!(vessel.name())),
         (ADDRESS.into(), json!(address.as_ref().map(flotilla_address::Address::as_str))),
         (CONVOY.into(), json!(convoy.as_ref().map(flotilla_address::Address::as_str))),
@@ -146,5 +146,5 @@ fn row(vessel: &VesselRead) -> Result<Row, String> {
         ("environment".into(), json!(vessel.environment_name())),
         ("suspended".into(), json!(vessel.is_suspended())),
         (CREATED.into(), json!(vessel.launch.requested_at)),
-    ]))
+    ])
 }

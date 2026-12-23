@@ -178,8 +178,7 @@ async fn run_with_inhibitor<I: SleepInhibitor, P: SleepCapabilityProbe>(
 
 /// Whether this home holds a vessel: only its own hold its host awake.
 fn holds_vessels(lifecycles: &dyn LifecycleReads) -> Result<bool, String> {
-    let home = lifecycles.home()?;
-    Ok(vessel_reads::listed_launches(lifecycles)?.iter().any(|vessel| vessel.home == home))
+    Ok(!vessel_reads::listed_launches_here(lifecycles)?.is_empty())
 }
 
 /// The Host record the inhibitor reports its health on.

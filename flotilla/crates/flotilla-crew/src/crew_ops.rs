@@ -63,12 +63,7 @@ use flotilla_config::ConfigStore;
 /// so it has not ended; environment guards separately reject an exhausted backing before admitting
 /// work.
 fn vessel_ending(launch: &VesselRecord) -> Option<(LifecycleReading, String)> {
-    matches!(
-        launch.reading,
-        LifecycleReading::Released | LifecycleReading::Lost { .. } | LifecycleReading::Failed { .. } | LifecycleReading::GaveUp { .. }
-    )
-    .then(|| launch.reading.reason().map(|reason| (launch.reading.clone(), reason)))
-    .flatten()
+    launch.reading.reason().filter(|_| launch.reading.ended()).map(|reason| (launch.reading.clone(), reason))
 }
 
 pub use flotilla_store::resolve_convoy_record;
