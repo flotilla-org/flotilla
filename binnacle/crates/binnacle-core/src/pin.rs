@@ -219,7 +219,7 @@ impl Grid {
             return;
         };
         let due = self.request_locate(axis, key, due);
-        self.axis_mut(axis).set_pin_due(key, due);
+        self.axis_mut(axis).pin_asked(key, due);
     }
 
     /// The pinned Keys on `axis` may have moved or left: each is asked

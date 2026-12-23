@@ -1090,3 +1090,25 @@ fn a_pin_pinned_again_out_of_the_window_lays_out_at_once() {
     assert!(!after.damage().any());
     assert_eq!(after.thumb(Axis::Rows), thumb);
 }
+
+/// A Window that holds a pinned Key says where it is as well as `located`
+/// does, so once the Window moves past it the scrolling Strip still skips it
+/// and the late answer changes nothing drawn (#5313).
+#[test]
+fn a_pin_the_window_has_shown_stays_placed_though_its_answer_is_due() {
+    let mut g = Grid::new(AxisConfig::new(14, 1.0), AxisConfig::new(0, 3.0));
+    let frame = |g: &mut Grid| {
+        for (axis, range) in g.begin_frame(V) {
+            let keys: Vec<Key> = range.clone().map(Key).collect();
+            g.set_window(axis, range.start, &keys);
+        }
+        let snap = g.snapshot();
+        (snap.thumb(Axis::Rows), snap.strip(Axis::Rows).to_vec())
+    };
+    g.pin(Axis::Rows, Edge::Leading, Key(0));
+    frame(&mut g);
+    g.action(Action::Scroll { dx: 0.0, dy: 100.0 });
+    let drawn = frame(&mut g);
+    g.located(Axis::Rows, Key(0), Located::Found(0));
+    assert_eq!(frame(&mut g), drawn);
+}

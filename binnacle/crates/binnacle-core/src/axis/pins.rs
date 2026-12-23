@@ -17,6 +17,9 @@ pub(super) struct Pin {
     pub(super) at: Option<Position>,
     /// `Locate` answers still to come; only the last one is current.
     pub(super) due: u32,
+    /// Whether a Window has held its Key since it was last asked about, so
+    /// `at` is right though answers are due.
+    pub(super) seen: bool,
 }
 
 impl AxisState {
@@ -36,6 +39,7 @@ impl AxisState {
             key,
             at: self.measure.position_of(key),
             due: 0,
+            seen: false,
         });
         let list = &mut self.pins[edge.index()];
         let at = (before.and_then(|b| list.iter().position(|p| p.key == b))).unwrap_or(list.len());
@@ -124,12 +128,20 @@ impl AxisState {
             .map(|p| p.due)
     }
 
-    /// Sets the `Locate` answers still due about the pinned `key`. Outside
-    /// the Window the scrolling Strip skips a pin only while none is due.
+    /// The pinned `key` was asked about, with `due` answers to come: until
+    /// one or a Window places it, the scrolling Strip no longer skips it.
+    pub(crate) fn pin_asked(&mut self, key: Key, due: u32) {
+        if let Some(pin) = self.pin_mut(key) {
+            pin.due = due;
+            pin.seen = false;
+            self.sync_pins();
+        }
+    }
+
+    /// Sets the `Locate` answers still due about the pinned `key`.
     pub(crate) fn set_pin_due(&mut self, key: Key, due: u32) {
         if let Some(pin) = self.pin_mut(key) {
             pin.due = due;
-            self.sync_pins();
         }
     }
 
@@ -163,16 +175,16 @@ impl AxisState {
     }
 
     /// The pin's Position, when the Grid can act on it: the Window shows
-    /// its Key there, or no `Locate` about it is due and the Window shows
-    /// no other Key there. A pin waiting for `Locate` is still drawn at its
-    /// last known Position, but nothing is done at a Position it may have
-    /// left.
+    /// its Key there, or shows no other Key there and either no `Locate`
+    /// about it is due or a Window has held it since it was asked about. A
+    /// pin waiting for `Locate` is still drawn at its last known Position,
+    /// but nothing is done at a Position it may have left.
     pub(super) fn trusted(&self, pin: &Pin) -> Option<Position> {
         let m = &self.measure;
         let p = pin.at.filter(|&p| p < m.count())?;
         match m.key_at(p) {
             Some(k) => (k == pin.key).then_some(p),
-            None => (pin.due == 0).then_some(p),
+            None => (pin.due == 0 || pin.seen).then_some(p),
         }
     }
 
@@ -190,6 +202,7 @@ impl AxisState {
         for pin in self.pins.iter_mut().flatten() {
             if let Some(p) = m.position_of(pin.key) {
                 pin.at = Some(p);
+                pin.seen = true;
             }
         }
         let skipped: Vec<Position> = (self.pins.iter().flatten())
