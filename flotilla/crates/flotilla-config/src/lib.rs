@@ -2,9 +2,10 @@
 //! `hosts.toml`, observation roots, open views and bounded log files.
 //!
 //! ADR 0060 (`docs/adr/0060-component-crates-and-composition-root.md`): a
-//! C-free base crate. Depend only on base types (protocol, paths, resources);
-//! never on provider runtime, discovery, VCS, core, storage or composition
-//! roots. The build-graph gate enforces the same upward-dependency prohibition.
+//! C-free base crate. Depend only on base types (protocol, paths, resources)
+//! and rigging-process, for replacing files whole; never on provider runtime,
+//! discovery, VCS, core, storage or composition roots. The build-graph gate
+//! enforces the same upward-dependency prohibition.
 pub mod drydock;
 pub mod dummy_fleet;
 pub mod forge_override;
@@ -21,6 +22,7 @@ use std::{
 
 use flotilla_resources::RepositoryVcsSpec;
 use provider_config::{AiUtilityConfig, ChangeRequestConfig, CloudAgentConfig, IssueTrackerConfig, TerminalPoolConfig};
+use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::{Deserialize, Serialize};
 
 use flotilla_paths::path_context::{canonical_or_original, DaemonHostPath, ExecutionEnvironmentPath};
@@ -1032,13 +1034,8 @@ impl ConfigStore {
     fn write_toml_atomically(&self, file: &DaemonHostPath, contents: &impl Serialize) -> Result<(), String> {
         std::fs::create_dir_all(self.base.as_path()).map_err(|error| format!("failed to create {}: {error}", self.base))?;
         let content = toml::to_string_pretty(contents).map_err(|error| format!("failed to encode {file}: {error}"))?;
-        let temporary = file.as_path().with_extension(format!("toml.tmp-{}", uuid::Uuid::new_v4()));
-        std::fs::write(&temporary, content).map_err(|error| format!("failed to write temporary file for {file}: {error}"))?;
-        if let Err(error) = std::fs::rename(&temporary, file.as_path()) {
-            let _ = std::fs::remove_file(&temporary);
-            return Err(format!("failed to replace {file}: {error}"));
-        }
-        Ok(())
+        write_atomic(file.as_path(), content.as_bytes(), None, Durability::Unsynced)
+            .map_err(|error| format!("failed to replace {file}: {error}"))
     }
 
     fn project_bootstraps_file(&self) -> DaemonHostPath {

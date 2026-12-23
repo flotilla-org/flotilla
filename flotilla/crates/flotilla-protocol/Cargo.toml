@@ -25,6 +25,7 @@ gethostname = {workspace = true}
 tracing = {workspace = true, default-features = true}
 url = {workspace = true}
 percent-encoding = {workspace = true}
+hex = {workspace = true}
 uuid = {workspace = true, features = ["v4", "serde"]}
 tokio = {workspace = true, features = ["io-util"]}
 

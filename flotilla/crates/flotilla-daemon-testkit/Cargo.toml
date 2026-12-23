@@ -26,6 +26,7 @@ flotilla-agent = {workspace = true}
 flotilla-core = {workspace = true}
 flotilla-forgejo-providers = {workspace = true}
 flotilla-github-providers = {workspace = true}
+flotilla-address = {workspace = true}
 flotilla-protocol = {workspace = true}
 flotilla-provider-runtime = {workspace = true}
 flotilla-provisioning-testkit = {workspace = true}

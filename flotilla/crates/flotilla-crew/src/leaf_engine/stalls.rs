@@ -2169,7 +2169,7 @@ impl ReconcilerWake {
         if let Some(guidance) = &guidance {
             digest.update(guidance.name.as_bytes());
         }
-        Ok(digest.finalize().iter().take(16).map(|byte| format!("{byte:02x}")).collect())
+        Ok(hex::encode(&digest.finalize()[..16]))
     }
 
     /// The nudges sent to seat `vessel`/`role` in `episode`, oldest first, up to `limit`: read by

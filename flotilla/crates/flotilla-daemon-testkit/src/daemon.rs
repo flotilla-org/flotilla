@@ -850,7 +850,7 @@ impl TestDaemon {
         let mut target = format!("/tables/{table}/rows?limit=10000");
         if !condition.is_empty() {
             target.push_str("&where=");
-            target.push_str(&url_encoded(condition));
+            target.push_str(&flotilla_address::encode(condition));
         }
         let (status, body) = local_get(&self.daemon, &target).await;
         assert_eq!(status, 200, "GET {target}: {}", String::from_utf8_lossy(&body));
@@ -880,7 +880,7 @@ impl TestDaemon {
         let (client, server) = tokio::net::UnixStream::pair().expect("socket pair");
         let mut client = Tracked::new(client);
         let serving = tokio::spawn(flotilla_daemon::server::serve_local_http(server, Arc::clone(&self.daemon), None));
-        let params: String = params.iter().map(|(name, value)| format!("&{name}={}", url_encoded(value))).collect();
+        let params: String = params.iter().map(|(name, value)| format!("&{name}={}", flotilla_address::encode(value))).collect();
         let request = format!(
             "GET /tables/{table}/rows?namespace={NAMESPACE}&limit=10000&watch=true{params} HTTP/1.1\r\nHost: flotilla.local\r\nAccept: application/x-ndjson\r\n\r\n"
         );
@@ -1126,16 +1126,6 @@ impl Drop for StoreHold {
             thread.join().expect("the store's holder");
         }
     }
-}
-
-/// `text` as a query parameter's value.
-fn url_encoded(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => char::from(byte).to_string(),
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
 }
 
 /// A table watch over the daemon's local HTTP surface; dropping it disconnects.

@@ -33,6 +33,7 @@ use flotilla_protocol::{
 };
 use flotilla_store::load_metrics::{attributed, caller as reads_caller};
 use flotilla_transport::message::{unix_message_session_with_prefix, MessageSession};
+use rigging_process::atomic_write::{write_atomic, Durability};
 use tokio::{
     net::UnixListener,
     sync::{mpsc, watch, Notify},
@@ -721,15 +722,9 @@ fn publish_socket_path(discovery_path: &Path, socket_path: &Path) -> Result<(), 
     let parent =
         discovery_path.parent().ok_or_else(|| format!("daemon socket discovery path has no parent: {}", discovery_path.display()))?;
     std::fs::create_dir_all(parent).map_err(|error| format!("failed to create daemon socket discovery directory: {error}"))?;
-    let temporary_path = parent.join(format!(".socket-path-{}.tmp", uuid::Uuid::new_v4()));
     let advertised_path = socket_path.strip_prefix(parent).unwrap_or(socket_path);
-    std::fs::write(&temporary_path, format!("{}\n", advertised_path.display()))
-        .map_err(|error| format!("failed to write daemon socket discovery file at {}: {error}", temporary_path.display()))?;
-    if let Err(error) = std::fs::rename(&temporary_path, discovery_path) {
-        let _ = std::fs::remove_file(&temporary_path);
-        return Err(format!("failed to publish daemon socket path at {}: {error}", discovery_path.display()));
-    }
-    Ok(())
+    write_atomic(discovery_path, format!("{}\n", advertised_path.display()).as_bytes(), None, Durability::Unsynced)
+        .map_err(|error| format!("failed to publish daemon socket path at {}: {error}", discovery_path.display()))
 }
 
 /// Handle a single client connection.

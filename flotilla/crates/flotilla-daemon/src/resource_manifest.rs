@@ -8,7 +8,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
     fmt,
-    io::Write,
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -23,6 +23,7 @@ use flotilla_resources::{
 };
 use flotilla_store::{read_resource_document, resource_document_spec_hash};
 use flotilla_vcs::vcs::Vcs;
+use rigging_process::atomic_write::{write_atomic, Durability};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
@@ -129,7 +130,7 @@ pub(crate) fn manifest_root_name(host: &str, path: &Path, source: &str) -> Strin
     digest.update([0]);
     digest.update(path.as_os_str().as_encoded_bytes());
     let digest = digest.finalize();
-    format!("manifest-{}", digest[..8].iter().map(|byte| format!("{byte:02x}")).collect::<String>())
+    format!("manifest-{}", hex::encode(&digest[..8]))
 }
 
 /// Declares this host's root for `path` and `source` through `roots`, refusing a root of that name
@@ -1005,22 +1006,12 @@ impl ResourceManifestReconciler {
                     .collect::<Result<Vec<_>, _>>()?
                     .join("---\n")
             };
-        let parent = path.parent().ok_or_else(|| format!("{identity}: manifest source has no parent"))?;
-        let mut temporary = tempfile::NamedTempFile::new_in(parent)
-            .map_err(|error| format!("{identity}: create temporary manifest beside {}: {error}", source.display()))?;
-        let permissions = std::fs::metadata(path)
+        let mode = std::fs::metadata(path)
             .map_err(|error| format!("{identity}: inspect manifest {} permissions: {error}", source.display()))?
-            .permissions();
-        temporary
-            .as_file()
-            .set_permissions(permissions)
-            .map_err(|error| format!("{identity}: preserve manifest {} permissions: {error}", source.display()))?;
-        temporary
-            .write_all(rendered.as_bytes())
-            .and_then(|()| temporary.flush())
-            .map_err(|error| format!("{identity}: write temporary manifest for {}: {error}", source.display()))?;
-        temporary.persist(path).map_err(|error| format!("{identity}: replace manifest {}: {}", source.display(), error.error))?;
-        Ok(())
+            .permissions()
+            .mode();
+        write_atomic(path, rendered.as_bytes(), Some(mode), Durability::Unsynced)
+            .map_err(|error| format!("{identity}: replace manifest {}: {error}", source.display()))
     }
 
     async fn stored_spec_hash(&self, identity: &ObjectIdentity) -> Result<String, String> {
@@ -2790,5 +2781,11 @@ mod registered_charter_tests {
             );
         }
         drop(topology);
+    }
+
+    // Records name their root in an annotation, so its spelling is fixed (#5270).
+    #[test]
+    fn a_manifest_root_keeps_its_name() {
+        assert_eq!(super::manifest_root_name("kiwi", std::path::Path::new("/manifests"), "charter"), "manifest-6c16dbcf1c02a24b");
     }
 }

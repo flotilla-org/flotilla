@@ -17,7 +17,7 @@ use std::{
 use async_trait::async_trait;
 use flotilla_protocol::BlobSyncStatus;
 use flotilla_resources::artifact::{blob_digest_of, is_blob_digest, BLOB_DIGEST_RULE};
-use rigging_process::atomic_write::{write_atomic, Durability};
+use rigging_process::atomic_write::{write_atomic_async, Durability};
 use sha2::{Digest, Sha256};
 use tokio::sync::{broadcast, Mutex, Notify};
 
@@ -137,11 +137,7 @@ impl LocalBlobStore {
         if self.get(digest).await.ok().flatten().is_some() && touch(&path).await.is_ok() {
             return Ok(());
         }
-        let bytes = bytes.to_vec();
-        tokio::task::spawn_blocking(move || write_atomic(&path, &bytes, None, Durability::File))
-            .await
-            .map_err(|error| error.to_string())?
-            .map_err(|error| error.to_string())
+        write_atomic_async(&path, bytes, None, Durability::File).await.map_err(|error| error.to_string())
     }
 
     async fn verified_file_size(&self, digest: &BlobDigest) -> Result<Option<u64>, String> {

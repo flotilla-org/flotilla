@@ -74,17 +74,19 @@ pub fn forge_clone_key(forge_ref: &str, owner: &str, repo_name: &str, env_ref: &
     keyed_hash("clone-v2", &[forge_ref, owner, repo_name, env_ref])
 }
 
-pub fn descriptive_repo_slug(canonical_url: &str) -> String {
-    let without_scheme = canonical_url.split_once("://").map(|(_, rest)| rest).unwrap_or(canonical_url);
-    without_scheme
-        .chars()
-        .map(|ch| if ch.is_ascii_alphanumeric() { ch.to_ascii_lowercase() } else { '-' })
-        .collect::<String>()
-        .trim_matches('-')
-        .split('-')
-        .filter(|segment| !segment.is_empty())
+/// `text`'s runs of ASCII letters and digits, in lower case, joined by single dashes; empty when
+/// it has none. Stored names and paths are made of these, so the output must never change.
+pub fn kebab_slug(text: &str) -> String {
+    text.split(|character: char| !character.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
         .collect::<Vec<_>>()
         .join("-")
+        .to_ascii_lowercase()
+}
+
+pub fn descriptive_repo_slug(canonical_url: &str) -> String {
+    let without_scheme = canonical_url.split_once("://").map(|(_, rest)| rest).unwrap_or(canonical_url);
+    kebab_slug(without_scheme)
 }
 
 fn keyed_hash(prefix: &str, parts: &[&str]) -> String {
@@ -122,7 +124,7 @@ fn encode_base32hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{canonicalize_repo_url, clone_key, descriptive_repo_slug, remote_host, repo_key};
+    use super::{canonicalize_repo_url, clone_key, descriptive_repo_slug, kebab_slug, remote_host, repo_key};
 
     #[test]
     fn canonicalizes_supported_repo_url_forms() {
@@ -170,5 +172,14 @@ mod tests {
     #[test]
     fn descriptive_slug_is_stable_and_readable() {
         assert_eq!(descriptive_repo_slug("https://github.com/flotilla-org/flotilla"), "github-com-flotilla-org-flotilla");
+    }
+
+    // Repository, project and convoy names and workspace paths are stored slugs, so their spelling
+    // is fixed (#5270).
+    #[test]
+    fn a_slug_keeps_only_ascii_words() {
+        assert_eq!(kebab_slug("  Fix: the É-Thing__v2--"), "fix-the-thing-v2");
+        assert_eq!(kebab_slug("already-a-slug"), "already-a-slug");
+        assert_eq!(kebab_slug("-- é /"), "");
     }
 }
