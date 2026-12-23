@@ -33,10 +33,19 @@ impl Reply {
             _ => Self(response.etag, hashed(&response.body)),
         }
     }
+
+    /// Stands where the page after a list's last would be.
+    pub fn past_the_last() -> Self {
+        Self(None, hashed(""))
+    }
 }
 
-/// Stored as the JSON array it always was: the pull's ETag, `updated_at` and head, the status and
-/// check-run replies, and the crew logins its details were read for.
+/// Stored as the JSON array it always was: the pull's ETag, `updated_at` and head, the status
+/// reply and each page of check runs, and the crew logins its details were read for.
+///
+/// The replies of a pull request with a head end with [`Reply::past_the_last`], because a 304 does
+/// not say whether another page follows. Those an older build stored are the status and the first
+/// page only, and so do not say either.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullRevision(pub Option<String>, pub Option<String>, pub Option<String>, pub Vec<Reply>, pub Option<Vec<String>>);
 
@@ -47,6 +56,16 @@ impl PullRevision {
 
     pub fn encode(&self) -> Result<String, String> {
         serde_json::to_string(self).map_err(|error| error.to_string())
+    }
+
+    /// Whether `held` stands for the same replies. One from an older build does where there turned
+    /// out to be no page after the only one it read.
+    pub fn unchanged_from(&self, held: &Self) -> bool {
+        let mut held = held.clone();
+        if held.3.len() == 2 {
+            held.3.push(Reply::past_the_last());
+        }
+        *self == held
     }
 
     /// `stored` with hashes for any bodies an older build kept, so that its pull requests still
