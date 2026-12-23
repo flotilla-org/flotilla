@@ -544,7 +544,9 @@ state_count_from(UIShell_SidebarState *state, String8 kind, String8 id, String8 
 // Frames, with live ingress polled before each as a frame does, until `cond`
 // holds or ten seconds pass.
 // The stand-in for flotillad (--fake_flotillad, a script the test writes)
-// serving its tables on `socket`.
+// serving its tables on `socket`, once it has hung up on the first
+// connection, as one restarting can: Wheelhouse writes its request to a
+// closed connection, and must connect again.
 internal pid_t
 state_flotillad_start(String8 script, String8 socket)
 {
@@ -3379,6 +3381,30 @@ entry_point(CmdLine *cmdline)
     for(U64 i = 0; i < ArrayCount(terminals); i++) { tvs[i] = state_terminal(terminals[i]); }
     StateCheck(str8_match(state_attached, str8_lit("s-kept"), 0) && tvs[0]->session == 0);
     for(U64 i = 1; i < ArrayCount(tvs); i++) { StateCheck(state_terminal_running(tvs[i])); }
+
+    // A terminal's shell, and a command the app starts, have the default
+    // SIGPIPE handling, though a closed connection doesn't end the app: one
+    // sent SIGPIPE ends before it can say it was ignored.
+    {
+      String8 paths[] = {push_str8f(scratch.arena, "%S/sigpipe_terminal.txt", dir), push_str8f(scratch.arena, "%S/sigpipe_command.txt", dir)};
+      char *script = "{ sh -c 'kill -PIPE $$; echo ignored'; echo end; } > '%S'";
+      String8 command = push_str8f(scratch.arena, script, paths[0]);
+      cleat_session_desc sd = {.cols = 80, .rows = 24, .cell_width_px = 8, .cell_height_px = 16,
+        .vt_engine = CLEAT_PROVIDER_VT_PASSTHROUGH, .command = command.str, .command_len = command.size};
+      cleat_session *session = cleat_session_create(tvs[1]->provider, &sd);
+      StateCheck(session != 0);
+      char *argv[] = {"/bin/sh", "-c", (char *)push_str8f(scratch.arena, script, paths[1]).str, 0};
+      pid_t pid = 0;
+      StateCheck(posix_spawn(&pid, argv[0], 0, 0, argv, environ) == 0);
+      for(U64 i = 0; i < ArrayCount(paths); i++)
+      {
+        String8 said = str8_zero();
+        StateWaitFor(ws, (said = data_from_file_path(scratch.arena, paths[i]), str8_match(str8_postfix(said, 4), str8_lit("end\n"), 0)));
+        StateCheck(str8_match(said, str8_lit("end\n"), 0));
+      }
+      waitpid(pid, 0, 0);
+      if(session) { cleat_session_destroy(session); }
+    }
     UIShell_ControlledSplit split = uishell_root_controlled_split_from_window(scratch.arena, window);
     CFG_ID other = split.inventory.first->id != workspace->id ? split.inventory.first->id : split.inventory.last->id;
     StateCheck(other != workspace->id);
