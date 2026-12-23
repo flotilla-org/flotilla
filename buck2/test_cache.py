@@ -71,6 +71,8 @@ class Remote(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.server = subprocess.run([BUCK2 / "cache.sh", "fetch"], check=True, capture_output=True, text=True).stdout.strip()
+        # It can be relative to the tree's root, and the builds run elsewhere.
+        cls.buck2 = os.path.abspath(timing.buck2())
 
     def setUp(self):
         self.here = Path(tempfile.mkdtemp())
@@ -138,11 +140,11 @@ class Remote(unittest.TestCase):
             (project / name).write_text(text)
 
         def buck2(*arguments):
-            done = subprocess.run([timing.buck2(), *arguments], cwd=project, env=self.environment, capture_output=True, text=True,
+            done = subprocess.run([self.buck2, *arguments], cwd=project, env=self.environment, capture_output=True, text=True,
                                   timeout=120, check=False)
             self.assertEqual(done.returncode, 0, done.stderr)
             return done.stdout
-        self.addCleanup(subprocess.run, [timing.buck2(), "kill"], cwd=project, env=self.environment, capture_output=True)
+        self.addCleanup(subprocess.run, [self.buck2, "kill"], cwd=project, env=self.environment, capture_output=True)
 
         def build():
             """What a new daemon ran and stored: (actions run here, results stored)."""

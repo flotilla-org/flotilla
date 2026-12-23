@@ -76,10 +76,12 @@ runs:
         elif timeout 60 buck2 server > /dev/null; then
           used=true
           echo "$said" | tee -a "$GITHUB_STEP_SUMMARY"
-          # `buck2/timing.py --cache` warns when such a job stored nothing (#5380).
           if [ -n "$BUCK2_CACHE_AUTHORIZATION" ]; then
-            echo "BUCK2_CACHE_WRITES=true" >> "$GITHUB_ENV"
-            case "$said" in *", reads and writes, "*) ;; *) echo "::warning::$said" ;; esac
+            case "$said" in
+              # `buck2/timing.py --cache` warns when such a job stored nothing (#5380).
+              *", reads and writes, "*) echo "BUCK2_CACHE_WRITES=true" >> "$GITHUB_ENV" ;;
+              *) echo "::warning::$said" ;;
+            esac
           fi
         else
           # A daemon that did start has the shared cache's config and password.
