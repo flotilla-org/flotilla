@@ -4,6 +4,7 @@ use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 use std::error::Error;
 use std::fmt::Debug;
+use std::time::Duration;
 use wgpu::{Device, Queue, Texture, TextureView};
 
 struct Counter;
@@ -54,6 +55,10 @@ impl Host for Headless {
         true
     }
 }
+
+/// How long a test waits for a worker. A loaded machine can take many
+/// seconds to compile the shaders, and only a failing test waits it out.
+pub(crate) const PATIENCE: Duration = Duration::from_secs(60);
 
 /// A host the worker's tests run on.
 pub(crate) trait TestHost: Host<Window: Copy + PartialEq + Debug> {

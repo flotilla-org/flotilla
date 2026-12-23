@@ -425,7 +425,7 @@ fn marker(m: &mut Mesh, p: Vec3, placed: Vec3) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS};
+    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
     use crate::{scene::MotionProvider, tiles::Batch, Layer};
     use wheelhouse_core::overview::spatial::SpatialInputs;
     fn cargo() -> (wheelhouse_core::overview::OverviewWindow, SpatialInputs) {
@@ -506,7 +506,7 @@ mod tests {
             loop {
                 match layer.submit(source, [width, 160], &mut H::window(), (pose, None), source.revision().unwrap()) {
                     Step::Current => return,
-                    Step::Waiting if start.elapsed() < Duration::from_secs(10) => std::thread::sleep(Duration::from_millis(2)),
+                    Step::Waiting if start.elapsed() < PATIENCE => std::thread::sleep(Duration::from_millis(2)),
                     other => panic!("failed presentation {other:?}"),
                 }
             }
@@ -554,7 +554,7 @@ mod tests {
             if a.sent == previous {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(10));
+            assert!(start.elapsed() < PATIENCE);
             std::thread::sleep(Duration::from_millis(2));
         }
         assert!(Arc::ptr_eq(a.lease.as_ref().unwrap(), &held[5]));

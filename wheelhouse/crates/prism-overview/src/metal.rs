@@ -39,8 +39,10 @@ impl Host for Metal {
 
 pub type Layer = crate::Layer<Metal>;
 
-/// Caller provides an exclusive live layer and a valid tile slice. A returned
-/// texture is borrowed until the next call. Retain before encoding on Metal.
+/// A returned texture is borrowed until the next call. Retain before encoding on Metal.
+///
+/// # Safety
+/// Caller provides an exclusive live layer and a valid tile slice.
 #[no_mangle]
 pub unsafe extern "C" fn wh_prism_step(
     layer: &mut Layer,
@@ -81,6 +83,8 @@ pub unsafe extern "C" fn wh_prism_complete(token: *const c_void) {
     Arc::decrement_strong_count(token.cast::<Lease<Texture>>())
 }
 
+/// # Safety
+/// Takes a layer from wheelhouse_spatial_open, or null, and nothing uses it afterwards.
 #[no_mangle]
 pub unsafe extern "C" fn wh_prism_free(p: *mut Layer) {
     if !p.is_null() {

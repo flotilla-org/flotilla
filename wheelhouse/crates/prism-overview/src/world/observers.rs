@@ -2,7 +2,7 @@
 use super::*;
 use crate::{
     targets::Targets,
-    testing::{on_each_host, TestHost},
+    testing::{on_each_host, TestHost, PATIENCE},
 };
 use glam::Vec2;
 use prism_world::{Renderer, Sun};
@@ -258,7 +258,7 @@ fn unread_or_closed_observer_does_not_block_the_other_window<H: TestHost>() {
     let start = Instant::now();
     let mut render = |width| loop {
         match b.submit_flat(&tiles, width, 128, &mut window) {
-            Step::Waiting if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
+            Step::Waiting if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(2)),
             Step::Current => break,
             status => panic!("peer presentation {status:?}"),
         }

@@ -397,11 +397,11 @@ impl<H: Host> Layer<H> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS};
+    use crate::testing::{on_each_host, Headless, TestHost, ALLOCS, PATIENCE};
     use wheelhouse_core::overview::spatial::{Branch, Tile};
     on_each_host!(a_sleeping_host_only_steps_on_delivery_release_or_disconnect);
     fn a_sleeping_host_only_steps_on_delivery_release_or_disconnect<H: TestHost>() {
-        use std::{sync::Mutex, time::Duration};
+        use std::sync::Mutex;
         static HOST: Mutex<Option<SyncSender<()>>> = Mutex::new(None);
         extern "C" fn wake() {
             if let Some(host) = HOST.lock().unwrap().as_ref() {
@@ -410,7 +410,7 @@ mod tests {
         }
         let (tx, events) = sync_channel(1);
         *HOST.lock().unwrap() = Some(tx);
-        let wait = || events.recv_timeout(Duration::from_secs(10)).expect("host was never woken");
+        let wait = || events.recv_timeout(PATIENCE).expect("host was never woken");
         let mut layer = Layer::open(H::host(), LayerOptions { pooled: true, models: false }, Some(wake)).unwrap();
         let step = |layer: &mut Layer<H>, group| {
             let tile = FlatTile { group, ..Default::default() };
@@ -470,7 +470,7 @@ mod tests {
             loop {
                 match tick(layer, yaw) {
                     Step::Current => break,
-                    Step::Waiting if start.elapsed() < Duration::from_secs(10) => thread::sleep(Duration::from_millis(2)),
+                    Step::Waiting if start.elapsed() < PATIENCE => thread::sleep(Duration::from_millis(2)),
                     other => panic!("worker failed to deliver, status {other:?}"),
                 }
             }
@@ -486,7 +486,7 @@ mod tests {
         let shown = a.shown;
         assert!(a.replace_motion(initial, MotionProvider::Resident));
         assert_eq!(tick(&mut a, 0.), Step::Waiting);
-        let late = a.results.recv_timeout(Duration::from_secs(10)).unwrap();
+        let late = a.results.recv_timeout(PATIENCE).unwrap();
         assert!(matches!(&late, Delivery::Frame(rev, _, Some(snapshot)) if *rev == a.scene.rev && snapshot.compatible(&a.scene)));
         present(&mut b, 0.75);
         assert_eq!(b.requested_motion(), peer);
@@ -528,7 +528,7 @@ mod tests {
                     return (shown, l.lease().unwrap());
                 }
                 assert_eq!(result, Step::Waiting);
-                assert!(start.elapsed() < Duration::from_secs(30));
+                assert!(start.elapsed() < PATIENCE);
                 thread::sleep(Duration::from_millis(2));
             }
         }
@@ -553,7 +553,7 @@ mod tests {
             if a.sent == held {
                 break;
             }
-            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(start.elapsed() < PATIENCE);
             thread::sleep(Duration::from_millis(2));
         }
         let (free, lease) = reads.remove(0);
@@ -584,7 +584,7 @@ mod tests {
                     let picks = (0..=20).any(|x| (0..=20).any(|y| layer.hit(x as f32 / 20., y as f32 / 20.).is_some()));
                     return (step, layer.lease().is_some(), layer.spatial_progress().1, picks);
                 }
-                assert!(start.elapsed() < Duration::from_secs(30));
+                assert!(start.elapsed() < PATIENCE);
                 thread::sleep(Duration::from_millis(2));
             }
         };
